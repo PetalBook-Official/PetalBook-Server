@@ -2,6 +2,7 @@ package forge_test
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"sync"
 	"testing"
@@ -387,5 +388,33 @@ func TestASpaceSyncingThroughALinkKeepsWorkingAfterTheLoopRenewedIt(t *testing.T
 		if st, err := forgeUser(h, tok); err != nil {
 			t.Fatalf("the host does not take the renewed token: %d %v", st, err)
 		}
+	})
+}
+
+// Whatever status a renewal is answered with is about the renewal: it is never
+// read as the host's answer about the repository the call was for.
+func TestARefusedRenewalRequestIsNotAnAnswerAboutTheRepository(t *testing.T) {
+	each(t, func(t *testing.T, h *harness) {
+		p := h.add("main").(*forge.Provider)
+		h.user("U1", "tang")
+		h.f.AddUser("tang-h")
+		h.f.AddRepo("tang-h", "site", true)
+		h.connect(p, "U1", "tang-h")
+		h.clk.Advance(h.f.AccessTTL + time.Minute)
+		for _, answer := range []int{401, 403, 404, 422} {
+			h.f.RefreshStatus = answer
+			_, _, err := p.ResolveExistingIn(ctx, store.DefaultTenantID, "U1", "tang-h", "site", "user")
+			if code(err) != "unavailable" || errors.As(err, new(*forge.StatusError)) {
+				t.Fatalf("%d: %v", answer, err)
+			}
+			if l, err := store.GetRepoLink(ctx, h.st.Q(), "main", "U1"); err != nil || l.State != store.LinkOK {
+				t.Fatalf("%d: %+v, %v", answer, l, err)
+			}
+		}
+		h.f.RefreshStatus = 0
+		if _, _, err := p.ResolveExistingIn(ctx, store.DefaultTenantID, "U1", "tang-h", "site", "user"); err != nil {
+			t.Fatal(err)
+		}
+		h.mustNotLeak()
 	})
 }

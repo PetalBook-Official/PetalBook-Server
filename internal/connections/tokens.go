@@ -103,13 +103,14 @@ type Tokens struct {
 	log  *slog.Logger
 	wake chan struct{}
 
-	mu       sync.Mutex
-	cache    map[string]cachedToken // by Key(provider, person)
-	renewing map[string]*renewal
-	gens     map[string]uint64 // by key, see tokenGen
-	provGens map[string]uint64 // by provider
-	allGen   uint64
-	backoff  map[string]backoffEntry // by link id
+	mu        sync.Mutex
+	cache     map[string]cachedToken // by Key(provider, person)
+	renewing  map[string]*renewal
+	gens      map[string]uint64 // by key, see tokenGen
+	provGens  map[string]uint64 // by provider
+	allGen    uint64
+	backoff   map[string]backoffEntry // by link id
+	refusedAt map[string]time.Time    // by key: a token just renewed that was refused
 
 	// dueHook, when set, runs before each query for due links; an error it
 	// returns is that query's (tests).
@@ -223,6 +224,7 @@ type Account struct {
 // (its tokens, its account), the cache forgets the old pair and the loop is
 // woken. store.ErrExists when another person has the account.
 func (t *Tokens) Put(ctx context.Context, a Account, p Pair) error {
+	t.noteRefused(Key(a.ProviderID, a.UserID), false)
 	now := t.opt.Now()
 	l := store.RepoLink{ID: store.NewRowID(now), ProviderID: a.ProviderID, UserID: a.UserID, Subject: a.Subject, Login: a.Login, Admin: a.Admin,
 		AccessExpires: p.AccessExpires, RefreshExpires: p.RefreshExpires, RenewAt: RenewAt(now, p.RefreshExpires, t.opt.RenewWindow),
@@ -700,7 +702,9 @@ func (t *Tokens) renewDue(ctx context.Context, now time.Time) (renewed int, look
 }
 
 func (t *Tokens) renewOne(ctx context.Context, l store.RepoLink, now time.Time) bool {
-	_, err := t.renew(ctx, l.ProviderID, l.UserID, true, l.Version, false)
+	// own: a request's early renewal that is under way answers with the present
+	// token when it fails, which is no renewal for the loop.
+	_, err := t.renew(ctx, l.ProviderID, l.UserID, true, l.Version, true)
 	switch {
 	case err == nil:
 		t.clearBackoff(l.ID)
@@ -869,15 +873,62 @@ func (t *Tokens) Renew(ctx context.Context, providerID, userID string) (string, 
 // from. It returns the token the last call was made with; the error is the
 // call's, ErrNoAuthorization, ErrAuthorizationExpired or the renewal's.
 func (t *Tokens) AsUser(ctx context.Context, providerID, userID, tok string, refused func(error) bool, call func(tok string) error) (string, error) {
+	k := Key(providerID, userID)
 	err := call(tok)
 	if !refused(err) {
+		if err == nil {
+			t.noteRefused(k, false)
+		}
 		return tok, err
 	}
 	fresh, rerr := t.afterRefusal(ctx, providerID, userID, tok)
-	if rerr != nil {
+	switch {
+	case errors.Is(rerr, errJustRefused):
+		return tok, err
+	case rerr != nil:
 		return tok, rerr
 	}
-	return fresh, call(fresh)
+	err = call(fresh)
+	if refused(err) {
+		t.noteRefused(k, true)
+	} else if err == nil {
+		t.noteRefused(k, false)
+	}
+	return fresh, err
+}
+
+// refusedFor is how long a connection whose new token was refused at once is
+// not renewed again: the host is refusing every token, and another pair would
+// be spent for nothing.
+const refusedFor = time.Minute
+
+var errJustRefused = errors.New("the token renewed just now was refused")
+
+// noteRefused remembers, or forgets, that a token just renewed was refused.
+func (t *Tokens) noteRefused(key string, refused bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !refused {
+		delete(t.refusedAt, key)
+		return
+	}
+	if t.refusedAt == nil {
+		t.refusedAt = map[string]time.Time{}
+	}
+	now := t.opt.Now()
+	for k, at := range t.refusedAt {
+		if now.Sub(at) >= refusedFor {
+			delete(t.refusedAt, k)
+		}
+	}
+	t.refusedAt[key] = now
+}
+
+func (t *Tokens) justRefused(key string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	at, ok := t.refusedAt[key]
+	return ok && t.opt.Now().Sub(at) < refusedFor
 }
 
 // afterRefusal is the token to try again with after the host refused tok. If
@@ -907,6 +958,8 @@ func (t *Tokens) afterRefusal(ctx context.Context, providerID, userID, tok strin
 	case row.RefreshEnc == "":
 		t.expire(ctx, row) // only if the row is still the one the token came from
 		return "", ErrAuthorizationExpired
+	case t.justRefused(Key(providerID, userID)):
+		return "", errJustRefused
 	}
 	return t.renew(ctx, providerID, userID, true, row.Version, true)
 }

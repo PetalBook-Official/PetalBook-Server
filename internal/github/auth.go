@@ -460,9 +460,27 @@ func (s *Service) RefreshTokens(ctx context.Context, refresh string) (*connectio
 			s.log.Warn("GitHub refused to renew a token", "reason", oe.Code)
 			return nil, s.notConfigured()
 		}
-		return nil, s.wrap(err)
+		return nil, s.renewalFailed(err)
 	}
 	return &connections.Pair{Access: tok.Access, Refresh: tok.Refresh, AccessExpires: tok.AccessExpires, RefreshExpires: tok.RefreshExpires}, nil
+}
+
+// renewalFailed is the error of a renewal GitHub did not make. Whatever status
+// it was answered with, the answer is about the renewal and not about what the
+// token was wanted for, so it is no *githubapp.StatusError to a caller that
+// reads those.
+func (s *Service) renewalFailed(err error) error {
+	out := s.wrap(err)
+	if !errors.As(out, new(*githubapp.StatusError)) {
+		return out
+	}
+	he := &connections.Error{Provider: s.id, Code: CodeUnavailable, Status: http.StatusServiceUnavailable, Msg: "GitHub cannot be reached right now."}
+	var wrapped *connections.Error
+	if errors.As(out, &wrapped) {
+		*he = *wrapped
+	}
+	he.Err = errors.New(err.Error())
+	return he
 }
 
 // expire marks a link whose token GitHub no longer accepts as needing the

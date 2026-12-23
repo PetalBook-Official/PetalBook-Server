@@ -276,6 +276,9 @@ type Fake struct {
 	// FailRefresh makes a renewal answer 503: GitHub could not be asked (the
 	// refresh token is not spent).
 	FailRefresh bool
+	// RefreshStatus, when set, is the status a renewal is answered with, and
+	// nothing else (a block in front of GitHub, or an App that is gone).
+	RefreshStatus int
 	// RejectUsers makes the API refuse every user's token (401), a new one too.
 	RejectUsers bool
 	// WebhookSecret signs the webhook events the fake delivers; an App made
@@ -1774,6 +1777,10 @@ func (f *Fake) serveWeb(w http.ResponseWriter, r *http.Request) {
 	if r.Form.Get("grant_type") == "refresh_token" {
 		if f.FailRefresh {
 			w.WriteHeader(503)
+			return
+		}
+		if f.RefreshStatus != 0 {
+			w.WriteHeader(f.RefreshStatus)
 			return
 		}
 		rt := f.refresh[r.Form.Get("refresh_token")]

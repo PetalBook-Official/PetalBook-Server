@@ -237,6 +237,17 @@ func (s *Service) CreateRepo(ctx context.Context, p *connections.Plan, n connect
 	}
 	var r *githubapp.Repo
 	create := func(tok string) (err error) {
+		if p.Via == ViaUser && p.Org == "" {
+			// GitHub makes it in the account of whoever's token this is, and the
+			// person may have connected another one since the plan was made.
+			link, err := store.GetRepoLink(ctx, s.opt.Store.Q(), s.id, p.UserID)
+			if errors.Is(err, store.ErrNotFound) || (err == nil && !strings.EqualFold(link.Login, p.Owner)) {
+				return s.notConnected()
+			}
+			if err != nil {
+				return err
+			}
+		}
 		r, err = s.c.CreateRepo(ctx, tok, p.Org, githubapp.NewRepo{Name: n.Name, Private: n.Private, Description: n.Description})
 		return err
 	}

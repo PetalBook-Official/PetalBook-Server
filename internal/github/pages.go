@@ -33,7 +33,12 @@ func (s *Service) APIBase() string { return s.c.API() }
 // installation lacks it (the push then leaves GitHub's Pages setting to its owner).
 func (s *Service) PagesToken(ctx context.Context, spaceID, userID, owner, name, via string) (string, error) {
 	if via != ViaApp {
-		return s.gitToken(ctx, &store.Remote{SpaceID: spaceID, Via: ViaUser, CredUserID: userID}, true)
+		tok, err := s.gitToken(ctx, &store.Remote{SpaceID: spaceID, Via: ViaUser, CredUserID: userID}, true)
+		if err != nil {
+			return "", err
+		}
+		// Tried here, so that a token GitHub dropped is renewed.
+		return s.canPushWith(ctx, userID, tok, owner, name)
 	}
 	st, err := s.state(ctx)
 	if err != nil {

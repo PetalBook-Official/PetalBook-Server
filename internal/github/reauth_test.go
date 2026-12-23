@@ -4,10 +4,12 @@ package github_test
 // and the call made again.
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/githubapp"
@@ -186,6 +188,94 @@ func TestAnEarlyRenewalThatFailsUsesTheTokenStillGood(t *testing.T) {
 		w.clk.Advance(4 * time.Minute)
 		if err := w.mine(); code(err) != "unavailable" || w.link("U1").State != store.LinkOK {
 			t.Fatalf("ended token: %v, link %s", err, w.link("U1").State)
+		}
+	})
+}
+
+// Whatever status a renewal is answered with is about the renewal: it is never
+// read as GitHub's answer about the repository the call was for.
+func TestARefusedRenewalRequestIsNotAnAnswerAboutTheRepository(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newWorld(t, st)
+		w.f.AddRepo("tang", "site", false)
+		w.spaceIn(store.DefaultTenantID, "S1", "U1", store.Remote{Via: "user", CredUserID: "U1"})
+		w.f.DropAccess(w.f.AccessTokenOf("tang"))
+		for _, answer := range []int{401, 403, 404, 422} {
+			w.f.RefreshStatus = answer
+			_, err := w.svc.PushToken(ctx, "S1", true, store.InstallOwner{}, []string{"U1"}, "tang", "site")
+			var ce *gitstore.CredentialError
+			if !errors.As(err, &ce) || !ce.Offline {
+				t.Fatalf("%d, push: %v", answer, err)
+			}
+			if _, _, err := w.svc.ResolveExisting(ctx, "U1", "tang", "site", "user"); code(err) != "unavailable" {
+				t.Fatalf("%d, existing: %v", answer, err)
+			}
+			if _, _, err := create(t, w, "U1", "tang", "made"); code(err) != "unavailable" {
+				t.Fatalf("%d, create: %v", answer, err)
+			}
+			if w.link("U1").State != store.LinkOK {
+				t.Fatalf("%d: link %s", answer, w.link("U1").State)
+			}
+		}
+	})
+}
+
+// The account a repository is planned for is the only one it is made in.
+func TestARepositoryIsNotMadeInAnAccountConnectedMeanwhile(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newWorld(t, st)
+		w.f.AddUser("other")
+		p, err := w.svc.PlanCreate(ctx, "U1", "tang")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.svc.Disconnect(ctx, "U1"); err != nil {
+			t.Fatal(err)
+		}
+		w.connect("U1", "other")
+		r, err := w.svc.CreateRepo(ctx, p, connections.NewRepoSpec{Name: "notes", Private: true})
+		if code(err) != "not_connected" || w.f.Exists("other/notes") || w.f.Exists("tang/notes") {
+			t.Fatalf("%+v, %v", r, err)
+		}
+	})
+}
+
+// A host that renews but refuses every new token is not asked to renew again
+// for each request.
+func TestATokenRefusedRightAfterItsRenewalIsNotRenewedAgainAtOnce(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newWorld(t, st)
+		w.f.RejectUsers = true
+		before := w.refreshes()
+		for range 20 {
+			if err := w.mine(); code(err) != "not_connected" {
+				t.Fatal(err)
+			}
+		}
+		if n := w.refreshes() - before; n != 1 || w.link("U1").State != store.LinkOK {
+			t.Fatalf("%d renewals, link %s", n, w.link("U1").State)
+		}
+		w.clk.Advance(2 * time.Minute)
+		w.mine()
+		if n := w.refreshes() - before; n != 2 {
+			t.Fatalf("later: %d renewals", n)
+		}
+		w.f.RejectUsers = false
+		if err := w.mine(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestTheTokenToCheckAPagesTargetIsOneGitHubAccepts(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		w := newWorld(t, st)
+		w.f.AddRepo("tang", "site", false)
+		w.spaceIn(store.DefaultTenantID, "S1", "U1", store.Remote{Via: "user", CredUserID: "U1"})
+		w.f.DropAccess(w.f.AccessTokenOf("tang"))
+		tok, err := w.svc.PagesToken(ctx, "S1", "U1", "tang", "site", "user")
+		if err != nil || tok != w.f.AccessTokenOf("tang") {
+			t.Fatalf("%v", err)
 		}
 	})
 }
