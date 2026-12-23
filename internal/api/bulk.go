@@ -13,6 +13,7 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/jobs"
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -352,7 +353,10 @@ func (s *server) bulkItem(ctx context.Context, req confirmRequest, id string, ac
 		if row.Personal && !access.SiteWide(authz.TenantSpacesManage) {
 			return mapNotFound(store.ErrNotFound)
 		}
-		_, err = s.spaces.StartStorageMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: actor.ID, ByName: actor.Username, Capacity: capacity, SiteOnly: access.SiteWide(authz.TenantSpacesManage)})
+		role, member := s.spaces.MemberRole(ctx, actor.ID, id)
+		owns := member && role == perm.Owner
+		_, err = s.spaces.StartStorageMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: actor.ID, ByName: actor.Username, Capacity: capacity, SiteOnly: access.SiteWide(authz.TenantSpacesManage),
+			Exempt: !owns})
 		return err
 	case "pin", "unpin":
 		if !can(authz.SiteStorageManage) {

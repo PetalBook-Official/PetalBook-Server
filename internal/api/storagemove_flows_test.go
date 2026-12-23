@@ -28,6 +28,7 @@ func rgErr(dir string, args ...string) (string, error) {
 func TestASpaceAtTheTargetMovesToTheServerAndTheRepositoriesAreLeftAlone(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, moveOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		noCooldown(t, a.st)
 		f, _ := targetFx(t, a, "")
 		sid := mkAtTarget(f.memB, "Alpha").want(t, 201, "").body["id"].(string)
 		base := "/api/spaces/" + sid
@@ -200,6 +201,7 @@ func TestTheHistoryIsPushedBeforeTheSwitchAndTheSwitchSendsOnlyTheDelta(t *testi
 func TestAServerSpaceKeepsItsAttachmentsGoingThereAndBack(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, moveOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		noCooldown(t, a.st)
 		f, _ := targetFx(t, a, "")
 		sid := mkServerSpace(t, f.memB, "Round")
 		base := "/api/spaces/" + sid

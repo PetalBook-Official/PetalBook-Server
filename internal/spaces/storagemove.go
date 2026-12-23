@@ -223,6 +223,8 @@ func (m *Manager) moveHook(ctx context.Context, id, step string) error {
 
 // MovePlan is what a move would do, worked out from the records now.
 type MovePlan struct {
+	// RetryAt is from when the space may be moved again (zero: now).
+	RetryAt time.Time
 	// Personal is a person\'s own space: only that person and the administrators
 	// of the site may move it.
 	Personal                bool
@@ -243,7 +245,15 @@ type MovePlan struct {
 // ErrMoveConflict (already there, or it cannot leave where it is), ErrMoveBusy,
 // RequiredError, a QuotaError and a SpaceFullError (no room on the server).
 func (m *Manager) PlanMove(ctx context.Context, id, to string) (*MovePlan, error) {
-	return m.planMove(ctx, id, to, false)
+	pl, err := m.planMove(ctx, id, to, false)
+	if err != nil {
+		return nil, err
+	}
+	// A plan is only told the wait: the move is judged as it is added.
+	if pl.RetryAt, err = m.MoveRetryAt(ctx, id); err != nil {
+		return nil, err
+	}
+	return pl, nil
 }
 
 // planMove is PlanMove; mine says the move being planned is the one that is
@@ -407,10 +417,14 @@ type moveParams struct {
 	// Installation is what the cap on new repositories is counted by, "" for a
 	// move that makes none.
 	Installation string `json:"installation,omitempty"`
+	// Exempt: see CooldownError.
+	Exempt bool `json:"exempt,omitempty"`
 }
 
 // MoveRequest is who asks for a move and in which capacity (the job keeps it).
 type MoveRequest struct {
+	// Exempt: an administrator moves the space for somebody else.
+	Exempt      bool
 	SpaceID, To string
 	By, ByName  string
 	Capacity    string
@@ -428,7 +442,7 @@ func (m *Manager) StartStorageMove(ctx context.Context, req MoveRequest) (*store
 	if err != nil {
 		return nil, err
 	}
-	mp := moveParams{To: pl.To, From: pl.From}
+	mp := moveParams{To: pl.To, From: pl.From, Exempt: req.Exempt}
 	if pl.Target != nil && (pl.To == ModeTenant || pl.To == ModeSite) {
 		mp.Installation = createKey(pl.Target)
 	}
@@ -700,7 +714,8 @@ func (r *moveRun) toServer(ctx context.Context) error {
 			if rerr := m.connectRetry(rctx, sp, *m.remoteOptions(id, old)); rerr != nil {
 				m.log.Error("a space could not follow its remote again after a move to the server failed", "space", id, "error", rerr)
 				// Not waited out: the space is not where its record says.
-				return finalError{errors.Join(cause, fmt.Errorf("the space could not be put back on its old remote (it has everything, and the next start follows it): %w", rerr))}
+				// The plain sentence first: what is kept of an error is cut short.
+				return finalError{fmt.Errorf("The space could not be connected to its repository again: until the server is started again it is saved on this server only and nothing is sent there. Nothing is lost. %w", errors.Join(cause, rerr))}
 			}
 		}
 		return cause
@@ -1246,7 +1261,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		m.log.Error("a space could not follow its old remote again after a failed move", "space", id, "cause", cause, "error", rerr)
 		url, _, _ := sp.RemoteInfo()
 		// Not waited out: the space is not where its record says.
-		return url == newRow.URL, finalError{errors.Join(cause, fmt.Errorf("the space could not be put back on its old remote (it still has everything, and the next start follows the old remote): %w", rerr))}
+		return url == newRow.URL, finalError{fmt.Errorf("The space could not be put back on its old remote: until the server is started again it may follow either repository. Nothing is lost. %w", errors.Join(cause, rerr))}
 	}
 	// What was pushed and read back is kept when the way back is shut: the
 	// record must name the repository the space follows.

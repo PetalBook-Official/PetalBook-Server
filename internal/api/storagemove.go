@@ -9,6 +9,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
@@ -152,7 +153,8 @@ func (s *server) moveSpaceStorage(c *call) {
 	if admin {
 		capacity = capacityIn(c.p.Access, authz.TenantSpacesManage, row.TenantID)
 	}
-	job, err := s.spaces.StartStorageMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: c.user().ID, ByName: c.user().Username, Capacity: capacity, SiteOnly: admin && c.siteWide(authz.TenantSpacesManage)})
+	job, err := s.spaces.StartStorageMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: c.user().ID, ByName: c.user().Username, Capacity: capacity, SiteOnly: admin && c.siteWide(authz.TenantSpacesManage),
+		Exempt: s.actsForSomebody(c, admin, id)})
 	if err != nil {
 		s.failMove(c, err)
 		return
@@ -187,6 +189,16 @@ func (s *server) mayMove(c *call, tenant, id string, personal bool) (admin, ok b
 	return admin, true
 }
 
+// actsForSomebody says that an administrator moves a space they do not own: no
+// cooldown holds that, and it starts none.
+func (s *server) actsForSomebody(c *call, admin bool, id string) bool {
+	role, member := s.spaces.MemberRole(c.r.Context(), c.user().ID, id)
+	return admin && !(member && role == perm.Owner)
+}
+
+// retryAt is the time a cooldown is said to end: whole seconds, never early.
+func retryAt(t time.Time) time.Time { return t.UTC().Add(time.Second - 1).Truncate(time.Second) }
+
 // spaceStorageMove answers GET /api/spaces/{space}/storage/move: the latest
 // move of the space, for its owners (who cannot read
 // the administration's jobs): how far it came and, when it failed, why. 404
@@ -219,9 +231,20 @@ func (s *server) spaceStorageMove(c *call) {
 		writeError(c.w, http.StatusNotFound, "no_move", "The space has not been moved.")
 		return
 	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Job jobResp `json:"job"`
-	}{jobOf(job)})
+	out := struct {
+		Job     jobResp    `json:"job"`
+		RetryAt *time.Time `json:"retryAt,omitempty"`
+	}{Job: jobOf(job)}
+	until, err := s.spaces.MoveRetryAt(ctx, id)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if !until.IsZero() {
+		at := retryAt(until)
+		out.RetryAt = &at
+	}
+	writeJSON(c.w, http.StatusOK, out)
 }
 
 type moveLine struct {

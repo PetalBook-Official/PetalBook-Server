@@ -413,3 +413,32 @@ func JobLockHeld(ctx context.Context, q Q, key string) (bool, error) {
 	}
 	return err == nil, err
 }
+
+// LastMoveDone is when the newest job of the kind on the subject that ended well
+// ended, leaving out those marked "exempt" in their params; ErrNotFound when
+// there is none.
+func LastMoveDone(ctx context.Context, q Q, kind, subject string) (time.Time, error) {
+	rows, err := q.Query(ctx, `SELECT updated, params FROM jobs WHERE subject = ? AND subject <> '' AND kind = ? AND state = ? ORDER BY updated DESC`, subject, kind, JobDone)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var at int64
+		var params string
+		if err := rows.Scan(&at, &params); err != nil {
+			return time.Time{}, err
+		}
+		var p struct {
+			Exempt bool `json:"exempt"`
+		}
+		if json.Unmarshal([]byte(params), &p) == nil && p.Exempt {
+			continue
+		}
+		return time.UnixMilli(at).UTC(), nil
+	}
+	if err := rows.Err(); err != nil {
+		return time.Time{}, err
+	}
+	return time.Time{}, ErrNotFound
+}

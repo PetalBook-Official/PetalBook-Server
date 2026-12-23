@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/settings"
@@ -148,7 +149,7 @@ func (s *server) moveAssets(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) {
 		return
 	}
-	v, started, err := s.spaces.StartMoveTo(c.r.Context(), c.sp, req.To, c.user().ID, c.user().Username)
+	v, started, err := s.spaces.StartMoveTo(c.r.Context(), c.sp, req.To, c.user().ID, c.user().Username, s.moveOptions(c)...)
 	if errors.Is(err, jobs.ErrClosed) {
 		// The server is stopping: the move is not added (as a bulk action).
 		writeError(c.w, http.StatusServiceUnavailable, "unavailable", "The server is stopping: ask again once it has started.")
@@ -171,7 +172,7 @@ func (s *server) moveAssets(c *call) {
 // settings leave attachments in a repository of their own (current: the
 // setting).
 func (s *server) moveAssetsBack(c *call) {
-	v, started, err := s.spaces.StartMoveBack(c.r.Context(), c.sp, c.user().ID, c.user().Username)
+	v, started, err := s.spaces.StartMoveBack(c.r.Context(), c.sp, c.user().ID, c.user().Username, s.moveOptions(c)...)
 	switch {
 	case errors.Is(err, jobs.ErrClosed):
 		// The server is stopping: the move is not added (as the move in).
@@ -193,4 +194,13 @@ func (s *server) moveAssetsBack(c *call) {
 		status = http.StatusAccepted
 	}
 	writeJSON(c.w, status, toAssetsRemote(v))
+}
+
+// moveOptions is how a move of attachments is asked: exempt from the cooldown
+// when an administrator who does not own the space asks.
+func (s *server) moveOptions(c *call) []spaces.MoveOption {
+	if s.single || !s.actsForSomebody(c, c.p.Access.Can(authz.TenantSpacesManage, c.sp.Info.TenantID), c.sp.Info.ID) {
+		return nil
+	}
+	return []spaces.MoveOption{spaces.ExemptFromCooldown}
 }

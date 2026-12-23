@@ -80,7 +80,7 @@ func (m *Manager) backingNow(id string) bool {
 // false (and nothing is done) when there is nothing to move: the space has
 // moved them back already, or nothing has gone to the repository and it holds
 // no files.
-func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName string) (v *AssetsView, started bool, err error) {
+func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName string, opts ...MoveOption) (v *AssetsView, started bool, err error) {
 	if m.single != nil {
 		return nil, false, ErrNotFound
 	}
@@ -90,7 +90,7 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 	}
 	id := h.Info.ID
 	if sb := m.bucketActive(ctx, id); sb != nil {
-		return m.startMoveBackBucket(ctx, h, sb, byID, byName)
+		return m.startMoveBackBucket(ctx, h, sb, byID, byName, opts...)
 	}
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, false, err
@@ -152,7 +152,7 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 	// Uploads go on to the attachment repository, but nothing may be taken
 	// away, moved or cleaned up meanwhile.
 	m.setBacking(id, MoveCopying)
-	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: assetMoveParamsOf(MoveBack),
+	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: assetMoveParamsOf(MoveBack, opts...),
 		MadeBy: byID, MadeByName: byName, Total: int64(repo.Count()), BytesTotal: bytes})
 	if err != nil {
 		m.clearBacking(id)

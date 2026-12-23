@@ -40,6 +40,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"petalbook.app/core/engine/gitstore"
@@ -66,12 +67,16 @@ type assetMoveParams struct {
 	// Via is "bucket" for a move to or from the site's bucket (bucket_move.go);
 	// empty for an attachment repository.
 	Via string `json:"via,omitempty"`
+	// Exempt: see CooldownError.
+	Exempt bool `json:"exempt,omitempty"`
 }
 
-func assetMoveParamsOf(direction string) json.RawMessage { return assetMoveParamsOfVia(direction, "") }
+func assetMoveParamsOf(direction string, opts ...MoveOption) json.RawMessage {
+	return assetMoveParamsOfVia(direction, "", opts...)
+}
 
-func assetMoveParamsOfVia(direction, via string) json.RawMessage {
-	b, _ := json.Marshal(assetMoveParams{Direction: direction, Via: via})
+func assetMoveParamsOfVia(direction, via string, opts ...MoveOption) json.RawMessage {
+	b, _ := json.Marshal(assetMoveParams{Direction: direction, Via: via, Exempt: slices.Contains(opts, ExemptFromCooldown)})
 	return b
 }
 
@@ -117,7 +122,7 @@ func (m *Manager) assetsHook(step string) error {
 // startMoveRepository starts moving the attachments of the space into its attachment
 // repository, as a job made by the given person. started is false (and nothing
 // is done) when assets/ has no files.
-func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byName string) (v *AssetsView, started bool, err error) {
+func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byName string, opts ...MoveOption) (v *AssetsView, started bool, err error) {
 	if m.single != nil {
 		return nil, false, ErrNotFound
 	}
@@ -169,7 +174,7 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	}
 	// Uploads go into assets/ of the space from now on, until the switch.
 	m.setMoving(id, MoveCopying)
-	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: assetMoveParamsOf(MoveIn),
+	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: assetMoveParamsOf(MoveIn, opts...),
 		MadeBy: byID, MadeByName: byName, Total: int64(len(files)), BytesTotal: bytes})
 	if err != nil {
 		m.clearMoving(id)

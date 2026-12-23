@@ -777,6 +777,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var riu *spaces.RepoInUseError
 	var hie *spaces.HistoryIncompleteError
 	var rle *spaces.RateLimitedError
+	var cde *spaces.CooldownError
 	var full *spaces.SpaceFullError
 	var setErr *settings.Error
 	var secErr *secrets.Error
@@ -794,6 +795,12 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, store.ErrProviderGone):
 		// A write that names a provider deleted meanwhile: look again and retry.
 		writeError(w, http.StatusConflict, "conflict", "The GitHub provider was removed while this was being saved: look again and retry.")
+	case errors.As(err, &cde):
+		w.Header().Set("Retry-After", retrySeconds(cde.Until.Sub(s.now())))
+		writeJSON(w, http.StatusConflict, struct {
+			errorBody
+			RetryAt time.Time `json:"retryAt"`
+		}{errorBody{Error: "move_cooldown", Message: cde.Error()}, retryAt(cde.Until)})
 	case errors.Is(err, store.ErrSiteDecision):
 		writeError(w, http.StatusConflict, "site_decision", "The site's administrators decided this: only they change it.")
 	case errors.Is(err, store.ErrOutranked):

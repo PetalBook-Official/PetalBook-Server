@@ -215,6 +215,9 @@ const (
 	StorageMode = "storage.mode"
 	// StoragePinnedBytes is what the tenant's administrators may pin.
 	StoragePinnedBytes = "storage.pinnedBytes"
+	// StorageMoveCooldownHours is how long after a move of a space the next one
+	// of the same kind waits (0: not at all).
+	StorageMoveCooldownHours = "storage.moveCooldownHours"
 	// StorageTargetCreatesPerHour is how many repositories a tenant's spaces
 	// may make at its storage target in an hour (a burst of 20 at most): the
 	// site's value, which a rule for one tenant may replace.
@@ -644,6 +647,8 @@ func baseDefinitions() []*Def {
 
 		// Where new spaces may sync; restrict is the modes allowed.
 		{Key: StorageMode, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "server", Choices: []string{"server", "own", "tenant", "site"}, Lower: Lower{Mode: Allow}},
+		{Key: StorageMoveCooldownHours, Kind: Limit, Layers: []Layer{Site}, Default: int64(24), Min: 0, Max: 720, Lower: Lower{Mode: Allow},
+			ServerWide: "how often spaces move is for the site's administrators, who bear what a move costs the platform"},
 		{Key: StorageTargetCreatesPerHour, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(100), Min: 0, Max: 100000, Lower: Lower{Mode: Allow}},
 		{Key: StoragePinnedBytes, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(0), Min: 0, Max: 1 << 50, Lower: Lower{Mode: Allow}},
 
