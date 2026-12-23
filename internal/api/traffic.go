@@ -98,7 +98,7 @@ func (s *server) adminPublishingTraffic(c *call) {
 	q := c.r.URL.Query()
 	f := store.TrafficFilter{Query: q.Get("q"), After: q.Get("cursor"), Limit: limit}
 	if !plainText(f.Query) || utf8.RuneCountInString(f.Query) > maxTrafficQuery {
-		writeError(c.w, http.StatusBadRequest, "invalid", "q is text of at most "+strconv.Itoa(maxTrafficQuery)+" characters.")
+		writeError(c.w, http.StatusBadRequest, "invalid", "The search is text of at most "+strconv.Itoa(maxTrafficQuery)+" characters.")
 		return
 	}
 	if !plainText(f.After) {
