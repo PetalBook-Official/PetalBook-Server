@@ -162,8 +162,9 @@ One goroutine in the server process (`internal/todos`), with an injected clock
 - **At-least-once outside the database, idempotent inside.** The in-app
   notice is written in the claiming transaction, so it is never doubled. Email
   goes through `mail_outbox` (the durable path of link-free notices, owner's
-  answer of 2026-12-08): queued again after a restart within 24 hours, so an
-  SMTP send cut by a crash may arrive twice, never zero times.
+  answer of 2026-12-08): queued again after a restart within 24 hours, unless
+  it was just being handed to the mail server when the server stopped. That one
+  may have been accepted, so it is not sent again: an email never arrives twice.
 - **Restarts.** Nothing is kept in memory that a restart needs: at start the
   scheduler reads `MIN(next_fire)`, and everything that fell due while the server
   was down fires at once, oldest first. A firing more than **1 hour** late is
