@@ -397,3 +397,60 @@ func TestAnArchivedSpaceStaysArchivedWhenItIsLookedAt(t *testing.T) {
 		}
 	})
 }
+
+// An administrator who is not a member exports an open space as everyone in the
+// organisation may: what they manage the space with does not count, in any of the ways to export.
+func TestAnAdministratorWhoIsNotAMemberExportsAsEveryoneDoes(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newShareOrg(t, a)
+		addSearchPage(t, f.mem, f.sid, "Notes", "text")
+		f.open(t, "read")
+		f.adm.do("PUT", f.path("/added"), nil).want(t, 204, "")
+		can := func(c *client) string {
+			t.Helper()
+			one := c.do("GET", f.path(""), nil).want(t, 200, "").body["space"].(map[string]any)["canExport"]
+			for _, sp := range c.do("GET", "/api/spaces", nil).want(t, 200, "").body["spaces"].([]any) {
+				if m := sp.(map[string]any); m["id"] == f.sid {
+					return fmt.Sprint(one, " ", m["canExport"])
+				}
+			}
+			t.Fatal("not in the list")
+			return ""
+		}
+		if got := can(f.adm); got != "true true" {
+			t.Fatalf("readers: %s", got)
+		}
+		id := f.adm.do("POST", f.path("/exports"), map[string]any{"format": "md"}).want(t, 202, "").body["job"].(map[string]any)["id"].(string)
+		if row := waitMyExport(t, f.adm, id); row["state"] != "ready" {
+			t.Fatalf("%v", row)
+		}
+
+		f.tenantSetting(t, "exports.members", map[string]any{"value": "managers"})
+		if got := can(f.adm); got != "false false" {
+			t.Fatalf("managers: %s", got)
+		}
+		f.adm.do("POST", f.path("/exports"), map[string]any{"format": "md"}).want(t, 403, "export_forbidden")
+		f.adm.do("GET", f.path("/export/plan?folder=&format=md"), nil).want(t, 403, "export_forbidden")
+		f.adm.do("GET", f.path("/export?folder=&format=md"), nil).want(t, 403, "export_forbidden")
+		f.adm.do("GET", "/api/exports/"+id+"/download", nil).want(t, 403, "export_forbidden")
+		// Its owner manages it as a member.
+		if got := can(f.mem); got != "true true" {
+			t.Fatalf("the owner: %s", got)
+		}
+		f.mem.do("GET", f.path("/export?folder=&format=md"), nil).want(t, 200, "")
+		id = f.mem.do("POST", f.path("/exports"), map[string]any{"format": "md"}).want(t, 202, "").body["job"].(map[string]any)["id"].(string)
+		if row := waitMyExport(t, f.mem, id); row["state"] != "ready" {
+			t.Fatalf("%v", row)
+		}
+
+		// In a view of a closed space nothing is exported, and the space says so.
+		f.tenantSetting(t, "exports.members", map[string]any{"value": "readers"})
+		f.open(t, "none")
+		f.adm.do("POST", "/api/admin/spaces/"+f.sid+"/view", map[string]any{"reason": "a check"}).want(t, 200, "")
+		if sp := f.adm.do("GET", f.path(""), nil).want(t, 200, "").body["space"].(map[string]any); sp["canExport"] != false {
+			t.Fatalf("in a view: %v", sp)
+		}
+		f.adm.do("POST", f.path("/exports"), map[string]any{"format": "md"}).want(t, 403, "export_forbidden")
+	})
+}

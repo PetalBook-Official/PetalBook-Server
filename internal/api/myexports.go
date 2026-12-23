@@ -12,7 +12,6 @@ import (
 	"petalbook.app/core/engine/index"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/jobs"
-	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -131,7 +130,7 @@ func (s *server) postSpaceExport(c *call) {
 	}
 	in := c.sp.Info
 	// An administrator's view of a space they are not in is a read, not a way to take a copy.
-	ok, managersOnly, err := s.exportsOpen(c.r.Context(), in.TenantID, in.Perms.Has(perm.Manage))
+	ok, managersOnly, err := s.exportsOpen(c.r.Context(), in.TenantID, managesExports(in))
 	if err == nil && (in.Viewing || !ok) {
 		err = &exportForbiddenError{managersOnly: managersOnly && !in.Viewing}
 	}
@@ -314,7 +313,7 @@ func (s *server) downloadMyExport(c *call) {
 	if !s.enter(c, in.TenantID) {
 		return
 	}
-	if ok, managersOnly, err := s.exportsOpen(c.r.Context(), in.TenantID, in.Perms.Has(perm.Manage)); err != nil || !ok {
+	if ok, managersOnly, err := s.exportsOpen(c.r.Context(), in.TenantID, managesExports(in)); err != nil || !ok {
 		if err == nil {
 			err = &exportForbiddenError{managersOnly: managersOnly}
 		}

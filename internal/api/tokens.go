@@ -169,7 +169,7 @@ func (s *server) visibleSpaces(c *call) ([]spaces.Info, error) {
 		for i := range l {
 			if l[i].Added && c.p.Access.Can(authz.TenantSpacesManage, l[i].TenantID) {
 				l[i].Perms |= spaces.AdminPerms
-				l[i].Role = ""
+				l[i].Role, l[i].ViaAdmin = "", true
 			}
 		}
 		return l, nil
