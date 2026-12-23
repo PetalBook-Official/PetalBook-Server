@@ -57,10 +57,13 @@ core-deps: core-tree
 # The web app built from Core's tree, in $(CORE_DIR)/web/dist. A copy of a
 # version never changes, so its build is made once (web/dist/.built marks it
 # whole; vite empties dist/ when it starts); a checkout is built every time.
+# PETALBOOK_WEB_BUILD is the build the interface says it is (docs/api.md of
+# Core): the version, or the commit of one without a tag; "dev" for a checkout.
 core-web: core-deps
 	@web="$(CORE_DIR)/web"; \
 	if [ "$(CORE_DIR)" = ".core/$(CORE_VERSION)" ] && [ -f "$$web/dist/.built" ]; then exit 0; fi; \
-	npm --prefix "$$web" run build && : > "$$web/dist/.built"
+	build="$$(echo '$(CORE_VERSION)' | sed -E 's/^.*[0-9]{14}-([0-9a-f]{12})$$/\1/')"; \
+	PETALBOOK_WEB_BUILD="$$build" npm --prefix "$$web" run build && : > "$$web/dist/.built"
 
 # Pins another version of Core: make core-bump V=v0.2.0. The require and the
 # replace always name the same version. A version that does not exist is

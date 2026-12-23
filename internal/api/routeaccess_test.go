@@ -66,6 +66,15 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// A person's own sign-ins (clientinfo_test.go).
+	"GET /api/account/sessions":         {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/sessions":      {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/sessions/{id}": {"ok", "ok", "ok", "403 token_scope"},
+	// Use by platform and version: the site's administrators (clientinfo_test.go).
+	"GET /api/admin/usage/clients":  {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/usage/versions": {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	// A site's openings, for who manages its space (clientinfo_test.go).
+	"GET /api/spaces/{space}/publishing/traffic": {"ok", "ok", "403 no_permission", "403 token_scope"},
 	// Opening a space to everyone in its organisation (sharing_test.go): one space and its sharing are read by those who read it,
 	// changing it takes the members permission (an administrator of the organisation may narrow), one's own list is a session's.
 	"GET /api/spaces/open":             {"ok", "ok", "ok", "403 token_scope"},

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"time"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/mail"
@@ -214,7 +215,8 @@ func (s *server) postAccountDeletion(c *call) {
 			Error    string        `json:"error"`
 			Message  string        `json:"message"`
 			Blockers []selfBlocker `json:"blockers"`
-		}{"deletion_blocked", "The account cannot be deleted yet: " + blockers[0].Message, blockers})
+			Request  string        `json:"request,omitempty"`
+		}{"deletion_blocked", "The account cannot be deleted yet: " + blockers[0].Message, blockers, localapi.RequestNumber(c.w)})
 		return
 	}
 	now := s.now()

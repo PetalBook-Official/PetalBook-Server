@@ -11,12 +11,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"petalbook.app/core/client/drafts"
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/auth"
@@ -406,6 +408,8 @@ type client struct {
 	headers map[string]string
 	// versions are the draft versions the client knows of, by page URL.
 	versions map[string]string
+	// keepNumber leaves the request's number in error bodies (see withoutNumber).
+	keepNumber bool
 }
 
 func (a *acc) newClient(ip string) *client {
@@ -422,6 +426,22 @@ type result struct {
 	raw  string
 	resp *http.Response
 }
+
+// withoutNumber takes the request's number out of an error body, having seen that it is the answer's own: it is
+// random, and tests here compare answers byte for byte.
+func withoutNumber(t *testing.T, header http.Header, raw string) string {
+	t.Helper()
+	m := numberField.FindStringSubmatch(raw)
+	if m == nil {
+		return raw
+	}
+	if n := header.Get(localapi.RequestNumberHeader); m[1] != n {
+		t.Fatalf("the body's number %q, the answer's %q: %s", m[1], n, raw)
+	}
+	return strings.Replace(raw, m[0], "", 1)
+}
+
+var numberField = regexp.MustCompile(`,"request":"([0-9A-HJKMNP-TV-Z]{10})"`)
 
 // do sends a request as it is.
 func (c *client) do(method, path string, body any, extra ...string) result {
@@ -475,6 +495,9 @@ func (c *client) do(method, path string, body any, extra ...string) result {
 		}
 	}
 	raw := rec.Body.String()
+	if !c.keepNumber {
+		raw = withoutNumber(c.a.t, resp.Header, raw)
+	}
 	var out map[string]any
 	if strings.HasPrefix(strings.TrimSpace(raw), "{") {
 		if err := json.Unmarshal([]byte(raw), &out); err != nil {

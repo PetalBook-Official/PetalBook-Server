@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/settings"
@@ -330,7 +331,8 @@ func (s *server) adminDeletePlan(c *call) {
 			Error   string `json:"error"`
 			Message string `json:"message"`
 			Tenants int    `json:"tenants"`
-		}{"plan_in_use", "Tenants use this plan; give them another first.", n})
+			Request string `json:"request,omitempty"`
+		}{"plan_in_use", "Tenants use this plan; give them another first.", n, localapi.RequestNumber(c.w)})
 		return
 	}
 	rules, _ := s.settings.PlanRules(ctx, p.ID)

@@ -97,12 +97,12 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	}
 	st := s.sec(ctx)
 	if err := s.checkCaptcha(ctx, st, p.TenantID, CtxLogin, p.Identifier, ip, p.Captcha); err != nil {
-		s.auditThrottled(AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: map[string]any{"method": "password", "reason": "captcha_failed"}}, "captcha_failed")
+		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: map[string]any{"method": "password", "reason": "captcha_failed"}}), "captcha_failed")
 		return nil, err
 	}
 	if err := s.gateIP(st, ip); err != nil {
 		// The address is at its cap or locked (scope ip).
-		s.auditThrottled(AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: map[string]any{"method": "password", "reason": "rate_limited"}}, "rate_limited")
+		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: map[string]any{"method": "password", "reason": "rate_limited"}}), "rate_limited")
 		return nil, err
 	}
 	reserved := true
@@ -137,13 +137,13 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 		}
 		if table != nil {
 			if wait, locked := table.LockedFor(key, st.window); locked {
-				s.Audit(AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: map[string]any{"method": "password", "reason": "rate_limited"}})
+				s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: map[string]any{"method": "password", "reason": "rate_limited"}}))
 				return nil, retryAfter(wait)
 			}
 		}
 	}
 	if len(p.Password) > MaxPasswordBytes {
-		return nil, s.wrongPassword(st, p, ukey, pkey, "bad_password", &reserved)
+		return nil, s.wrongPassword(ctx, st, p, ukey, pkey, "bad_password", &reserved)
 	}
 	var u *store.User
 	hash := s.hasher.dummy
@@ -172,7 +172,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 		return nil, err
 	}
 	if !good || u == nil || hash == s.hasher.dummy {
-		return nil, s.wrongPassword(st, p, ukey, pkey, "bad_password", &reserved)
+		return nil, s.wrongPassword(ctx, st, p, ukey, pkey, "bad_password", &reserved)
 	}
 	// A disabled account is answered as a wrong password is, unless the site lets it sign in to its account
 	// data (accounts.disabledData) and the proof is whole: the password is right, and nothing holds the
@@ -188,7 +188,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 			}
 		}
 		if held {
-			return nil, s.wrongPassword(st, p, ukey, pkey, "disabled", &reserved)
+			return nil, s.wrongPassword(ctx, st, p, ukey, pkey, "disabled", &reserved)
 		}
 		restricted = true
 	}
@@ -206,7 +206,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 		}
 	}
 	if s.localRefusedUser(ctx, st, u) {
-		s.Audit(AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "reason": "local_login_refused"}})
+		s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "reason": "local_login_refused"}}))
 		return nil, errLocalRefused()
 	}
 	// The passkey requirement comes first: someone who must sign in with a
@@ -220,7 +220,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 			return nil, err
 		}
 		if n > 0 {
-			s.Audit(AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "reason": "passkey_required"}})
+			s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "reason": "passkey_required"}}))
 			return nil, coded(403, "passkey_required", "Your account signs in with a passkey.")
 		}
 		held = true
@@ -245,7 +245,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	if err != nil {
 		return nil, err
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail("password", restricted)})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail("password", restricted)}))
 	return &LoginResult{User: u, Token: tok, Held: held, HeldBy: holdBy, Restricted: restricted}, nil
 }
 
@@ -256,7 +256,7 @@ func errLocalRefused() *Error {
 // wrongPassword counts a failed password against what was typed and the pair (the
 // address's failure is the reservation already made), and answers. A key that
 // has reached the cap answers 429 at once.
-func (s *Service) wrongPassword(st *secState, p LoginParams, ukey, pkey, reason string, reserved *bool) error {
+func (s *Service) wrongPassword(ctx context.Context, st *secState, p LoginParams, ukey, pkey, reason string, reserved *bool) error {
 	ip := p.IP
 	*reserved = false // the failure of the address stays counted
 	var lockUser, lockPair time.Duration
@@ -279,7 +279,7 @@ func (s *Service) wrongPassword(st *secState, p LoginParams, ukey, pkey, reason 
 	if p.Reverify {
 		detail["method"], detail["reverify"] = "reverify", true
 	}
-	s.Audit(AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: detail})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: detail}))
 	for _, c := range []struct {
 		res   ratelimit.Result
 		limit string
@@ -358,7 +358,7 @@ func (s *Service) Setup(ctx context.Context, token, name, password, ip string, c
 	if err != nil {
 		return nil, err
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}}))
 	return &LoginResult{User: u, Token: tok, Held: held}, nil
 }
 
@@ -445,6 +445,6 @@ func (s *Service) AcceptInvite(ctx context.Context, token, name, password, ip st
 	if err != nil {
 		return nil, err
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "password", "created": true}}))
 	return &LoginResult{User: u, Token: tok, Held: held}, nil
 }

@@ -30,6 +30,7 @@ import (
 	"petalbook.app/core/engine/locale"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/ratelimit"
@@ -216,6 +217,8 @@ type Service struct {
 	sessions map[string]*cachedSession
 	users    map[string]*cachedUser
 	negative map[string]negative
+	// clientWrote is when each session's client was last written (client.go).
+	clientWrote map[string]time.Time
 
 	pending *pendingStore
 	// ptests are the results of the administrators' test sign-ins (providertest.go).
@@ -282,6 +285,9 @@ type cachedSession struct {
 	// request holds it without the lock.
 	currentTenant string
 	proofs        map[string]store.Proof
+	// client and clientDay are the session's (client.go); they change in place, under s.cmu.
+	client    clientinfo.Client
+	clientDay string
 }
 
 type cachedUser struct {
@@ -432,7 +438,7 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	s := &Service{
 		cfg: cfg, st: cfg.Store, log: cfg.Logger, now: cfg.Now, hasher: h,
 		audit: newAuditLog(), provs: newProviderSet(), replay: authsaml.NewMemoryReplayCache(authsaml.DefaultReplayCacheCapacity),
-		sessions: map[string]*cachedSession{}, users: map[string]*cachedUser{}, negative: map[string]negative{},
+		sessions: map[string]*cachedSession{}, users: map[string]*cachedUser{}, negative: map[string]negative{}, clientWrote: map[string]time.Time{},
 		pending: newPendingStore(cfg.Now),
 	}
 	s.initLimits(cfg.Now)

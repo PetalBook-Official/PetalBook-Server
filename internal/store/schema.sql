@@ -231,7 +231,16 @@ CREATE TABLE sessions (
   -- Times are epoch milliseconds. client is web|app.
   current_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
   proofs         TEXT COLLATE "C" NOT NULL DEFAULT '{}',
-  client         TEXT COLLATE "C" NOT NULL DEFAULT 'web'
+  client         TEXT COLLATE "C" NOT NULL DEFAULT 'web',
+  -- What the client said it is (the PetalBook-Client header; '' when not known) and, for a browser, its name
+  -- worked out from the User-Agent. For diagnosis and counts only: anybody can write it. client_day is the last
+  -- UTC day ('YYYY-MM-DD') the session was counted in site_client_daily.
+  platform       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  os             TEXT COLLATE "C" NOT NULL DEFAULT '',
+  browser        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  app_version    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  web_build      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  client_day     TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 CREATE INDEX sessions_user ON sessions(user_id, last_used);
 CREATE INDEX sessions_last_used ON sessions(last_used);
@@ -702,6 +711,36 @@ CREATE TABLE publish_traffic (
   -- Reserved for a later notice to the owners; nothing writes it now.
   told      BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (day, space_id)
+);
+
+-- How many people and devices used which client, a row per UTC day, client and version (docs/api.md, "Usage by
+-- platform and version"), kept 13 months. Counts only: no person, session or address. client is '' (everybody),
+-- 'app', 'web' or one client's id; version is '' for the client as a whole. The people7 ... devices30 columns
+-- are what the 7 and 30 days that ended with the day came to, written once the day is over.
+CREATE TABLE site_client_daily (
+  day       TEXT COLLATE "C" NOT NULL CHECK (length(day) = 10),
+  client    TEXT COLLATE "C" NOT NULL,
+  version   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  people    BIGINT NOT NULL DEFAULT 0,
+  devices   BIGINT NOT NULL DEFAULT 0,
+  people7   BIGINT,
+  devices7  BIGINT,
+  people30  BIGINT,
+  devices30 BIGINT,
+  PRIMARY KEY (day, client, version)
+);
+
+-- Who was at which version of the apps at the end of each UTC day (docs/api.md, "Usage by platform and
+-- version"), kept as long as site_client_daily. Counts only. client is an app's id and version its version,
+-- 'unknown' or 'other'; the row client '' version '' is all people of the apps, each once, and their devices,
+-- written for every day counted. Days are counted from the first with somebody on an app.
+CREATE TABLE site_version_daily (
+  day     TEXT COLLATE "C" NOT NULL CHECK (length(day) = 10),
+  client  TEXT COLLATE "C" NOT NULL,
+  version TEXT COLLATE "C" NOT NULL DEFAULT '',
+  people  BIGINT NOT NULL,
+  devices BIGINT NOT NULL,
+  PRIMARY KEY (day, client, version)
 );
 
 CREATE TABLE public_pages (

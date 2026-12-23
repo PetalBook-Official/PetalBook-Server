@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
@@ -58,7 +59,7 @@ type approvalBody struct {
 }
 
 func approvalPending(w http.ResponseWriter, id string) {
-	writeJSON(w, http.StatusConflict, approvalBody{errorBody{Error: "approval_pending", Message: "A second administrator has to approve this first; ask again once they have."}, id})
+	writeJSON(w, http.StatusConflict, approvalBody{errorBody{Error: "approval_pending", Message: "A second administrator has to approve this first; ask again once they have.", Request: localapi.RequestNumber(w)}, id})
 }
 
 // viewPolicy is what the settings say of one view or export.
