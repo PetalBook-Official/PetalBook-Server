@@ -17,6 +17,18 @@ import (
 // the push fails and is tried again.
 func TestAPushDoesNotLeaveOutAnAttachmentThatIsNotAvailable(t *testing.T) {
 	t.Parallel()
+	for name, fault := range map[string]error{
+		"unavailable": &space.UnavailableError{Msg: "not now"},
+		"any other":   &gitstore.GitError{Sub: "ls-tree", Stderr: "error: file is far too short to be a packfile"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pushWaits(t, fault)
+		})
+	}
+}
+
+func pushWaits(t *testing.T, fault error) {
 	var down atomic.Bool
 	down.Store(true)
 	var asked atomic.Int32
@@ -26,7 +38,7 @@ func TestAPushDoesNotLeaveOutAnAttachmentThatIsNotAvailable(t *testing.T) {
 				return nil
 			}
 			asked.Add(1)
-			return &space.UnavailableError{Msg: "not now"}
+			return fault
 		}
 	})
 	eachAccounts(t, opts, func(t *testing.T, a *acc) {
