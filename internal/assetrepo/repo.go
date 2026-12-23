@@ -870,7 +870,7 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 		r.markOK()
 	}
 	for _, err := range errs {
-		if err == errWaitOver {
+		if context.Cause(ctx) == errWaitOver {
 			break
 		}
 		r.failed(err)

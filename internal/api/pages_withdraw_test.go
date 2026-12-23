@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
 )
 
@@ -49,10 +50,7 @@ func TestAKeptPictureChangedOnTheBranchIsListedOnce(t *testing.T) {
 func TestWhatIsWithdrawnDuringAPushDoesNotGoOut(t *testing.T) {
 	t.Parallel()
 	for _, when := range []string{"building", "sending"} {
-		for _, how := range []string{"withdrawn", "deleted", "changed"} {
-			if when == "sending" && how == "changed" {
-				continue // the next push brings the change
-			}
+		for _, how := range []string{"withdrawn", "deleted", "changed", "withdrawn, changed and published again"} {
 			t.Run(when+" "+how, func(t *testing.T) {
 				t.Parallel()
 				var arm, leaked atomic.Bool
@@ -101,6 +99,10 @@ func TestWhatIsWithdrawnDuringAPushDoesNotGoOut(t *testing.T) {
 						e.owner.do("PUT", page+"/publish", map[string]any{"publish": false}).want(t, 200, "")
 					case "deleted":
 						e.owner.do("DELETE", page, nil).want(t, 204, "")
+					case "withdrawn, changed and published again":
+						e.owner.do("PUT", page+"/publish", map[string]any{"publish": false}).want(t, 200, "")
+						setBody(t, e, id, "better")
+						e.owner.do("PUT", page+"/publish", map[string]any{"publish": true}).want(t, 200, "")
 					case "changed":
 						setBody(t, e, id, "better")
 					}
@@ -111,7 +113,7 @@ func TestWhatIsWithdrawnDuringAPushDoesNotGoOut(t *testing.T) {
 						t.Error("what was taken back went out")
 					}
 					f := e.files()
-					if there := f["oops/index.html"] != nil; there != (how == "changed") || f["beta/index.html"] == nil {
+					if there := f["oops/index.html"] != nil; there != strings.Contains(how, "changed") || f["beta/index.html"] == nil {
 						t.Errorf("on the site: %v", keysOf(f))
 					}
 					// It can be made public again.
@@ -123,4 +125,44 @@ func TestWhatIsWithdrawnDuringAPushDoesNotGoOut(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A picture that was not there when the site was built first, and is when it is
+// built again for a changed text, is on the site.
+func TestAPictureThatComesWhileThePageChangesIsPublished(t *testing.T) {
+	t.Parallel()
+	var arm, away atomic.Bool
+	in, goOn := make(chan struct{}, 4), make(chan struct{}, 4)
+	eachAccounts(t, pagesOpts(func(o *api.Options) {
+		o.PagesAssetFault = func(rel string) error {
+			if strings.Contains(rel, "late") && away.Load() {
+				return space.ErrNotFound
+			}
+			if strings.Contains(rel, "zlast") && arm.CompareAndSwap(true, false) {
+				in <- struct{}{}
+				<-goOn
+			}
+			return nil
+		}
+	}), func(t *testing.T, a *acc) {
+		var none atomic.Bool
+		var first atomic.Value
+		e, _, _ := withPictures(t, a, &none, &first)
+		id := mkPage(t, e.owner, e.sid, "Late", "x", nil)
+		pics := "![a](" + uploadAsset(t, e.owner, e.sid, id, "late.png", []byte("LATE")) + ") ![b](" + uploadAsset(t, e.owner, e.sid, id, "zlast.png", []byte("ZLAST")) + ")"
+		setBody(t, e, id, pics)
+		a.h.WaitPublic()
+		away.Store(true)
+		arm.Store(true)
+		e.owner.do("PUT", "/api/spaces/"+e.sid+"/pages/"+id+"/publish", map[string]any{"publish": true}).want(t, 200, "")
+		<-in
+		away.Store(false)
+		setBody(t, e, id, "again "+pics)
+		goOn <- struct{}{}
+		a.h.WaitPublic()
+		eventually(t, "the end", func() bool { return settled(t, e) })
+		if h := string(e.files()["late/index.html"]); !strings.Contains(h, "again") || !strings.Contains(h, "late-") {
+			t.Errorf("the page: %s", h)
+		}
+	})
 }

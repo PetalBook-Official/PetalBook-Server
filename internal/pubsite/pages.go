@@ -739,6 +739,7 @@ func (s *Service) pushOnce(id string, force, due bool) {
 	sending := assetrepo.WithoutBudget(ctx)
 	rebuild := changed || !maps.Equal(rec, seen)
 	plan.rec = rec
+	again := 0 // rounds made for an edit alone
 	for {
 		if rebuild {
 			plan.reset()
@@ -780,16 +781,22 @@ func (s *Service) pushOnce(id string, force, due bool) {
 		pending := func(intended map[string]ghpages.Recorded) error {
 			// Sending took its time too: the last look before the branch moves.
 			if err := ours(); err != nil {
-				return errors.Join(errTargetGone, err)
+				return err
 			}
 			now, err := s.pagesPlan(ctx, id, site, g, st)
 			if err != nil {
 				return err
 			}
-			if !now.hasAll(plan) {
+			withdrawn, edited := now.differs(plan)
+			if edited && again < maxAgain {
+				again++
+			} else {
+				edited = false // the push the edit asked for brings it
+			}
+			if withdrawn || edited {
 				now.take(plan)
 				plan = now
-				return errWithdrawn
+				return errChanged
 			}
 			st.Fingerprint = ""
 			if err := store.PutPagesPush(ctx, q, st); err != nil {
@@ -811,10 +818,10 @@ func (s *Service) pushOnce(id string, force, due bool) {
 			return store1(ctx, withFiles(files, keep))
 		}
 		res, info, err = s.pushTo(sending, id, true, inst, users, g.Repo, g.Branch, &send, goBy, true, pending, nil)
-		if errors.Is(err, errWithdrawn) {
-			continue // each time there is a page less
+		if errors.Is(err, errChanged) {
+			continue // there is a page less, or it is counted
 		}
-		if errors.Is(err, errTargetGone) {
+		if errors.Is(err, errTargetGone) || errors.Is(err, store.ErrNotFound) {
 			gone(err)
 			return
 		}
@@ -944,7 +951,7 @@ func (s *Service) waitForAttachments(ctx context.Context, id string, st *store.P
 	s.scheduleWait(id, max(time.Duration(w.Next-now)*time.Millisecond, 0), due)
 }
 
-// prober asks for attachments, each once.
+// prober asks for attachments, each once but for those that are not there.
 func (s *Service) prober(ctx context.Context, id string) func(rel string) (int64, error) {
 	type answer struct {
 		size int64
@@ -965,7 +972,10 @@ func (s *Service) prober(ctx context.Context, id string) func(rel string) (int64
 				f.Close()
 			}
 		}
-		asked[rel] = a
+		// One that is not there may be a moment later, when the site is built again.
+		if gone, _ := assetFailure(a.err); a.err == nil || !gone {
+			asked[rel] = a
+		}
 		return a.size, a.err
 	}
 }
@@ -1117,6 +1127,7 @@ func clearFailure(st *store.PagesPush) {
 type pagesPlan struct {
 	spec publish.SiteSpec
 	fp   string
+	revs map[string]string // the version of each page, by its id
 	// What the attachments the site refers to came to while it was built:
 	// waiting could not be had at the moment and are not on the site, kept
 	// could not but the site has them already (their sizes).
@@ -1177,7 +1188,7 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	if title == "" {
 		_, title, _ = strings.Cut(want.Repo, "/") // never the space's own name: it is not public
 	}
-	plan := &pagesPlan{marked: map[string]error{}, there: map[string]bool{}}
+	plan := &pagesPlan{revs: map[string]string{}, marked: map[string]error{}, there: map[string]bool{}}
 	plan.reset()
 	plan.probe = s.prober(ctx, id)
 	agree := cfg != nil && perr == nil && gp != nil && gp.Equal(space.GithubPagesConfig{Repository: want.Repo, Branch: want.Branch, Via: want.Via, Domain: domainPtr(want.Domain)})
@@ -1207,6 +1218,7 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 		}
 		spec.Pages = append(spec.Pages, publish.SitePage{ID: p.row.PageID, Slug: p.slug, Folder: p.folder, Meta: p.page.Meta, Body: p.page.Body, Updated: upd})
 		parts = append(parts, p.row.PageID+"="+p.slug+"@"+p.page.Rev)
+		plan.revs[p.row.PageID] = p.page.Rev
 	}
 	spec.AssetSize = func(rel string) (int64, bool) {
 		err := plan.marked[rel]
@@ -1251,18 +1263,24 @@ func (p *pagesPlan) take(old *pagesPlan) {
 	p.rec, p.marked, p.there, p.probe = old.rec, old.marked, old.there, old.probe
 }
 
-// hasAll reports whether every page of old is public still.
-func (p *pagesPlan) hasAll(old *pagesPlan) bool {
-	ids := map[string]bool{}
-	for _, pg := range p.spec.Pages {
-		ids[pg.ID] = true
+// differs reports whether a page of old is no longer public, and whether the
+// text of one is another.
+func (p *pagesPlan) differs(old *pagesPlan) (withdrawn, edited bool) {
+	for id, rev := range old.revs {
+		now, ok := p.revs[id]
+		withdrawn = withdrawn || !ok
+		edited = edited || ok && now != rev
 	}
-	return !slices.ContainsFunc(old.spec.Pages, func(pg publish.SitePage) bool { return !ids[pg.ID] })
+	return withdrawn, edited
 }
 
+// maxAgain is how often a push begins anew because a text changed while it was
+// sent: somebody who keeps writing must not hold it up for ever.
+const maxAgain = 2
+
 var (
-	// errWithdrawn: a page of the site that was about to go out is no longer public.
-	errWithdrawn = errors.New("a page was withdrawn")
+	// errChanged: a page of the site that was about to go out is no longer public, or has another text.
+	errChanged = errors.New("the site changed while it was sent")
 	// errTargetGone: the space no longer publishes to the target.
 	errTargetGone = errors.New("the target is no longer the space's")
 )
