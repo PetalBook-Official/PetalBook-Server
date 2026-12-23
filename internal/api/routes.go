@@ -921,14 +921,13 @@ var indexOnlyRoutes = map[string]bool{
 	"GET /api/spaces/{space}/pages/{id}/headings":  true,
 	"GET /api/spaces/{space}/checks":               true,
 	// The people search of a space's dialog of members reads no content.
-	"GET /api/spaces/{space}/people":  true,
-	"GET /api/spaces/{space}":         true,
-	"GET /api/spaces/{space}/sharing": true,
+	"GET /api/spaces/{space}/people": true,
 }
 
-// notVisits are the space routes that look at a space without opening it for
-// its person: none of them is a visit.
-var notVisits = map[string]bool{
+// infoOnlyRoutes are the space routes that say what the space is, from the
+// database and what is kept in memory: the space itself is not opened (c.sp.Space
+// is nil), so an evicted or archived one stays so, and none is a visit.
+var infoOnlyRoutes = map[string]bool{
 	"GET /api/spaces/{space}":         true,
 	"GET /api/spaces/{space}/sharing": true,
 }
@@ -952,6 +951,7 @@ func (s *server) openSpace(c *call, rt route) bool {
 	w, r := c.w, c.r
 	need := rt.access.need
 	spaceID := r.PathValue("space")
+	infoOnly := infoOnlyRoutes[rt.method+" "+rt.pattern]
 	if g := c.p.Grant; g != nil {
 		// A token reaches only the spaces it names, and never more than its
 		// owner has there now: the owner's own membership decides, not the
@@ -966,7 +966,9 @@ func (s *server) openSpace(c *call, rt route) bool {
 		}
 		var h *spaces.Handle
 		var err error
-		if indexOnly(rt, r) {
+		if infoOnly {
+			h, err = s.spaces.OpenMemberInfo(r.Context(), c.p.User, spaceID)
+		} else if indexOnly(rt, r) {
 			h, err = s.spaces.OpenMemberIndex(r.Context(), c.p.User, spaceID)
 		} else {
 			h, err = s.spaces.OpenMember(r.Context(), c.p.User, spaceID)
@@ -1018,7 +1020,9 @@ func (s *server) openSpace(c *call, rt route) bool {
 			c.entered = tenant
 			return true
 		}
-		if indexOnly(rt, r) {
+		if infoOnly {
+			h, err = s.spaces.OpenInfoAs(r.Context(), c.p.User, c.p.Access, spaceID, admit)
+		} else if indexOnly(rt, r) {
 			h, err = s.spaces.OpenIndexAs(r.Context(), c.p.User, c.p.Access, spaceID, admit)
 		} else {
 			h, err = s.spaces.OpenAs(r.Context(), c.p.User, c.p.Access, spaceID, admit)
@@ -1065,7 +1069,7 @@ func (s *server) openSpace(c *call, rt route) bool {
 	}
 	// Opening a space is a visit of the person who opened it (prefs.go): a note in memory, written later in
 	// a batch. Not a visit: an administrator's way in, a view as another person, a route about the membership.
-	if !self && !adminOnly && c.viewAs == nil && !notVisits[rt.method+" "+rt.pattern] {
+	if !self && !adminOnly && c.viewAs == nil && !infoOnly {
 		s.spaces.NoteVisit(c.p.User.ID, spaceID)
 	}
 	return true

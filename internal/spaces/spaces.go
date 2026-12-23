@@ -718,7 +718,7 @@ func (m *Manager) list(ctx context.Context, userID string) ([]Info, error) {
 // costs one primary-key query to learn that the space exists; that is the only
 // path that touches the database, and only administrators take it.
 func (m *Manager) Open(ctx context.Context, user store.User, spaceID string) (*Handle, error) {
-	return m.openForIndex(ctx, user, authz.Subject{}, false, spaceID, true, false, nil)
+	return m.openFor(ctx, user, authz.Subject{}, false, spaceID, true, needFiles, nil)
 }
 
 // Admit is asked the tenant of a space once it is known and before the space
@@ -730,7 +730,7 @@ type Admit func(tenant string) bool
 // who is not a member reaches the space is asked of it, and admit (when not
 // nil) of the space's tenant before the space is opened.
 func (m *Manager) OpenAs(ctx context.Context, user store.User, access authz.Subject, spaceID string, admit Admit) (*Handle, error) {
-	return m.openForIndex(ctx, user, access, true, spaceID, true, false, admit)
+	return m.openFor(ctx, user, access, true, spaceID, true, needFiles, admit)
 }
 
 // AccessOf is what an account holds outside spaces by its role in its own tenant, for
@@ -745,30 +745,52 @@ func AccessOf(u store.User) authz.Subject {
 // is not open to it, so a space the user is not a member of is ErrNotFound
 // whatever their role. No query: the membership comes from the cached list.
 func (m *Manager) OpenMember(ctx context.Context, user store.User, spaceID string) (*Handle, error) {
-	return m.openForIndex(ctx, user, authz.Subject{}, false, spaceID, false, false, nil)
+	return m.openFor(ctx, user, authz.Subject{}, false, spaceID, false, needFiles, nil)
 }
 
 // OpenIndex is Open for a request that only reads what the index answers (a
 // list, the tree, tags, links, checks): an evicted space is opened by its
 // index and is not restored. The handle says IndexOnly in that case.
 func (m *Manager) OpenIndex(ctx context.Context, user store.User, spaceID string) (*Handle, error) {
-	return m.openForIndex(ctx, user, authz.Subject{}, false, spaceID, true, true, nil)
+	return m.openFor(ctx, user, authz.Subject{}, false, spaceID, true, needIndex, nil)
 }
 
 // OpenIndexAs is OpenIndex with the caller's subject and admit (see OpenAs).
 func (m *Manager) OpenIndexAs(ctx context.Context, user store.User, access authz.Subject, spaceID string, admit Admit) (*Handle, error) {
-	return m.openForIndex(ctx, user, access, true, spaceID, true, true, admit)
+	return m.openFor(ctx, user, access, true, spaceID, true, needIndex, admit)
 }
 
 // OpenMemberIndex is OpenMember for such a request.
 func (m *Manager) OpenMemberIndex(ctx context.Context, user store.User, spaceID string) (*Handle, error) {
-	return m.openForIndex(ctx, user, authz.Subject{}, false, spaceID, false, true, nil)
+	return m.openFor(ctx, user, authz.Subject{}, false, spaceID, false, needIndex, nil)
 }
 
-// openForIndex opens for user; access is what they hold outside spaces when
+// OpenInfoAs is OpenAs for a request that only asks what the space is and what
+// the caller may do in it: nothing is opened, fetched or restored, the handle
+// has no Space, and it is no use of the space. A space that is switched off is
+// ErrDisabled, as in the other ways in.
+func (m *Manager) OpenInfoAs(ctx context.Context, user store.User, access authz.Subject, spaceID string, admit Admit) (*Handle, error) {
+	return m.openFor(ctx, user, access, true, spaceID, true, needInfo, admit)
+}
+
+// OpenMemberInfo is OpenMember for such a request.
+func (m *Manager) OpenMemberInfo(ctx context.Context, user store.User, spaceID string) (*Handle, error) {
+	return m.openFor(ctx, user, authz.Subject{}, false, spaceID, false, needInfo, nil)
+}
+
+// need is how much of a space a request asks for.
+type need int
+
+const (
+	needFiles need = iota // the whole space, restored when it has to be
+	needIndex             // what the index answers
+	needInfo              // the Info alone
+)
+
+// openFor opens for user; access is what they hold outside spaces when
 // haveAccess, else it is built from their built-in role, only on the path of
 // an administrator who is not a member (a member costs nothing for it).
-func (m *Manager) openForIndex(ctx context.Context, user store.User, access authz.Subject, haveAccess bool, spaceID string, viaAdmin, indexOnly bool, admit Admit) (*Handle, error) {
+func (m *Manager) openFor(ctx context.Context, user store.User, access authz.Subject, haveAccess bool, spaceID string, viaAdmin bool, need need, admit Admit) (*Handle, error) {
 	var err error
 	var in Info
 	var found bool
@@ -804,10 +826,21 @@ func (m *Manager) openForIndex(ctx context.Context, user store.User, access auth
 	if admit != nil && !admit(in.TenantID) {
 		return nil, ErrRefused
 	}
+	if need == needInfo {
+		if err := m.loadDisabled(ctx); err != nil {
+			return nil, err // withSync would show it as not switched off
+		}
+	}
 	in = m.withSync(ctx, []Info{in})[0]
+	if need == needInfo {
+		if in.Disabled {
+			return nil, ErrDisabled
+		}
+		return &Handle{Info: in}, nil
+	}
 	var sp *space.Space
 	var release func()
-	if indexOnly {
+	if need == needIndex {
 		sp, release, err = m.acquireIndex(ctx, spaceID)
 	} else {
 		sp, release, err = m.Acquire(ctx, spaceID)

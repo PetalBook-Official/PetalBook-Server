@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store/storetest"
 )
 
@@ -346,4 +347,53 @@ func waitMyExport(t *testing.T, c *client, id string) map[string]any {
 	}
 	t.Fatal("the export did not finish")
 	return nil
+}
+
+// Asking what a space is, or what it is open to, brings nothing back to the disk.
+func TestAnArchivedSpaceStaysArchivedWhenItIsLookedAt(t *testing.T) {
+	t.Parallel()
+	n := &countingRunner{}
+	eachAccounts(t, storageOpts(&n.netSwitch, func(o *spaces.Options) {
+		o.RemoteRunner = n
+		o.EvictEvery = -1
+	}), func(t *testing.T, a *acc) {
+		f := newShareOrg(t, a)
+		remote := filterRemote(t)
+		pushVersions(t, remote, 1)
+		f.sid = f.mem.do("POST", "/api/spaces", map[string]any{"name": "Followed", "access": "read", "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
+		a.clock.Advance(48 * time.Hour)
+		time.Sleep(200 * time.Millisecond)
+		f.root.do("POST", "/api/admin/spaces/"+f.sid+"/archive", nil).want(t, 202, "")
+		cache := func() any {
+			return f.root.do("GET", "/api/admin/spaces/"+f.sid, nil).want(t, 200, "").body["storage"].(map[string]any)["cache"]
+		}
+		if c := cache(); c != "archived" {
+			t.Fatal(c)
+		}
+		before := n.count()
+		for name, c := range map[string]*client{"member": f.mem, "mate": f.mate, "administrator": f.adm} {
+			sp := c.do("GET", f.path(""), nil).want(t, 200, "").body["space"].(map[string]any)
+			if sp["name"] != "Followed" || sp["openTo"] != "read" || sp["storage"].(map[string]any)["cache"] != "archived" {
+				t.Fatalf("%s: %v", name, sp)
+			}
+			if sh := c.do("GET", f.path("/sharing"), nil).want(t, 200, ""); sh.body["inEffect"] != "read" {
+				t.Fatalf("%s: %s", name, sh.raw)
+			}
+		}
+		f.mate.do("PUT", f.path("/added"), nil).want(t, 204, "")
+		f.mate.reverify(t)
+		_, secret := mkToken(t, f.mate, "read", 30, f.sid)
+		a.bearer(secret, "").do("GET", f.path(""), nil).want(t, 200, "")
+		time.Sleep(200 * time.Millisecond) // a restore would run in the background
+		if c := cache(); c != "archived" || n.count() != before {
+			t.Fatalf("cache %v, %d git commands against the remote", c, n.count()-before)
+		}
+		// Switched off, it says so, as every space route does.
+		f.root.reverify(t)
+		f.root.do("POST", "/api/admin/spaces/"+f.sid+"/disable", nil).want(t, 204, "")
+		for _, c := range []*client{f.mem, f.mate, f.adm} {
+			c.do("GET", f.path(""), nil).want(t, 403, "space_disabled")
+			c.do("GET", f.path("/sharing"), nil).want(t, 403, "space_disabled")
+		}
+	})
 }
