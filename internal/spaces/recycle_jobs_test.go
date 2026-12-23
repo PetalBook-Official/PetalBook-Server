@@ -127,6 +127,14 @@ func TestAnExportACrashCutShortIsMadeAgainAndLeavesNoFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		tmp := filepath.Join(f.m.exportsDir(), "EXP1.zip.tmp")
+		bundle, err := f.m.bundleTemp("EXP1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := f.m.bundleTemp("EXP10")
+		if err != nil {
+			t.Fatal(err)
+		}
 		for attempt, want := range map[int]jobs.Outcome{1: jobs.Resume, 2: jobs.Resume, maxExportAttempts: jobs.Fail} {
 			if err := os.WriteFile(tmp, []byte("half"), 0o600); err != nil {
 				t.Fatal(err)
@@ -137,6 +145,12 @@ func TestAnExportACrashCutShortIsMadeAgainAndLeavesNoFile(t *testing.T) {
 			if _, err := os.Stat(tmp); !os.IsNotExist(err) {
 				t.Fatalf("the half-written file stayed: %v", err)
 			}
+		}
+		if _, err := os.Stat(bundle); !os.IsNotExist(err) {
+			t.Fatalf("the bundle of its history stayed: %v", err)
+		}
+		if _, err := os.Stat(other); err != nil {
+			t.Fatalf("another export's bundle went: %v", err)
 		}
 	})
 }

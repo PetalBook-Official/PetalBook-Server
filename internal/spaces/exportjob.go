@@ -385,8 +385,8 @@ func (m *Manager) SetAdminExportCheck(f func(ctx context.Context, j *store.Job, 
 // mayStillExport asks again, as the job starts, what the person who asked could do when
 // they asked. A person's export: they still read the space (not as an administrator's view)
 // and the policy still lets them export it. An administrator's: they still have the right
-// (SetAdminExportCheck), and for a tenant administrator the space (or recycled space) is
-// still in their tenant.
+// (SetAdminExportCheck), and unless the export is the site's own (SiteOnly) the space (or
+// recycled space) is still in its tenant.
 func (m *Manager) mayStillExport(ctx context.Context, j *store.Job, src store.ExportSource) error {
 	if j.Capacity != store.MemberCapacity {
 		return m.adminMayStillExport(ctx, j, src)
@@ -429,7 +429,9 @@ func (m *Manager) adminMayStillExport(ctx context.Context, j *store.Job, src sto
 		}
 		from.Tenant, from.Personal = sp.TenantID, sp.Personal
 	}
-	if j.Capacity == "tenant_admin" && from.Tenant != j.TenantID {
+	// What the administrators of the job's organisation can download is of that organisation,
+	// also when the site's administrator made it looking at the organisation alone.
+	if !j.SiteOnly && from.Tenant != j.TenantID {
 		return ErrExportDenied
 	}
 	m.exp.mu.Lock()

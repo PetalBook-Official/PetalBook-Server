@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -92,19 +93,23 @@ func TestAnAdministratorsExportAsksAgainWhereTheSpaceIsWhenItRuns(t *testing.T) 
 		if _, err := a.st.Q().Exec(context.Background(), `UPDATE spaces SET tenant_id = ? WHERE id = ?`, f.tenB, f.spaceA); err != nil {
 			t.Fatal(err)
 		}
+		// One the site's administrator made looking at the organisation alone is seen by its administrators.
+		narrowed := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: mustUserID(t, a, "root"), MadeByName: "root", Capacity: "site_admin", Params: adminParams(f.spaceA), State: store.JobQueued})
 		tenantAdmin := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: admA, MadeByName: "adm-a", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobQueued})
-		siteAdmin := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: mustUserID(t, a, "root"), MadeByName: "root", Capacity: "site_admin", Params: adminParams(f.spaceA), State: store.JobQueued})
+		siteAdmin := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: mustUserID(t, a, "root"), MadeByName: "root", Capacity: "site_admin", SiteOnly: true, Params: adminParams(f.spaceA), State: store.JobQueued})
 		a.restart(t)
 		got := waitExport(t, f.root, siteAdmin)
 		if got["state"] != "ready" {
 			t.Fatalf("the site's administrator reaches every space: %v", got)
 		}
-		row := waitExport(t, f.root, tenantAdmin)
-		if row["state"] != "failed" || !strings.Contains(row["error"].(string), "no longer") {
-			t.Fatalf("%v", row)
-		}
-		if _, err := os.Stat(a.exportFileOf(tenantAdmin)); err == nil {
-			t.Fatal("a file for a space that is not the administrator's")
+		for _, id := range []string{tenantAdmin, narrowed} {
+			row := waitExport(t, f.root, id)
+			if row["state"] != "failed" || !strings.Contains(row["error"].(string), "no longer") {
+				t.Fatalf("%v", row)
+			}
+			if _, err := os.Stat(a.exportFileOf(id)); err == nil {
+				t.Fatal("a file for a space that is not the organisation's")
+			}
 		}
 		if _, err := a.st.Q().Exec(context.Background(), `UPDATE spaces SET tenant_id = ? WHERE id = ?`, f.tenA, f.spaceA); err != nil {
 			t.Fatal(err)
@@ -192,6 +197,18 @@ func TestAnAdministratorsExportAsksAgainWhoAskedWhenItRuns(t *testing.T) {
 		off := mk(admA, "adm-a", "tenant_admin", false)
 		a.restart(t)
 		refused("switched off", off)
+
+		// Somebody who exports across the site with a role of their own, and was the built-in
+		// administrator before: other people's personal spaces are not theirs any more.
+		grantRole(t, a, "RX", store.RoleScopeSite, "", store.GrantToUser, f.userA, "tenant.data.export")
+		personal := f.memB.personalSpace()
+		theirs := a.insertJob(t, store.Job{TenantID: store.DefaultTenantID, MadeBy: f.userA, MadeByName: "mem-a", Capacity: "site_admin", SiteOnly: true, Params: adminParams(personal), State: store.JobRunning, Attempt: 1})
+		shared := mk(f.userA, "mem-a", "site_admin", true)
+		a.restart(t)
+		refused("a personal space", theirs)
+		if row := waitExport(t, f.root, shared); row["state"] != "ready" {
+			t.Fatalf("a role that exports across the site: %v", row)
+		}
 	})
 }
 
@@ -227,10 +244,10 @@ func TestTheServerRefusesAnExportWhenManyWait(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{api: func(o *api.Options) { o.ExportCaps.QueuedOnServer = 2 }}, func(t *testing.T, a *acc) {
 		f := newMyExFx(t, a)
-		// Four wait: the member lane takes one at a time and rests between them,
-		// so more than two still wait when the person asks.
-		for i := 0; i < 4; i++ {
-			a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "other" + string(rune('a'+i)), Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
+		// Many wait: the member lane takes one at a time and rests between them,
+		// so more than two still wait when the person asks, also on a slow machine.
+		for i := range 40 {
+			a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "other" + strconv.Itoa(i), Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
 		}
 		r := f.start(t, f.memA, "", "md").want(t, 429, "rate_limited")
 		if !strings.Contains(r.body["message"].(string), "waiting") {
@@ -259,8 +276,8 @@ func TestAnAdministratorsExportCountsAgainstTheServersQueue(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{api: func(o *api.Options) { o.ExportCaps.QueuedOnServer = 2 }}, func(t *testing.T, a *acc) {
 		f := newMyExFx(t, a)
-		for i := 0; i < 4; i++ {
-			a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "other" + string(rune('a'+i)), Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
+		for i := range 40 { // as above
+			a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "other" + strconv.Itoa(i), Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
 		}
 		f.admA.do("POST", "/api/session/reverify/password", map[string]any{"password": pw}).want(t, 200, "")
 		f.admA.do("POST", "/api/admin/exports", map[string]any{"spaces": []string{f.spaceA}}).want(t, 429, "rate_limited")
