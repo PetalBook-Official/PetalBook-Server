@@ -17,6 +17,9 @@ type SiteOrg interface {
 	// OrgRepoBytes is the size the platform reports for the repository, by id,
 	// in bytes (it is never downloaded).
 	OrgRepoBytes(ctx context.Context, p *Plan, repo *Repo) (int64, error)
+	// OrgAccount is the id and the login of the account the plan's installation
+	// is on now: the login changes when the organisation is renamed.
+	OrgAccount(ctx context.Context, p *Plan) (id int64, login string, err error)
 	// ListOrgRepos lists the repositories of the plan's organisation that the
 	// installation reaches, with their description.
 	ListOrgRepos(ctx context.Context, p *Plan) ([]ListedRepo, error)

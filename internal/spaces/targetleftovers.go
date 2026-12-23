@@ -68,7 +68,9 @@ func (m *Manager) LookAtLeftoversOf(ctx context.Context, targetID string) error 
 // lookAtLeftover asks the platform about one repository and forgets it when it
 // is gone. asked is an administrator's own check: an installation that reaches
 // only chosen repositories cannot tell one that is gone from one taken out of
-// the choice, and then only a person who looks says it is gone.
+// the choice, and then only a person who looks says it is gone. At a target of
+// the site that is not enough for one that may hold what a space had: its
+// record is all by which the purge of that space finds it.
 func (m *Manager) lookAtLeftover(ctx context.Context, l store.TargetRepo, tenant string, asked bool) error {
 	q := m.opt.Store.Q()
 	if err := store.CheckedTargetRepo(ctx, q, l.TargetID, l.RepoID, m.opt.Now()); err != nil {
@@ -96,7 +98,8 @@ func (m *Manager) lookAtLeftover(ctx context.Context, l store.TargetRepo, tenant
 	if err != nil {
 		return err
 	}
-	if got.Gone && (asked || !got.Unsure) {
+	content := t.Owner == store.SiteOwner && (l.SpaceID != "" || l.ByHand)
+	if got.Gone && (!got.Unsure || asked && !content) {
 		return store.ForgetLeftTargetRepo(ctx, q, l.TargetID, l.RepoID)
 	}
 	return nil

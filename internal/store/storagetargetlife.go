@@ -176,6 +176,12 @@ func RecordStorageTargetCheck(ctx context.Context, q Q, id, state, stateError, n
 	})
 }
 
+// RenameTargetNamespace records the login a target's organisation has now
+// (renameNamespace).
+func RenameTargetNamespace(ctx context.Context, q Q, id, namespace string) error {
+	return atomically(ctx, q, func(q Q) error { return renameNamespace(ctx, q, id, namespace) })
+}
+
 // renameNamespace records the login a target's organisation has now, and with it
 // the names of the repositories there: they moved with the organisation.
 func renameNamespace(ctx context.Context, q Q, id, namespace string) error {

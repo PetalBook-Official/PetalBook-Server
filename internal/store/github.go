@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -856,17 +858,84 @@ func githubHostOr(base string) string {
 	return base
 }
 
-// SameGitHubHost says whether two base URLs are the same GitHub (scheme and
-// host, case ignored; an empty one is github.com).
-func SameGitHubHost(a, b string) bool {
-	norm := func(s string) string {
-		u, err := url.Parse(githubHostOr(s))
-		if err != nil {
-			return s
-		}
-		return strings.ToLower(u.Scheme + "://" + u.Host)
+// GitHubHost is the GitHub that a base URL names, as one string whatever the
+// form it was written in: scheme and host in lowercase, without the scheme's own
+// port. An empty one is github.com.
+func GitHubHost(base string) string {
+	u, err := url.Parse(strings.TrimSpace(githubHostOr(base)))
+	if err != nil {
+		return base
 	}
-	return norm(a) == norm(b)
+	h := strings.ToLower(u.Scheme + "://" + u.Host)
+	if p := u.Port(); u.Scheme == "https" && p == "443" || u.Scheme == "http" && p == "80" {
+		h = strings.TrimSuffix(h, ":"+p)
+	}
+	return h
+}
+
+// SameGitHubHost says whether two base URLs are the same GitHub.
+func SameGitHubHost(a, b string) bool { return GitHubHost(a) == GitHubHost(b) }
+
+// sameHostProviders are the ids of the providers whose repository and account
+// ids are the provider's own: a GitHub gives them, not an App, so every GitHub
+// provider on the same GitHub is among them. Another platform is alone.
+func sameHostProviders(ctx context.Context, q Q, provider string) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT id, config FROM providers WHERE kind = 'github' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	hosts := map[string]string{ProviderGitHub: GitHubHost("")} // the first one, before it has a row
+	for rows.Next() {
+		var r GitHubProviderRow
+		if err := rows.Scan(&r.ID, &r.Config); err != nil {
+			return nil, err
+		}
+		hosts[r.ID] = GitHubHost(r.BaseURL())
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := []string{provider}
+	if own, ok := hosts[provider]; ok {
+		for _, id := range slices.Sorted(maps.Keys(hosts)) {
+			if id != provider && hosts[id] == own {
+				out = append(out, id)
+			}
+		}
+	}
+	if slices.Contains(out, ProviderGitHub) {
+		out = append(out, "") // a remote without a provider is the first one's (PutRemote)
+	}
+	return out, nil
+}
+
+// otherProviders are the ids of the server's other providers.
+func otherProviders(ctx context.Context, q Q, but []string) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT id FROM providers`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(but, id) {
+			out = append(out, id)
+		}
+	}
+	return out, rows.Err()
+}
+
+// inList is "(?, ?)" for the values, and the values as arguments.
+func inList(l []string) (marks string, args []any) {
+	for _, v := range l {
+		args = append(args, v)
+	}
+	return "(?" + strings.Repeat(", ?", len(l)-1) + ")", args
 }
 
 // CompareAndSetGitHubApp replaces the App's record of a provider by next only

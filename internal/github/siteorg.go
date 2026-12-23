@@ -31,6 +31,11 @@ func (s *Service) siteErr(err error) error {
 	return &connections.Error{Provider: s.id, Code: CodeRefused, Status: http.StatusBadGateway, Msg: "GitHub refused the request (status " + strconv.Itoa(se.Status) + ").", Err: err}
 }
 
+// noInstallation: GitHub knows no such installation of the App.
+func (s *Service) noInstallation() error {
+	return s.errf(http.StatusConflict, CodeAppNotInstalled, "The App is not installed in the site's storage organization any more.")
+}
+
 func (s *Service) orgToken(ctx context.Context, st *appState, p *connections.Plan, perms map[string]string) (string, error) {
 	if p.Via != ViaApp || p.InstallationID == 0 || p.Owner == "" {
 		return "", s.errf(http.StatusBadRequest, CodeInvalid, "The site's storage organization is reached through the App's installation.")
@@ -42,7 +47,9 @@ func (s *Service) orgToken(ctx context.Context, st *appState, p *connections.Pla
 			return "", s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 		case githubapp.IsPermissionRefusal(err):
 			return "", s.missingPermission(ctx, st, p.InstallationID, perms)
-		case githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden, http.StatusUnprocessableEntity) && !limited(err):
+		case githubapp.IsStatus(err, http.StatusNotFound) && !limited(err):
+			return "", s.noInstallation()
+		case githubapp.IsStatus(err, http.StatusForbidden, http.StatusUnprocessableEntity) && !limited(err):
 			return "", s.errf(http.StatusForbidden, CodeRefused, "The App is not installed there, or GitHub refused it a token for the installation.")
 		}
 		return "", s.siteErr(err)
@@ -117,6 +124,23 @@ func (s *Service) OrgRepoBytes(ctx context.Context, p *connections.Plan, repo *c
 	return got.Size * 1024, nil
 }
 
+// OrgAccount is the account the plan's installation is on now (see
+// connections.SiteOrg).
+func (s *Service) OrgAccount(ctx context.Context, p *connections.Plan) (id int64, login string, err error) {
+	st, err := s.need(ctx)
+	if err != nil {
+		return 0, "", err
+	}
+	in, err := st.app.Installation(ctx, p.InstallationID)
+	if githubapp.IsStatus(err, http.StatusNotFound) && !limited(err) {
+		return 0, "", s.noInstallation()
+	}
+	if err != nil {
+		return 0, "", s.siteErr(err)
+	}
+	return in.Account.ID, in.Account.Login, nil
+}
+
 // ListOrgRepos lists the repositories of the organisation.
 func (s *Service) ListOrgRepos(ctx context.Context, p *connections.Plan) ([]connections.ListedRepo, error) {
 	st, err := s.need(ctx)
@@ -186,6 +210,9 @@ func (s *Service) LookRepo(ctx context.Context, p *connections.Plan, id int64) (
 		return nil, err
 	}
 	in, err := st.app.Installation(ctx, p.InstallationID)
+	if githubapp.IsStatus(err, http.StatusNotFound) && !limited(err) {
+		return nil, s.noInstallation()
+	}
 	if err != nil {
 		return nil, s.siteErr(err)
 	}

@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -175,11 +176,14 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 	if err != nil {
 		return res, err
 	}
-	plan := sitePlan(*t)
-	plan.UserID = adminID
 	if err := m.takeOutbound(ctx, store.DefaultTenantID); err != nil {
 		return res, err
 	}
+	if err := m.followRename(ctx, so, t); err != nil {
+		return res, err
+	}
+	plan := sitePlan(*t)
+	plan.UserID = adminID
 	listed, err := so.ListOrgRepos(ctx, plan)
 	if err != nil {
 		return res, err
@@ -294,6 +298,30 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 		p.Step(1, 0)
 	}
 	return res, nil
+}
+
+// followRename gives the site's target the login its organisation has now: the
+// repositories are listed by their owner. The account's id decides that it is
+// the same organisation; another one is refused.
+func (m *Manager) followRename(ctx context.Context, so connections.SiteOrg, t *store.StorageTarget) error {
+	id, login, err := so.OrgAccount(ctx, sitePlan(*t))
+	if err != nil {
+		return err
+	}
+	if t.NamespaceID == "" && strings.EqualFold(login, t.Namespace) {
+		return nil // a target from before the id was kept
+	}
+	if strconv.FormatInt(id, 10) != t.NamespaceID {
+		return errors.New("the App's installation is on another GitHub account than the site's storage organization: check the organization first")
+	}
+	if login == "" || login == t.Namespace {
+		return nil
+	}
+	if err := store.RenameTargetNamespace(ctx, m.opt.Store.Q(), t.ID, login); err != nil {
+		return err
+	}
+	t.Namespace = login
+	return nil
 }
 
 func assetsOf(l []*connections.ListedRepo) *connections.Repo {

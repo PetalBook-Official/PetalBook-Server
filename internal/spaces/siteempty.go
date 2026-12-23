@@ -33,6 +33,7 @@ import (
 // Why a waiting repository was neither deleted nor emptied.
 const (
 	waitUnavailable  = "unavailable"   // GitHub failed, or limits the server: tried again
+	waitNotInstalled = "not_installed" // the App is not installed in the organisation any more
 	waitProtected    = "protected"     // a branch or tag is protected
 	waitNoPermission = "no_permission" // the installation has no write permission on contents
 	waitUnreachable  = "unreachable"   // gone, or not among the repositories chosen for the installation
@@ -187,15 +188,19 @@ func (m *Manager) tendWaitingRepo(ctx context.Context, r store.SiteRepo, asked b
 	wait := func(reason string, tries int, pause time.Duration) error {
 		return store.WaitRepo(context.WithoutCancel(ctx), q, r, r.Why, r.TenantID, reason, tries, r.BehindAt, m.opt.Now().Add(pause))
 	}
+	var t store.StorageTarget
 	failed := func(err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		reason := waitReason(err)
+		if reason == waitUnavailable && t.StateError == store.TargetNotInstalled {
+			reason = waitNotInstalled
+		}
 		m.log.Warn("could not see to a repository that waits in the site's organization; tried again later", "repo", r.FullName, "error", err)
-		return wait(waitReason(err), r.Tries+1, waitPause(r.Tries))
+		return wait(reason, r.Tries+1, waitPause(r.Tries))
 	}
-	t, err := store.GetStorageTarget(ctx, q, r.TargetID)
-	if err != nil {
+	if t, err = store.GetStorageTarget(ctx, q, r.TargetID); err != nil {
 		return false, err
 	}
 	so, err := m.siteOrg(t.ProviderID)
@@ -381,6 +386,8 @@ func waitReason(err error) string {
 			return waitProtected
 		case connections.CodeMissingPermission:
 			return waitNoPermission
+		case connections.CodeAppNotInstalled:
+			return waitNotInstalled
 		}
 	}
 	return waitUnavailable

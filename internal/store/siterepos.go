@@ -13,6 +13,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,10 +80,16 @@ func ListSitePurgeRepos(ctx context.Context, q Q, spaceID string) ([]SiteRepo, e
 	return querySiteRepos(ctx, q, `r.space_id = ? AND r.space_id <> '' AND r.state IN (?, ?, ?)`, "r.created, r.repo_id", spaceID, TargetRepoUsed, TargetRepoMade, TargetRepoLeft)
 }
 
-// SiteTargetRepos is what the site's targets of the provider have on record of
-// a repository: an organisation that was set as the target twice has two.
+// SiteTargetRepos is what the site's targets on the provider's host have on
+// record of a repository: an organisation that was set as the target twice, or
+// through another App, has two.
 func SiteTargetRepos(ctx context.Context, q Q, provider string, repoID int64) ([]SiteRepo, error) {
-	return querySiteRepos(ctx, q, `t.provider_id = ? AND r.repo_id = ?`, "r.created, r.target_id", provider, repoID)
+	same, err := sameHostProviders(ctx, q, provider)
+	if err != nil {
+		return nil, err
+	}
+	in, args := inList(same)
+	return querySiteRepos(ctx, q, `r.repo_id = ? AND t.provider_id IN `+in, "r.created, r.target_id", append([]any{repoID}, args...)...)
 }
 
 // LeaveSiteReposBehind marks the "used" repositories of the space at the site's
@@ -267,14 +274,30 @@ const (
 // deleted.
 func SiteRepoPointedTo(ctx context.Context, q Q, repo SiteRepo, url, exceptSpace, exceptItem string) (Pointed, error) {
 	var one int
+	var provider string
+	if err := q.QueryRow(ctx, `SELECT provider_id FROM storage_targets WHERE id = ?`, repo.TargetID).Scan(&provider); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			err = ErrNotFound
+		}
+		return NotPointed, err
+	}
+	same, err := sameHostProviders(ctx, q, provider)
+	if err != nil {
+		return NotPointed, err
+	}
+	elsewhere, err := otherProviders(ctx, q, same)
+	if err != nil {
+		return NotPointed, err
+	}
+	in, ids := inList(same)
 	for _, stmt := range []struct {
 		sql  string
 		args []any
 	}{
-		{`SELECT 1 FROM remotes WHERE repo_id = ? AND provider = (SELECT provider_id FROM storage_targets WHERE id = ?) AND space_id <> ? LIMIT 1`, []any{repo.RepoID, repo.TargetID, exceptSpace}},
-		{`SELECT 1 FROM storage_target_repos WHERE repo_id = ? AND target_id IN (SELECT id FROM storage_targets WHERE provider_id = (SELECT provider_id FROM storage_targets WHERE id = ?))
-			AND state = ? AND space_id <> ? AND space_id <> '' LIMIT 1`,
-			[]any{repo.RepoID, repo.TargetID, TargetRepoUsed, exceptSpace}},
+		{`SELECT 1 FROM remotes WHERE repo_id = ? AND space_id <> ? AND provider IN ` + in + ` LIMIT 1`, append([]any{repo.RepoID, exceptSpace}, ids...)},
+		{`SELECT 1 FROM storage_target_repos WHERE repo_id = ? AND state = ? AND space_id <> ? AND space_id <> ''
+			AND target_id IN (SELECT id FROM storage_targets WHERE provider_id IN ` + in + `) LIMIT 1`,
+			append([]any{repo.RepoID, TargetRepoUsed, exceptSpace}, ids...)},
 	} {
 		err := q.QueryRow(ctx, stmt.sql, stmt.args...).Scan(&one)
 		if err == nil {
@@ -333,15 +356,17 @@ func SiteRepoPointedTo(ctx context.Context, q Q, repo SiteRepo, url, exceptSpace
 		if err := items.Scan(&rec); err != nil {
 			return NotPointed, err
 		}
-		found = max(found, recordsNameRepo(rec, norm, repo.RepoID))
+		found = max(found, recordsNameRepo(rec, norm, repo.RepoID, same, elsewhere))
 	}
 	return found, items.Err()
 }
 
 // recordsNameRepo says whether the records of a recycled space have a remote
-// with the repository id or at the address (norm, "" for none). Records that
-// cannot be read may name it: a deletion is never made on a guess.
-func recordsNameRepo(raw, norm string, repoID int64) Pointed {
+// with the repository id or at the address (norm, "" for none). The id is the
+// repository's at one of the providers same, and another's at one of those
+// elsewhere. Records that cannot be read, and an id at a provider that is gone,
+// may name it: a deletion is never made on a guess.
+func recordsNameRepo(raw, norm string, repoID int64, same, elsewhere []string) Pointed {
 	rec, err := decodeRecords(raw)
 	if err != nil {
 		return PointedByAddress
@@ -351,7 +376,16 @@ func recordsNameRepo(raw, norm string, repoID int64) Pointed {
 	for _, r := range rt.Rows {
 		if i := rt.col("repo_id"); i >= 0 && i < len(r) && repoID != 0 {
 			if n, _ := jsonValue(r[i]).(int64); n == repoID {
-				return PointedByID
+				at, known := "", false
+				if p := rt.col("provider"); p >= 0 && p < len(r) {
+					at, known = r[p].(string)
+				}
+				switch {
+				case known && slices.Contains(same, at):
+					return PointedByID
+				case !known || !slices.Contains(elsewhere, at):
+					found = PointedByAddress
+				}
 			}
 		}
 		if i := rt.col("url"); i >= 0 && i < len(r) && norm != "" {
