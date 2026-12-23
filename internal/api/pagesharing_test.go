@@ -1066,6 +1066,11 @@ func TestTheSharingAfterAPullAndARestore(t *testing.T) {
 	})
 }
 
+// guestRoutes are the routes at which a session that is not full counts as nobody's.
+var guestRoutes = map[string]bool{
+	"POST /api/links/{link}/open": true, "GET /api/shared/{space}/{id}": true, "GET /api/shared/{space}/{id}/state": true, "GET /api/shared/{space}/{id}/files/{path...}": true,
+}
+
 // The address of a link on an organisation's own host leads to the app's.
 func TestALinkOnAnOrganisationsHostLeadsToTheApp(t *testing.T) {
 	t.Parallel()

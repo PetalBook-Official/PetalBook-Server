@@ -527,8 +527,8 @@ func (s *server) listShared(c *call) {
 	items := []sharedItemResp{}
 	who := s.readerOf(c)
 	for _, r := range rows {
-		_, err := s.spaces.PageAccess(ctx, who, "", r.SpaceID, r.PageID)
-		if errors.Is(err, spaces.ErrNotFound) {
+		g, err := s.spaces.PageAccess(ctx, who, "", r.SpaceID, r.PageID)
+		if errors.Is(err, spaces.ErrNotFound) || err == nil && !g.Link && !g.Entered { // its title waits for the organisation's proof
 			continue
 		}
 		if err != nil {
