@@ -315,18 +315,25 @@ func TestSearchCursor(t *testing.T) {
 // people's are not held.
 func TestSearchGateHoldsOnePersonAtATime(t *testing.T) {
 	t.Parallel()
-	var entered, release = make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	clk := &stepClock{}
-	clk.hook = func(n int) {
-		if n == 1 {
-			once.Do(func() {
-				close(entered)
-				<-release
-			})
-		}
+	// The gate the first search is held at opens once, so every database has its own.
+	type gate struct {
+		clk              *stepClock
+		entered, release chan struct{}
 	}
-	eachAccounts(t, accOpts{api: oneAtATime(clk)}, func(t *testing.T, a *acc) {
+	eachAccountsOwn(t, func(*testing.T) (gate, accOpts) {
+		g := gate{&stepClock{}, make(chan struct{}), make(chan struct{})}
+		var once sync.Once
+		g.clk.hook = func(n int) {
+			if n == 1 {
+				once.Do(func() {
+					close(g.entered)
+					<-g.release
+				})
+			}
+		}
+		return g, accOpts{api: oneAtATime(g.clk)}
+	}, func(t *testing.T, a *acc, g gate) {
+		clk, entered, release := g.clk, g.entered, g.release
 		tm := newTeam(t, a)
 		mkSearchSpace(t, tm.owner, "Gate", "loquatfruit")
 		addSearchPage(t, tm.owner, tm.sid, "Shared", "loquatfruit")
