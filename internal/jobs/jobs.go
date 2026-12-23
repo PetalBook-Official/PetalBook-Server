@@ -1321,6 +1321,9 @@ func (p *Progress) Fail(f store.JobFailure) {
 	p.maybeFlush()
 }
 
+// Now is the runner's clock: what the time of a Later is counted on.
+func (p *Progress) Now() time.Time { return p.r.opt.Now() }
+
 // At says where the job is, in absolute values: a job that is taken up again
 // gives what is done in all, and nothing is counted twice. It is written as
 // Step is, and at once when the step is a new one.

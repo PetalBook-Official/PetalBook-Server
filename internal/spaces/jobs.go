@@ -24,10 +24,11 @@ func (m *Manager) UseJobs(r *jobs.Runner) {
 func (m *Manager) registerKinds(r *jobs.Runner) {
 	if m.single == nil {
 		m.AssetCache()
-		r.Register(MoveKind, moveKind{m})               // the moves of attachments (assets_move.go)
-		r.Register(StorageMoveKind, storageMoveKind{m}) // the moves between storage modes (storagemove.go)
-		r.Register(RebuildKind, rebuildKind{m})         // the rebuild from the site's storage organisation (siterebuild.go)
-		r.Register(WelcomeKind, welcomeKind{m})         // the copy of the welcome pages into a new personal space (welcome.go)
+		r.Register(MoveKind, moveKind{m})                  // the moves of attachments (assets_move.go)
+		r.Register(StorageMoveKind, storageMoveKind{m})    // the moves between storage modes (storagemove.go)
+		r.Register(RebuildKind, rebuildKind{m})            // the rebuild from the site's storage organisation (siterebuild.go)
+		r.Register(WelcomeKind, welcomeKind{m})            // the copy of the welcome pages into a new personal space (welcome.go)
+		r.Register(store.JobRemoteConnect, connectKind{m}) // the connections of spaces to repositories (connectjob.go)
 	}
 	r.Register(AutoCleanKind, autoCleanKind{m}) // the daily cleanup of attachments no page refers to (autoclean.go)
 	r.Register(store.JobExport, exportKind{m})

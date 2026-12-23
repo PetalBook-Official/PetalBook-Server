@@ -479,6 +479,16 @@ CREATE INDEX remotes_target ON remotes(target_id) WHERE target_id <> '';
 -- stay until an owner syncs; the home lists them.
 CREATE INDEX remotes_rescued ON remotes(space_id) WHERE role = 'content' AND error_kind = 'rescued';
 
+-- The last connection of a space to a repository (kind remote.connect) while it
+-- is under way or has failed: the token it was given, sealed, which its job
+-- does not hold. Deleted when it succeeds or is cancelled, and a week after.
+CREATE TABLE remote_attempts (
+  space_id  TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  job_id    TEXT COLLATE "C" NOT NULL,
+  token_enc TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created   BIGINT NOT NULL
+);
+
 -- What is known of a remote host (3.6, "Partial sync is automatic"): whether it
 -- can filter a fetch (Git protocol v2 "fetch" advertising "filter"), found the
 -- first time a space connects to it and again every 30 days. host is the host

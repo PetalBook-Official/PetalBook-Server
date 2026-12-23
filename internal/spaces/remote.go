@@ -498,112 +498,14 @@ func providerOf(req ConnectRequest) string {
 }
 
 // Connect makes the space follow a remote repository. It does not return
-// until the space and the remote agree (see space.Connect).
+// until the space and the remote agree (see space.Connect), or the connection
+// has failed; a client that leaves does not end it (connectjob.go).
 func (m *Manager) Connect(ctx context.Context, h *Handle, req ConnectRequest) (*RemoteView, error) {
-	if m.single != nil {
-		return nil, ErrNotFound
-	}
-	box, err := m.box()
+	_, done, err := m.StartConnect(ctx, h, req)
 	if err != nil {
 		return nil, err
 	}
-	id := h.Info.ID
-	// One connection of a space at a time, and none while it is being moved.
-	if err := m.beginConnect(id); err != nil {
-		return nil, err
-	}
-	defer m.endConnect(id)
-	tenant, err := m.spaceTenant(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if req.UserID != "" {
-		ok, err := m.manages(ctx, req.UserID, id)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, ErrForbidden // the right was lost since the space was opened
-		}
-	}
-	to, err := m.connectTarget(ctx, id, req)
-	if err != nil {
-		return nil, err
-	}
-	// The address, once taken for a push, is this space's until the connection
-	// has ended: two spaces that upload to one repository would both push into it.
-	defer m.releaseRepos(id)
-	a, err := m.lockedAttempt(ctx, id, req, to, box)
-	if err != nil {
-		return nil, err
-	}
-	// A client that leaves must not end an upload or a switch half way.
-	ctx, cancel := m.connectContext(ctx)
-	defer cancel()
-
-	// What the repository holds is asked without any lock. A host key that is
-	// not the one of the remote followed now is kept apart until the switch.
-	kh := m.knownHosts(id)
-	hosts := kh
-	if a.old == nil || a.old.URL != a.row.URL {
-		hosts = kh + ".new"
-		os.Remove(hosts)
-		defer os.Remove(kh + ".new")
-	}
-	tip, err := m.remoteTip(ctx, id, &a.row, m.credentialAt(id, &a.row, hosts))
-	if err != nil {
-		return nil, m.plainConnectError(id, asConnectFailure(err))
-	}
-	wants, err := m.wantsHistory(ctx, id, h.Space, &a.row, a.old, tip)
-	if err != nil {
-		return nil, err
-	}
-	if !wants {
-		m.remoteMu.Lock()
-		defer m.remoteMu.Unlock()
-		// The question to the repository and the wait for the lock take time.
-		if err := m.stillConnectable(ctx, h, req, tenant); err != nil {
-			return nil, err
-		}
-		if a, err = m.connectAttempt(ctx, id, req, to, box); err != nil {
-			return nil, err
-		}
-		return m.finishConnect(ctx, h, a, "")
-	}
-
-	// The history goes now, while the space works as usual and other spaces can
-	// be connected; the switch below has only what was written since to push.
-	pushed, err := m.uploadHistory(ctx, h, a, hosts, req, tenant, to)
-	if err != nil {
-		return nil, err
-	}
-	// Everything is asked again, as it is now.
-	now, err := m.askAgain(ctx, h, req, tenant, to)
-	if err != nil {
-		return nil, err
-	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
-	if err := m.stillConnectable(ctx, h, req, tenant); err != nil {
-		return nil, err
-	}
-	again, err := m.connectAttempt(ctx, id, req, now, box)
-	if err != nil {
-		return nil, err
-	}
-	if !sameFollowed(a.stored, again.stored) {
-		return nil, connectConflict("its remote was changed meanwhile")
-	}
-	if tip, err = m.remoteTip(ctx, id, &again.row, m.credentialAt(id, &again.row, hosts)); err != nil {
-		return nil, m.plainConnectError(id, asConnectFailure(err))
-	}
-	if err := m.onlyOurs(ctx, id, tip, pushed); err != nil {
-		return nil, err
-	}
-	if err := m.stillOurs(ctx, id, pushed); err != nil {
-		return nil, err
-	}
-	return m.finishConnect(ctx, h, again, hosts)
+	return m.ConnectOutcome(context.WithoutCancel(ctx), <-done)
 }
 
 // connectTarget is where a connect request leads.
@@ -619,17 +521,6 @@ func (t connectTarget) repoID() int64 {
 	}
 	return t.cred.RepoID
 }
-
-// connectContext is ctx for the work of a connection: it goes on when the
-// request ends, within Options.ConnectDeadline and until the manager closes.
-func (m *Manager) connectContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.opt.ConnectDeadline)
-	stop := context.AfterFunc(m.closedCtx(), cancel)
-	return ctx, func() { stop(); cancel() }
-}
-
-// ConnectBound is how long Connect may take at most, but for undoing it.
-func (m *Manager) ConnectBound() time.Duration { return m.opt.ConnectDeadline }
 
 // connectPolicy asks what the server's own settings say of a connect request;
 // nothing of it uses the network. It returns the address of a plain remote.
@@ -883,6 +774,10 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 	st, _ := h.Space.Remote()
 	row.State, row.LastGood, row.LastSync = st.State, st.LastGood, st.LastSync
 	err := m.moveHook(ctx, id, "connect:switched")
+	if errors.Is(err, ErrMoveCrash) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if err == nil {
 		// The space follows the new remote by now: the row is stored whatever
 		// has become of the request.
@@ -895,9 +790,13 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 		if berr := m.followBefore(ctx, id, h.Space, old); berr != nil {
 			m.log.Error("a space could not follow what it followed after its new remote could not be stored", "space", id, "error", berr)
 			berr = m.plainConnectError(id, berr)
-			return nil, errors.Join(err, fmt.Errorf("the space could not be put back on its old remote (it still has everything, and the next start follows the old remote): %w", berr))
+			return nil, finalError{errors.Join(err, fmt.Errorf("the space could not be put back on its old remote (it still has everything, and the next start follows the old remote): %w", berr))}
 		}
-		return nil, err
+		return nil, finalError{err}
+	}
+	if err := m.moveHook(ctx, id, "connect:stored"); errors.Is(err, ErrMoveCrash) {
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	g.release()
 	dropOldHosts()

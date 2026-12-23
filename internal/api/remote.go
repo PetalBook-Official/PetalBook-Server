@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"time"
 
+	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/spaces"
+	"petalbook.app/server/internal/store"
 )
 
 // remoteBodyLimit caps the bodies of the remote endpoints: an address and a token.
@@ -139,18 +143,98 @@ func (s *server) putRemote(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, remoteBodyLimit) {
 		return
 	}
-	// Connecting reaches the network and may upload a whole history: it goes on
-	// when the client leaves, and the answer may come later than the server's
-	// write limit.
-	_ = http.NewResponseController(c.w).SetWriteDeadline(time.Now().Add(s.spaces.ConnectBound() + 5*time.Minute))
-	v, err := s.spaces.Connect(c.r.Context(), c.sp, spaces.ConnectRequest{URL: req.URL, Branch: req.Branch,
+	// Connecting reaches the network and may upload a whole history: it is a job,
+	// waited for a moment here.
+	wait := s.connectAnswer()
+	_ = http.NewResponseController(c.w).SetWriteDeadline(time.Now().Add(wait + time.Minute))
+	job, done, err := s.spaces.StartConnect(c.r.Context(), c.sp, spaces.ConnectRequest{URL: req.URL, Branch: req.Branch,
 		CredType: req.Credential.Type, Username: req.Credential.Username, Token: req.Credential.Token,
 		Provider: req.Credential.Provider, Via: req.Credential.Via, UserID: c.user().ID})
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	writeJSON(c.w, http.StatusOK, toRemote(v))
+	s.answerConnect(c, job, done, wait)
+}
+
+// DefaultConnectAnswer is Options.ConnectAnswer when none is given.
+const DefaultConnectAnswer = 10 * time.Second
+
+func (s *server) connectAnswer() time.Duration {
+	if s.opt.ConnectAnswer > 0 {
+		return s.opt.ConnectAnswer
+	}
+	return DefaultConnectAnswer
+}
+
+// answerConnect answers a connection that was started: with its end when that
+// comes within wait, and with its job otherwise.
+func (s *server) answerConnect(c *call, job *store.Job, done <-chan jobs.Result, wait time.Duration) {
+	late := time.NewTimer(wait)
+	defer late.Stop()
+	select {
+	case <-c.r.Context().Done():
+		return
+	case res := <-done:
+		v, err := s.spaces.ConnectOutcome(context.WithoutCancel(c.r.Context()), res)
+		if errors.Is(err, jobs.ErrClosed) {
+			break // the server is stopping: the job goes on at its next start
+		}
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		writeJSON(c.w, http.StatusOK, toRemote(v))
+		return
+	case <-late.C:
+		if now, err := s.spaces.ConnectJob(c.r.Context(), c.sp.Info.ID); err == nil && now.ID == job.ID {
+			job = now
+		}
+	}
+	writeJSON(c.w, http.StatusAccepted, struct {
+		Job jobResp `json:"job"`
+	}{c.jobOf(job)})
+}
+
+// getConnectJob is the space's latest connection, told to the person who
+// started it and to those who manage the space.
+func (s *server) getConnectJob(c *call) {
+	id := c.sp.Info.ID
+	j, err := s.spaces.ConnectJob(c.r.Context(), id)
+	if err != nil && !errors.Is(err, spaces.ErrNoConnect) {
+		s.fail(c.w, err)
+		return
+	}
+	if j == nil || j.MadeBy != c.user().ID {
+		ok, merr := s.spaces.Manages(c.r.Context(), c.user().ID, id)
+		if merr != nil {
+			s.fail(c.w, merr)
+			return
+		}
+		if !ok {
+			writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
+			return
+		}
+	}
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Job jobResp `json:"job"`
+	}{c.jobOf(j)})
+}
+
+// retryConnectJob starts a failed connection again, and answers as putRemote.
+func (s *server) retryConnectJob(c *call) {
+	wait := s.connectAnswer()
+	_ = http.NewResponseController(c.w).SetWriteDeadline(time.Now().Add(wait + time.Minute))
+	job, done, err := s.spaces.RetryConnect(c.r.Context(), c.sp, c.user().ID)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	s.answerConnect(c, job, done, wait)
 }
 
 func (s *server) deleteRemote(c *call) {

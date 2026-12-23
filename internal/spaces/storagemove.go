@@ -160,8 +160,24 @@ func (m *Manager) endStorageMove(id string) {
 // or a connection is under way: that decides where the space ends up.
 func (m *Manager) refuseWhileMoving(id string) error {
 	m.sm.mu.Lock()
-	defer m.sm.mu.Unlock()
-	return m.sm.refuse(id)
+	err := m.sm.refuse(id)
+	m.sm.mu.Unlock()
+	if err != nil || m.single != nil {
+		return err
+	}
+	// A connection that waits for its next try runs nowhere, and still decides.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	j, err := store.LastJobOf(ctx, m.opt.Store.Q(), store.JobRemoteConnect, id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil
+	case err != nil:
+		return err
+	case !store.JobEnded(j.State):
+		return fmt.Errorf("%w: it is being connected to a repository; wait for that to end", ErrMoveBusy)
+	}
+	return nil
 }
 
 // refuse is refuseWhileMoving under sm.mu.

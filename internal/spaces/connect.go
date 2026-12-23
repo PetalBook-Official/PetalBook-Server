@@ -1,8 +1,7 @@
 package spaces
 
-// The part of connecting a space that runs without any lock: the upload of the
-// history to a repository that does not have it, and the questions asked again
-// once it has gone (remote.go, Connect).
+// The questions a connection asks, and asks again after the parts of it that
+// run without any lock (connectjob.go).
 
 import (
 	"context"
@@ -23,42 +22,7 @@ func connectConflict(why string) error {
 	return fmt.Errorf("%w: %s", ErrConnectConflict, why)
 }
 
-const wroteMeanwhile = "somebody else wrote to the repository while the history was uploaded; their commits are as they were"
-
-// uploadHistory makes the clone whole and pushes its history to the repository
-// of the attempt, and says which commit it pushed. The space works as usual
-// meanwhile.
-func (m *Manager) uploadHistory(ctx context.Context, h *Handle, a *connectAttempt, hosts string, req ConnectRequest, tenant string, to connectTarget) (string, error) {
-	id := h.Info.ID
-	if err := m.completeHistory(ctx, id, h.Space); err != nil {
-		return "", err
-	}
-	if err := m.moveHook(ctx, id, "connect:completed"); err != nil {
-		return "", err
-	}
-	// Completing may have taken long: rights are asked again before anything
-	// leaves the server.
-	now, err := m.askAgain(ctx, h, req, tenant, to)
-	if err != nil {
-		return "", err
-	}
-	if err := m.claimRepo(ctx, id, req, now); err != nil {
-		return "", err
-	}
-	cred := m.credentialAt(id, &a.row, hosts)
-	pushed, err := m.pushAhead(ctx, id, h.Space, &a.row, cred)
-	if err != nil {
-		if gitstore.KindOf(err) == gitstore.KindRejected {
-			if tip, terr := m.remoteTip(ctx, id, &a.row, cred); terr == nil && tip != "" {
-				if oerr := m.onlyOurs(ctx, id, tip, pushed); oerr != nil {
-					return "", oerr
-				}
-			}
-		}
-		return "", m.plainConnectError(id, asConnectFailure(err))
-	}
-	return pushed, m.moveHook(ctx, id, "connect:pushed")
-}
+var errWroteMeanwhile = connectConflict("somebody else wrote to the repository while the history was uploaded; their commits are as they were")
 
 // askAgain repeats stillConnectable and connectTarget; the address has to lead
 // where it led.
@@ -105,7 +69,7 @@ func (m *Manager) onlyOurs(ctx context.Context, id, tip, pushed string) error {
 			return nil
 		}
 	}
-	return connectConflict(wroteMeanwhile)
+	return errWroteMeanwhile
 }
 
 // asConnectFailure is a failed network command as the engine's Connect answers

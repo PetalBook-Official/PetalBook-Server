@@ -322,8 +322,8 @@ type Options struct {
 	// PushDeadline bounds the first push of such a space, tries, waits and
 	// each push itself together (default 15 s).
 	PushDeadline time.Duration
-	// ConnectDeadline bounds the upload of a space's history and the switch to
-	// the repository it is connected to, all tries together (default 30 min).
+	// ConnectDeadline bounds one run of a connection's job: the upload of a
+	// space's history and the switch to the repository (default 30 min).
 	ConnectDeadline time.Duration
 	// SyncHook, if set, is told the steps of making a space with a provider's
 	// repository ("repo-created", "connected"), before the next one (tests).

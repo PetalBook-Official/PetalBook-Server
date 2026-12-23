@@ -63,6 +63,9 @@ type Options struct {
 	// shows it instead of the commit's time.
 	BuildTime string
 	MaxBody   int64 // bytes; DefaultMaxBody when 0
+	// ConnectAnswer is how long PUT …/remote waits for the connection before it
+	// answers 202 with its job; DefaultConnectAnswer when 0.
+	ConnectAnswer time.Duration
 	// BodyTimes are how long a signed-in caller's JSON body may take (localapi.PatientBody).
 	BodyTimes localapi.BodyTimes
 	// DropRecheck is how often an open drop-area stream asks again whether its session and person are still good
@@ -816,6 +819,10 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "conflict", "A personal space is restored with its person: restore the person.")
 	case errors.As(err, &nrs):
 		writeError(w, http.StatusConflict, "conflict", nrs.Error())
+	case errors.Is(err, spaces.ErrNoConnect):
+		writeError(w, http.StatusNotFound, "no_connect", "This space has not been connected to a repository by a job.")
+	case errors.Is(err, spaces.ErrCredentialNeeded):
+		writeError(w, http.StatusConflict, "credential_needed", "The credential of that connection is no longer kept: connect again and enter it.")
 	case errors.As(err, &hie):
 		writeError(w, http.StatusConflict, "history_incomplete", hie.Error())
 	case errors.As(err, &riu):

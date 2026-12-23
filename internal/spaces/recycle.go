@@ -208,6 +208,7 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 	// delete so a request that was already on its way cannot reopen the
 	// directory while it is being moved.
 	was := m.markDisabled(id, true)
+	m.cancelConnect(ctx, id)
 	// A restore of its clone from the remote (3.1) is stopped and waited for,
 	// and its index-only handle closed, so nothing is written at its live place
 	// after the move.
@@ -1107,6 +1108,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 		m.log.Warn("could not delete the jobs that ended long ago", "error", err)
 	} else if n > 0 {
 		m.log.Info("deleted the jobs that ended long ago", "count", n)
+	}
+	if _, err := store.PruneRemoteAttempts(ctx, m.opt.Store.Q(), m.opt.Now().Add(-store.RemoteAttemptKeep)); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not delete the credentials of connections that failed long ago", "error", err)
 	}
 	if _, err := store.PrunePublishTraffic(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the old days of the public sites' traffic", "error", err)
