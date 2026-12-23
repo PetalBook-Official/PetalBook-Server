@@ -163,6 +163,10 @@ func (r *moveRun) keptRepo(ctx context.Context, gh connections.Provider, tgt *at
 	if err := m.claim(ctx, r.pl.SpaceID, role, tgt.t.ProviderID, repo.ID, ref.URL); err != nil {
 		return nil, err
 	}
+	// Held while the move runs, however long: no sweep lists it as left.
+	if !m.holdRepo(tgt, repo.ID) {
+		return nil, fmt.Errorf("%w: the repository %s is being looked at", ErrMoveBusy, ref.FullName)
+	}
 	return repo, nil
 }
 

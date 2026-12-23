@@ -94,7 +94,7 @@ func TestMissingPermissionsAreOnlyAWarning(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Join(v.Missing, ",") != "administration,contents" || v.UserAuthorizaton {
+		if strings.Join(v.Missing, ",") != "repository_creation,contents" || v.UserAuthorizaton {
 			t.Fatalf("%+v", v)
 		}
 	})
@@ -188,12 +188,12 @@ func TestRecheckReadsThePermissionsAgain(t *testing.T) {
 		h := newHarness(t, st)
 		h.f.AppPerms = map[string]string{"contents": "write", "metadata": "read"}
 		v, err := h.svc.Save(ctx, github.SaveRequest{AppID: "424242", PrivateKey: h.f.KeyPEM()})
-		if err != nil || strings.Join(v.Missing, ",") != "administration" {
+		if err != nil || strings.Join(v.Missing, ",") != "repository_creation" {
 			t.Fatalf("%+v %v", v, err)
 		}
 		// The owner gives the App the permission on GitHub: the stored view is old until it is checked again.
 		h.f.AppPerms = map[string]string{"administration": "write", "contents": "write", "metadata": "read"}
-		if v, _ = h.svc.View(ctx); strings.Join(v.Missing, ",") != "administration" {
+		if v, _ = h.svc.View(ctx); strings.Join(v.Missing, ",") != "repository_creation" {
 			t.Fatalf("a view read GitHub: %+v", v)
 		}
 		h.clk.Advance(time.Hour)
@@ -212,7 +212,7 @@ func TestRecheckReadsThePermissionsAgain(t *testing.T) {
 		})
 		v, err = h.svc.Recheck(ctx)
 		if err != nil || len(v.Missing) != 0 || len(v.Gaps) != 1 || v.Gaps[0].ID != inst || v.Gaps[0].Account != "kazuhahub" ||
-			strings.Join(v.Gaps[0].Missing, ",") != "administration,contents" {
+			strings.Join(v.Gaps[0].Missing, ",") != "repository_creation,contents" {
 			t.Fatalf("%+v %v", v, err)
 		}
 		h.f.SetInstall(inst, func(i *githubapptest.Install) { i.Perms = nil })

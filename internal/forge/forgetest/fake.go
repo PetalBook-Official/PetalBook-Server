@@ -131,6 +131,9 @@ type Fake struct {
 	RejectGit bool
 	// Down makes the API answer 503.
 	Down bool
+	// RefreshStatus, when set, is the status a renewal is answered with, and
+	// nothing else (a block in front of the host).
+	RefreshStatus int
 	// NoPartial: the host does not allow filtered fetches (a Git server whose
 	// uploadpack.allowFilter is off).
 	NoPartial bool
@@ -654,6 +657,10 @@ func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
 		}
 		login = c.login
 	case "refresh_token":
+		if f.RefreshStatus != 0 {
+			writeJSON(w, f.RefreshStatus, map[string]string{"message": "Refused"})
+			return
+		}
 		rt, ok := f.refresh[r.PostForm.Get("refresh_token")]
 		if !ok || rt.used || rt.revoked || (!rt.expires.IsZero() && !now.Before(rt.expires)) {
 			oauthError(w, 400, "invalid_grant", "The provided authorization grant is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client.")

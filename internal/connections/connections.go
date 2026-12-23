@@ -312,15 +312,55 @@ type NewRepoSpec struct {
 	Name        string
 	Private     bool
 	Description string
-	// Topics are set on the repository when it is made (best effort).
+	// Topics are not set by any provider.
 	Topics []string
 }
 
-// RepoRemover is a provider that can delete the empty repository a plan's
-// token has just made, for the clean-up of a failed creation: it deletes only
-// while the repository has no commit (deleted false, no error, when it has).
+// RepoReuser is a provider that can say whether a repository made in a try
+// that failed is still there and empty, to be used again: the repository repo
+// names (by name and id) when it is in the plan's account, private as asked and
+// has no commit; nil, with no error, when not.
+type RepoReuser interface {
+	EmptyRepo(ctx context.Context, p *Plan, repo *Repo, private bool) (*Repo, error)
+}
+
+// Removal is what became of an empty repository the server wanted deleted.
+type Removal int
+
+const (
+	// RemovalNotAllowed: the plan's credential may not delete repositories.
+	RemovalNotAllowed Removal = iota
+	// RemovalNotEmpty: it has a commit, and is kept.
+	RemovalNotEmpty
+	// RemovalDone: it is gone.
+	RemovalDone
+)
+
+// RepoRemover is a provider that can delete the empty repository a failed try
+// made, by the plan's credential: only the one the id names, only in the plan's
+// account and only while it has no commit.
 type RepoRemover interface {
-	DeleteEmptyRepo(ctx context.Context, p *Plan, repo *Repo) (deleted bool, err error)
+	DeleteEmptyRepo(ctx context.Context, p *Plan, repo *Repo) (Removal, error)
+}
+
+// RepoLook is a repository of the plan's organisation as it is now.
+type RepoLook struct {
+	// Administration says whether the installation may delete repositories now.
+	Administration bool
+	// Gone: there is no such repository in the organisation. Unsure is set with
+	// it when the installation reaches only chosen repositories, so that one
+	// taken out of the choice looks the same.
+	Gone, Unsure bool
+	// Repo, OwnerID, Branch (the default one) and Description are of a
+	// repository that is there, whoever's it is.
+	Repo                *Repo
+	OwnerID             int64
+	Branch, Description string
+}
+
+// RepoLooker is a provider that can say what became of a repository, by its id.
+type RepoLooker interface {
+	LookRepo(ctx context.Context, p *Plan, id int64) (*RepoLook, error)
 }
 
 // RepoFinder is a provider that says which repository is at a name now, with a

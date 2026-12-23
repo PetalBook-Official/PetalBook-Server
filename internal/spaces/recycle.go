@@ -823,6 +823,9 @@ func (m *Manager) finishPurge(ctx context.Context, it *store.RecycleItem) error 
 		return err
 	}
 	m.log.Info("recycle item purged", "item", it.ID, "kind", it.Kind, "space", it.SpaceID)
+	if it.SpaceID != "" {
+		m.tendWaitingOfSpace(ctx, it.SpaceID)
+	}
 	return nil
 }
 

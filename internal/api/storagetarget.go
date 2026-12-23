@@ -157,9 +157,10 @@ type storageTargetResp struct {
 	Updated   string   `json:"updated"`
 	Warnings  []string `json:"warnings,omitempty"`
 	// Leftovers are repositories made at the target for a space that was not
-	// made, and kept: the server deletes only an empty repository its own
-	// failed request made, so what it could not is listed here for the
-	// organisation to deal with on GitHub.
+	// made, and kept. A later try of the same person for a space of the same
+	// name uses one that is still empty; one with ByHand no try can use, and it is
+	// for the organisation to delete on GitHub. An entry goes once its
+	// repository is gone.
 	Leftovers []targetLeftoverResp `json:"leftovers"`
 }
 
@@ -167,6 +168,15 @@ type targetLeftoverResp struct {
 	FullName string `json:"fullName"`
 	Role     string `json:"role"`
 	Created  string `json:"created"`
+	ByHand   bool   `json:"byHand"`
+}
+
+func leftoversOf(l []store.TargetRepo) []targetLeftoverResp {
+	out := []targetLeftoverResp{}
+	for _, x := range l {
+		out = append(out, targetLeftoverResp{FullName: x.FullName, Role: x.Role, Created: rfc3339(x.Created), ByHand: x.ByHand})
+	}
+	return out
 }
 
 func toStorageTarget(t store.StorageTarget, spaces int, warnings []string) storageTargetResp {
@@ -178,12 +188,6 @@ func toStorageTarget(t store.StorageTarget, spaces int, warnings []string) stora
 		r.CheckedAt = &c
 	}
 	return r
-}
-
-func (r *storageTargetResp) addLeftovers(l []store.TargetRepo) {
-	for _, x := range l {
-		r.Leftovers = append(r.Leftovers, targetLeftoverResp{FullName: x.FullName, Role: x.Role, Created: rfc3339(x.Created)})
-	}
 }
 
 // storageTargets is the tenant's targets as the API shows them: the one in use
@@ -212,11 +216,11 @@ func (s *server) storageTargets(ctx context.Context, tenant string, warnings []s
 		switch {
 		case t.InUse:
 			r := toStorageTarget(t, counts[t.ID], warnings)
-			r.addLeftovers(left)
+			r.Leftovers = leftoversOf(left)
 			cur = &r
 		case counts[t.ID] > 0 || len(left) > 0:
 			r := toStorageTarget(t, counts[t.ID], nil)
-			r.addLeftovers(left)
+			r.Leftovers = leftoversOf(left)
 			old = append(old, r)
 		}
 	}
@@ -517,6 +521,7 @@ func (s *server) tenantCheckStorageTarget(c *call) {
 		var res *github.TargetCheck
 		if _, res, err = svc.CheckTarget(ctx, *cur); err == nil {
 			warnings = res.Warnings
+			err = s.spaces.LookAtLeftoversOf(ctx, cur.ID)
 		}
 	}
 	if err != nil {

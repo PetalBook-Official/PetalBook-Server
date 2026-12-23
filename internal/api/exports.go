@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -337,6 +338,34 @@ func (s *server) adminCreateExport(c *call) {
 // administrator made is seen by that tenant's administrators and the site's).
 func exportSiteOnly(siteWide, history, personal bool, tenants int) bool {
 	return siteWide || history || personal || tenants > 1
+}
+
+// mayStillExportAsAdmin says whether the administrator who asked for an export may still
+// have this space of it, with their rights of the moment (as adminCreateExport asked then):
+// a queued export, and one a restart runs again, is not made for somebody who is switched
+// off or no longer an administrator. The second factor is not asked again.
+func (s *server) mayStillExportAsAdmin(ctx context.Context, j *store.Job, src spaces.AdminExportSource) (bool, error) {
+	u, err := store.GetUser(ctx, s.opt.Store.Q(), store.AllTenants(), j.MadeBy)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && u.Disabled) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	access, err := s.subjectOf(ctx, *u)
+	if err != nil {
+		return false, err
+	}
+	site, personal := access.SiteWide(authz.TenantDataExport), access.SiteWide(authz.SiteSpacesPersonalContent)
+	switch {
+	case !access.Can(authz.TenantDataExport, src.Tenant),
+		src.History && !site,
+		src.Personal && !personal,
+		// The site's export (exportSiteOnly) is seen by the site's administrators only.
+		j.SiteOnly && !site && !personal:
+		return false, nil
+	}
+	return true, nil
 }
 
 func (s *server) adminListExports(c *call) {

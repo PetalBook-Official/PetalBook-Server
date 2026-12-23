@@ -29,17 +29,23 @@ func NormRepoURL(u string) string {
 }
 
 // RepoInUse says whether a repository is the remote of a space other than the
-// one asking: it is looked for by the provider's id where the row has one, else
-// by its normalised address. The row of the space exceptSpace in exceptRole is
+// one asking: it is looked for by the id the provider's host gave it where the
+// row has one (whichever provider on that host the row is of), else by its
+// normalised address. The row of the space exceptSpace in exceptRole is
 // left out (a space may connect the repository it has again), the other role of
 // that space is not: its attachments are not its own content. It also looks at
 // the repositories made at a storage target for another space, in any state.
 func RepoInUse(ctx context.Context, q Q, provider string, repoID int64, url, exceptSpace, exceptRole string) (bool, error) {
 	norm := NormRepoURL(url)
 	if repoID != 0 {
+		same, err := sameHostProviders(ctx, q, provider)
+		if err != nil {
+			return false, err
+		}
+		in, ids := inList(same)
 		var one int
-		err := q.QueryRow(ctx, `SELECT 1 FROM remotes WHERE repo_id = ? AND provider = ? AND NOT (space_id = ? AND role = ?) LIMIT 1`,
-			repoID, provider, exceptSpace, exceptRole).Scan(&one)
+		err = q.QueryRow(ctx, `SELECT 1 FROM remotes WHERE repo_id = ? AND NOT (space_id = ? AND role = ?) AND provider IN `+in+` LIMIT 1`,
+			append([]any{repoID, exceptSpace, exceptRole}, ids...)...).Scan(&one)
 		if err == nil {
 			return true, nil
 		}
@@ -47,7 +53,7 @@ func RepoInUse(ctx context.Context, q Q, provider string, repoID int64, url, exc
 			return false, err
 		}
 		err = q.QueryRow(ctx, `SELECT 1 FROM storage_target_repos r JOIN storage_targets t ON t.id = r.target_id
-			WHERE r.repo_id = ? AND t.provider_id = ? AND r.space_id <> '' AND r.space_id <> ? LIMIT 1`, repoID, provider, exceptSpace).Scan(&one)
+			WHERE r.repo_id = ? AND r.space_id <> '' AND r.space_id <> ? AND t.provider_id IN `+in+` LIMIT 1`, append([]any{repoID, exceptSpace}, ids...)...).Scan(&one)
 		if err == nil {
 			return true, nil
 		}

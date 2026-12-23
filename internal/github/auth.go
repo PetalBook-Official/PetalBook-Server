@@ -409,13 +409,15 @@ func (s *Service) RevokeRemoved(ctx context.Context, l *store.RepoLink) {
 	}
 }
 
-// revoke asks GitHub to revoke a grant, quickly and without caring how it ends.
+// revoke asks GitHub to revoke the grant of a link that went, quickly and
+// without caring how it ends. GitHub takes only a token that has not ended, so
+// one that has is renewed first.
 func (s *Service) revoke(ctx context.Context, st *appState, a *store.RepoLink) {
-	if _, kept := s.deferred.LoadAndDelete(a.UserID); kept {
-		// A sealed copy of this connection waits for a removal of files; the grant ends with it.
+	if a.AccessEnc == "" || st.rec.ClientID == "" || st.secret == "" {
 		return
 	}
-	if a.AccessEnc == "" || st.rec.ClientID == "" || st.secret == "" {
+	if s.copied(ctx, a) {
+		// A sealed copy of the connection waits for a removal of files; the grant ends with it (EndSealed).
 		return
 	}
 	access, err := s.tok.OpenAccess(a)
@@ -424,10 +426,30 @@ func (s *Service) revoke(ctx context.Context, st *appState, a *store.RepoLink) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	if s.ended(a.AccessExpires) {
+		refresh, err := s.tok.OpenRefresh(a)
+		if err != nil || refresh == "" {
+			return
+		}
+		p, err := s.RefreshTokens(ctx, refresh)
+		if err != nil {
+			s.log.Info("the grant of a removed connection could not be revoked", "reason", grantReason(err))
+			return
+		}
+		// The person may have connected again while GitHub was asked.
+		all, err := store.PagesCopies(ctx, s.opt.Store.Q())
+		if err != nil || s.used(ctx, a.Subject, all) {
+			return
+		}
+		access = p.Access
+	}
 	if err := s.c.RevokeGrant(ctx, st.rec.ClientID, st.secret, access); err != nil {
 		s.log.Info("GitHub did not revoke a grant", "reason", reason(err))
 	}
 }
+
+// ended says whether an access token that lives until at has ended (zero: it does not end).
+func (s *Service) ended(at time.Time) bool { return !at.IsZero() && !s.opt.Now().Before(at) }
 
 // --- tokens ------------------------------------------------------------------------
 
@@ -460,9 +482,27 @@ func (s *Service) RefreshTokens(ctx context.Context, refresh string) (*connectio
 			s.log.Warn("GitHub refused to renew a token", "reason", oe.Code)
 			return nil, s.notConfigured()
 		}
-		return nil, s.wrap(err)
+		return nil, s.renewalFailed(err)
 	}
 	return &connections.Pair{Access: tok.Access, Refresh: tok.Refresh, AccessExpires: tok.AccessExpires, RefreshExpires: tok.RefreshExpires}, nil
+}
+
+// renewalFailed is the error of a renewal GitHub did not make. Whatever status
+// it was answered with, the answer is about the renewal and not about what the
+// token was wanted for, so it is no *githubapp.StatusError to a caller that
+// reads those.
+func (s *Service) renewalFailed(err error) error {
+	out := s.wrap(err)
+	if !errors.As(out, new(*githubapp.StatusError)) {
+		return out
+	}
+	he := &connections.Error{Provider: s.id, Code: CodeUnavailable, Status: http.StatusServiceUnavailable, Msg: "GitHub cannot be reached right now."}
+	var wrapped *connections.Error
+	if errors.As(out, &wrapped) {
+		*he = *wrapped
+	}
+	he.Err = errors.New(err.Error())
+	return he
 }
 
 // expire marks a link whose token GitHub no longer accepts as needing the

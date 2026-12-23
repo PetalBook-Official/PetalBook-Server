@@ -5,7 +5,7 @@
 // URL. Nothing here ever contacts the real GitHub.
 //
 // The failures the real one has are switches on the Fake: a name already taken,
-// an App without the Administration permission, an installation of "selected
+// an App without the permission to create repositories, an installation of "selected
 // repositories" that does not take new repositories by itself, a repository
 // that is "not found" for its first few Git requests, a rate limit with a reset
 // time, and expired or revoked refresh tokens.
@@ -33,6 +33,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -157,6 +158,8 @@ type Repo struct {
 	Topics  []string
 	// SizeKB is the size GitHub reports for the repository, in kilobytes.
 	SizeKB int64
+	// Fork: GitHub says it was made from another repository.
+	Fork   bool
 	hide   int // Git requests still answered "not found"
 	collab map[string]bool
 }
@@ -273,6 +276,14 @@ type Fake struct {
 	// BreakRefreshReply makes the answer to a renewal one the client cannot use
 	// (after the old refresh token was spent), to test that a pair is kept.
 	BreakRefreshReply bool
+	// FailRefresh makes a renewal answer 503: GitHub could not be asked (the
+	// refresh token is not spent).
+	FailRefresh bool
+	// RefreshStatus, when set, is the status a renewal is answered with, and
+	// nothing else (a block in front of GitHub, or an App that is gone).
+	RefreshStatus int
+	// RejectUsers makes the API refuse every user's token (401), a new one too.
+	RejectUsers bool
 	// WebhookSecret signs the webhook events the fake delivers; an App made
 	// from a manifest is given it.
 	WebhookSecret string
@@ -284,6 +295,13 @@ type Fake struct {
 	// answers 403 with Retry-After; 0 is no limit.
 	CreateLimit  int
 	CreateWindow time.Duration
+	// FailContents, when set, is asked for every file read through the contents
+	// API (owner and name); a status other than 0 is the answer.
+	FailContents func(owner, name string) int
+	// RefChange, when set, is asked for every change of a branch or tag through
+	// the Git Data API (method, lowercase "owner/name", "refs/...") and every
+	// commit made through it (the ref is ""), before it is made; a status other than 0 is the answer (a protected branch, a failure).
+	RefChange func(method, full, ref string) int
 	// FailDelete, when set, is asked for every repository deletion (owner and
 	// name); a status other than 0 is the answer, and nothing is deleted.
 	FailDelete func(owner, name string) int
@@ -666,6 +684,16 @@ func (f *Fake) RevokeUser(login string) {
 	}
 }
 
+// DropAccess makes GitHub refuse one access token from now on; the refresh
+// tokens stay good.
+func (f *Fake) DropAccess(access string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if u := f.users[access]; u != nil {
+		u.revoked = true
+	}
+}
+
 // LimitUntil makes every API request answer with a rate limit until t.
 func (f *Fake) LimitUntil(t time.Time) { f.mu.Lock(); f.limitTo = t; f.mu.Unlock() }
 
@@ -892,7 +920,7 @@ func (f *Fake) who(w http.ResponseWriter, r *http.Request) (principal, bool) {
 			return principal{kind: "installation", inst: it}, true
 		}
 	}
-	if ut, ok := f.users[tok]; ok && !ut.revoked && (ut.expires.IsZero() || now.Before(ut.expires)) {
+	if ut, ok := f.users[tok]; ok && !f.RejectUsers && !ut.revoked && (ut.expires.IsZero() || now.Before(ut.expires)) {
 		return principal{kind: "user", login: ut.login}, true
 	}
 	apiError(w, http.StatusUnauthorized, "Bad credentials")
@@ -947,6 +975,12 @@ func (f *Fake) reaches(in *Install, repo *Repo) bool {
 	return in.Selection == "all" || in.Repos[repo.ID]
 }
 
+// reachesAs reports whether the installation's token of a request reaches a
+// repository: one made for named repositories reaches no other.
+func (f *Fake) reachesAs(p principal, repo *Repo) bool {
+	return f.reaches(f.installs[p.inst.install], repo) && (len(p.inst.repos) == 0 || slices.Contains(p.inst.repos, repo.ID))
+}
+
 func (f *Fake) installJSON(in *Install) map[string]any {
 	a := f.accounts[strings.ToLower(in.Account)]
 	typ := "User"
@@ -981,7 +1015,7 @@ func (f *Fake) repoJSON(repo *Repo, push bool) map[string]any {
 		}
 	}
 	return map[string]any{"id": repo.ID, "name": repo.Name, "full_name": repo.Owner + "/" + repo.Name, "private": repo.Private,
-		"default_branch": "main", "html_url": f.URL + "/" + repo.Owner + "/" + repo.Name, "description": repo.Desc, "topics": append([]string{}, repo.Topics...), "size": repo.SizeKB,
+		"default_branch": "main", "html_url": f.URL + "/" + repo.Owner + "/" + repo.Name, "description": repo.Desc, "topics": append([]string{}, repo.Topics...), "size": repo.SizeKB, "fork": repo.Fork,
 		"owner": map[string]any{"id": id, "login": repo.Owner, "type": typ}, "permissions": repoPerms{Push: push, Admin: push, Pull: true}}
 }
 
@@ -1086,8 +1120,10 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 		f.createRepo(w, r, p, seg[1])
 	case r.Method == "POST" && path == "/user/repos" && p.kind == "user":
 		f.createRepo(w, r, p, "")
+	case len(seg) >= 5 && seg[0] == "repos" && seg[3] == "git" && f.gd.Repo(seg[1], seg[2]) == nil:
+		f.serveRefs(w, r, p, seg)
 	case len(seg) >= 4 && seg[0] == "repos" && (seg[3] == "git" || seg[3] == "pages"):
-		f.gd.Handle(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)), seg)
+		f.gd.Handle(w, withPrincipal(r, p), seg)
 	case r.Method == "GET" && len(seg) == 3 && seg[0] == "repos":
 		f.getRepo(w, p, seg[1], seg[2])
 	case r.Method == "GET" && len(seg) == 2 && seg[0] == "repositories":
@@ -1291,6 +1327,8 @@ func (f *Fake) serveClientAPI(w http.ResponseWriter, r *http.Request, path strin
 		readBody(r, &b)
 		f.mu.Lock()
 		ut, known := f.users[b.AccessToken]
+		// A token that has ended names no grant any more.
+		known = known && (ut.expires.IsZero() || f.Clock.Now().Before(ut.expires))
 		if known {
 			login := ut.login
 			for _, x := range f.users {
@@ -1411,7 +1449,7 @@ func (f *Fake) getRepo(w http.ResponseWriter, p principal, owner, name string) {
 		}
 		writeJSON(w, 200, f.repoJSON(rp, f.canPush(p.login, rp)))
 	case "installation":
-		if !f.reaches(f.installs[p.inst.install], rp) {
+		if !f.reachesAs(p, rp) {
 			apiError(w, 404, "Not Found")
 			return
 		}
@@ -1444,7 +1482,7 @@ func (f *Fake) getRepoByID(w http.ResponseWriter, p principal, idStr string) {
 func (f *Fake) getContents(w http.ResponseWriter, p principal, owner, name, path string) {
 	f.mu.Lock()
 	rp := f.repos[strings.ToLower(owner+"/"+name)]
-	if rp == nil || p.kind != "installation" || !f.reaches(f.installs[p.inst.install], rp) {
+	if rp == nil || p.kind != "installation" || !f.reachesAs(p, rp) {
 		f.mu.Unlock()
 		apiError(w, 404, "Not Found")
 		return
@@ -1454,9 +1492,21 @@ func (f *Fake) getContents(w http.ResponseWriter, p principal, owner, name, path
 		apiError(w, 403, "Resource not accessible by integration")
 		return
 	}
+	if f.FailContents != nil {
+		hook := f.FailContents
+		f.mu.Unlock() // it may ask the fake something, or wait for who does
+		code := hook(rp.Owner, rp.Name)
+		f.mu.Lock()
+		if code != 0 {
+			f.mu.Unlock()
+			apiError(w, code, "The file could not be read.")
+			return
+		}
+	}
 	dir := filepath.Join(f.gitRoot, strings.ToLower(rp.Owner), strings.ToLower(rp.Name)+".git")
 	f.mu.Unlock()
-	out, _, err := gitstore.New(gitstore.Options{Dir: dir}).ReadBlob(context.Background(), "main", path)
+	g := gitstore.New(gitstore.Options{Dir: dir})
+	out, _, err := g.ReadBlob(context.Background(), g.Head(context.Background()), path)
 	if err != nil {
 		apiError(w, 404, "Not Found")
 		return
@@ -1492,7 +1542,7 @@ func (f *Fake) deleteRepo(w http.ResponseWriter, p principal, owner, name string
 	}
 	switch p.kind {
 	case "installation":
-		if !f.reaches(f.installs[p.inst.install], rp) {
+		if !f.reachesAs(p, rp) {
 			apiError(w, 404, "Not Found")
 			return
 		}
@@ -1509,12 +1559,48 @@ func (f *Fake) deleteRepo(w http.ResponseWriter, p principal, owner, name string
 		apiError(w, 403, "Resource not accessible")
 		return
 	}
-	delete(f.repos, strings.ToLower(owner+"/"+name))
+	f.dropRepoLocked(rp)
+	w.WriteHeader(204)
+}
+
+// DeleteRepo deletes a repository as its owner would on GitHub's pages.
+func (f *Fake) DeleteRepo(full string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if rp := f.repos[strings.ToLower(full)]; rp != nil {
+		f.dropRepoLocked(rp)
+	}
+}
+
+// RenameRepo renames a repository ("owner/name"), or gives it to another
+// account: it keeps its id and all it has.
+func (f *Fake) RenameRepo(from, to string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	owner, name, _ := strings.Cut(to, "/")
+	f.moveRepoLocked(f.repos[strings.ToLower(from)], owner, name)
+}
+
+func (f *Fake) moveRepoLocked(rp *Repo, owner, name string) {
+	old := f.bareDir(rp)
+	delete(f.repos, strings.ToLower(rp.Owner+"/"+rp.Name))
+	rp.Owner, rp.Name = owner, name
+	f.repos[strings.ToLower(owner+"/"+name)] = rp
+	err := os.MkdirAll(filepath.Dir(f.bareDir(rp)), 0o755)
+	if err == nil {
+		err = os.Rename(old, f.bareDir(rp))
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *Fake) dropRepoLocked(rp *Repo) {
+	delete(f.repos, strings.ToLower(rp.Owner+"/"+rp.Name))
 	for _, in := range f.installs {
 		delete(in.Repos, rp.ID)
 	}
-	_ = os.RemoveAll(filepath.Join(f.gitRoot, strings.ToLower(owner), strings.ToLower(name)+".git"))
-	w.WriteHeader(204)
+	_ = os.RemoveAll(filepath.Join(f.gitRoot, strings.ToLower(rp.Owner), strings.ToLower(rp.Name)+".git"))
 }
 
 // putTopics replaces a repository's topics: an installation's token needs
@@ -1530,7 +1616,7 @@ func (f *Fake) putTopics(w http.ResponseWriter, r *http.Request, p principal, ow
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	rp := f.repos[strings.ToLower(owner+"/"+name)]
-	if rp == nil || p.kind != "installation" || !f.reaches(f.installs[p.inst.install], rp) {
+	if rp == nil || p.kind != "installation" || !f.reachesAs(p, rp) {
 		apiError(w, 404, "Not Found")
 		return
 	}
@@ -1547,8 +1633,14 @@ func (f *Fake) listCommits(w http.ResponseWriter, p principal, owner, name strin
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	rp := f.repos[strings.ToLower(owner+"/"+name)]
-	if rp == nil || p.kind != "installation" || !f.reaches(f.installs[p.inst.install], rp) {
+	switch {
+	case rp == nil,
+		p.kind == "installation" && !f.reachesAs(p, rp),
+		p.kind == "user" && rp.Private && !f.canPush(p.login, rp):
 		apiError(w, 404, "Not Found")
+		return
+	case p.kind == "installation" && p.inst.perms["contents"] == "":
+		apiError(w, 403, "Resource not accessible by integration")
 		return
 	}
 	if f.emptyLocked(rp) {
@@ -1613,10 +1705,6 @@ func (f *Fake) createRepo(w http.ResponseWriter, r *http.Request, p principal, o
 			apiError(w, 403, "Resource not accessible by integration")
 			return
 		}
-		if in := f.installOfLocked(owner); f.PersonalNeedsInstall && in != nil && in.Perms != nil && in.Perms["administration"] != "write" {
-			apiError(w, 403, "Resource not accessible by integration")
-			return
-		}
 	case org == "":
 		apiError(w, 403, "Resource not accessible by integration")
 		return
@@ -1633,11 +1721,20 @@ func (f *Fake) createRepo(w http.ResponseWriter, r *http.Request, p principal, o
 			apiError(w, 404, "Not Found")
 			return
 		}
-		if p.inst.perms["administration"] != "write" {
+		if !mayCreate(p.inst.perms) {
 			apiError(w, 403, "Resource not accessible by integration")
 			return
 		}
 	case "user":
+		// A user's token has what the App has there.
+		granted := f.AppPerms
+		if in := f.installOfLocked(owner); in != nil && in.Perms != nil {
+			granted = in.Perms
+		}
+		if !mayCreate(granted) {
+			apiError(w, 403, "Resource not accessible by integration")
+			return
+		}
 		if org != "" && (!acc.Org || !acc.Members[strings.ToLower(p.login)]) {
 			apiError(w, 404, "Not Found")
 			return
@@ -1710,6 +1807,12 @@ func (f *Fake) createRepo(w http.ResponseWriter, r *http.Request, p principal, o
 	writeJSON(w, 201, f.repoJSON(repo, true))
 }
 
+// mayCreate is GitHub's rule for creating a repository: "Repository creation"
+// or administration.
+func mayCreate(perms map[string]string) bool {
+	return perms["repository_creation"] == "write" || perms["administration"] == "write"
+}
+
 // --- OAuth ---------------------------------------------------------------------------
 
 func (f *Fake) serveWeb(w http.ResponseWriter, r *http.Request) {
@@ -1740,6 +1843,14 @@ func (f *Fake) serveWeb(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	var login string
 	if r.Form.Get("grant_type") == "refresh_token" {
+		if f.FailRefresh {
+			w.WriteHeader(503)
+			return
+		}
+		if f.RefreshStatus != 0 {
+			w.WriteHeader(f.RefreshStatus)
+			return
+		}
 		rt := f.refresh[r.Form.Get("refresh_token")]
 		if rt == nil || rt.used || rt.revoked || !now.Before(rt.expires) {
 			fail("bad_refresh_token", "The refresh token passed is incorrect or expired.")
@@ -2142,6 +2253,16 @@ func (f *Fake) RenameAccount(oldLogin, newLogin string) {
 	delete(f.accounts, strings.ToLower(oldLogin))
 	a.Login = newLogin
 	f.accounts[strings.ToLower(newLogin)] = a
+	for _, in := range f.installs {
+		if strings.EqualFold(in.Account, oldLogin) {
+			in.Account = newLogin
+		}
+	}
+	for _, r := range f.repos {
+		if strings.EqualFold(r.Owner, oldLogin) {
+			f.moveRepoLocked(r, newLogin, r.Name)
+		}
+	}
 	for _, t := range f.teams {
 		if t.org == strings.ToLower(oldLogin) {
 			t.org = strings.ToLower(newLogin)

@@ -225,8 +225,8 @@ func (s *Service) settle(ctx context.Context, p *store.GitHubPendingClaim, inst 
 	return code
 }
 
-// appMayClaimOrgs says whether the App asks for Repository administration:
-// only then can only an organisation's owners install it there (GitHub lets a
+// appMayClaimOrgs says whether the App asks for "Repository creation" (or
+// administration, which serves for it): only then can only an organisation's owners install it there (GitHub lets a
 // member install an App that does not), which is what an organisation's
 // claim by its installer rests on.
 func (s *Service) appMayClaimOrgs(ctx context.Context) bool {
@@ -234,7 +234,7 @@ func (s *Service) appMayClaimOrgs(ctx context.Context) bool {
 	if err != nil || st == nil {
 		return false
 	}
-	return !slices.Contains(missingPermissions(st.rec.Permissions), "administration")
+	return !slices.Contains(missingPermissions(st.rec.Permissions), repoCreation)
 }
 
 // mayStill asks the caller's Recheck hook whether the claimer may still claim

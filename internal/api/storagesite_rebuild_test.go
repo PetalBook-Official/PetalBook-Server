@@ -263,7 +263,22 @@ func TestARebuiltSpaceIsInItsTenantWhenTheAdministratorIsInIt(t *testing.T) {
 		// that is gone: the default tenant, with the description's name.
 		ghost := page.NewID(a.clock.Now())
 		g := a.fake.AddRepo("storage-gh", "ghost-repo", true)
-		g.Desc, g.Topics = `PetalBook space "Ghost" (`+ghost+`, tenant 0GONE00000)`, []string{"petalbook"}
+		g.Desc = `PetalBook space "Ghost" (` + ghost + `, tenant 0GONE00000)`
+		// It has a commit and no file that says more (one with no commit at all
+		// is what a failed try left, and is no space).
+		bare := a.fake.BareDir("storage-gh/ghost-repo")
+		gitIn := func(args ...string) string {
+			cmd := exec.Command("git", append([]string{"--git-dir", bare}, args...)...)
+			cmd.Env = append(cmd.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.test", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.test")
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("git %v: %v", args, err)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		gitIn("update-ref", "refs/heads/main", gitIn("commit-tree", "-m", "x", gitIn("hash-object", "-t", "tree", "-w", "--stdin")))
+		// And one with no commit, which is not made a space.
+		a.fake.AddRepo("storage-gh", "empty-left", true).Desc = `PetalBook space "Left" (` + page.NewID(a.clock.Now()) + `, tenant 0GONE00000)`
 		c = f.root.do("POST", "/api/admin/confirm", map[string]any{"action": "rebuild_site"}).want(t, 200, "")
 		j = waitJob(t, f.root, f.root.do("POST", sitePath+"/rebuild", map[string]any{"confirm": c.body["confirm"]}).want(t, 202, "").body["job"].(map[string]any)["id"].(string))
 		made = j["result"].(map[string]any)["made"].([]any)

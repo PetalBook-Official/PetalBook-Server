@@ -1049,6 +1049,8 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	// The repositories at the target are the space's while the move runs; while
 	// it waits, its checkpoint says so.
 	defer m.releaseRepos(id)
+	tgt.spaceName = pl.Name
+	defer m.letGoRepos(tgt) // after what is below has dropped them
 	defer func() {
 		if committed {
 			return
