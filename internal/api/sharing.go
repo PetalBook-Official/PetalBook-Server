@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -47,7 +48,14 @@ func generalOf(a settings.Access) generalAccess {
 	return generalAccess{whoOrganization, a.String()}
 }
 
-func (g generalAccess) parse() (settings.Access, bool) {
+// parseGeneral reads a pair that was sent. It has both parts: null, or half a
+// pair, is not taken for "members only" or for "left out".
+func parseGeneral(raw []byte) (settings.Access, bool) {
+	var in struct{ Who, Access *string }
+	if json.Unmarshal(raw, &in) != nil || in.Who == nil || in.Access == nil {
+		return 0, false
+	}
+	g := generalAccess{*in.Who, *in.Access}
 	for _, a := range []settings.Access{settings.AccessNone, settings.AccessRead, settings.AccessEdit} {
 		if g == generalOf(a) {
 			return a, true
@@ -151,11 +159,11 @@ func (s *server) getSharing(c *call) {
 }
 
 func (s *server) putSharing(c *call) {
-	var req generalAccess
+	var req json.RawMessage
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
-	want, ok := req.parse()
+	want, ok := parseGeneral(req)
 	if !ok {
 		writeError(c.w, http.StatusBadRequest, "invalid", badGeneral)
 		return

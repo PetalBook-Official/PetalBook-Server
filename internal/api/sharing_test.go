@@ -101,7 +101,7 @@ func TestSharingASpaceOverTheAPI(t *testing.T) {
 		}
 		f.mem.do("PUT", f.path("/sharing"), general("all")).want(t, 400, "invalid")
 		// Half a pair, a step that spaces do not have, and the word of before.
-		for _, bad := range []map[string]any{{"who": "organization"}, {"who": "members", "access": "read"}, {"who": "anyone", "access": "read"}, {"access": "read"}} {
+		for _, bad := range []map[string]any{{"who": "organization"}, {"who": "members"}, {"who": "members", "access": nil}, {"who": "members", "access": "read"}, {"who": "anyone", "access": "read"}, {"access": "read"}} {
 			f.mem.do("PUT", f.path("/sharing"), bad).want(t, 400, "invalid")
 		}
 		if got := fmt.Sprint(f.mem.do("GET", f.path("/sharing"), nil).want(t, 200, "").body["choices"]); got != "[map[access:[] who:members] map[access:[read edit] who:organization]]" {
@@ -166,6 +166,12 @@ func TestSharingASpaceOverTheAPI(t *testing.T) {
 			t.Fatalf("made: %v", made["openTo"])
 		}
 		f.mem.do("POST", "/api/spaces", map[string]any{"name": "Bad", "general": general("x")}).want(t, 400, "invalid")
+		// null is not "left out": the space would open as far as the default says.
+		for _, bad := range []any{nil, map[string]any{}, map[string]any{"who": "members"}, map[string]any{"who": "organization", "access": nil}, "read"} {
+			if r := f.mem.do("POST", "/api/spaces", map[string]any{"name": "Bad", "general": bad}); r.code != 400 {
+				t.Fatalf("general %v: %d %s", bad, r.code, r.raw)
+			}
+		}
 	})
 }
 

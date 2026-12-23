@@ -894,7 +894,7 @@ func (s *server) createSpace(c *call) {
 		Name  string `json:"name"`
 		Inbox string `json:"inbox"`
 		// General is who may open the space beside its members; absent is its organisation's default.
-		General *generalAccess `json:"general"`
+		General json.RawMessage `json:"general"`
 		Storage *struct {
 			// Mode is where the space is stored (docs/api.md, "Storage modes"):
 			// server, own or tenant; absent is the default in effect.
@@ -945,7 +945,7 @@ func (s *server) createSpace(c *call) {
 	}
 	ctx := c.r.Context()
 	if req.General != nil {
-		a, ok := req.General.parse()
+		a, ok := parseGeneral(req.General)
 		if !ok {
 			writeError(c.w, http.StatusBadRequest, "invalid", badGeneral)
 			return
