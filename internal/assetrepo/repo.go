@@ -83,6 +83,14 @@ type Options struct {
 	// OnUsed is told when the first file has gone to the repository; when it
 	// fails it is told again at the next push.
 	OnUsed func() error
+	// OnFailure is told when a refresh or a fetch failed, for whatever reason;
+	// it must not wait for the repository.
+	OnFailure func()
+	// OnFiles, if set, is told whether the repository has files, after each
+	// refresh that worked and before a push; an error fails that operation.
+	OnFiles func(files bool) error
+	// Looks, if set, holds a place for each look for damage under way.
+	Looks chan struct{}
 	// Runner and AllowUnsafe are for tests.
 	Runner      gitstore.Runner
 	AllowUnsafe bool
@@ -125,6 +133,12 @@ type Repo struct {
 	batching bool          // a batch is gathering pending
 	slots    chan struct{} // bounds the fetches by id of this space
 	alone    chan struct{} // one openAlone at a time
+
+	// known: the table is what the branch holds, or held when last fetched:
+	// read from a fetched commit, or the remote answered. While it is not, a
+	// path the table does not have may well be in the repository.
+	lookWaits func() // a test is told that a look waits for a place
+	known     atomic.Bool
 
 	used atomic.Bool
 	seq  atomic.Int64
@@ -171,7 +185,13 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 			}
 		}
 	}
-	if meta.IsRepo(ctx) && isOwnRepo(o.Dir) {
+	// Before any command of Git that writes: with such a HEAD it takes the
+	// directory for none, and would act on a repository above it.
+	head := readHead(o.Dir)
+	if head == headBroken {
+		return nil, fmt.Errorf("%w: its HEAD is empty or not a reference", ErrDamaged)
+	}
+	if head == headOK && meta.IsRepo(ctx) && isOwnRepo(o.Dir) {
 		// A clone of another repository (a crash in the middle of a swap left
 		// it here) is not this one: what it knows of its remote would be read
 		// as this repository's files. It holds nothing of its own (every
@@ -183,7 +203,7 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 			}
 		}
 	}
-	if !meta.IsRepo(ctx) || !isOwnRepo(o.Dir) {
+	if head == headMissing || !meta.IsRepo(ctx) || !isOwnRepo(o.Dir) {
 		if err := os.MkdirAll(o.Dir, 0o755); err != nil {
 			return nil, err
 		}
@@ -206,6 +226,7 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 		if err := r.loadTable(ctx, tip); err != nil {
 			return nil, err
 		}
+		r.known.Store(true)
 	}
 	return r, nil
 }
@@ -422,6 +443,7 @@ func (r *Repo) Refresh(ctx context.Context, force bool) (added, removed []string
 }
 
 func (r *Repo) refreshLocked(ctx context.Context, force bool) (added, removed []string, err error) {
+	defer func() { r.failed(err) }()
 	if !force && !r.lastFresh.IsZero() && time.Since(r.lastFresh) < r.o.FetchFresh {
 		return nil, nil, nil
 	}
@@ -450,17 +472,29 @@ func (r *Repo) refreshLocked(ctx context.Context, force bool) (added, removed []
 		r.mu.Unlock()
 		sort.Strings(removed)
 		r.lastFresh = time.Now()
+		if err := r.refreshed(); err != nil {
+			return nil, removed, err
+		}
 		r.markOK()
 		return nil, removed, nil
 	}
 	tip := r.meta.RemoteTip(ctx, r.o.Branch)
+	if tip == "" && ctx.Err() == nil {
+		return nil, nil, errors.New("the fetched branch of the attachment repository cannot be read from its clone")
+	}
 	r.lastFresh = time.Now()
 	r.markOK()
-	if tip == "" || tip == old {
-		return nil, nil, nil
+	if tip == old {
+		return nil, nil, r.refreshed()
+	}
+	if tip == "" {
+		return nil, nil, nil // the caller's context ended
 	}
 	if old == "" {
 		if err := r.loadTable(ctx, tip); err != nil {
+			return nil, nil, err
+		}
+		if err := r.refreshed(); err != nil {
 			return nil, nil, err
 		}
 		for p := range r.Files() {
@@ -487,8 +521,25 @@ func (r *Repo) refreshLocked(ctx context.Context, force bool) (added, removed []
 	}
 	r.tip = tip
 	r.mu.Unlock()
-	return added, removed, nil
+	return added, removed, r.refreshed()
 }
+
+// refreshed is the end of a refresh that worked: the table can be believed.
+func (r *Repo) refreshed() error {
+	if r.o.OnFiles != nil {
+		if err := r.o.OnFiles(r.Count() > 0); err != nil {
+			return err
+		}
+	}
+	r.known.Store(true)
+	return nil
+}
+
+// Known reports whether the table can be believed when it does not have a path.
+func (r *Repo) Known() bool { return r.known.Load() }
+
+// Distrust makes the table not Known until the next refresh that works.
+func (r *Repo) Distrust() { r.known.Store(false) }
 
 // --- reading ------------------------------------------------------------------------
 
@@ -520,30 +571,45 @@ func (r *Repo) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo,
 	}
 	if err != nil {
 		// Fetched and trimmed away at once: the budget is smaller than the file.
+		if errors.Is(err, fs.ErrNotExist) {
+			err = fmt.Errorf("%w (%v)", ErrOverBudget, err)
+		}
 		return nil, info, &space.NotCachedError{Err: err}
 	}
 	info.Size = fi.Size()
 	return f, info, nil
 }
 
+// errWaitOver ends a fetch whose reader has no time left to wait.
+var errWaitOver = errors.New("assetrepo: the reader's wait is over")
+
 // openAlone fetches one file's contents on its own and opens them, one such
 // read of the space at a time, so that reads that push each other out of a
 // cache too small for them together are each served in turn.
-func (r *Repo) openAlone(ctx context.Context, id string) (*os.File, fs.FileInfo, error) {
+func (r *Repo) openAlone(caller context.Context, id string) (*os.File, fs.FileInfo, error) {
+	// The wait for its turn is part of the wait.
+	wait, waited := FetchWait(caller, batchLimit)
+	defer waited()
+	ctx, cancel := context.WithTimeoutCause(caller, wait, errWaitOver)
+	defer cancel()
 	select {
 	case r.alone <- struct{}{}:
 	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+		if err := caller.Err(); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, &space.NotCachedError{Fetching: true}
 	}
 	defer func() { <-r.alone }()
 	if f, fi, err := r.o.Cache.Open(r.o.Space, id); err == nil {
 		return f, fi, nil
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
 	if err := r.fetchIDs(ctx, []string{id}); err != nil {
+		if context.Cause(ctx) == errWaitOver {
+			return nil, nil, &space.NotCachedError{Fetching: true}
+		}
 		return nil, nil, &space.NotCachedError{Err: err}
 	}
 	f, fi, err := r.o.Cache.Open(r.o.Space, id)
@@ -577,7 +643,9 @@ func (r *Repo) ensure(ctx context.Context, id string, size int64) (shared bool, 
 		}
 	}
 	r.fmu.Unlock()
-	timer := time.NewTimer(space.FetchWait)
+	wait, waited := FetchWait(ctx, space.FetchWait)
+	defer waited()
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-f.done:
@@ -762,6 +830,8 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 				}
 			}
 			return nil
+		case context.Cause(ctx) == errWaitOver:
+			return errWaitOver // says nothing of the remote
 		case len(ids) > 1 && timedOut(err):
 			oneByOne = true
 			for _, id := range ids {
@@ -773,7 +843,7 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 		case len(ids) == 1 && timedOut(err):
 			errs[ids[0]] = r.fail(err) // the others may still come
 			return nil
-		case isNet(err):
+		case isNet(err) && !NotOurRef(err):
 			return r.fail(err)
 		case len(ids) == 1:
 			errs[ids[0]] = err
@@ -798,6 +868,13 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 	}
 	if ok {
 		r.markOK()
+	}
+	for _, err := range errs {
+		if context.Cause(ctx) == errWaitOver {
+			break
+		}
+		r.failed(err)
+		break
 	}
 	return errs
 }
@@ -840,6 +917,13 @@ func (r *Repo) Put(ctx context.Context, files []File, author, committer gitstore
 	for attempt := 0; attempt < 4; attempt++ {
 		if _, _, err := r.refreshLocked(ctx, true); err != nil {
 			return err
+		}
+		// Said before the push: what the repository holds is never less than
+		// what is known of it.
+		if r.o.OnFiles != nil {
+			if err := r.o.OnFiles(true); err != nil {
+				return err
+			}
 		}
 		pushed, err := r.putOnce(ctx, files, author, committer, message)
 		if err == nil {
@@ -1081,3 +1165,13 @@ func (r *Repo) cacheFile(id, path string) error {
 	_, err = r.o.Cache.Put(r.o.Space, id, f)
 	return err
 }
+
+// NotOurRef reports whether a fetch failed because the remote no longer has
+// what was asked for.
+func NotOurRef(err error) bool {
+	var ge *gitstore.GitError
+	return errors.As(err, &ge) && strings.Contains(ge.Stderr, "not our ref")
+}
+
+// ErrOverBudget: the file was fetched and the cache could not keep it.
+var ErrOverBudget = errors.New("the file is larger than the cache may hold")

@@ -586,6 +586,14 @@ func (m *Manager) zipAssets(ctx context.Context, zw *zip.Writer, spaceID, folder
 		}
 		return nil
 	}
+	if !repo.Known() || m.assetsDamaged(spaceID) {
+		// Once more: the table may be had now. A failure starts a rebuild of a
+		// damaged clone, and the note below says what that leaves out.
+		repo.Refresh(ctx, true)
+		if !repo.Known() || m.assetsDamaged(spaceID) {
+			notIncluded = append(notIncluded, "attachments that are not listed here may be missing: they are not in this export, because the attachment repository cannot be read or is being made again; export again later")
+		}
+	}
 	files := repo.Files()
 	rels := make([]string, 0, len(files))
 	for rel := range files {

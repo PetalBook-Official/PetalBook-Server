@@ -264,7 +264,7 @@ func (m *Manager) doMoveBack(ctx context.Context, id string, j *store.Job, p *jo
 		return err
 	}
 	defer release()
-	repo, row, err := m.assetRepo(ctx, id)
+	repo, row, err := m.moveRepo(ctx, id)
 	if err != nil {
 		return err
 	}

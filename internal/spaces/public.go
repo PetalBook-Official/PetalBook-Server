@@ -2,10 +2,15 @@ package spaces
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"strings"
+	"syscall"
 
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/store"
@@ -46,6 +51,7 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 		return nil, 0, "", ErrNotFound
 	}
 	below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/")
+	var repo *backend // the attachment repository, when the space has one
 	if isAsset {
 		if m.bucketActive(ctx, id) != nil {
 			b, err := m.bucketBackendOf(ctx, id)
@@ -61,17 +67,100 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 			if _, ok := r.Lookup(below); ok {
 				return openFrom(backend{m, id, r}, ctx, below)
 			}
+			repo = &backend{m, id, r}
 		}
 	}
 	root, _ := m.paths(id)
 	f, st, err := space.OpenFileIn(root, rel)
 	if err != nil {
-		if errors.Is(err, space.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+		// A name longer than a file's can be is the name of no file.
+		if errors.Is(err, space.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) {
+			if repo != nil && repo.Unknown(below) {
+				if r := repo.repo(); r != nil {
+					m.refreshUnknown(id, r)
+				}
+				return nil, 0, "", errAssetsUnknown()
+			}
 			return nil, 0, "", ErrNotFound
 		}
 		return nil, 0, "", err
 	}
 	return f, st.Size(), "", nil
+}
+
+// PublicAssetAtHand reports whether OpenPublicAsset would read the attachment
+// without fetching it. Nothing is fetched for the answer.
+func (m *Manager) PublicAssetAtHand(ctx context.Context, id, rel string) bool {
+	below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/")
+	if m.single != nil || !isAsset {
+		return true
+	}
+	if m.bucketActive(ctx, id) != nil {
+		b, err := m.bucketBackendOf(ctx, id)
+		if err != nil {
+			return false
+		}
+		if info, ok := b.Lookup(below); ok {
+			return m.AssetCache().Has(id, info.ID)
+		}
+		return true
+	}
+	r, row, err := m.assetRepo(ctx, id)
+	if err != nil {
+		return false
+	}
+	if r == nil || row.MovedBack() {
+		return true
+	}
+	if _, ok := r.Lookup(below); ok {
+		return r.Cached(below)
+	}
+	return true
+}
+
+// PublicAssetID is the content id (Git's name of the blob) and size (-1 when
+// not known without fetching) of the
+// attachment OpenPublicAsset would read, without fetching it: from the table of
+// the bucket or the attachment repository, as last read from it, or else from
+// the file in the space. false when that cannot be told: the table cannot be
+// had (the clone is not open), or the file cannot be read.
+func (m *Manager) PublicAssetID(ctx context.Context, id, rel string) (blob string, size int64, ok bool) {
+	if m.single != nil {
+		return "", 0, false
+	}
+	if below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/"); isAsset {
+		var backend space.AssetBackend
+		if m.bucketActive(ctx, id) != nil {
+			b, err := m.bucketBackendOf(ctx, id)
+			if err != nil {
+				return "", 0, false
+			}
+			backend = b
+		} else if r, row, err := m.assetRepo(ctx, id); err != nil {
+			return "", 0, false
+		} else if r != nil && !row.MovedBack() {
+			if info, ok := r.Lookup(below); ok {
+				return info.ID, info.Size, true
+			}
+		}
+		if backend != nil {
+			if info, ok := backend.Lookup(below); ok {
+				return info.ID, info.Size, true
+			}
+		}
+	}
+	root, _ := m.paths(id)
+	f, st, err := space.OpenFileIn(root, rel)
+	if err != nil {
+		return "", 0, false
+	}
+	defer f.Close()
+	h := sha1.New() //nolint:gosec // Git's own object names
+	fmt.Fprintf(h, "blob %d\x00", st.Size())
+	if n, err := io.Copy(h, f); err != nil || n != st.Size() {
+		return "", 0, false
+	}
+	return hex.EncodeToString(h.Sum(nil)), st.Size(), true
 }
 
 func openFrom(b space.AssetBackend, ctx context.Context, below string) (*os.File, int64, string, error) {

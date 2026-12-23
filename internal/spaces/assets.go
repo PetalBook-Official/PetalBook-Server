@@ -64,6 +64,10 @@ type assetState struct {
 	// row and to replace or remove its directory: an open in the middle of a
 	// swap would make the directory again, from the row before it.
 	opening map[string]*sync.Mutex
+	// heals is what is known of the rebuilding of a damaged clone, per space,
+	// and looks bounds how many clones are looked at for damage at once.
+	heals map[string]*assetHeal
+	looks chan struct{}
 }
 
 func (m *Manager) assetsDir(id string) string { return filepath.Join(m.opt.DataDir, "assetrepos", id) }
@@ -76,6 +80,7 @@ func (m *Manager) AssetCache() *assetcache.Cache {
 		m.as.backing = map[string]bool{}
 		m.as.phase = map[string]string{}
 		m.as.pinned = map[string]bool{}
+		m.as.looks = make(chan struct{}, 2)
 		c, err := assetcache.Open(assetcache.Options{
 			Dir:    filepath.Join(m.opt.DataDir, "assetcache"),
 			Budget: m.attachmentCap,
@@ -293,6 +298,9 @@ func (m *Manager) openAssetRepo(ctx context.Context, id string, row *store.Remot
 		Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe,
 		NetTimeout: m.opt.NetTimeout, FetchFresh: m.opt.FetchFresh, Logger: m.log.With("space", id, "repository", "assets"),
 		ClearStaleLocks: m.opt.Serve, // the server holds serve.lock
+		OnFailure:       func() { m.healAssets(id) },
+		Looks:           m.as.looks,
+		OnFiles:         func(files bool) error { return m.assetsRefreshed(id, files) },
 	})
 }
 
@@ -355,7 +363,7 @@ func (m *Manager) assetRepoLocked(ctx context.Context, id string) (*assetrepo.Re
 	}
 	r, err = m.openAssetRepo(ctx, id, row)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, m.assetOpenFailed(ctx, id, err)
 	}
 	m.as.mu.Lock()
 	if cur := m.as.repos[id]; cur != nil {
@@ -385,17 +393,59 @@ func (m *Manager) forgetAssetRepo(id string) *assetrepo.Repo {
 	return r
 }
 
-// backend is the space's view of its attachment repository.
+// backend is the space's view of its attachment repository. r is the one the
+// space was given (nil when the clone was too damaged to open); what is used is
+// the one open for the space now (repo), which a rebuild or a new connection
+// changes.
 type backend struct {
 	m  *Manager
 	id string
 	r  *assetrepo.Repo
 }
 
-func (b backend) Lookup(rel string) (space.AssetInfo, bool) { return b.r.Lookup(rel) }
+// repo is the repository open for the space, nil while there is none.
+func (b backend) repo() *assetrepo.Repo {
+	b.m.as.mu.Lock()
+	defer b.m.as.mu.Unlock()
+	return b.m.as.repos[b.id]
+}
+
+// none is the answer of a request that found no repository open. A look is
+// started, which makes a damaged clone again or opens a whole one.
+func (b backend) none() error {
+	b.m.healAssets(b.id)
+	if b.m.assetsDamaged(b.id) {
+		return errAssetsRebuilding()
+	}
+	return &space.UnavailableError{Msg: "The attachment repository was just replaced or taken away; try again."}
+}
+
+// Unknown: a file the table does not have may well be there.
+func (b backend) Unknown(string) bool {
+	r := b.repo()
+	return r == nil || !r.Known() || b.m.assetsDamaged(b.id)
+}
+
+func (b backend) Lookup(rel string) (space.AssetInfo, bool) {
+	if r := b.repo(); r != nil {
+		return r.Lookup(rel)
+	}
+	return space.AssetInfo{}, false
+}
 
 func (b backend) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo, error) {
-	return b.r.Open(ctx, rel)
+	r := b.repo()
+	if r == nil {
+		return nil, space.AssetInfo{}, b.none()
+	}
+	f, info, err := r.Open(ctx, rel)
+	if errors.Is(err, space.ErrNotFound) && b.Unknown(rel) {
+		err = errAssetsUnknown()
+		if b.m.assetsDamaged(b.id) {
+			err = errAssetsRebuilding()
+		}
+	}
+	return f, info, err
 }
 
 // Direct: uploads go to the repository, except while the attachments of the
@@ -416,7 +466,11 @@ func (b backend) Put(ctx context.Context, files []space.AssetFile, author, commi
 	if len(files) > 1 {
 		msg = fmt.Sprintf("Add %d attachments", len(files))
 	}
-	return b.r.Put(ctx, fs, author, committer, msg)
+	r := b.repo()
+	if r == nil {
+		return b.none()
+	}
+	return r.Put(ctx, fs, author, committer, msg)
 }
 
 // The attachment repository takes part in the removal of attachments no page
@@ -428,14 +482,19 @@ func (b backend) Put(ctx context.Context, files []space.AssetFile, author, commi
 var _ space.AssetCleaner = backend{}
 
 func (b backend) Files() []space.AssetListing {
-	if !b.idle() {
+	r := b.repo()
+	if !b.idle() || r == nil {
 		return nil
 	}
-	return b.r.Listing()
+	return r.Listing()
 }
 
 func (b backend) Added(ctx context.Context) (map[string]time.Time, error) {
-	return b.r.Added(ctx)
+	r := b.repo()
+	if r == nil {
+		return nil, b.none()
+	}
+	return r.Added(ctx)
 }
 
 // idle reports that no move of the space's attachments is queued or running:
@@ -457,18 +516,30 @@ func (b backend) Remove(ctx context.Context, rels []string, message string, auth
 	if err := b.copying(); err != nil {
 		return "", err
 	}
-	return b.r.RemoveFiles(ctx, rels, message, author, committer)
+	r := b.repo()
+	if r == nil {
+		return "", b.none()
+	}
+	return r.RemoveFiles(ctx, rels, message, author, committer)
 }
 
 func (b backend) Removals(ctx context.Context) ([]space.AssetRemoval, error) {
-	return b.r.Removals(ctx)
+	r := b.repo()
+	if r == nil {
+		return nil, b.none()
+	}
+	return r.Removals(ctx)
 }
 
 func (b backend) Restore(ctx context.Context, files []space.AssetRestore, message string, author, committer gitstore.Identity) (string, error) {
 	if err := b.copying(); err != nil {
 		return "", err
 	}
-	return b.r.RestoreFiles(ctx, files, message, author, committer)
+	r := b.repo()
+	if r == nil {
+		return "", b.none()
+	}
+	return r.RestoreFiles(ctx, files, message, author, committer)
 }
 
 // attachAssets gives a space that was just opened its attachment repository.
@@ -487,7 +558,15 @@ func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) 
 	}
 	r, row, err := m.assetRepo(ctx, id)
 	if err != nil {
-		m.log.Error("could not open the attachment repository of a space; its attachments are not available", "space", id, "error", err)
+		// It has the repository all the same, so that nothing is stored in the
+		// space instead: a request starts the look that opens it, or makes a
+		// damaged clone again.
+		if row, rerr := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); rerr == nil && row.URL != "" && !row.MovedBack() {
+			sp.SetAssets(backend{m, id, nil})
+		}
+		if !errors.Is(err, assetrepo.ErrDamaged) {
+			m.log.Error("could not open the attachment repository of a space; its attachments are not available", "space", id, "error", err)
+		}
 		return
 	}
 	if r == nil || row.MovedBack() {
@@ -690,7 +769,11 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	if old != nil && old.URL != remote.URL {
 		// Files it had when it was connected (or that went to it without being
 		// recorded): the space may refer to them.
-		if r, _, _ := m.assetRepo(ctx, id); r != nil && r.Count() > 0 {
+		r, err := m.assetsToLetGo(ctx, id, old)
+		if err != nil {
+			return nil, err
+		}
+		if r != nil && r.Count() > 0 {
 			return nil, assetsConflict("The attachment repository has files; it cannot be replaced by another one.")
 		}
 	}
@@ -791,6 +874,10 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 		}
 		return nil, errors.Join(err, errors.New("the attachment repository could not be opened"))
 	}
+	// The row is the new one now.
+	if err := store.SetAssetsFoundEmpty(ctx, m.opt.Store.Q(), id, repo.Count() == 0); err != nil {
+		m.log.Warn("could not record what an attachment repository holds", "space", id, "error", err)
+	}
 	h.Space.SetAssets(backend{m, id, r})
 	m.goBg(func() { m.refreshAssets(id, h.Space) })
 	return m.assetsView(ctx, h, arow), nil
@@ -798,8 +885,8 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 
 // reattachAssets gives the space the repository the row names after a swap
 // that failed: the swap has put the old directory back, and the repository
-// the space held was closed for it. When it cannot be opened, the space keeps
-// the closed one (an upload then answers that the repository is unavailable)
+// the space held was closed for it. When it cannot be opened, there is none for
+// the space to use (an upload then answers that the repository is unavailable)
 // and the row says so.
 func (m *Manager) reattachAssets(h *Handle, id string) {
 	ctx := context.WithoutCancel(context.Background())
@@ -845,8 +932,6 @@ func (m *Manager) swapAssetRepo(ctx context.Context, id, trial string, repo *ass
 	l := m.assetOpenLock(id)
 	l.Lock()
 	defer l.Unlock()
-	dir := m.assetsDir(id)
-	aside := dir + ".old"
 	// Closed after the operations on it have ended: a push still running would
 	// write in the directory that is moved here.
 	m.forgetAssetRepo(id)
@@ -854,31 +939,52 @@ func (m *Manager) swapAssetRepo(ctx context.Context, id, trial string, repo *ass
 	if err := m.flushClone(ctx, trial); err != nil {
 		return nil, nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+	err := m.exchangeAssetsDir(id, trial, func() error {
+		m.at("assets-swap-row")
+		row.State, row.LastSync, row.Updated = store.RemoteOK, m.opt.Now(), m.opt.Now()
+		row.Role = store.RoleAssets
+		return store.PutRemote(ctx, m.opt.Store.Q(), row)
+	})
+	if err != nil {
 		return nil, nil, err
 	}
+	m.clearAssetsDamaged(id) // another clone is in place
+	m.noteConnected(id, true)
+	return m.assetRepoLocked(ctx, id)
+}
+
+// exchangeAssetsDir puts the directory trial, which is on the disk, in the
+// place of the space's, and calls commit (nil for none) once that is on the
+// disk too. The caller holds the space's open lock and has closed the
+// repositories of both.
+func (m *Manager) exchangeAssetsDir(id, trial string, commit func() error) error {
+	dir := m.assetsDir(id)
+	aside := dir + ".old"
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return err
+	}
 	if m.dropOldAssets(id); pathExists(aside) {
-		return nil, nil, errors.New("what an earlier replacement set aside could not be removed")
+		return errors.New("what an earlier replacement set aside could not be removed")
 	}
 	hadOld := true
 	if err := os.Rename(dir, aside); err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, err
+			return err
 		}
 		hadOld = false
 	}
 	// Back to what there was; the caller opens it again.
-	rollback := func(moved bool, cause error) (*assetrepo.Repo, *store.Remote, error) {
+	rollback := func(moved bool, cause error) error {
 		if moved {
 			os.Rename(dir, trial) // not deleted in place: a stop would leave a part of it there
 		}
 		if hadOld {
 			if err := os.Rename(aside, dir); err != nil {
 				m.log.Error("could not put back the directory of an attachment repository", "space", id, "error", err)
-				return nil, nil, errors.Join(cause, err)
+				return errors.Join(cause, err)
 			}
 		}
-		return nil, nil, cause
+		return cause
 	}
 	m.at("assets-swap")
 	if err := os.Rename(trial, dir); err != nil {
@@ -887,15 +993,13 @@ func (m *Manager) swapAssetRepo(ctx context.Context, id, trial string, repo *ass
 	if err := m.syncDir(filepath.Dir(dir)); err != nil {
 		return rollback(true, err)
 	}
-	m.at("assets-swap-row")
-	row.State, row.LastSync, row.Updated = store.RemoteOK, m.opt.Now(), m.opt.Now()
-	row.Role = store.RoleAssets
-	if err := store.PutRemote(ctx, m.opt.Store.Q(), row); err != nil {
-		return rollback(true, err)
+	if commit != nil {
+		if err := commit(); err != nil {
+			return rollback(true, err)
+		}
 	}
 	m.dropOldAssets(id)
-	m.noteConnected(id, true)
-	return m.assetRepoLocked(ctx, id)
+	return nil
 }
 
 // checkTargetAssets holds the attachment repository of a space made at a target
@@ -962,7 +1066,11 @@ func (m *Manager) disconnectAssetsOf(ctx context.Context, id string, sp *space.S
 	// Nothing has gone to it, but what it holds may be in the table from before
 	// (an empty one cannot be told from a used one by the rows alone). After a
 	// move back it holds what the space has too.
-	if r, _, _ := m.assetRepo(ctx, id); r != nil && r.Count() > 0 && !row.MovedBack() {
+	r, err := m.assetsToLetGo(ctx, id, row)
+	if err != nil {
+		return err
+	}
+	if r != nil && r.Count() > 0 && !row.MovedBack() {
 		return assetsConflict("The attachment repository has files; the space may refer to them.")
 	}
 	m.at("assets-disconnect")
@@ -982,12 +1090,15 @@ func (m *Manager) disconnectAssetsOf(ctx context.Context, id string, sp *space.S
 		held = err
 	case cur.HasAssets() || (closed != nil && closed.Count() > 0 && !cur.MovedBack()):
 		held = assetsConflict("The attachment repository has files; the space may refer to them.")
+	case !cur.MovedBack() && !cur.FoundEmpty && (m.assetsDamaged(id) || closed != nil && !closed.Known()):
+		held = errAssetsUnknown()
 	}
 	if held != nil {
 		// Put back as it was: the repository is opened again from its row.
 		if r, _, rerr := m.assetRepoLocked(context.WithoutCancel(ctx), id); rerr == nil && r != nil {
 			sp.SetAssets(backend{m, id, r})
 		} else if rerr != nil {
+			sp.SetAssets(backend{m, id, nil})
 			m.log.Error("could not open the attachment repository again after a disconnect that did not go through", "space", id, "error", rerr)
 		}
 		return held
@@ -996,6 +1107,7 @@ func (m *Manager) disconnectAssetsOf(ctx context.Context, id string, sp *space.S
 		return err
 	}
 	m.noteConnected(id, false)
+	m.clearAssetsDamaged(id)
 	if r := os.RemoveAll(m.assetsDir(id)); r != nil {
 		m.log.Warn("could not remove the files of an attachment repository", "space", id, "error", r)
 	}
@@ -1024,6 +1136,7 @@ func (m *Manager) assetsGone(id string) {
 	m.forgetAssetRepo(id)
 	os.RemoveAll(m.assetsDir(id))
 	os.RemoveAll(m.assetsDir(id) + ".old")
+	os.RemoveAll(m.assetsDir(id) + ".heal")
 	l.Unlock()
 	if c := m.AssetCache(); c != nil {
 		c.DropSpace(id)
