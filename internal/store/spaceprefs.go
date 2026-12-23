@@ -79,12 +79,12 @@ func PinSpace(ctx context.Context, q Q, userID, spaceID string, reachable map[st
 }
 
 // UnpinSpace removes a person's pin of a space (nothing when there is none);
-// a row that holds neither a pin nor a visit goes.
+// a row that holds nothing else (no visit, not added to their list) goes.
 func UnpinSpace(ctx context.Context, q Q, userID, spaceID string) error {
 	if _, err := q.Exec(ctx, `UPDATE space_prefs SET pinned_at = NULL WHERE user_id = ? AND space_id = ?`, userID, spaceID); err != nil {
 		return err
 	}
-	_, err := q.Exec(ctx, `DELETE FROM space_prefs WHERE user_id = ? AND space_id = ? AND pinned_at IS NULL AND visited_at IS NULL`, userID, spaceID)
+	_, err := q.Exec(ctx, `DELETE FROM space_prefs WHERE user_id = ? AND space_id = ? AND pinned_at IS NULL AND visited_at IS NULL AND added_at IS NULL`, userID, spaceID)
 	return err
 }
 

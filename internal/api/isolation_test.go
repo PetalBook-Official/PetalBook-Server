@@ -418,8 +418,10 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/people":   {kind: isoList},
 	"GET /api/settings": {kind: isoList},
 	"GET /api/spaces":   {kind: isoList},
-	"GET /api/search":   {kind: isoList},
-	"POST /api/spaces":  {kind: isoExempt, reason: "makes a space of the caller's own tenant"},
+	// The open spaces of the one organisation the request is of, which the caller stands in (sharing_test.go).
+	"GET /api/spaces/open": {kind: isoList},
+	"GET /api/search":      {kind: isoList},
+	"POST /api/spaces":     {kind: isoExempt, reason: "makes a space of the caller's own tenant"},
 
 	"GET /api/users":                     {kind: isoList},
 	"POST /api/admin/users/{id}/view-as": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.userB} }, body: func(f *tenFx, id string) any { return map[string]any{"reason": "looking"} }},

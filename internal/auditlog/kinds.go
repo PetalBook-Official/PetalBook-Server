@@ -190,6 +190,7 @@ var registered = []Kind{
 	// A person added to a space directly, given another role, or taken out or leaving ("via": member, admin,
 	// self, move, merge); in the organisation the space belongs to (5.10 part 4).
 	{Name: "space_member_added", Category: Admin},
+	{Name: "space_sharing_changed", Category: Admin},
 	{Name: "space_member_role_changed", Category: Admin},
 	{Name: "space_member_removed", Category: Admin},
 	{Name: "token_created", Category: Admin},

@@ -465,6 +465,13 @@ var routeTable = []route{
 
 	{"GET", "/api/spaces", signedIn.always(), false, false, false, shared((*localapi.Handlers).ListSpaces)},
 	{"GET", "/api/search", signedIn.always(), false, false, false, (*server).searchEverywhere},
+	// A space open to its organisation (sharing.go; Core's docs/api.md, "Sharing").
+	{"GET", "/api/spaces/open", signedIn.always(), true, false, false, (*server).listOpenSpaces},
+	{"GET", "/api/spaces/{space}", inSpace(perm.Read).always(), true, false, false, (*server).getSpace},
+	{"GET", "/api/spaces/{space}/sharing", inSpace(perm.Read).always(), true, false, false, (*server).getSharing},
+	{"PUT", "/api/spaces/{space}/sharing", inSpace(perm.Members).always(), true, false, false, (*server).putSharing},
+	{"PUT", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).always(), true, false, false, (*server).addToList},
+	{"DELETE", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).always(), true, false, false, (*server).removeFromList},
 	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, unlessCritical("create_space", (*server).createSpace)},
 	{"PATCH", "/api/spaces/{space}", inSpace(perm.Manage).always(), true, false, false, (*server).renameSpace},
 	{"PUT", "/api/spaces/{space}/pin", inSpaceMembership(perm.Read).always(), false, false, false, (*server).pinSpace},
@@ -926,6 +933,14 @@ var indexOnlyRoutes = map[string]bool{
 	"GET /api/spaces/{space}/people": true,
 }
 
+// infoOnlyRoutes are the space routes that say what the space is, from the
+// database and what is kept in memory: the space itself is not opened (c.sp.Space
+// is nil), so an evicted or archived one stays so, and none is a visit.
+var infoOnlyRoutes = map[string]bool{
+	"GET /api/spaces/{space}":         true,
+	"GET /api/spaces/{space}/sharing": true,
+}
+
 // indexOnly says whether this request can be answered by the index of an
 // evicted space.
 func indexOnly(rt route, r *http.Request) bool {
@@ -945,6 +960,7 @@ func (s *server) openSpace(c *call, rt route) bool {
 	w, r := c.w, c.r
 	need := rt.access.need
 	spaceID := r.PathValue("space")
+	infoOnly := infoOnlyRoutes[rt.method+" "+rt.pattern]
 	if g := c.p.Grant; g != nil {
 		// A token reaches only the spaces it names, and never more than its
 		// owner has there now: the owner's own membership decides, not the
@@ -959,7 +975,9 @@ func (s *server) openSpace(c *call, rt route) bool {
 		}
 		var h *spaces.Handle
 		var err error
-		if indexOnly(rt, r) {
+		if infoOnly {
+			h, err = s.spaces.OpenMemberInfo(r.Context(), c.p.User, spaceID)
+		} else if indexOnly(rt, r) {
 			h, err = s.spaces.OpenMemberIndex(r.Context(), c.p.User, spaceID)
 		} else {
 			h, err = s.spaces.OpenMember(r.Context(), c.p.User, spaceID)
@@ -991,6 +1009,12 @@ func (s *server) openSpace(c *call, rt route) bool {
 	if self {
 		// Acting on one's own membership (leaving, pinning) needs no open space.
 		h, err = s.spaces.OpenMembership(r.Context(), c.p.User, spaceID)
+		if errors.Is(err, spaces.ErrNotFound) && rt.method == http.MethodPut && rt.pattern == "/api/spaces/{space}/added" &&
+			s.spaces.AdminManages(r.Context(), c.p.User, c.p.Access, spaceID) {
+			// An administrator sees the space they manage: it is theirs to know of, not to add.
+			writeError(w, http.StatusForbidden, "no_permission", "The space is not open to you, so it cannot be added to your list.")
+			return false
+		}
 	}
 	if !self || (errors.Is(err, spaces.ErrNotFound) && !rt.access.membership) {
 		// A space reached otherwise than as its member (an administrator's way in) is its tenant's too: the
@@ -1005,7 +1029,9 @@ func (s *server) openSpace(c *call, rt route) bool {
 			c.entered = tenant
 			return true
 		}
-		if indexOnly(rt, r) {
+		if infoOnly {
+			h, err = s.spaces.OpenInfoAs(r.Context(), c.p.User, c.p.Access, spaceID, admit)
+		} else if indexOnly(rt, r) {
 			h, err = s.spaces.OpenIndexAs(r.Context(), c.p.User, c.p.Access, spaceID, admit)
 		} else {
 			h, err = s.spaces.OpenAs(r.Context(), c.p.User, c.p.Access, spaceID, admit)
@@ -1036,7 +1062,9 @@ func (s *server) openSpace(c *call, rt route) bool {
 		c.sp = nil
 		return false
 	}
-	if h.Info.ViaAdmin {
+	// What a space gives everyone in its organisation is no view: an administrator who has it reads as they do.
+	adminOnly := h.Info.ViaAdmin && !h.Info.ViaOrg
+	if adminOnly {
 		h.Info.Perms, h.Info.Viewing = s.withView(c, rt, h.Info.Perms, spaceID)
 	}
 	if self {
@@ -1050,7 +1078,7 @@ func (s *server) openSpace(c *call, rt route) bool {
 	}
 	// Opening a space is a visit of the person who opened it (prefs.go): a note in memory, written later in
 	// a batch. Not a visit: an administrator's way in, a view as another person, a route about the membership.
-	if !self && !h.Info.ViaAdmin && c.viewAs == nil {
+	if !self && !adminOnly && c.viewAs == nil && !infoOnly {
 		s.spaces.NoteVisit(c.p.User.ID, spaceID)
 	}
 	return true

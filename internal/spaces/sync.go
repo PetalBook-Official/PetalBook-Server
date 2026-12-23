@@ -513,6 +513,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		return Info{}, err
 	}
 	now := m.opt.Now()
+	orgRole, err := m.newSpaceRole(ctx, tenantID)
+	if err != nil {
+		os.RemoveAll(m.assetsDir(id))
+		return Info{}, err
+	}
 	m.createMu.Lock()
 	unreserve() // the row below takes the place
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
@@ -524,6 +529,9 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 			return err
 		}
 		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, now); err != nil {
+			return err
+		}
+		if err := storeNewRole(ctx, q, id, orgRole); err != nil {
 			return err
 		}
 		if err := store.AddMember(ctx, q, id, userID, perm.Owner, now); err != nil {
@@ -562,6 +570,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	endStaging() // the space has its member now: the checks apply from here on
 	committed = true
 	stg.Commit(userID)
+	m.refreshOpen(ctx, id)
 	m.usageAdded(ctx, store.Touched{UserID: userID, TenantID: tenantID})
 	m.setSync(id, row.State)
 	m.markCache(id, stg.sp)
@@ -572,7 +581,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		}
 	}
 	m.schedulePull(id)
-	return Info{ID: id, Name: stg.Name(), Role: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State, Assets: m.assetsModeOf(arow != nil)}, nil
+	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: id, Name: stg.Name(), Role: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State, Assets: m.assetsModeOf(arow != nil)}), nil
 }
 
 func (m *Manager) hook(step string) {
@@ -817,10 +826,18 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		return Info{}, err
 	}
 	now := m.opt.Now()
+	orgRole, err := m.newSpaceRole(ctx, tenantID)
+	if err != nil {
+		os.RemoveAll(m.assetsDir(id))
+		return Info{}, err
+	}
 	m.createMu.Lock()
 	unreserve() // the row below takes the place
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, now); err != nil {
+			return err
+		}
+		if err := storeNewRole(ctx, q, id, orgRole); err != nil {
 			return err
 		}
 		if err := store.AddMember(ctx, q, id, userID, perm.Owner, now); err != nil {
@@ -834,11 +851,12 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 	}
 	committed = true
 	stg.Commit(userID)
+	m.refreshOpen(ctx, id)
 	m.usageAdded(ctx, store.Touched{UserID: userID, TenantID: tenantID})
 	m.setSync(id, row.State)
 	m.markCache(id, stg.sp)
 	m.schedulePull(id)
-	return Info{ID: id, Name: stg.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State}, nil
+	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: id, Name: stg.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State}), nil
 }
 
 // planCreate and resolveExisting ask a provider for a space of the scope: one

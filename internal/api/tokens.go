@@ -77,6 +77,10 @@ func tokenAllowed(rt route) bool {
 		if strings.HasSuffix(rt.pattern, "/draft") || strings.HasSuffix(rt.pattern, "/commit") {
 			return false
 		}
+		// Who a space is open to is asked by a person.
+		if strings.HasSuffix(rt.pattern, "/sharing") {
+			return false
+		}
 		// A to-do is its person's own (todos.go).
 		if strings.HasSuffix(rt.pattern, "/todo") {
 			return false
@@ -161,6 +165,13 @@ func (s *server) visibleSpaces(c *call) ([]spaces.Info, error) {
 	}
 	g := c.p.Grant
 	if g == nil {
+		// An administrator who added a space they are not a member of has there what they manage it with too.
+		for i := range l {
+			if l[i].Added && c.p.Access.Can(authz.TenantSpacesManage, l[i].TenantID) {
+				l[i].Perms |= spaces.AdminPerms
+				l[i].Role, l[i].ViaAdmin = "", true
+			}
+		}
 		return l, nil
 	}
 	out := make([]spaces.Info, 0, len(g.Spaces))

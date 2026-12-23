@@ -74,6 +74,14 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/admin/usage/clients": {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	// A site's openings, for who manages its space (clientinfo_test.go).
 	"GET /api/spaces/{space}/publishing/traffic": {"ok", "ok", "403 no_permission", "403 token_scope"},
+	// Opening a space to everyone in its organisation (sharing_test.go): one space and its sharing are read by those who read it,
+	// changing it takes the members permission (an administrator of the organisation may narrow), one's own list is a session's.
+	"GET /api/spaces/open":             {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/spaces/{space}":          {"403 no_permission", "403 no_permission", "ok", "ok"},
+	"GET /api/spaces/{space}/sharing":  {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/spaces/{space}/sharing":  {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"PUT /api/spaces/{space}/added":    {"403 no_permission", "403 no_permission", "ok", "403 token_scope"},
+	"DELETE /api/spaces/{space}/added": {"404 not_found", "404 not_found", "ok", "403 token_scope"},
 	// Traffic of public sites: whoever may list the spaces (traffic_test.go).
 	"GET /api/admin/publishing/traffic":         {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"GET /api/admin/publishing/traffic/{space}": {"ok", "ok", "403 forbidden", "403 token_scope"},

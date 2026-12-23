@@ -512,8 +512,8 @@ func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *ten
 	}
 	sp := []spaceOut{}
 	for _, in := range list {
-		if !gates.open(in.TenantID) {
-			continue
+		if in.Added || !gates.open(in.TenantID) {
+			continue // a space they added is its organisation's, not their account's
 		}
 		role := in.Role
 		if in.RoleName != "" {
@@ -600,7 +600,7 @@ func (m *Manager) accountTodos(ctx context.Context, userID string, gates acctGat
 		if r.HasPage() {
 			in, ok, err := m.ReadableSpace(ctx, userID, r.SpaceID)
 			switch {
-			case err != nil || !ok || !gates.open(in.TenantID):
+			case err != nil || !ok || in.orgOnly || !gates.open(in.TenantID):
 				o.Access = "lost"
 			default:
 				title := r.PageTitle
