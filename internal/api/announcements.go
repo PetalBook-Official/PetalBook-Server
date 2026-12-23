@@ -70,8 +70,9 @@ func (s *server) initAnnouncements() {
 	if s.auth != nil {
 		st := s.opt.Store
 		s.auth.SetAnnouncementMarks(func(ctx context.Context, userID string) (map[string]bool, error) {
-			if len(live.Items(ctx)) == 0 {
-				return nil, nil
+			items, err := live.Items(ctx)
+			if len(items) == 0 {
+				return nil, err // not known to be none: nothing is kept
 			}
 			return store.AnnouncementMarks(ctx, st.Q(), userID)
 		})
@@ -82,15 +83,17 @@ func (s *server) initAnnouncements() {
 
 // announcementsFor are the announcements that apply to who asks, newest first.
 // A view as a person and a token are given none. No query is made but once for
-// each copy of the account the sign-in service loads.
+// each copy of the account the sign-in service loads. While the announcements
+// or what the person read cannot be read there is an error: none may be shown
+// then, or a closed bar would come back.
 func (s *server) announcementsFor(c *call) ([]announce.Entry, error) {
 	if s.announced == nil || s.auth == nil || c.p == nil || c.self == nil || c.viewAs != nil || c.p.Grant != nil || c.p.Restricted || s.emergencyHolds(c, c.scope.tenant) {
 		return nil, nil
 	}
 	ctx := c.r.Context()
-	items := s.announced.Items(ctx)
+	items, err := s.announced.Items(ctx)
 	if len(items) == 0 {
-		return nil, nil
+		return nil, err
 	}
 	u := c.self.User
 	p := announce.Person{ID: u.ID, Created: u.Created, Only: auth.ScopedTo(c.self), Members: map[string]announce.Membership{}}
@@ -113,8 +116,12 @@ func (s *server) announcementsFor(c *call) ([]announce.Entry, error) {
 func (h serverHost) Announcements(lc *localapi.Call) (localapi.Announcements, error) {
 	c := callOf(lc)
 	entries, err := h.s.announcementsFor(c)
+	if err != nil {
+		// The notification center does without them; it does not fail.
+		h.s.log.Warn("could not work out a person's announcements", "error", err)
+	}
 	if err != nil || len(entries) == 0 {
-		return localapi.Announcements{}, err
+		return localapi.Announcements{}, nil
 	}
 	var out localapi.Announcements
 	for _, e := range entries {
@@ -666,15 +673,19 @@ func announcementProblems(w http.ResponseWriter, problems []announce.Problem) {
 	writeJSON(w, http.StatusBadRequest, errorBody{Error: "announcement_problems", Message: "The announcement cannot be sent as it is.", Problems: problems})
 }
 
-// sendable is the draft of the id, when it can be sent; it answers and returns
-// false otherwise.
-func (s *server) sendable(c *call, id string) (store.Announcement, bool) {
+// sendable is the draft of the id, when it can be sent and, with rev set, is of
+// that revision; it answers and returns false otherwise.
+func (s *server) sendable(c *call, id string, rev int64) (store.Announcement, bool) {
 	a, ok := s.announcement(c, id)
 	if !ok {
 		return a, false
 	}
 	if a.State != store.AnnouncementDraft {
 		announcementState(c.w, a.State, "Only a draft can be sent.")
+		return a, false
+	}
+	if rev != 0 && rev != a.Rev {
+		writeError(c.w, http.StatusConflict, "conflict", "The draft was changed since it was opened.")
 		return a, false
 	}
 	if p := announce.Check(a.Texts, a.Lang); len(p) > 0 {
@@ -692,7 +703,11 @@ func (s *server) planAnnouncement(c *call, req confirmRequest) (confirmPlan, boo
 		writeError(c.w, http.StatusNotFound, "not_found", "No such action.")
 		return confirmPlan{}, false
 	}
-	a, ok := s.sendable(c, req.Announcement)
+	if req.Rev == 0 {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Name the revision of the draft that is to be sent.")
+		return confirmPlan{}, false
+	}
+	a, ok := s.sendable(c, req.Announcement, req.Rev)
 	if !ok {
 		return confirmPlan{}, false
 	}
@@ -742,8 +757,11 @@ func (s *server) adminSendAnnouncement(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Scheduling an announcement is not available yet.")
 		return
 	}
-	a, ok := s.sendable(c, c.r.PathValue("id"))
+	// Whatever the outcome, what is held is read again: a change may have been
+	// made and answered with an error, and this may be its retry.
+	a, ok := s.sendable(c, c.r.PathValue("id"), 0)
 	if !ok {
+		s.announced.Changed()
 		return
 	}
 	ctx := c.r.Context()
@@ -769,7 +787,7 @@ func (s *server) adminSendAnnouncement(c *call) {
 		refused(err)
 		return
 	}
-	if !s.useConfirm(c, req.Confirm, confirmRequest{Action: confirmSendAnnouncement, Announcement: a.ID}) {
+	if !s.useConfirm(c, req.Confirm, confirmRequest{Action: confirmSendAnnouncement, Announcement: a.ID, Rev: a.Rev}) {
 		return
 	}
 	now := s.now()
@@ -777,16 +795,17 @@ func (s *server) adminSendAnnouncement(c *call) {
 	if a.Bar {
 		a.BarUntil = now.AddDate(0, 0, a.BarDays)
 	}
-	if err := s.opt.Store.Tx(ctx, func(q store.Q) error {
+	err := s.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := tooMany(q); err != nil {
 			return err
 		}
 		return store.PublishAnnouncement(ctx, q, a)
-	}); err != nil {
+	})
+	s.announced.Changed()
+	if err != nil {
 		refused(err)
 		return
 	}
-	s.announced.Changed()
 	people := int64(0)
 	if langs, err := store.AccountLanguages(ctx, s.opt.Store.Q()); err == nil {
 		for _, l := range langs {
@@ -815,6 +834,7 @@ func (s *server) adminSetAnnouncementBar(c *call) {
 		return
 	}
 	err = store.SetAnnouncementBarUntil(c.r.Context(), s.opt.Store.Q(), a.ID, until, now)
+	s.announced.Changed()
 	if errors.Is(err, store.ErrAnnouncementChanged) {
 		announcementState(c.w, a.State, "Only a live announcement with a bar has an end of its bar.")
 		return
@@ -823,7 +843,7 @@ func (s *server) adminSetAnnouncementBar(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	s.announced.Changed()
+	s.auditAnnouncement(c, auth.AuditEvent{Kind: "announcement_bar_changed"}, a, map[string]any{"until": rfc3339(until)})
 	s.answerAnnouncement(c, http.StatusOK, a.ID)
 }
 
@@ -834,6 +854,7 @@ func (s *server) adminWithdrawAnnouncement(c *call) {
 	}
 	ctx := c.r.Context()
 	err := store.WithdrawAnnouncement(ctx, s.opt.Store.Q(), a.ID, s.now())
+	s.announced.Changed()
 	if errors.Is(err, store.ErrAnnouncementChanged) {
 		announcementState(c.w, a.State, "Only a live announcement can be withdrawn.")
 		return
@@ -842,7 +863,6 @@ func (s *server) adminWithdrawAnnouncement(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	s.announced.Changed()
 	reads, err := store.CountAnnouncementReads(ctx, s.opt.Store.Q(), a.ID)
 	if err != nil {
 		s.log.Warn("could not count who read an announcement", "error", err)

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"petalbook.app/server/internal/store"
 )
 
 // announcementFx are the two organizations of tenFx with the site's
@@ -24,9 +26,15 @@ func announceDraft(t *testing.T, root *client, kind, title string, more ...map[s
 	return root.do("POST", "/api/admin/announcements", body).want(t, 201, "").body["id"].(string)
 }
 
-func confirmAnnouncement(t *testing.T, root *client, id string) result {
+// confirmAnnouncement asks for the confirmation of the draft as it is now (of
+// revision 1 for one the caller cannot read).
+func confirmAnnouncement(t *testing.T, c *client, id string) result {
 	t.Helper()
-	return root.do("POST", "/api/admin/confirm", map[string]any{"action": "send_announcement", "announcement": id})
+	rev := any(1)
+	if r := c.do("GET", "/api/admin/announcements/"+id, nil); r.code == 200 {
+		rev = r.body["rev"]
+	}
+	return c.do("POST", "/api/admin/confirm", map[string]any{"action": "send_announcement", "announcement": id, "rev": rev})
 }
 
 func sendAnnouncement(t *testing.T, root *client, id string) {
@@ -152,6 +160,12 @@ func TestSendingAnAnnouncementAsksForItsNumberAndAFreshProof(t *testing.T) {
 		a.auth.FlushAudit(context.Background())
 		rows := f.root.audit(t, "announcement_sent")
 		if len(rows) != 1 || !strings.Contains(fmt.Sprint(rows[0]["detail"]), "Maintenance") {
+			t.Fatalf("%v", rows)
+		}
+		f.root.reverify(t)
+		f.root.do("PATCH", "/api/admin/announcements/"+id+"/bar", map[string]any{"until": a.clock.Now().Add(80 * 24 * time.Hour).Format(time.RFC3339)}).want(t, 200, "")
+		a.auth.FlushAudit(context.Background())
+		if rows := f.root.audit(t, "announcement_bar_changed"); len(rows) != 1 || !strings.Contains(fmt.Sprint(rows[0]["detail"]), "until") {
 			t.Fatalf("%v", rows)
 		}
 		if got := f.admB.audit(t, "announcement_sent"); len(got) != 0 {
@@ -446,6 +460,152 @@ func TestAPollMakesNoQueryForAnnouncements(t *testing.T) {
 		}
 		if _, bars := shown(t, mem); len(bars) != 3 {
 			t.Errorf("bars %v", bars)
+		}
+	})
+}
+
+// Who confirms says which draft they were shown: words saved meanwhile by
+// another are not sent.
+func TestADraftChangedSinceItWasShownIsNotConfirmed(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		id := announceDraft(t, root, "general", "What A read")
+		ask := func(more map[string]any) result {
+			body := map[string]any{"action": "send_announcement", "announcement": id}
+			for k, v := range more {
+				body[k] = v
+			}
+			return root.do("POST", "/api/admin/confirm", body)
+		}
+		// B saves revision 2, half written.
+		root.do("PUT", "/api/admin/announcements/"+id, map[string]any{"rev": 1, "kind": "critical", "lang": "en-US",
+			"texts": map[string]any{"en-US": map[string]any{"title": "Half", "body": ""}}}).want(t, 200, "")
+		ask(map[string]any{"rev": 1}).want(t, 409, "conflict")
+		ask(nil).want(t, 400, "invalid")
+		ask(map[string]any{"rev": 2}).want(t, 400, "announcement_problems")
+	})
+}
+
+// A change that was made but answered with an error (the request was cut off
+// after the commit) must not be served on: every outcome reads again, the 409
+// of the retry too.
+func TestARetriedChangeIsSeenEvenWhenItIsRefused(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		ctx := context.Background()
+		root := a.setup("root", pw)
+		mem := a.addUser("mem", pw, "member")
+		sent := publishAnnouncement(t, a, root, "important", "Sent")
+		draft := announceDraft(t, root, "general", "Draft")
+		items, bars := shown(t, mem)
+		if len(items) != 1 || len(bars) != 1 {
+			t.Fatalf("%v %v", items, bars)
+		}
+
+		// The send: published behind the server's back.
+		d, err := store.GetAnnouncement(ctx, a.st.Q(), draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Published, d.NoticeID = a.clock.Now(), store.NewNotificationID(a.clock.Now())
+		if err := store.PublishAnnouncement(ctx, a.st.Q(), d); err != nil {
+			t.Fatal(err)
+		}
+		root.do("POST", "/api/admin/announcements/"+draft+"/send", map[string]any{"confirm": "c"}).want(t, 409, "announcement_state")
+		if items, _ := shown(t, mem); len(items) != 2 {
+			t.Errorf("after a refused send: %v", items)
+		}
+
+		// The withdrawal.
+		if err := store.WithdrawAnnouncement(ctx, a.st.Q(), sent, a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		root.do("POST", "/api/admin/announcements/"+sent+"/withdraw", nil).want(t, 409, "announcement_state")
+		if items, bars := shown(t, mem); len(items) != 1 || len(bars) != 0 {
+			t.Errorf("after a refused withdrawal: %v %v", items, bars)
+		}
+
+		// The bar's end, of one withdrawn meanwhile.
+		other := publishAnnouncement(t, a, root, "important", "Other")
+		if _, bars := shown(t, mem); len(bars) != 1 {
+			t.Fatalf("%v", bars)
+		}
+		if err := store.WithdrawAnnouncement(ctx, a.st.Q(), other, a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		root.do("PATCH", "/api/admin/announcements/"+other+"/bar", map[string]any{"until": a.clock.Now().Format(time.RFC3339)}).want(t, 409, "announcement_state")
+		if _, bars := shown(t, mem); len(bars) != 0 {
+			t.Errorf("after a refused change of the bar: %v", bars)
+		}
+	})
+}
+
+// When the live announcements cannot be read after a restart, that is not
+// "nothing is live": what a person closed stays closed.
+func TestAFailedFirstReadDoesNotBringClosedBarsBack(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		ctx := context.Background()
+		root := a.setup("root", pw)
+		mem := a.addUser("mem", pw, "member")
+		id := publishAnnouncement(t, a, root, "important", "Closed")
+		mem.do("POST", "/api/announcements/"+id+"/close", nil).want(t, 204, "")
+		a.restart(t)
+		a.clock.Advance(time.Hour) // the cached copy of the account is old
+		rename := func(from, to string) {
+			if _, err := a.st.Q().Exec(ctx, "ALTER TABLE "+from+" RENAME TO "+to); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rename("announcement_texts", "announcement_texts_away")
+		_, bars := shown(t, mem)
+		rename("announcement_texts_away", "announcement_texts")
+		if len(bars) != 0 {
+			t.Errorf("while it cannot be read: %v", bars)
+		}
+		if items, bars := shown(t, mem); len(items) != 1 || len(bars) != 0 {
+			t.Errorf("after it could: %v %v", items, bars)
+		}
+	})
+}
+
+// Purging the person who sent one leaves it, without their name; deleting an
+// organization takes it out of those it was for, without widening them.
+func TestAnnouncementsOutliveTheirSenderAndTheirOrganizations(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		ctx := context.Background()
+		root := a.setup("root", pw)
+		ops := a.addUser("opsadmin", pw, "admin")
+		opsID := mustUserID(t, a, "opsadmin")
+		id := publishAnnouncement(t, a, ops, "general", "From ops")
+		ops.do("GET", "/api/announcements/"+id, nil).want(t, 200, "")
+
+		root.reverify(t)
+		item := root.do("DELETE", "/api/users/"+opsID, map[string]any{}).want(t, 200, "").body["id"].(string)
+		tok := confirmFor(t, root, "purge", "items", item)
+		root.do("DELETE", "/api/admin/recycle/"+item+"?confirm="+tok, nil).want(t, 202, "")
+		waitPurges(t, a)
+		got := root.do("GET", "/api/admin/announcements/"+id, nil).want(t, 200, "")
+		if got.body["state"] != "live" || got.body["reads"] != float64(0) || strings.Contains(got.raw, "opsadmin") {
+			t.Errorf("after the sender was purged: %s", got.raw)
+		}
+		root.do("GET", "/api/admin/announcements", nil).want(t, 200, "")
+
+		root.putSetting("features.tenancy", true).want(t, 200, "")
+		org := root.do("POST", "/api/admin/tenants", map[string]any{"slug": "acme", "name": "Acme"}).want(t, 201, "").body["id"].(string)
+		now := a.clock.Now()
+		forOrg := store.Announcement{ID: "an_org", State: store.AnnouncementDraft, Kind: store.AnnouncementGeneral, Audience: store.AudienceTenants, Lang: "en-US", Rev: 1,
+			Created: now, Updated: now, Texts: map[string]store.AnnouncementText{"en-US": {Title: "Acme", Body: "x"}}, Tenants: []string{org}}
+		if err := store.InsertAnnouncement(ctx, a.st.Q(), forOrg); err != nil {
+			t.Fatal(err)
+		}
+		root.reverify(t)
+		root.do("DELETE", "/api/admin/tenants/"+org, nil).want(t, 204, "")
+		after, err := store.GetAnnouncement(ctx, a.st.Q(), "an_org")
+		if err != nil || len(after.Tenants) != 0 || after.Audience != store.AudienceTenants {
+			t.Errorf("after the organization was deleted: %+v %v", after, err)
 		}
 	})
 }

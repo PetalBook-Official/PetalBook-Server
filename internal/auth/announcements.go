@@ -28,7 +28,7 @@ func (s *Service) AnnouncementMarks(ctx context.Context, userID string) (map[str
 	if err != nil {
 		return nil, err
 	}
-	return c.marks, nil
+	return c.marks, c.marksErr
 }
 
 // MarksChanged drops the cached copy of a person who read or closed an

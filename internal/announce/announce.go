@@ -153,19 +153,26 @@ func (l *Live) Changed() {
 	l.mu.Unlock()
 }
 
+// readLimit is the longest a read of the live announcements may take: those
+// who ask wait for it one after another.
+const readLimit = 5 * time.Second
+
 // Items are the live announcements, newest first. The slice and what it holds
-// are shared and never changed.
-func (l *Live) Items(ctx context.Context) []*Item {
+// are shared and never changed. When they cannot be read the error says so, and
+// the slice is what was held before (nil right after a start, which is not
+// "none"); the next to ask tries again.
+func (l *Live) Items(ctx context.Context) ([]*Item, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.loaded {
-		return l.items
+		return l.items, nil
 	}
-	rows, err := store.LiveAnnouncements(context.WithoutCancel(ctx), l.st.Q(), l.now().Add(-store.AnnouncementShown))
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readLimit)
+	defer cancel()
+	rows, err := store.LiveAnnouncements(ctx, l.st.Q(), l.now().Add(-store.AnnouncementShown))
 	if err != nil {
-		// What was held is shown until it can be read: tried again at the next ask.
 		l.log.Error("could not read the live announcements", "error", err)
-		return l.items
+		return l.items, err
 	}
 	l.items = make([]*Item, len(rows))
 	for i, a := range rows {
@@ -183,5 +190,5 @@ func (l *Live) Items(ctx context.Context) []*Item {
 		l.items[i] = it
 	}
 	l.loaded = true
-	return l.items
+	return l.items, nil
 }

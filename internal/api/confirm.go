@@ -161,6 +161,8 @@ type confirmRequest struct {
 	Domain string `json:"domain"`
 	// Announcement is the draft send_announcement sends (announcements.go).
 	Announcement string `json:"announcement"`
+	// Rev is the revision of that draft the person was shown.
+	Rev int64 `json:"rev"`
 	// Emergency is what set_emergency would make of the person Users names (with Tenant).
 	Emergency bool `json:"emergency"`
 	// Mode is where move_storage moves the spaces: tenant, site or server.

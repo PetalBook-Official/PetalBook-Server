@@ -302,8 +302,10 @@ type cachedUser struct {
 	terms map[string]string
 	// marks is what the person read of the live announcements
 	// (SetAnnouncementMarks); shared and never changed.
-	marks  map[string]bool
-	loaded time.Time
+	marks map[string]bool
+	// marksErr: they could not be read (such a copy is not cached).
+	marksErr error
+	loaded   time.Time
 }
 
 // Principal is who a request is from.

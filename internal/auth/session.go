@@ -284,15 +284,13 @@ func (s *Service) entry(ctx context.Context, id string) (cachedUser, error) {
 	if err != nil {
 		return cachedUser{}, err
 	}
-	marks, err := s.loadMarks(ctx, id)
-	if err != nil {
-		return cachedUser{}, err
-	}
-	c := cachedUser{u: *u, access: access, terms: terms, marks: marks, loaded: now}
+	marks, marksErr := s.loadMarks(ctx, id)
+	c := cachedUser{u: *u, access: access, terms: terms, marks: marks, marksErr: marksErr, loaded: now}
 	s.cmu.Lock()
 	// If the user changed while we read, what we read may be the old row:
 	// use it for this request only.
-	if s.gen == gen {
+	// Without the marks of announcements the copy is not kept: they are read again.
+	if s.gen == gen && marksErr == nil {
 		if len(s.users) >= maxCachedSessions {
 			for k := range s.users {
 				delete(s.users, k)
