@@ -1,0 +1,211 @@
+package spaces
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/settings"
+	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/store/storetest"
+)
+
+func (f *shareFx) newPage(title string) string {
+	f.t.Helper()
+	sp, release, err := f.m.Acquire(ctx, f.space)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer release()
+	p, err := sp.Create(space.Author{Name: "Own", Email: "o@example.test"}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: title}}, Body: "words\n"})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return p.ID
+}
+
+// openPage gives the page a step as the space's owner does, and returns its link and key.
+func (f *shareFx) openPage(id string, s settings.Step) (link, key string) {
+	f.t.Helper()
+	h, err := f.m.Open(ctx, f.owner, f.space)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer h.Release()
+	if _, err := f.m.SetPageSharing(ctx, f.owner.ID, h, PageChange{Page: id, Want: s}); err != nil {
+		f.t.Fatal(err)
+	}
+	sh, err := f.m.PageSharingOf(ctx, h, id, false, true)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if sh.Link == nil {
+		return "", ""
+	}
+	return sh.Link.ID, sh.LinkKey
+}
+
+func reads(u store.User) Reader { return func(string) (string, bool) { return u.ID, true } }
+
+func nobody(string) (string, bool) { return "", false }
+
+// A check that was made before makes no query: for every kind of reader, and for one who may not.
+func TestAWarmCheckOfASharedPageRunsNoQuery(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		otto := personIn(t, st, "U-otto", "otto", orgB, "member")
+		stranger := personIn(t, st, "U-str", "str", orgB, "member")
+		id, shut := f.newPage("Plan"), f.newPage("Shut")
+		link, key := f.openPage(id, settings.StepAnyone)
+		if _, err := f.m.OpenLink(ctx, reads(otto), link, key); err != nil {
+			t.Fatal(err)
+		}
+		dead, cancel := context.WithCancel(ctx)
+		cancel()
+		for _, c := range []struct {
+			name, pass, page string
+			who              Reader
+			ok               bool
+		}{
+			{"a member", "", id, reads(f.owner), true}, {"the organisation", "", id, reads(f.mate), true}, {"by the link", "", id, reads(otto), true},
+			{"a guest", link, id, nobody, true}, {"a stranger", "", id, reads(stranger), false}, {"no pass", "", id, nobody, false},
+			{"another link's pass", "0000000000", id, nobody, false}, {"a page nobody shared", "", shut, reads(f.mate), false}, {"a guest there", link, shut, nobody, false},
+		} {
+			want := error(nil)
+			if !c.ok {
+				want = ErrNotFound
+			}
+			for i, cx := range []context.Context{ctx, dead} {
+				if _, err := f.m.PageAccess(cx, c.who, c.pass, f.space, c.page); !errors.Is(err, want) {
+					t.Errorf("%s, round %d: %v", c.name, i, err)
+				}
+			}
+		}
+	})
+}
+
+// The page load of a member asks nothing about sharing.
+func TestAMembersPageLoadAsksNothingOfSharing(t *testing.T) {
+	st := storetest.Open(t, "sqlite")
+	f := shareFixture(t, st)
+	id := f.newPage("Plan")
+	f.openPage(id, settings.StepAnyone)
+	asked := 0
+	f.m.testHook = func(point string) {
+		if point == "pages.miss" {
+			asked++
+		}
+	}
+	defer func() { f.m.testHook = nil }()
+	h, err := f.m.Open(ctx, f.owner, f.space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Release()
+	if _, err := h.Space.Get(id); err != nil || asked != 0 {
+		t.Fatal(err, asked)
+	}
+}
+
+// A change that comes between a check's read and what it keeps is not lost.
+func TestACheckThatCrossesAChangeKeepsNothingOld(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		id := f.newPage("Plan")
+		f.openPage(id, settings.StepOrganization)
+		var once sync.Once
+		f.m.testHook = func(point string) {
+			if point == "pages.read" {
+				once.Do(func() { f.openPage(id, settings.StepMembers) })
+			}
+		}
+		defer func() { f.m.testHook = nil }()
+		_, _ = f.m.PageAccess(ctx, reads(f.mate), "", f.space, id) // may still see what it read
+		if _, err := f.m.PageAccess(ctx, reads(f.mate), "", f.space, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("a closed page stays open: %v", err)
+		}
+	})
+}
+
+// A link somebody opened lately keeps its space on the server, for a month.
+func TestAnOpenedLinkKeepsItsSpaceOnTheServer(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		id := f.newPage("Plan")
+		link, key := f.openPage(id, settings.StepAnyone)
+		held := func() bool {
+			has, err := f.m.hasPublicPages(ctx, f.space)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return has
+		}
+		if held() {
+			t.Fatal("a link nobody opened holds the space")
+		}
+		if _, err := f.m.OpenLink(ctx, nobody, link, key); err != nil {
+			t.Fatal(err)
+		}
+		if !held() {
+			t.Fatal("an opened link does not hold the space")
+		}
+		if _, err := st.Q().Exec(ctx, `UPDATE share_links SET used = ? WHERE id = ?`, f.m.opt.Now().AddDate(0, 0, -31).UnixMilli(), link); err != nil {
+			t.Fatal(err)
+		}
+		if held() {
+			t.Fatal("the space is held for ever")
+		}
+	})
+}
+
+// A page that vanished without a deletion keeps its sharing for thirty days, and no longer.
+func TestAPageThatIsMissingKeepsItsSharingForAWhile(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		id := f.newPage("Plan")
+		link, _ := f.openPage(id, settings.StepAnyone)
+		now := f.m.opt.Now()
+		for _, c := range []struct {
+			days int
+			want bool
+		}{{29, true}, {31, false}} {
+			if _, err := st.Q().Exec(ctx, `UPDATE page_sharing SET gone_at = ?`, now.Add(-time.Duration(c.days)*24*time.Hour).UnixMilli()); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.m.sweepPageSharing(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.GetShareLink(ctx, st.Q(), link); (err == nil) != c.want {
+				t.Fatalf("after %d days: %v", c.days, err)
+			}
+		}
+	})
+}
+
+// The two caches stay within their bounds and lose nothing they count.
+func TestThePageCacheIsBounded(t *testing.T) {
+	c := newPageCache()
+	k := pageKey{"S", "P"}
+	c.putPage(k, store.PageStanding{Title: "a"}, 0)
+	c.putOpener("u", k, opener{link: "l"}, 0)
+	c.putOpener("u", k, opener{link: "m"}, 0)
+	if c.openings != 1 {
+		t.Fatal(c.openings)
+	}
+	c.dropSpace("S")
+	if _, _, ok := c.page(k); ok || c.pageLRU.Len() != 0 || len(c.pages) != 0 {
+		t.Fatal("a dropped space is still there")
+	}
+	c.putPage(k, store.PageStanding{}, 0) // read before the drop
+	if c.pageLRU.Len() != 0 {
+		t.Fatal("an old answer was kept")
+	}
+	c.dropUser("u")
+	if c.openings != 0 || c.userLRU.Len() != 0 {
+		t.Fatal(c.openings)
+	}
+}

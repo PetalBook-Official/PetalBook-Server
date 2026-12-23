@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
@@ -972,4 +973,142 @@ var publicElsewhere = map[string]bool{
 	"POST /api/register/request":                      true,
 	"POST /api/register/request/withdraw":             true,
 	"POST /api/setup":                                 true,
+}
+
+// An organisation that asks for its single sign-on asks it of its people for a page
+// they have by its address, and not for one they opened by its link.
+func TestAnOrganisationsProofAndASharedPage(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.identity(t, f.own, "duo", "sub-alice")
+		// duo is in the organisation and not in the space.
+		sid := f.admB.do("POST", "/api/spaces", map[string]any{"name": "Closed space"}).want(t, 201, "").body["id"].(string)
+		id := mkPage(t, f.admB, sid, "Plan", "words", nil)
+		p, at := "/api/spaces/"+sid+"/pages/"+id+"/sharing", sharedPath(sid, id, "")
+		link, key := linkOf(t, f.admB.do("PUT", p, pageGeneral("signedIn")).want(t, 200, ""))
+		f.ssoOnly(t, f.admB, f.tenB, true)
+		duo := f.signIn(t, "duo")
+		if r := duo.do("GET", at, nil).want(t, 403, "tenant_sso_required"); r.body["tenant"] != f.tenB || strings.Contains(r.raw, "Closed") || strings.Contains(r.raw, "Plan") {
+			t.Fatalf("%s", r.raw)
+		}
+		duo.openLink(link, key).want(t, 200, "")
+		if r := duo.do("GET", at, nil).want(t, 200, ""); r.body["space"] != nil || strings.Contains(r.raw, "Closed") {
+			t.Fatalf("a session that did not prove itself is told the space: %s", r.raw)
+		}
+		if loc := f.verifySSO(t, duo, "acme-sso", "alice", f.tenB); loc != "/" {
+			t.Fatal(loc)
+		}
+		if r := duo.do("GET", at, nil).want(t, 200, ""); r.body["space"].(map[string]any)["name"] != "Closed space" {
+			t.Fatalf("%s", r.raw)
+		}
+	})
+}
+
+// A pull or a repair that takes the page off the site leaves its link; the bin gives
+// the space back with what it had.
+func TestTheSharingAfterAPullAndARestore(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		p := f.sharing(f.id)
+		goPublic(t, f.mem, f.sid, "handbook", nil)
+		publishPage(t, a, f.mem, f.sid, f.id, "plan")
+		link, key := linkOf(t, f.mem.do("GET", p, nil))
+		site := func() (general, on any) {
+			b := f.mem.do("GET", p, nil).want(t, 200, "").body
+			return b["general"].(map[string]any)["who"], b["site"].(map[string]any)["on"]
+		}
+		commit := func(on bool) { // as a pull writes it: not through the API
+			sp, release, err := a.mgr.Acquire(ctxBG, f.sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			if _, err := sp.SetPublic(space.Author{}, f.id, on, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := sp.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			a.h.WaitPublic()
+		}
+		commit(false)
+		if who, on := site(); who != "anyone" || on != false {
+			t.Fatal(who, on)
+		}
+		a.wantPage(t, "/p/handbook/plan", 404)
+		f.otto.openLink(link, key).want(t, 200, "")
+		f.openTo(t, f.id, "members")
+		commit(true)
+		if who, on := site(); who != "members" || on != false || a.page("/p/handbook/plan").Code != 404 { // a pull makes nothing public
+			t.Fatal("a pull opened a page:", who, on)
+		}
+		publishPage(t, a, f.mem, f.sid, f.id, "plan")
+		link, key = linkOf(t, f.mem.do("GET", p, nil))
+		f.otto.openLink(link, key).want(t, 200, "")
+
+		item := f.root.do("DELETE", "/api/admin/spaces/"+f.sid, nil).want(t, 200, "").body["id"].(string)
+		f.otto.openLink(link, key).want(t, 404, "not_found")
+		f.otto.do("GET", f.shared(""), nil).want(t, 404, "not_found")
+		f.root.do("POST", "/api/admin/recycle/"+item+"/restore", map[string]any{}).want(t, 200, "")
+		a.h.WaitPublic()
+		f.otto.do("GET", f.shared(""), nil).want(t, 200, "")
+		if l, k := linkOf(t, f.mem.do("GET", p, nil).want(t, 200, "")); l != link || k != key {
+			t.Fatal("the link is another one after a restore")
+		}
+		who, on := site()
+		served := a.page("/p/handbook/plan").Code == 200
+		if who != "anyone" || on != served {
+			t.Fatal("the switch and the site disagree after a restore:", who, on, served)
+		}
+	})
+}
+
+// The address of a link on an organisation's own host leads to the app's.
+func TestALinkOnAnOrganisationsHostLeadsToTheApp(t *testing.T) {
+	t.Parallel()
+	a := newAcc(t, storetest.Open(t, "sqlite"), hostsOpts())
+	newTenFx(t, a)
+	rec, req := httptest.NewRecorder(), httptest.NewRequest("GET", "/l/01JF6Q2R9T", nil)
+	req.Host = acmeHost
+	if !a.h.LinkPage(rec, req) || rec.Code != 302 || rec.Header().Get("Location") != strings.TrimRight(a.public, "/")+"/l/01JF6Q2R9T" || rec.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("%d %v", rec.Code, rec.Header())
+	}
+}
+
+// A session made for one organisation only is its person's there, and nobody's elsewhere.
+func TestASessionOfOneOrganisationIsAGuestElsewhere(t *testing.T) {
+	t.Parallel()
+	idp := autoLinkIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newAutoLinkFx(t, a, idp)
+		f.personal(t, "vera", "vera@acme.example", true, false)
+		c := a.newClient("")
+		if loc := idp.signIn2(t, c, "acme-sso", "vera", nil); loc != "/" {
+			t.Fatal(loc)
+		}
+		page := func(owner *client, sid string) (path, link, key string) {
+			id := mkPage(t, owner, sid, "Plan", "words", nil)
+			link, key = linkOf(t, owner.do("PUT", "/api/spaces/"+sid+"/pages/"+id+"/sharing", pageGeneral("signedIn")).want(t, 200, ""))
+			return sharedPath(sid, id, ""), link, key
+		}
+		at, link, key := page(f.root, f.root.personalSpace())
+		c.openLink(link, key).want(t, 403, "session_scoped")
+		c.openLink(link, "AAAAAAAAAAAAAAAAAAAAAA").want(t, 404, "not_found")
+		c.do("GET", at, nil).want(t, 404, "not_found")
+		c.do("GET", "/api/shared", nil).want(t, 403, "session_scoped")
+		f.root.do("PUT", strings.Replace(strings.Replace(at, "/api/shared/", "/api/spaces/", 1), "/"+at[strings.LastIndexByte(at, '/')+1:], "/pages/"+at[strings.LastIndexByte(at, '/')+1:]+"/sharing", 1), pageGeneral("anyone")).want(t, 200, "")
+		if r := c.openLink(link, key).want(t, 200, ""); r.body["guest"] != true {
+			t.Fatalf("%s", r.raw)
+		}
+		// In its own organisation it is the person's.
+		sid := f.admB.do("POST", "/api/spaces", map[string]any{"name": "Docs"}).want(t, 201, "").body["id"].(string)
+		at, link, key = page(f.admB, sid)
+		if r := c.openLink(link, key).want(t, 200, ""); r.body["guest"] != false {
+			t.Fatalf("%s", r.raw)
+		}
+		c.do("GET", at, nil).want(t, 200, "")
+	})
 }
