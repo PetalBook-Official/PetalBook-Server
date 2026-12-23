@@ -33,16 +33,27 @@ func (m *Manager) checkRepoFree(ctx context.Context, spaceID, role, provider str
 	return nil
 }
 
-// claimedByConnection reports whether another space's connection, queued or
-// running, has sent history to the repository: it is that space's until the job
-// ends, over its waits and over a restart.
+// claimedByConnection reports whether another space's job, queued or running,
+// has the repository: a connection that has sent history to it, or a move that
+// made it. It is that space's until the job ends, over its waits and over a
+// restart.
 func (m *Manager) claimedByConnection(ctx context.Context, spaceID, provider string, repoID int64, url string) (bool, error) {
 	active, err := store.ActiveJobs(ctx, m.opt.Store.Q())
 	if err != nil {
 		return false, err
 	}
 	for _, j := range active {
-		if j.Kind != store.JobRemoteConnect || j.Subject == spaceID {
+		if j.Subject == spaceID {
+			continue
+		}
+		if j.Kind == StorageMoveKind {
+			// A move's repositories are its space's from the moment they are made.
+			var cp moveCheckpoint
+			if json.Unmarshal(j.Result, &cp) == nil && cp.sameRepo(provider, repoID, url) {
+				return true, nil
+			}
+		}
+		if j.Kind != store.JobRemoteConnect {
 			continue
 		}
 		var p connectParams

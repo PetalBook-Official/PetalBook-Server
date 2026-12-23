@@ -75,7 +75,8 @@ func (m *Manager) pushPieces(ctx context.Context, id string, sp *space.Space, ro
 				return err
 			}
 			if tip != "" {
-				if err := m.onlyOurs(ctx, id, tip, head); err != nil {
+				// The space may hold more than head, which a run before sent.
+				if err := m.onlyOurs(ctx, id, tip, src.Head(ctx)); err != nil {
 					return err
 				}
 			}

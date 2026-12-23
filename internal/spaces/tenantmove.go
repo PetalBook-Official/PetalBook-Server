@@ -205,6 +205,9 @@ func (m *Manager) MoveToTenant(ctx context.Context, mv TenantMove) (*store.Space
 		if err == nil && j.State == store.JobQueued {
 			return nil, fmt.Errorf("%w: it is being connected to a repository; wait for that to end", ErrMoveBusy)
 		}
+		if err := m.refuseWhileMoveWaits(ctx, mv.SpaceID, mv.Job); err != nil {
+			return nil, err
+		}
 	}
 	was := m.markDisabled(mv.SpaceID, true)
 	defer m.markDisabled(mv.SpaceID, was)

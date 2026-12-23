@@ -213,6 +213,27 @@ func (s *Service) CreateRepo(ctx context.Context, p *connections.Plan, n connect
 	return repo, nil
 }
 
+// FindRepo is the repository at the name (connections.RepoFinder).
+func (s *Service) FindRepo(ctx context.Context, p *connections.Plan, fullName string) (*connections.Repo, error) {
+	st, err := s.need(ctx)
+	if err != nil {
+		return nil, err
+	}
+	token, err := s.repoToken(ctx, st, p, map[string]string{"contents": "read"})
+	if err != nil {
+		return nil, err
+	}
+	owner, name, ok := strings.Cut(fullName, "/")
+	if !ok || !strings.EqualFold(owner, p.Owner) {
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "That repository is not in %s.", p.Owner)
+	}
+	got, err := s.c.GetRepo(ctx, token, owner, name)
+	if err != nil {
+		return nil, s.wrap(err)
+	}
+	return &connections.Repo{ID: got.ID, Owner: owner, Name: name, FullName: got.FullName, HTMLURL: got.HTMLURL, Private: got.Private}, nil
+}
+
 // DeleteEmptyRepo deletes a repository the plan's token made a moment ago, only
 // while it still has no commit: false (and no error) when it has one. It is the
 // clean-up of a failed creation, never a way to remove a repository of anyone's.

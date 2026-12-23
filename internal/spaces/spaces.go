@@ -573,8 +573,8 @@ func NewAccounts(opt Options) (*Manager, error) {
 			m.log.Info("removed spaces a crash left half made", "count", n)
 		}
 		// No request is in progress at a start: every repository still "made"
-		// belongs to one that ended without finishing.
-		if n, err := store.SweepTargetRepos(context.Background(), m.opt.Store.Q(), m.opt.Now().Add(time.Hour)); err != nil {
+		// belongs to one that ended without finishing, unless a move goes on.
+		if n, err := m.sweepMadeBefore(context.Background(), m.opt.Now().Add(time.Hour)); err != nil {
 			m.log.Warn("could not list the repositories a crash left at storage targets", "error", err)
 		} else if n > 0 {
 			m.log.Info("listed repositories a crash left at storage targets", "count", n)

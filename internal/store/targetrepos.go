@@ -113,8 +113,13 @@ func ListTargetLeftovers(ctx context.Context, q Q, targetID string) ([]TargetRep
 
 // SweepTargetRepos marks the repositories "made" before the time that no space
 // took (the request that made them is gone) as left, and reports how many.
-func SweepTargetRepos(ctx context.Context, q Q, before time.Time) (int, error) {
-	res, err := q.Exec(ctx, `UPDATE storage_target_repos SET state = ? WHERE state = ? AND created < ?`, TargetRepoLeft, TargetRepoMade, ms(before))
+// keep are those of a move that goes on.
+func SweepTargetRepos(ctx context.Context, q Q, before time.Time, keep ...int64) (int, error) {
+	sql, args := `UPDATE storage_target_repos SET state = ? WHERE state = ? AND created < ?`, []any{TargetRepoLeft, TargetRepoMade, ms(before)}
+	for _, id := range keep {
+		sql, args = sql+` AND repo_id <> ?`, append(args, id)
+	}
+	res, err := q.Exec(ctx, sql, args...)
 	if err != nil {
 		return 0, err
 	}

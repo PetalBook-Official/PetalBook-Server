@@ -1,0 +1,265 @@
+package spaces
+
+// A storage move that is a job goes on after a restart and waits out a limit or
+// a platform that is away. Its checkpoint names the repositories it made, so
+// that they are used again and no others, and what it was pushing.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"petalbook.app/core/engine/gitstore"
+	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/connections"
+	"petalbook.app/server/internal/jobs"
+	"petalbook.app/server/internal/store"
+)
+
+// moveRepoRef is a repository a move made.
+type moveRepoRef struct {
+	ID       int64  `json:"id"`
+	FullName string `json:"fullName"`
+	URL      string `json:"url"`
+}
+
+// moveCheckpoint is what a move has made and sent, kept as the job's result.
+type moveCheckpoint struct {
+	Target  string       `json:"target,omitempty"`
+	Repo    *moveRepoRef `json:"repo,omitempty"`
+	Assets  *moveRepoRef `json:"assets,omitempty"`
+	Pushing string       `json:"pushing,omitempty"` // the commit sent last
+	Landed  string       `json:"landed,omitempty"`  // the commit the repository was last seen to take
+	// What has been sent in all runs, what that makes with what was left, and
+	// what will have been sent once Pushing has landed.
+	Sent        int64 `json:"sent,omitempty"`
+	Bytes       int64 `json:"bytes,omitempty"`
+	PushingSent int64 `json:"pushingSent,omitempty"`
+}
+
+// moveResume is what a move that is a job of its own takes from run to run; a
+// move inside another job has none.
+type moveResume struct {
+	j          *store.Job
+	from       string
+	cp         moveCheckpoint
+	advanced   bool
+	sentBefore int64
+}
+
+// at says where the move is: done of its moveSteps, and the bytes of the upload.
+func (r *moveRun) at(step string, done int64) {
+	if r.p == nil {
+		return
+	}
+	var sent, bytes int64
+	if r.resume != nil {
+		sent, bytes = r.resume.cp.Sent, r.resume.cp.Bytes
+	}
+	r.p.At(step, done, moveSteps, sent, bytes)
+}
+
+func (r *moveRun) advanced() {
+	if r.resume != nil {
+		r.resume.advanced = true
+		r.p.Advanced()
+	}
+}
+
+func (r *moveRun) checkpoint() error {
+	if r.resume == nil {
+		return nil
+	}
+	return r.p.Checkpoint(r.resume.cp)
+}
+
+// orLater is err, or the wait after which the job goes on from here. A limit
+// says when it ends and waiting for it is not counted; a platform or a network
+// that is away is tried a few times more once there is something to keep.
+func (r *moveRun) orLater(ctx context.Context, err error) error {
+	var (
+		later jobs.Later
+		ce    *connections.Error
+		rl    *RateLimitedError
+	)
+	if err == nil || r.resume == nil || ctx.Err() != nil || errors.As(err, &later) {
+		return err
+	}
+	now, j := r.p.Now(), r.resume.j
+	switch {
+	case errors.As(err, &rl):
+		return jobs.Later{At: now.Add(max(rl.RetryAfter, time.Minute)), Err: err}
+	case errors.As(err, &ce) && ce.Code == connections.CodeRateLimited:
+		return jobs.Later{At: now.Add(max(ce.RetryAfter, time.Minute)), Err: err}
+	case j.Attempt == 1 && r.resume.cp.Repo == nil:
+		return err
+	case netKind(err) != gitstore.KindOffline && !(ce != nil && ce.Code == connections.CodeUnavailable) && !errors.Is(err, context.DeadlineExceeded):
+		return err
+	case !r.resume.advanced && j.Stalled >= maxFruitless:
+		return fmt.Errorf("the move made no progress in several tries: %w", err)
+	}
+	wait := 30 * time.Second
+	if !r.resume.advanced && j.Stalled > 1 {
+		wait = 2 * time.Minute
+	}
+	return jobs.Later{At: now.Add(wait), Counted: true, Err: err}
+}
+
+// movedBefore reports that the switch of an earlier run was recorded, and does
+// what was left to do after it.
+func (r *moveRun) movedBefore(ctx context.Context) (bool, error) {
+	m, id, rs := r.m, r.req.SpaceID, r.resume
+	if rs == nil {
+		return false, nil
+	}
+	q := m.opt.Store.Q()
+	row, err := store.GetRemote(ctx, q, id, store.RoleContent)
+	if errors.Is(err, store.ErrNotFound) {
+		row = nil
+	} else if err != nil {
+		return false, err
+	}
+	switch {
+	case r.req.To == ModeServer:
+		mode, _, err := store.GetSpaceMode(ctx, q, id)
+		if err != nil || rs.from == ModeServer || mode != ModeServer || row != nil && row.Connected() {
+			return false, err
+		}
+		os.Remove(m.knownHosts(id))
+		l := m.assetOpenLock(id)
+		l.Lock()
+		if _, err := store.GetRemote(ctx, q, id, store.RoleAssets); errors.Is(err, store.ErrNotFound) {
+			m.forgetAssetRepo(id)
+			os.RemoveAll(m.assetsDir(id))
+		}
+		l.Unlock()
+	case row == nil || rs.cp.Repo == nil || row.TargetID != rs.cp.Target || row.RepoID != rs.cp.Repo.ID:
+		return false, nil
+	}
+	m.auditMove(ctx, &MovePlan{SpaceID: id, From: rs.from, To: r.req.To, TenantID: rs.j.TenantID}, r.req, r.job)
+	return true, nil
+}
+
+// keptRepo is the repository an earlier run made, once it is known to be that
+// one still and nobody else's: another under its name stops the move.
+func (r *moveRun) keptRepo(ctx context.Context, gh connections.Provider, tgt *atTarget, role string, ref *moveRepoRef) (*connections.Repo, error) {
+	m := r.m
+	finder, ok := gh.(connections.RepoFinder)
+	if !ok {
+		return nil, moveConflict("the repository %s made for it cannot be checked", ref.FullName)
+	}
+	if err := m.targetGate(ctx, tgt, r.pl.TenantID); err != nil {
+		return nil, err
+	}
+	repo, err := finder.FindRepo(ctx, tgt.plan, ref.FullName)
+	if err != nil {
+		return nil, targetFailure(err)
+	}
+	if repo.ID != ref.ID {
+		return nil, moveConflict("the repository %s is not the one that was made for it", ref.FullName)
+	}
+	if err := m.checkRepoFree(ctx, r.pl.SpaceID, role, tgt.t.ProviderID, repo.ID, ref.URL); err != nil {
+		return nil, err
+	}
+	return repo, nil
+}
+
+// prePush pushes the space's head to the new repository from a scratch
+// repository that borrows the space's objects (gitstore Scratch: alternates), with
+// the new remote's credential and the runner of every other remote, so the
+// space is not touched and is not held while the history goes. The head is the
+// one after what is pending is committed. A large history goes in pieces
+// (pushPieces).
+func (r *moveRun) prePush(ctx context.Context, sp *space.Space, row *store.Remote) error {
+	m, id := r.m, r.pl.SpaceID
+	var report *pushReport
+	if rs := r.resume; rs != nil {
+		cred := m.credential(id, row)
+		// The answer to the last push of a run before may be lost.
+		if rs.cp.Pushing != "" && rs.cp.Pushing != rs.cp.Landed {
+			tip, err := m.remoteTip(ctx, id, row, cred)
+			if err != nil {
+				return m.plainConnectError(id, asConnectFailure(err))
+			}
+			if tip == rs.cp.Pushing {
+				rs.cp.Landed, rs.cp.Sent = tip, max(rs.cp.Sent, rs.cp.PushingSent)
+				rs.cp.Bytes = max(rs.cp.Bytes, rs.cp.Sent)
+				r.advanced()
+			}
+		}
+		rs.sentBefore = rs.cp.Sent
+		report = &pushReport{Progress: (*movePush)(r), Pushing: func(commit string, _, bytes int64) error {
+			rs.cp.Pushing, rs.cp.PushingSent = commit, rs.sentBefore+bytes
+			return r.checkpoint()
+		}}
+	}
+	_, err := m.pushPieces(ctx, id, sp, row, m.credential(id, row), report)
+	return err
+}
+
+// movePush is what the move's push in pieces reports to.
+type movePush moveRun
+
+func (p *movePush) Advanced() { (*moveRun)(p).advanced() }
+
+func (p *movePush) At(step string, _, _, bytesDone, bytesTotal int64) {
+	r := (*moveRun)(p)
+	rs := r.resume
+	rs.cp.Landed = rs.cp.Pushing
+	rs.cp.Sent, rs.cp.Bytes = rs.sentBefore+bytesDone, max(rs.cp.Bytes, rs.sentBefore+bytesTotal)
+	if err := r.checkpoint(); err != nil {
+		r.m.log.Warn("could not record how far a move is", "space", r.pl.SpaceID, "error", err)
+	}
+	r.at(step, 2)
+}
+
+// ownHistory refuses a repository that holds anything the space's history does
+// not: the engine would take it in with the switch.
+func (r *moveRun) ownHistory(ctx context.Context, row *store.Remote) error {
+	m, id := r.m, r.pl.SpaceID
+	tip, err := m.remoteTip(ctx, id, row, m.credential(id, row))
+	if err != nil {
+		return m.plainConnectError(id, asConnectFailure(err))
+	}
+	if tip == "" {
+		return nil
+	}
+	root, _ := m.paths(id)
+	head := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe}).Head(ctx)
+	if head == "" {
+		return errWroteMeanwhile
+	}
+	return m.onlyOurs(ctx, id, tip, head)
+}
+
+// refuseWhileMoveWaits refuses while the space has a move job, other than
+// except, that has not ended: one that waits or has not been taken up again
+// after a restart runs nowhere, and its repositories are still its own.
+func (m *Manager) refuseWhileMoveWaits(ctx context.Context, id, except string) error {
+	j, err := store.LastJobOf(ctx, m.opt.Store.Q(), StorageMoveKind, id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil
+	case err != nil:
+		return err
+	case !store.JobEnded(j.State) && j.ID != except:
+		return fmt.Errorf("%w: it is being moved to another storage place; wait for the move to end", ErrMoveBusy)
+	}
+	return nil
+}
+
+// sameRepo reports whether the move made the repository asked about.
+func (cp moveCheckpoint) sameRepo(provider string, repoID int64, url string) bool {
+	for _, ref := range []*moveRepoRef{cp.Repo, cp.Assets} {
+		if ref == nil {
+			continue
+		}
+		if store.NormRepoURL(ref.URL) == store.NormRepoURL(url) || repoID != 0 && ref.ID == repoID && strings.HasPrefix(provider, store.ProviderGitHub) {
+			return true
+		}
+	}
+	return false
+}

@@ -8,6 +8,7 @@ package spaces
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -363,7 +364,30 @@ func (m *Manager) SweepTargetRepos(ctx context.Context) (int, error) {
 	if m.single != nil {
 		return 0, nil
 	}
-	return store.SweepTargetRepos(ctx, m.opt.Store.Q(), m.opt.Now().Add(-madeSweepAfter))
+	return m.sweepMadeBefore(ctx, m.opt.Now().Add(-madeSweepAfter))
+}
+
+// sweepMadeBefore leaves alone what a move that has not ended made: it is used
+// when the move goes on.
+func (m *Manager) sweepMadeBefore(ctx context.Context, before time.Time) (int, error) {
+	q := m.opt.Store.Q()
+	active, err := store.ActiveJobs(ctx, q)
+	if err != nil {
+		return 0, err
+	}
+	var keep []int64
+	for _, j := range active {
+		var cp moveCheckpoint
+		if j.Kind != StorageMoveKind || json.Unmarshal(j.Result, &cp) != nil {
+			continue
+		}
+		for _, ref := range []*moveRepoRef{cp.Repo, cp.Assets} {
+			if ref != nil {
+				keep = append(keep, ref.ID)
+			}
+		}
+	}
+	return store.SweepTargetRepos(ctx, q, before, keep...)
 }
 
 // --- the creation -----------------------------------------------------------------

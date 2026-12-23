@@ -5,8 +5,8 @@ package spaces
 // "Changing the mode"). A move is a job of the kind storage.move on the
 // server's runner (internal/jobs): its class is IO (one per tenant, two on the
 // server), its lock key space:<id> (one at a time for a space, and never with
-// an assets.move of it), and it survives nothing: after a restart it reads
-// interrupted, and the space is still where it was.
+// an assets.move of it), and it goes on after a restart
+// (storagemove_resume.go).
 //
 // What a move never does: it never deletes or archives a repository of the
 // place the space leaves, and it never changes where the space points until the
@@ -97,16 +97,11 @@ func moveConflict(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrMoveConflict, fmt.Sprintf(format, a...))
 }
 
-// storageMoves is the moves under way on this server (a move survives nothing,
-// so memory is the whole record).
+// storageMoves is the moves under way on this server; the jobs table has those
+// that wait.
 type storageMoves struct {
 	mu     sync.Mutex
 	active map[string]string // space id -> the job that moves it ("" for one a bulk job runs)
-	// last is the latest move job started here for each space, so its owners
-	// (who may not read the administration's jobs) can follow it. Memory only:
-	// after a restart a move reads interrupted and the space is where it was,
-	// so there is nothing left to follow.
-	last map[string]string
 	// connecting is the spaces being connected to a repository by their owners,
 	// and reserved the addresses they are being connected to (store.NormRepoURL
 	// to space id).
@@ -114,20 +109,18 @@ type storageMoves struct {
 	reserved   map[string]string
 }
 
-// LastStorageMove is the latest move of the space started since the server
-// started (nil when there is none).
+// LastStorageMove is the latest move of the space (nil when there is none), for
+// its owners, who may not read the administration's jobs.
 func (m *Manager) LastStorageMove(ctx context.Context, id string) (*store.Job, error) {
-	m.sm.mu.Lock()
-	jid := m.sm.last[id]
-	m.sm.mu.Unlock()
-	if jid == "" {
-		return nil, nil
-	}
-	j, err := m.runner().Get(ctx, store.AllTenants(), jid)
+	j, err := store.LastJobOf(ctx, m.opt.Store.Q(), StorageMoveKind, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}
-	return j, err
+	if err != nil || j.State != store.JobRunning {
+		return j, err
+	}
+	// The progress in memory is ahead of the row.
+	return m.runner().Get(ctx, store.AllTenants(), j.ID)
 }
 
 func (m *Manager) storageMoving(id string) bool {
@@ -167,6 +160,9 @@ func (m *Manager) refuseWhileMoving(id string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if err := m.refuseWhileMoveWaits(ctx, id, ""); err != nil {
+		return err
+	}
 	return m.refuseWhileConnecting(ctx, id)
 }
 
@@ -435,14 +431,6 @@ func (m *Manager) StartStorageMove(ctx context.Context, req MoveRequest) (*store
 	if errors.Is(err, store.ErrJobLocked) {
 		return nil, fmt.Errorf("%w: another job is changing where the space's files are kept", ErrMoveBusy)
 	}
-	if err == nil && j != nil {
-		m.sm.mu.Lock()
-		if m.sm.last == nil {
-			m.sm.last = map[string]string{}
-		}
-		m.sm.last[pl.SpaceID] = j.ID
-		m.sm.mu.Unlock()
-	}
 	return j, err
 }
 
@@ -460,10 +448,9 @@ type storageMoveKind struct{ m *Manager }
 
 func (storageMoveKind) Class() jobs.Class { return jobs.IO }
 
-// Recover: a move survives nothing. What was not done is not done, and the
-// space is where it was (its remote rows are switched in one transaction at the
-// very end).
-func (storageMoveKind) Recover(context.Context, *store.Job) jobs.Outcome { return jobs.Interrupt }
+// Recover: a move goes on from its checkpoint. Until the one transaction at
+// its very end, the space is where it was.
+func (storageMoveKind) Recover(context.Context, *store.Job) jobs.Outcome { return jobs.Resume }
 
 func (k storageMoveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error {
 	var mp moveParams
@@ -473,12 +460,18 @@ func (k storageMoveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(k.m.closedCtx(), cancel)()
-	err := k.m.RunMove(ctx, MoveRequest{SpaceID: j.Subject, To: mp.To, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity}, j.ID, p)
+	rs := &moveResume{j: j, from: mp.From}
+	_ = json.Unmarshal(j.Result, &rs.cp)
+	err := k.m.runMove(ctx, &moveRun{m: k.m, req: MoveRequest{SpaceID: j.Subject, To: mp.To, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity}, job: j.ID, p: p, resume: rs})
+	var later jobs.Later
 	switch {
 	case err == nil:
 		return nil
 	case ctx.Err() != nil:
 		return ctx.Err()
+	case errors.As(err, &later):
+		k.m.log.Info("a move between storage modes waits", "space", j.Subject, "to", mp.To, "until", later.At, "error", later.Err)
+		return later
 	}
 	k.m.log.Warn("moving a space between storage modes failed; it stays where it was", "space", j.Subject, "to", mp.To, "error", err)
 	return errors.New(errText(err))
@@ -489,6 +482,11 @@ func (k storageMoveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress
 // a caller that has its own). The checks are made again here, as the records are
 // now.
 func (m *Manager) RunMove(ctx context.Context, req MoveRequest, jobID string, p *jobs.Progress) error {
+	return m.runMove(ctx, &moveRun{m: m, req: req, job: jobID, p: p})
+}
+
+func (m *Manager) runMove(ctx context.Context, r *moveRun) error {
+	req, jobID := r.req, r.job
 	if req.To == ModeOwn {
 		return fmt.Errorf("%w: a move to a remote of its own is the owner's connection", ErrInvalid)
 	}
@@ -501,16 +499,22 @@ func (m *Manager) RunMove(ctx context.Context, req MoveRequest, jobID string, p 
 	if err := m.refuseWhileConnecting(ctx, req.SpaceID); err != nil {
 		return err
 	}
-	pl, err := m.planMove(ctx, req.SpaceID, req.To, true)
-	if err != nil {
+	if err := m.refuseWhileMoveWaits(ctx, req.SpaceID, jobID); err != nil {
 		return err
 	}
-	step := func() {
-		if p != nil {
-			p.Step(1, 0)
-		}
+	// Asked first: the plan would answer "it is there already".
+	if done, err := r.movedBefore(ctx); done || err != nil {
+		return err
 	}
-	r := &moveRun{m: m, pl: pl, req: req, job: jobID, step: step}
+	// Runs that ended without saying why, as a server that stops does.
+	if r.resume != nil && r.resume.j.Stalled > maxFruitless+1 {
+		return errors.New("the move made no progress in several tries")
+	}
+	pl, err := m.planMove(ctx, req.SpaceID, req.To, true)
+	if err != nil {
+		return r.orLater(ctx, err)
+	}
+	r.pl = pl
 	switch pl.To {
 	case ModeTenant, ModeSite:
 		err = r.toTenant(ctx)
@@ -518,7 +522,7 @@ func (m *Manager) RunMove(ctx context.Context, req MoveRequest, jobID string, p 
 		err = r.toServer(ctx)
 	}
 	if err != nil {
-		return err
+		return r.orLater(ctx, err)
 	}
 	m.auditMove(ctx, pl, req, jobID)
 	return nil
@@ -536,11 +540,12 @@ func (m *Manager) auditMove(ctx context.Context, pl *MovePlan, req MoveRequest, 
 
 // moveRun is one move under way.
 type moveRun struct {
-	m    *Manager
-	pl   *MovePlan
-	req  MoveRequest
-	job  string
-	step func()
+	m      *Manager
+	pl     *MovePlan
+	req    MoveRequest
+	job    string
+	p      *jobs.Progress // nil inside another job
+	resume *moveResume    // nil inside another job
 }
 
 // --- to "server" -----------------------------------------------------------------------
@@ -553,12 +558,12 @@ func (r *moveRun) toServer(ctx context.Context) error {
 		return err
 	}
 	defer release()
+	r.at("history", 0)
 	// The whole history, before the remote goes: afterwards the server's copy
 	// is the only one.
 	if err := sp.MakeFull(ctx); err != nil {
 		return fmt.Errorf("the history could not be completed: %w", err)
 	}
-	r.step()
 	old, err := store.GetRemote(ctx, q, id, store.RoleContent)
 	if err != nil {
 		return err
@@ -611,8 +616,10 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	if err := m.moveHook(ctx, id, "history"); err != nil {
 		return err
 	}
-	r.step()
-	m.remoteMu.Lock()
+	r.at("attachments", 2)
+	if err := m.remoteMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer m.remoteMu.Unlock()
 	// The rules again, now that nothing else changes the remotes.
 	if _, err := m.planMove(ctx, id, ModeServer, true); err != nil {
@@ -631,6 +638,10 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	}
 	// Back to the old remote and the attachment repository: all or nothing.
 	rollback := func(cause error) error {
+		if errors.Is(cause, ErrMoveCrash) {
+			<-ctx.Done()
+			return ctx.Err()
+		}
 		reattach()
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
@@ -672,7 +683,7 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	if err := m.moveHook(ctx, id, "attachments-back"); err != nil {
 		return rollback(err)
 	}
-	r.step()
+	r.at("switch", 3)
 	dctx := context.WithoutCancel(ctx)
 	err = m.opt.Store.Tx(dctx, func(q store.Q) error {
 		if repo != nil {
@@ -707,7 +718,7 @@ func (r *moveRun) toServer(ctx context.Context) error {
 			c.DropSpace(id)
 		}
 	}
-	r.step()
+	r.at("verify", moveSteps)
 	return nil
 }
 
@@ -789,19 +800,8 @@ func (m *Manager) bringBack(ctx context.Context, id string, sp *space.Space, rep
 	return nil
 }
 
-// prePush pushes the space's head to the new repository from a scratch
-// repository that borrows the space's objects (gitstore Scratch: alternates), with
-// the new remote's credential and the runner of every other remote, so the
-// space is not touched and is not held while the history goes. The head is the
-// one after what is pending is committed. A failure is not the move's: the
-// connection that follows pushes whatever is not there.
-func (m *Manager) prePush(ctx context.Context, id string, sp *space.Space, row *store.Remote) error {
-	_, err := m.pushAhead(ctx, id, sp, row, m.credential(id, row))
-	return err
-}
-
-// pushAhead is prePush with the credential given; it says which commit it
-// pushed, or tried to. That is never a commit that could still be taken back:
+// pushAhead pushes the space's head to the repository of row, and says which
+// commit it pushed, or tried to. That is never a commit that could still be taken back:
 // of a space that follows a remote, only what that remote has accepted. A large
 // history goes in pieces (pushPieces).
 func (m *Manager) pushAhead(ctx context.Context, id string, sp *space.Space, row *store.Remote, cred gitstore.Credential) (string, error) {
@@ -858,11 +858,12 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		return err
 	}
 	defer release()
+	r.at("history", 0)
 	// 1. The whole history, so that every object can be pushed.
 	if err := sp.MakeFull(ctx); err != nil {
 		return fmt.Errorf("the history could not be completed: %w", err)
 	}
-	r.step()
+	r.at("create", 1)
 	if err := m.moveHook(ctx, id, "history"); err != nil {
 		return err
 	}
@@ -914,9 +915,27 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	if hasAssets {
 		n = 2
 	}
-	took, err := m.takeCreates(ctx, pl.TenantID, n, false)
-	if err != nil {
-		return err
+	// What an earlier run made is used again, and not made or counted again.
+	var keep moveCheckpoint
+	if r.resume != nil {
+		keep = r.resume.cp
+		if keep.Repo != nil && keep.Target != t.ID {
+			return moveConflict("the organization's storage target changed since the move began")
+		}
+		if !hasAssets {
+			keep.Assets = nil
+		}
+	}
+	for _, ref := range []*moveRepoRef{keep.Repo, keep.Assets} {
+		if ref != nil {
+			n--
+		}
+	}
+	took := 0
+	if n > 0 {
+		if took, err = m.takeCreates(ctx, pl.TenantID, n, false); err != nil {
+			return err
+		}
 	}
 	made := 0
 	defer func() { m.refundCreates(ctx, pl.TenantID, took-made) }()
@@ -925,6 +944,16 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	defer func() {
 		if committed {
 			return
+		}
+		// A move that goes on later, or after a restart, keeps what it made.
+		if r.resume != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			var later jobs.Later
+			if err = r.orLater(ctx, err); errors.As(err, &later) {
+				return
+			}
 		}
 		// What this move made and did not hand to the space is dropped while it
 		// is empty, and listed to the organisation as left once it has a commit:
@@ -935,15 +964,44 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	}()
 	name := tgt.nameOf(pl.Name, id)
 	spec := connections.NewRepoSpec{Name: name, Private: true, Description: tgt.describe(pl.Name, id, pl.TenantID), Topics: targetTopics}
-	repo, err := m.makeTargetRepo(ctx, gh, tgt, pl.TenantID, spec, tgt.alts(name, id), id, store.RoleContent)
-	if err != nil {
-		return targetFailure(err)
+	// made records a new repository of the move at once.
+	record := func(ref **moveRepoRef, repo *connections.Repo) error {
+		created = append(created, repo)
+		made++
+		if r.resume == nil {
+			return nil
+		}
+		r.resume.cp.Target = t.ID
+		*ref = &moveRepoRef{ID: repo.ID, FullName: repo.FullName, URL: gh.RepoURL(repo.Owner, repo.Name)}
+		r.advanced()
+		return r.checkpoint()
 	}
-	created = append(created, repo)
-	made++
+	var repo, arepo *connections.Repo
+	if keep.Repo != nil {
+		if repo, err = r.keptRepo(ctx, gh, tgt, store.RoleContent, keep.Repo); err != nil {
+			return err
+		}
+		created = append(created, repo)
+	} else {
+		if repo, err = m.makeTargetRepo(ctx, gh, tgt, pl.TenantID, spec, tgt.alts(name, id), id, store.RoleContent); err != nil {
+			return targetFailure(err)
+		}
+		var ref **moveRepoRef
+		if r.resume != nil {
+			ref = &r.resume.cp.Repo
+		}
+		if err := record(ref, repo); err != nil {
+			return err
+		}
+	}
 	contentSuffixed := repo.Name != name
-	var arepo *connections.Repo
-	if hasAssets {
+	switch {
+	case keep.Assets != nil:
+		if arepo, err = r.keptRepo(ctx, gh, tgt, store.RoleAssets, keep.Assets); err != nil {
+			return err
+		}
+		created = append(created, arepo)
+	case hasAssets:
 		aname := repo.Name + "-assets"
 		var alts []string
 		if !contentSuffixed {
@@ -953,8 +1011,13 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		if arepo, err = m.makeTargetRepo(ctx, gh, tgt, pl.TenantID, aspec, alts, id, store.RoleAssets); err != nil {
 			return targetFailure(err)
 		}
-		created = append(created, arepo)
-		made++
+		var ref **moveRepoRef
+		if r.resume != nil {
+			ref = &r.resume.cp.Assets
+		}
+		if err := record(ref, arepo); err != nil {
+			return err
+		}
 	}
 	if err := m.targetGate(ctx, tgt, pl.TenantID); err != nil {
 		return err
@@ -978,7 +1041,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		newAssets = &store.Remote{SpaceID: id, Role: store.RoleAssets, URL: gh.RepoURL(arepo.Owner, arepo.Name), Branch: "main", CredType: CredConnection, Provider: t.ProviderID,
 			State: store.RemoteOK, Via: acred.Via, InstallationID: acred.InstallationID, RepoID: acred.RepoID, CredUserID: acred.UserID, TargetID: t.ID, Used: oldAssets.Used, Updated: now}
 	}
-	r.step()
+	r.at("attachments", 2)
 	if err := m.moveHook(ctx, id, "created"); err != nil {
 		return err
 	}
@@ -1006,6 +1069,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		if err := m.copyAssets(ctx, oldRepo, newRepo); err != nil {
 			return fmt.Errorf("the attachments could not be copied: %w", err)
 		}
+		r.advanced()
 	}
 	if err := m.moveHook(ctx, id, "assets-copied"); err != nil {
 		return err
@@ -1020,17 +1084,26 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	// The whole history goes now, from a scratch repository that borrows the
 	// space's objects, while the space works as usual: the connection below has
 	// only what was written since to push, under the engine's lock.
-	if err := m.prePush(ctx, id, sp, &newRow); err != nil {
+	r.at("upload", 2)
+	if err := r.prePush(ctx, sp, &newRow); err != nil {
+		// A repository that refuses the push is not switched to; a job that can
+		// go on later keeps the pieces the repository has for then.
+		kind := netKind(err)
+		if errors.Is(err, ErrConnectConflict) || kind == gitstore.KindRejected || r.resume != nil && kind == gitstore.KindOffline {
+			return err
+		}
 		m.log.Warn("the history could not be pushed ahead of the switch; the switch pushes it", "space", id, "error", err)
 	}
 	if err := m.moveHook(ctx, id, "pushed"); err != nil {
 		return err
 	}
-	r.step()
+	r.at("switch", 3)
 
 	// 4. The switch: the remote lock, and the engine's own lock for what is
 	// pushed last.
-	m.remoteMu.Lock()
+	if err := m.remoteMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer m.remoteMu.Unlock()
 	if err := r.unchanged(ctx, oldRow, oldAssets); err != nil {
 		return err
@@ -1061,6 +1134,9 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	ro := m.remoteOptions(id, &newRow)
 	ro.OnStatus = g.note
 	ro.Partial = false
+	if err := r.ownHistory(ctx, &newRow); err != nil {
+		return err
+	}
 	if err := m.connectRetry(ctx, sp, *ro); err != nil {
 		return fmt.Errorf("the history could not be pushed to the new repository: %w", err)
 	}
@@ -1088,7 +1164,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		return revert(err)
 	}
 	st, _ := sp.Remote()
-	r.step()
+	r.at("verify", 4)
 
 	// 5. Verify: the new remote's branch is read back from it.
 	if err := m.verifyRemote(ctx, id, &newRow, st.LastGood); err != nil {
@@ -1154,7 +1230,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	if hasAssets {
 		newRepo = m.installAssets(ctx, id, trial, sp, newRepo)
 	}
-	r.step()
+	r.at("verify", moveSteps)
 	return nil
 }
 

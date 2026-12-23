@@ -579,3 +579,25 @@ func (p *Provider) TestHook(ctx context.Context, r *store.Remote, id string) err
 	}
 	return p.d.testHook(ctx, p.c, tok, r.RepoID, owner, name, id)
 }
+
+// FindRepo is the repository at the name, as the person of the plan sees it
+// (connections.RepoFinder).
+func (p *Provider) FindRepo(ctx context.Context, plan *connections.Plan, fullName string) (*connections.Repo, error) {
+	_, tok, err := p.ready(ctx, plan.UserID)
+	if err != nil {
+		return nil, err
+	}
+	i := strings.LastIndex(fullName, "/") // a group may be inside groups
+	if i < 0 {
+		return nil, p.errf(http.StatusBadRequest, connections.CodeInvalid, "The repository is written owner/name.")
+	}
+	var r *repoInfo
+	err = p.asUser(ctx, plan.UserID, tok, func(tok string) (err error) {
+		r, err = p.d.getRepo(ctx, p.c, tok, fullName[:i], fullName[i+1:])
+		return err
+	})
+	if err != nil {
+		return nil, p.userFailed(err)
+	}
+	return repoOf(r), nil
+}

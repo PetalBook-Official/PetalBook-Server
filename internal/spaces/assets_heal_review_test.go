@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -264,9 +265,10 @@ func TestALookThatWaitsForItsRepositoryTakesNoPlace(t *testing.T) {
 		go func() { r.Refresh(ctx, true); close(refreshed) }()
 		<-entered
 		asked, looked := make(chan struct{}), make(chan struct{})
+		var once sync.Once
 		a.m.testHook = func(point string) {
 			if point == "assets-look" {
-				close(asked)
+				once.Do(func() { close(asked) })
 			}
 		}
 		go func() { a.m.lookAtClone(ctx, a.in.ID, r); close(looked) }()

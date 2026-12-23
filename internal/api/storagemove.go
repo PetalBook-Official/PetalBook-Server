@@ -183,7 +183,7 @@ func (s *server) mayMove(c *call, tenant, id string) (admin, ok bool) {
 }
 
 // spaceStorageMove answers GET /api/spaces/{space}/storage/move: the latest
-// move of the space since the server started, for its owners (who cannot read
+// move of the space, for its owners (who cannot read
 // the administration's jobs): how far it came and, when it failed, why. 404
 // no_move when there is none.
 func (s *server) spaceStorageMove(c *call) {
@@ -211,7 +211,7 @@ func (s *server) spaceStorageMove(c *call) {
 		return
 	}
 	if job == nil {
-		writeError(c.w, http.StatusNotFound, "no_move", "The space has not been moved since the server started.")
+		writeError(c.w, http.StatusNotFound, "no_move", "The space has not been moved.")
 		return
 	}
 	writeJSON(c.w, http.StatusOK, struct {
