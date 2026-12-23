@@ -20,6 +20,7 @@ import (
 	"petalbook.app/core/engine/publish"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/hostname"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
@@ -417,6 +418,7 @@ func (s *server) sharedText(ctx context.Context, c *call, sp *space.Space, p *sp
 			f.Close()
 			return true
 		},
+		Own: func(host string) bool { return s.hostOfApp(c, host) },
 		Code: func(target string) string {
 			m := hmac.New(sha256.New, s.sharedPages.codeKey)
 			m.Write([]byte(spaceID + "\x00" + target))
@@ -430,10 +432,31 @@ func (s *server) sharedText(ctx context.Context, c *call, sp *space.Space, p *sp
 			out.files[h.FileAddress(rel)] = rel
 		}
 	} else if u := strings.TrimSpace(p.Meta.Cover()); strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://") {
+		if h.Inside(u) {
+			u = ""
+		}
 		out.cover = u
 	}
 	s.sharedPages.keepFiles(spaceID+"/"+p.ID+"/"+p.Rev, out.files)
 	return out, nil
+}
+
+// hostOfApp says whether a host is one the app is reached on: that of
+// --public-url or of the request, or an organisation's, also one that no
+// organisation has now.
+func (s *server) hostOfApp(c *call, host string) bool {
+	host = hostname.Norm(host)
+	if host == "" {
+		return false
+	}
+	if c != nil && host == hostname.Norm(c.r.Host) || host == s.hosts.AppHost() {
+		return true
+	}
+	if base := s.hosts.BaseHost(); base != "" && strings.HasSuffix(host, "."+base) {
+		return true
+	}
+	_, ok := s.hosts.Resolve(host)
+	return ok
 }
 
 // getSharedPageState is what a client that shows the page asks now and then.

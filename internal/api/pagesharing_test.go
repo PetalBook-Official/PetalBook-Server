@@ -437,6 +437,29 @@ func TestEveryLinkThatDoesNotOpenHasOneAnswer(t *testing.T) {
 	})
 }
 
+// An address of the app names a place in the space as a relative one does, on whatever host of the app.
+func TestAnAbsoluteAddressOfTheAppIsHidden(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, hostsOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		link, key := f.openTo(t, f.id, "anyone")
+		app := strings.TrimRight(a.public, "/")
+		where := "/s/" + f.sid + "/f/Personnel/Layoffs"
+		keep := app + "/l/01JF6Q2R9T#key and " + app + "/p/acme/intro and https://example.com/s/1/f/x"
+		f.write(t, f.id, "[x]("+app+where+") <"+app+where+"> "+app+where+" [y](https://"+acmeHost+where+") <a href=\"https://"+acmeHost+where+"\">z</a> [z](https://gone."+orgBase+where+")\n\n"+keep+"\n",
+			map[string]any{"title": "Plan", "cover": app + where + "/x.png"})
+		guest := a.newClient("203.0.113.20")
+		guest.openLink(link, key).want(t, 200, "")
+		r := guest.do("GET", f.shared(""), nil).want(t, 200, "")
+		if strings.Contains(r.raw, "Personnel") || strings.Contains(r.body["body"].(string), f.sid) || r.body["cover"] != "" {
+			t.Fatal(r.raw)
+		}
+		if body := r.body["body"].(string); strings.Count(body, "hidden:") != 6 || !strings.Contains(body, keep) {
+			t.Fatal(body)
+		}
+	})
+}
+
 // Every way to delete a page ends its sharing before the answer, and that of no other page.
 func TestEveryDeletionEndsTheSharingOfItsPages(t *testing.T) {
 	t.Parallel()
