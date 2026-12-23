@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/auditlog"
+	"petalbook.app/server/internal/clientinfo"
 )
 
 // ExportSubjectAccount is the subject of the export jobs that make a person's account data:
@@ -149,13 +150,15 @@ func AccountTokens(ctx context.Context, q Q, userID string) ([]AccountTokenRow, 
 type AccountSessionRow struct {
 	Method, UserAgent, Client string
 	Created, LastUsed         time.Time
+	// Info is what the client said it is.
+	Info clientinfo.Client
 }
 
 // AccountSessions lists the person's sessions that are open now: not held, and not idle since
 // idleBefore or made before createdBefore (a session past its lifetimes that the sweep has not
 // deleted yet is not open; a zero time sets no such limit).
 func AccountSessions(ctx context.Context, q Q, userID string, idleBefore, createdBefore time.Time) ([]AccountSessionRow, error) {
-	rows, err := q.Query(ctx, `SELECT method, user_agent, client, created, last_used FROM sessions
+	rows, err := q.Query(ctx, `SELECT method, user_agent, client, created, last_used, platform, os, browser, app_version, web_build FROM sessions
 		WHERE user_id = ? AND held = 0 AND last_used >= ? AND created >= ? ORDER BY last_used DESC, id`, userID, msOrZeroOf(idleBefore), msOrZeroOf(createdBefore))
 	if err != nil {
 		return nil, err
@@ -165,7 +168,7 @@ func AccountSessions(ctx context.Context, q Q, userID string, idleBefore, create
 	for rows.Next() {
 		var s AccountSessionRow
 		var created, used int64
-		if err := rows.Scan(&s.Method, &s.UserAgent, &s.Client, &created, &used); err != nil {
+		if err := rows.Scan(&s.Method, &s.UserAgent, &s.Client, &created, &used, &s.Info.Platform, &s.Info.OS, &s.Info.Browser, &s.Info.Version, &s.Info.Build); err != nil {
 			return nil, err
 		}
 		s.Created, s.LastUsed = fromMS(created), fromMS(used)

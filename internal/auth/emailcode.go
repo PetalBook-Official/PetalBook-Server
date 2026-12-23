@@ -306,7 +306,7 @@ func (s *Service) EmailCodeBegin(ctx context.Context, p EmailCodeParams) (time.T
 	}
 	st := s.sec(ctx)
 	if err := s.checkCaptcha(ctx, st, p.TenantID, CtxLogin, email, p.IP, p.Captcha); err != nil {
-		s.auditThrottled(AuditEvent{Kind: "login_failed", Username: email, IP: p.IP, Detail: map[string]any{"method": MethodEmailCode, "reason": "captcha_failed"}}, "captcha_failed")
+		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: email, IP: p.IP, Detail: map[string]any{"method": MethodEmailCode, "reason": "captcha_failed"}}), "captcha_failed")
 		return time.Time{}, nil, err
 	}
 	if err := s.ssoRequired(ctx, email); err != nil {
@@ -508,7 +508,7 @@ func (s *Service) EmailCodeFinish(ctx context.Context, email, code, tenant, ip s
 	}
 	st := s.sec(ctx)
 	if err := s.gateIP(st, ip); err != nil {
-		s.auditThrottled(AuditEvent{Kind: "login_failed", Username: email, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "rate_limited"}}, "rate_limited")
+		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: email, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "rate_limited"}}), "rate_limited")
 		return nil, err
 	}
 	reserved := true
@@ -529,7 +529,7 @@ func (s *Service) EmailCodeFinish(ctx context.Context, email, code, tenant, ip s
 		reserved = false // the failure of the address stays counted
 		s.failTyped.Fail(userKey(email), st.Limits.MaxFailures, st.window, 0)
 		s.codeFails.TakeAll(ratelimit.Cost{Key: "f:" + key, Limit: emailCodeFailures})
-		s.auditThrottled(AuditEvent{Kind: "login_failed", Username: email, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "bad_code"}}, "bad_code")
+		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: email, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "bad_code"}}), "bad_code")
 		return nil, errEmailCodeFailed()
 	}
 	s.failTyped.Reset(userKey(email))
@@ -591,13 +591,13 @@ func (s *Service) emailCodeLogin(ctx context.Context, st *secState, u *store.Use
 			}
 		}
 		if held {
-			s.Audit(AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "disabled"}})
+			s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "disabled"}}))
 			return nil, errEmailCodeFailed()
 		}
 		restricted = true
 	}
 	if s.localRefusedUser(ctx, st, u) {
-		s.Audit(AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "local_login_refused"}})
+		s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "local_login_refused"}}))
 		return nil, errLocalRefused()
 	}
 	held := false
@@ -607,7 +607,7 @@ func (s *Service) emailCodeLogin(ctx context.Context, st *secState, u *store.Use
 			return nil, err
 		}
 		if n > 0 {
-			s.Audit(AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "passkey_required"}})
+			s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": MethodEmailCode, "reason": "passkey_required"}}))
 			return nil, coded(403, "passkey_required", "Your account signs in with a passkey.")
 		}
 		held = true
@@ -619,7 +619,7 @@ func (s *Service) emailCodeLogin(ctx context.Context, st *secState, u *store.Use
 	if err != nil {
 		return nil, err
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail(MethodEmailCode, restricted)})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail(MethodEmailCode, restricted)}))
 	return &LoginResult{User: u, Token: tok, Held: held, Restricted: restricted}, nil
 }
 
@@ -755,7 +755,7 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 			s.log.Warn("could not audit a join", "error", err)
 		}
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: p.IP, Detail: map[string]any{"method": MethodEmailCode, "created": true}})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: p.IP, Detail: map[string]any{"method": MethodEmailCode, "created": true}}))
 	return res, nil
 }
 

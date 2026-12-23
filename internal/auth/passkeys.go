@@ -345,7 +345,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 		return nil, err
 	}
 	fail := func(reason string, u *store.User) error {
-		ev := AuditEvent{Kind: "login_failed", IP: ip, Detail: map[string]any{"method": "passkey", "reason": reason}}
+		ev := stamped(ctx, AuditEvent{Kind: "login_failed", IP: ip, Detail: map[string]any{"method": "passkey", "reason": reason}})
 		if u != nil {
 			ev.User, ev.Username = u.ID, u.Username
 		}
@@ -401,7 +401,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 		restricted = true
 	}
 	if s.localRefusedUser(ctx, st, u) {
-		s.Audit(AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "passkey", "reason": "local_login_refused"}})
+		s.Audit(stamped(ctx, AuditEvent{Kind: "login_failed", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"method": "passkey", "reason": "local_login_refused"}}))
 		return nil, errLocalRefused()
 	}
 	// A temporary password an administrator chose is replaced at the next
@@ -424,7 +424,7 @@ func (s *Service) PasskeyFinish(ctx context.Context, ceremony, ip string, r *htt
 	} else if err := store.PasskeyTouch(ctx, s.st.Q(), credID(res.Credential.ID), s.now()); err != nil {
 		s.log.Warn("could not record the sign-in on its passkey", "error", err)
 	}
-	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail("passkey", restricted)})
+	s.Audit(stamped(ctx, AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: signInDetail("passkey", restricted)}))
 	return &LoginResult{User: u, Token: tok, Held: held, HeldBy: holdBy, Restricted: restricted}, nil
 }
 

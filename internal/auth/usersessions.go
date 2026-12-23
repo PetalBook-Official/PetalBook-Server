@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/store"
 )
 
@@ -20,6 +21,8 @@ type SessionView struct {
 	UserAgent, Method string
 	Created, LastUsed time.Time
 	Held              bool
+	// Client is what the client said it is.
+	Client clientinfo.Client
 	// Current is the session the administrator is using for this request.
 	Current bool
 }
@@ -55,15 +58,62 @@ func (s *Service) UserSessions(ctx context.Context, actor *Principal, userID str
 	if _, err := s.siteTarget(ctx, actor, userID); err != nil {
 		return nil, err
 	}
+	return s.sessionViews(ctx, userID, actor.SessionID)
+}
+
+// sessionViews are a person's sessions, the one used last first; current is the session of who asks.
+func (s *Service) sessionViews(ctx context.Context, userID, current string) ([]SessionView, error) {
 	rows, err := store.ListUserSessions(ctx, s.st.Q(), userID)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]SessionView, len(rows))
 	for i, r := range rows {
-		out[i] = SessionView{r.ID, r.UserAgent, r.Method, r.Created, r.LastUsed, r.Held, actor.SessionID != "" && r.ID == actor.SessionID}
+		out[i] = SessionView{r.ID, r.UserAgent, r.Method, r.Created, r.LastUsed, r.Held, r.Info, current != "" && r.ID == current}
 	}
 	return out, nil
+}
+
+// OwnSessions lists the sessions of the person themself.
+func (s *Service) OwnSessions(ctx context.Context, p *Principal) ([]SessionView, error) {
+	return s.sessionViews(ctx, p.User.ID, p.SessionID)
+}
+
+// EndOwnSession ends one of the person's own sessions, the current one too; NotFound for any other.
+func (s *Service) EndOwnSession(ctx context.Context, p *Principal, id, ip string) error {
+	if err := s.st.Tx(ctx, func(q store.Q) error {
+		return store.EndUserSession(ctx, q, id, p.User.ID, store.EndElsewhere, s.now())
+	}); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errf(NotFound, "No such session.")
+		}
+		return err
+	}
+	s.cmu.Lock()
+	s.gen++
+	delete(s.sessions, id)
+	s.cmu.Unlock()
+	s.AuditIn(ctx, AuditEvent{Kind: "sessions_ended", Actor: p.User.ID, User: p.User.ID, Username: p.User.Username, IP: ip, Detail: map[string]any{"by": "self", "count": 1}})
+	return nil
+}
+
+// EndOtherSessions ends every session of the person but the one they use, and says how many there were.
+func (s *Service) EndOtherSessions(ctx context.Context, p *Principal, ip string) (int, error) {
+	rows, err := store.ListUserSessions(ctx, s.st.Q(), p.User.ID)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, r := range rows {
+		if r.ID != p.SessionID {
+			n++
+		}
+	}
+	if err := s.SignOutEverywhere(ctx, p.User.ID, p.SessionID); err != nil {
+		return 0, err
+	}
+	s.AuditIn(ctx, AuditEvent{Kind: "sessions_ended", Actor: p.User.ID, User: p.User.ID, Username: p.User.Username, IP: ip, Detail: map[string]any{"by": "self", "count": n}})
+	return n, nil
 }
 
 // EndUserSession ends one session of a person. The browser that held it is told,

@@ -48,6 +48,8 @@ type Store struct {
 	rebinds sync.Map // query -> rewritten query (PostgreSQL only)
 	// people is what NoteActive and NoteWrite remember of who was written lately.
 	people noted
+	// clients is what the usage overview remembers of who was counted today (clientusage.go).
+	clients countedToday
 	// settled is told what a committed transaction changed in what spaces count (OnUsageSettled).
 	settled func(ctx context.Context, touched []Touched)
 	// tenantState is which tenants are disabled (see TenantDisabled).

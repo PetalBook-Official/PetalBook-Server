@@ -97,7 +97,7 @@ func (f *fixture) do(method, path string, body any, headers ...string) (int, map
 	}
 	rec := httptest.NewRecorder()
 	f.h.ServeHTTP(rec, req)
-	raw := rec.Body.String()
+	raw := withoutNumber(f.t, rec.Header(), rec.Body.String())
 	var out map[string]any
 	if strings.HasPrefix(strings.TrimSpace(raw), "{") {
 		if err := json.Unmarshal([]byte(raw), &out); err != nil {

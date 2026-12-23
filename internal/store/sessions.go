@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"petalbook.app/server/internal/clientinfo"
 )
 
 // Session is a sign-in. Its id is the SHA-256 of the cookie value, never the value.
@@ -27,6 +29,10 @@ type Session struct {
 	Client        string
 	CurrentTenant string
 	Proofs        map[string]Proof
+	// Info is what the client said it is (the zero value when it did not), and ClientDay the last UTC day the
+	// session was counted (clientusage.go). Neither decides anything about the session.
+	Info      clientinfo.Client
+	ClientDay string
 }
 
 // Proof is how a session proved itself to one tenant. The personal home's
@@ -115,15 +121,19 @@ func InsertSession(ctx context.Context, q Q, s Session) error {
 	if client == "" {
 		client = "web"
 	}
-	_, err := q.Exec(ctx, `INSERT INTO sessions(id, user_id, created, last_used, held, user_agent, method, current_tenant, proofs, client) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.ID, s.UserID, ms(s.Created), ms(s.LastUsed), b2i(s.Held), ua, s.Method, s.CurrentTenant, encodeProofs(s.Proofs), client)
+	i := s.Info
+	_, err := q.Exec(ctx, `INSERT INTO sessions(id, user_id, created, last_used, held, user_agent, method, current_tenant, proofs, client,
+		platform, os, browser, app_version, web_build, client_day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.ID, s.UserID, ms(s.Created), ms(s.LastUsed), b2i(s.Held), ua, s.Method, s.CurrentTenant, encodeProofs(s.Proofs), client,
+		i.Platform, i.OS, i.Browser, i.Version, i.Build, s.ClientDay)
 	return err
 }
 
 // ListUserSessions is a person's sessions, the one used last first. A person has
 // at most a few (TrimSessions), so the list is not paged.
 func ListUserSessions(ctx context.Context, q Q, userID string) ([]Session, error) {
-	rows, err := q.Query(ctx, `SELECT id, user_id, created, last_used, held, user_agent, method FROM sessions WHERE user_id = ? ORDER BY last_used DESC, id`, userID)
+	rows, err := q.Query(ctx, `SELECT id, user_id, created, last_used, held, user_agent, method, platform, os, browser, app_version, web_build
+		FROM sessions WHERE user_id = ? ORDER BY last_used DESC, id`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +142,8 @@ func ListUserSessions(ctx context.Context, q Q, userID string) ([]Session, error
 	for rows.Next() {
 		var s Session
 		var created, used, held int64
-		if err := rows.Scan(&s.ID, &s.UserID, &created, &used, &held, &s.UserAgent, &s.Method); err != nil {
+		if err := rows.Scan(&s.ID, &s.UserID, &created, &used, &held, &s.UserAgent, &s.Method,
+			&s.Info.Platform, &s.Info.OS, &s.Info.Browser, &s.Info.Version, &s.Info.Build); err != nil {
 			return nil, err
 		}
 		s.Created, s.LastUsed, s.Held = fromMS(created), fromMS(used), held != 0
@@ -160,12 +171,14 @@ func EndUserSession(ctx context.Context, q Q, id, userID, reason string, at time
 // ended ("" when no record is kept) with ErrNotFound: one query either way, so a
 // cookie that is not a session costs one round trip, not two.
 func LookupSession(ctx context.Context, q Q, id string) (*Session, string, error) {
-	var userID, reason, cur, proofs, client, method sql.NullString
+	var userID, reason, cur, proofs, client, method, platform, os, browser, version, build, day sql.NullString
 	var created, used, held sql.NullInt64
-	err := q.QueryRow(ctx, `SELECT s.user_id, s.created, s.last_used, s.held, e.reason, s.current_tenant, s.proofs, s.client, s.method
+	err := q.QueryRow(ctx, `SELECT s.user_id, s.created, s.last_used, s.held, e.reason, s.current_tenant, s.proofs, s.client, s.method,
+			s.platform, s.os, s.browser, s.app_version, s.web_build, s.client_day
 		FROM (SELECT CAST(? AS TEXT) AS id) k
 		LEFT JOIN sessions s ON s.id = k.id
-		LEFT JOIN session_ends e ON e.id = k.id`, id).Scan(&userID, &created, &used, &held, &reason, &cur, &proofs, &client, &method)
+		LEFT JOIN session_ends e ON e.id = k.id`, id).Scan(&userID, &created, &used, &held, &reason, &cur, &proofs, &client, &method,
+		&platform, &os, &browser, &version, &build, &day)
 	if err != nil {
 		return nil, "", err
 	}
@@ -173,7 +186,8 @@ func LookupSession(ctx context.Context, q Q, id string) (*Session, string, error
 		return nil, reason.String, ErrNotFound
 	}
 	return &Session{ID: id, UserID: userID.String, Created: fromMS(created.Int64), LastUsed: fromMS(used.Int64), Held: held.Int64 != 0,
-		Client: client.String, Method: method.String, CurrentTenant: cur.String, Proofs: decodeProofs(proofs.String)}, "", nil
+		Client: client.String, Method: method.String, CurrentTenant: cur.String, Proofs: decodeProofs(proofs.String),
+		Info: clientinfo.Client{Platform: platform.String, OS: os.String, Browser: browser.String, Version: version.String, Build: build.String}, ClientDay: day.String}, "", nil
 }
 
 func GetSession(ctx context.Context, q Q, id string) (*Session, error) {

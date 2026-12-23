@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/lowprio"
 	"petalbook.app/server/internal/perm"
@@ -614,7 +615,7 @@ func (m *Manager) accountTodos(ctx context.Context, userID string, gates acctGat
 
 // signinDetailKeys are the keys of an audit row's detail that the sign-in records keep: how
 // and where through, and why it failed; nothing else a row may hold.
-var signinDetailKeys = []string{"method", "provider", "reason", "created", "reverify", "ua", "userAgent"}
+var signinDetailKeys = []string{"method", "provider", "reason", "created", "reverify", "ua", "userAgent", "client", "clientVersion"}
 
 func (m *Manager) accountSignIns(ctx context.Context, userID string, now time.Time, gates acctGates) (any, error) {
 	q := m.opt.Store.Q()
@@ -677,6 +678,11 @@ func (m *Manager) accountSignIns(ctx context.Context, userID string, now time.Ti
 		default:
 			e.By, e.UserAgent = "another account", ""
 		}
+		// The client, like the browser's name, is kept only for what the person did themself.
+		if r.Actor != userID {
+			delete(kept, "client")
+			delete(kept, "clientVersion")
+		}
 		if len(kept) > 0 {
 			e.Detail = kept
 		}
@@ -705,10 +711,16 @@ func (m *Manager) accountSignIns(ctx context.Context, userID string, now time.Ti
 		Method    string `json:"method"`
 		Client    string `json:"client"`
 		UserAgent string `json:"userAgent"`
+		// ClientInfo is what the client said it is.
+		ClientInfo *clientinfo.Client `json:"clientInfo,omitempty"`
 	}
 	open := []sessOut{}
 	for _, s := range ss {
-		open = append(open, sessOut{rfc(s.Created), rfc(s.LastUsed), s.Method, s.Client, s.UserAgent})
+		o := sessOut{Started: rfc(s.Created), LastUsed: rfc(s.LastUsed), Method: s.Method, Client: s.Client, UserAgent: s.UserAgent}
+		if s.Info.Known() {
+			o.ClientInfo = &s.Info
+		}
+		open = append(open, o)
 	}
 	return map[string]any{
 		"since":        rfc(since),

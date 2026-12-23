@@ -238,6 +238,9 @@ type server struct {
 	// activities keeps the optional audit rows of reads and downloads to one an
 	// hour for each person and thing (activity.go).
 	activities *onceAnHour
+	// sessionViews keeps the record of an administrator looking at a person's sessions to one an hour
+	// (usersessions.go).
+	sessionViews *onceAnHour
 	// exportSlots counts the exports being sent; exportLimits are what one may
 	// hold and how many are sent at once (exports.go).
 	exportSlots  exportSlots
@@ -294,6 +297,8 @@ type server struct {
 type Handler struct {
 	h http.Handler
 	s *server
+	// mux names the route of a request (requestlog.go).
+	mux *http.ServeMux
 }
 
 // ServeHTTP serves a request. A request for a space whose index is still being
@@ -303,6 +308,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A request to an organisation's host is that organisation's: its tenant is
 	// in the context (hostTenantOf), a disabled organisation's host is a 404.
 	h.s.identity.Mark(w, r)
+	if apiPath(r.URL.Path) {
+		var done func()
+		w, r, done = h.traced(w, r)
+		defer done()
+	}
 	r, ok := h.s.hostRoute(w, r)
 	if !ok {
 		return
@@ -457,7 +467,7 @@ func New(opt Options) *Handler {
 	}
 	s := &server{opt: opt, log: opt.Logger, settings: settings.Of(opt.Store), auth: opt.Auth, spaces: opt.Spaces, drafts: opt.Drafts, tokens: opt.Tokens, oauth: opt.OAuth, single: opt.Auth == nil, started: time.Now(),
 		origins: map[string]bool{}, originHosts: map[string]bool{},
-		confirms: newConfirmStore(), views: newViewTable(), viewsAs: newViewAsTable(), drops: newDropState(), consoles: newOnceAnHour(maxConsoleAudit), activities: newOnceAnHour(maxActivityAudit), now: opt.Now, exportLimits: opt.ExportLimits.withDefaults()}
+		confirms: newConfirmStore(), views: newViewTable(), viewsAs: newViewAsTable(), drops: newDropState(), consoles: newOnceAnHour(maxConsoleAudit), sessionViews: newOnceAnHour(maxActivityAudit), activities: newOnceAnHour(maxActivityAudit), now: opt.Now, exportLimits: opt.ExportLimits.withDefaults()}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -622,7 +632,7 @@ func New(opt Options) *Handler {
 	// The body of a request that changes something must be JSON, or, on an
 	// upload route, a file: asked of the mux, so the route table decides.
 	bodyType := localapi.BodyTypeOf(mux, uploads, formRoute)
-	return &Handler{h: localapi.Wrap(mux, s.guard(bodyType)), s: s}
+	return &Handler{h: localapi.Wrap(mux, s.guard(bodyType)), s: s, mux: mux}
 }
 
 // guard is what localapi.Wrap checks every request against: the server's own
@@ -839,7 +849,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 			retry = min(rst.ETA/4, 30)
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		writeJSON(w, http.StatusServiceUnavailable, restoringBody{errorBody{Error: "restoring", Message: rst.Error(), Phase: rst.Phase}, max(rst.ETA, 1)})
+		writeJSON(w, http.StatusServiceUnavailable, restoringBody{errorBody{Error: "restoring", Message: rst.Error(), Phase: rst.Phase, Request: localapi.RequestNumber(w)}, max(rst.ETA, 1)})
 	case errors.Is(err, spaces.ErrArchiveNeedsRemote):
 		writeError(w, http.StatusConflict, "archive_needs_remote", "This space does not follow a remote repository, so it is the only copy of its pages and cannot be archived.")
 	case errors.As(err, &rf):

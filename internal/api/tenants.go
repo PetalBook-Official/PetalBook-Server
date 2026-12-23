@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/avatar"
 	"strconv"
 	"strings"
@@ -402,7 +403,8 @@ func (s *server) adminDeleteTenant(c *call) {
 			Groups  int    `json:"groups"`
 			Invites int    `json:"invites"`
 			Recycle int    `json:"recycle"`
-		}{"tenant_not_empty", "the tenant still has users, spaces, groups, invites or items in the recycle bin; they cannot be moved to another tenant", ne.Users, ne.Spaces, ne.Groups, ne.Invites, ne.Recycle})
+			Request string `json:"request,omitempty"`
+		}{"tenant_not_empty", "the tenant still has users, spaces, groups, invites or items in the recycle bin; they cannot be moved to another tenant", ne.Users, ne.Spaces, ne.Groups, ne.Invites, ne.Recycle, localapi.RequestNumber(c.w)})
 		return
 	}
 	if errors.Is(err, store.ErrTenantTargetInUse) {

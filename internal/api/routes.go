@@ -277,6 +277,10 @@ var routeTable = []route{
 	{"GET", "/api/avatars/tenants/{id}", signedIn.always(), true, false, false, (*server).getTenantLogo},
 	{"GET", "/api/avatars/spaces/{id}", signedIn.always(), false, false, false, (*server).getSpaceAvatar},
 	{"GET", "/api/account/usage", signedIn.always(), true, false, false, (*server).accountUsage},
+	// The person's own sign-ins (their devices).
+	{"GET", "/api/account/sessions", signedIn.always(), true, false, false, (*server).mySessions},
+	{"DELETE", "/api/account/sessions", signedIn.always(), true, false, false, (*server).endMyOtherSessions},
+	{"DELETE", "/api/account/sessions/{id}", signedIn.always(), true, false, false, (*server).endMySession},
 	{"GET", "/api/account/tokens", signedIn.always(), true, false, false, (*server).listMyTokens},
 	{"POST", "/api/account/tokens", signedIn.on(settings.FeatureTokens), true, false, false, (*server).createToken},
 	{"DELETE", "/api/account/tokens/{id}", signedIn.always(), true, false, false, (*server).revokeMyToken},
@@ -347,6 +351,8 @@ var routeTable = []route{
 	{"POST", "/api/admin/spaces/{space}/takeover", needs(authz.TenantSpacesTakeover).always(), true, false, false, (*server).adminTakeOverSpace},
 	{"GET", "/api/admin/publishing/traffic", needs(authz.TenantSpacesRead).always(), true, false, false, (*server).adminPublishingTraffic},
 	{"GET", "/api/admin/publishing/traffic/{space}", needs(authz.TenantSpacesRead).always(), true, false, false, (*server).adminSpaceTraffic},
+	// Use by platform and version: the site's, never an organisation's console.
+	{"GET", "/api/admin/usage/clients", needs(authz.SiteStatusRead).always(), true, false, false, (*server).adminClientUsage},
 	{"POST", "/api/admin/spaces/{space}/publishing/takedown", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminTakedown},
 	{"DELETE", "/api/admin/spaces/{space}/publishing/takedown", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminLiftTakedown},
 	{"POST", "/api/admin/spaces/{space}/disable", needs(authz.TenantSpacesManage).always(), true, false, false, (*server).adminDisableSpace},
@@ -539,6 +545,7 @@ var routeTable = []route{
 	{"GET", "/api/spaces/{space}/publishing", inSpace(perm.Read).always(), true, false, false, (*server).getPublishing},
 	{"GET", "/api/spaces/{space}/publishing/name", inSpace(perm.Manage).always(), true, false, false, (*server).getPublishingName},
 	{"PUT", "/api/spaces/{space}/publishing", inSpace(perm.Manage).always(), true, false, false, (*server).putPublishing},
+	{"GET", "/api/spaces/{space}/publishing/traffic", inSpace(perm.Manage).always(), true, false, false, (*server).spaceTraffic},
 	{"POST", "/api/spaces/{space}/publishing/github-pages/publish", inSpace(perm.Manage).always(), true, false, false, (*server).postGithubPagesPublish},
 	{"PUT", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutAutoCleanup)},
 

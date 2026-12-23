@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/spaces"
@@ -49,7 +50,8 @@ func (s *server) failHeir(w http.ResponseWriter, e *heirRequiredError) {
 		Error   string `json:"error"`
 		Message string `json:"message"`
 		Spaces  []ref  `json:"spaces"`
-	}{"heir_required", e.Error() + ": name an heir, or one for each of these spaces", list})
+		Request string `json:"request,omitempty"`
+	}{"heir_required", e.Error() + ": name an heir, or one for each of these spaces", list, localapi.RequestNumber(w)})
 }
 
 type planSpaceResp struct {

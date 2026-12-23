@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/http"
 
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/store"
 )
@@ -103,6 +105,30 @@ type sessionResp struct {
 	Held     bool   `json:"held,omitempty"`
 	// Current is the session of this request: the administrator's own.
 	Current bool `json:"current,omitempty"`
+	// Client is what the client said it is, null when nothing is known.
+	Client *clientinfo.Client `json:"client"`
+}
+
+// clientOf is a client as the API says it: null when nothing is known.
+func clientOf(c clientinfo.Client) *clientinfo.Client {
+	if !c.Known() {
+		return nil
+	}
+	return &c
+}
+
+// sessionsViewed records that an administrator looked at another person's sessions, at most once an hour for
+// each of the two.
+func (s *server) sessionsViewed(c *call, userID string) {
+	if c.p.User.ID == userID || !s.sessionViews.first(c.p.User.ID+"\x00"+userID, s.now()) {
+		return
+	}
+	u, err := store.GetUser(c.r.Context(), s.opt.Store.Q(), store.AllTenants(), userID)
+	if err != nil {
+		s.log.Warn("could not record a look at a person's sessions", "error", err)
+		return
+	}
+	s.auth.AuditIn(c.r.Context(), auth.AuditEvent{Kind: "sessions_viewed", Actor: c.p.User.ID, User: userID, Username: u.Username, IP: s.auth.ClientAddr(c.r)})
 }
 
 func (s *server) userSessions(c *call) {
@@ -114,9 +140,10 @@ func (s *server) userSessions(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	s.sessionsViewed(c, c.r.PathValue("id"))
 	items := make([]sessionResp, len(rows))
 	for i, r := range rows {
-		items[i] = sessionResp{r.ID, r.UserAgent, r.Method, rfc3339(r.Created), rfc3339(r.LastUsed), r.Held, r.Current}
+		items[i] = sessionResp{r.ID, r.UserAgent, r.Method, rfc3339(r.Created), rfc3339(r.LastUsed), r.Held, r.Current, clientOf(r.Client)}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Sessions []sessionResp `json:"sessions"`

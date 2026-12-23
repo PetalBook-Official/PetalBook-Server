@@ -377,6 +377,9 @@ const (
 	// a text looked for by language (docs/api.md, "Languages").
 	LanguageDefault = "language.default"
 
+	// UsageOverview is whether use by platform and version is counted (store/clientusage.go).
+	UsageOverview = "usage.overview"
+
 	QuotaSpacesPerPerson = "quota.spacesPerPerson"
 	QuotaBytesPerPerson  = "quota.bytesPerPerson"
 	QuotaPagesPerPerson  = "quota.pagesPerPerson"
@@ -478,6 +481,9 @@ func baseDefinitions() []*Def {
 			ServerWide: "the drop area belongs to the person, not to an organisation, and keeps its files on the server's disk"},
 		{Key: DropMaxFileBytes, Kind: Limit, Layers: []Layer{Site}, Default: int64(100 << 20), Min: 1, Max: 1 << 40, Lower: Lower{Mode: Allow},
 			ServerWide: "the drop area belongs to the person, not to an organisation, and keeps its files on the server's disk"},
+		// Whether the site counts how many people and devices use which platform and version (counts only).
+		{Key: UsageOverview, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow},
+			ServerWide: "the counts are of the whole server's clients, for the site's administrators"},
 		{Key: TodosEmail, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: JobsMaxRunning, Kind: Limit, Layers: []Layer{Site}, Default: int64(2), Min: 1, Max: 64, Lower: Lower{Mode: Allow},
 			ServerWide: "the jobs run on the server's own cores and disk"},
