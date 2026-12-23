@@ -36,7 +36,7 @@ func (f *joinFx) held(t *testing.T, c *client, username, email string, extra map
 	tok := f.mailed(t, email, func() { reg(c, body).want(t, 202, "") }).Token(t)
 	r := c.do("POST", "/api/register/confirm", map[string]any{"token": tok}).want(t, 202, "")
 	req, _ := r.body["request"].(map[string]any)
-	if req == nil || req["state"] != "pending" || req["tenant"].(map[string]any)["slug"] != "acme" || req["username"] != username {
+	if req == nil || req["state"] != "pending" || req["tenant"].(map[string]any)["slug"] != "acme" || req["email"] != email {
 		t.Fatalf("the confirmation answers the request: %s", r.raw)
 	}
 	if _, ok := r.body["user"]; ok {
@@ -51,7 +51,7 @@ func (f *joinFx) held(t *testing.T, c *client, username, email string, extra map
 // A registration the page names an organisation for is held while approval is
 // on (no account, no personal space), and approving makes the account; an
 // invitation into the same organisation is not held; denying and expiry leave
-// nothing behind and free the username.
+// nothing behind.
 func TestAHeldRegistrationMakesNoAccountUntilApproved(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
@@ -70,8 +70,7 @@ func TestAHeldRegistrationMakesNoAccountUntilApproved(t *testing.T) {
 		if rowCount(t, a, `SELECT COUNT(*) FROM registrations`) != 0 || rowCount(t, a, `SELECT COUNT(*) FROM join_requests WHERE state = 'pending'`) != 1 {
 			t.Fatal("the registration did not become a request")
 		}
-		// It holds the username, and the waiting page shows it.
-		reg(anon, map[string]any{"tenant": "acme", "username": "rita", "email": "rita2@elsewhere.example"}).want(t, 409, "exists")
+		// The waiting page shows it.
 		if s := joinStatus(anon, tok).want(t, 200, ""); s.body["state"] != "pending" {
 			t.Fatal(s.raw)
 		}
@@ -103,7 +102,7 @@ func TestAHeldRegistrationMakesNoAccountUntilApproved(t *testing.T) {
 			t.Fatal("the invited person is not in the organisation")
 		}
 
-		// Denied: no account, the username is free again.
+		// Denied: no account.
 		tok2 := f.held(t, anon, "carl", "carl@elsewhere.example", map[string]any{"tenant": "acme"})
 		id2 := pendingID(t, f.admB, f.tenB)
 		f.admB.do("POST", joinPath(f.tenB)+"/"+id2+"/deny", nil).want(t, 200, "")
@@ -122,7 +121,7 @@ func TestAHeldRegistrationMakesNoAccountUntilApproved(t *testing.T) {
 		items := f.admB.do("GET", joinPath(f.tenB)+"?state=all", nil).want(t, 200, "").body["items"].([]any)
 		var erin string
 		for _, it := range items {
-			if m := it.(map[string]any); m["username"] == "erin" {
+			if m := it.(map[string]any); m["name"] == "erin" {
 				erin = m["id"].(string)
 				if m["state"] != "expired" {
 					t.Fatalf("after 30 days: %v", m)
@@ -287,7 +286,7 @@ func TestASingleSignOnThatWouldJoinIsHeld(t *testing.T) {
 		if !ok || signedInAs(t, c) != "" || !mustNoUser(a, "newbie") {
 			t.Fatalf("just in time: %s", loc)
 		}
-		if s := joinStatus(a.newClient(""), tok).want(t, 200, ""); s.body["state"] != "pending" || s.body["username"] != "newbie" {
+		if s := joinStatus(a.newClient(""), tok).want(t, 200, ""); s.body["state"] != "pending" || s.body["email"] != "newbie@acme.example" {
 			t.Fatal(s.raw)
 		}
 		id := pendingID(t, f.admB, f.tenB)

@@ -388,7 +388,7 @@ func (s *server) adminAddMembersBatch(c *call) {
 					addTo[g] = append(addTo[g], h.ID)
 				}
 			}
-		case o.Status == spaces.BatchNotFound && strings.Contains(o.User, "@"):
+		case o.Status == spaces.BatchNotFound && strings.Contains(strings.TrimPrefix(strings.TrimSpace(o.User), "@"), "@"):
 			if k, ok := store.EmailKey(o.User); ok && newMail[k] {
 				o.Status = spaces.BatchDuplicate
 				break

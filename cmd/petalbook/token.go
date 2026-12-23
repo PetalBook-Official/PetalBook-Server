@@ -41,7 +41,7 @@ type tokenFlags struct {
 
 func (f *tokenFlags) bind(cmd *cobra.Command) {
 	f.draftFlags.bind(cmd)
-	cmd.Flags().StringVar(&f.user, "user", "", "accounts mode: whose tokens (a username)")
+	cmd.Flags().StringVar(&f.user, "user", "", "accounts mode: whose tokens (an email address or a username)")
 }
 
 // owner opens the state database and says whose tokens these are: the built-in
@@ -55,18 +55,9 @@ func (f *tokenFlags) owner(ctx context.Context) (*store.Store, *store.User, erro
 	if f.data != "" {
 		if f.user == "" {
 			st.Close()
-			return nil, nil, errors.New("with --data, say whose tokens with --user USERNAME")
+			return nil, nil, errors.New("with --data, say whose tokens with --user EMAIL|USERNAME")
 		}
-		name, nerr := auth.NormalizeUsername(f.user)
-		if nerr == nil {
-			u, err = store.GetUserByUsername(ctx, st.Q(), name)
-		} else {
-			err = store.ErrNotFound
-		}
-		if errors.Is(err, store.ErrNotFound) {
-			st.Close()
-			return nil, nil, fmt.Errorf("no user named %q", f.user)
-		}
+		u, err = auth.FindAccount(ctx, st.Q(), f.user)
 	} else {
 		if f.user != "" {
 			st.Close()
@@ -154,7 +145,7 @@ func newTokenList() *cobra.Command {
 	var f tokenFlags
 	var all bool
 	cmd := &cobra.Command{
-		Use:   "list (--space DIR | --data DIR --user USERNAME) [--all]",
+		Use:   "list (--space DIR | --data DIR --user EMAIL|USERNAME) [--all]",
 		Short: "List tokens",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -218,7 +209,7 @@ var shownPrefixLen = len(tokens.ShownPrefix(strings.Repeat("x", 64)))
 func newTokenRevoke() *cobra.Command {
 	var f tokenFlags
 	cmd := &cobra.Command{
-		Use:   "revoke (--space DIR | --data DIR --user USERNAME) ID|PREFIX",
+		Use:   "revoke (--space DIR | --data DIR --user EMAIL|USERNAME) ID|PREFIX",
 		Short: "Revoke a token by its id, or by its prefix when only one has it",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

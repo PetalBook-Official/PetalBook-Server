@@ -514,6 +514,15 @@ func takeFromOther(ctx context.Context, q Q, userID, email string, take bool) (*
 		if _, err := q.Exec(ctx, `UPDATE users SET email = '', email_key = '', email_verified = 0, email_verified_by = '' WHERE id = ?`, cur.UserID); err != nil {
 			return nil, err
 		}
+		// An address they do hold takes its place, the oldest first.
+		var next string
+		err := q.QueryRow(ctx, `SELECT email FROM user_emails WHERE user_id = ? AND verified = 1 AND verified_by <> ? ORDER BY created, email LIMIT 1`, cur.UserID, VerifiedByTenantAdmin).Scan(&next)
+		if err == nil {
+			err = MakePrimaryEmail(ctx, q, cur.UserID, next)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 	}
 	return &Released{UserID: cur.UserID, Email: cur.Email}, nil
 }

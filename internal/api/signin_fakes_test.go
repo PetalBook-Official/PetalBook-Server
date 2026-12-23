@@ -42,10 +42,19 @@ func newIDPFor(t *testing.T, slug string) *fakeIDP {
 	t.Cleanup(srv.Close)
 	idp.Issuer = srv.URL
 	idp.Users = map[string]testidp.Claims{}
-	return &fakeIDP{idp, srv}
+	f := &fakeIDP{idp, srv}
+	idpsByURL.Store(srv.URL, f)
+	t.Cleanup(func() { idpsByURL.Delete(srv.URL) })
+	return f
 }
 
-func (f *fakeIDP) addUser(key string, c testidp.Claims) { f.idp.Users[key] = c }
+// addUser adds a person, who has a display name unless the claims say another.
+func (f *fakeIDP) addUser(key string, c testidp.Claims) {
+	if _, ok := c["name"]; !ok {
+		c["name"] = c["preferred_username"]
+	}
+	f.idp.Users[key] = c
+}
 
 // providerBody is a POST /api/admin/providers body for this provider.
 func (f *fakeIDP) providerBody(slug string, extra map[string]any) map[string]any {

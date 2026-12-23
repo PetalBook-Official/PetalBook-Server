@@ -160,7 +160,7 @@ func TestConnectingRepositoriesNeverRemovesTheLastWayIn(t *testing.T) {
 		a.setSetting(t, "registration.mode", "open")
 		admin := a.setup("root", pw)
 		saveGitHub(t, a, admin, nil)
-		a.fake.AddUser("new-gh")
+		a.fake.AddUser("new-gh").Name = "New GH"
 		a.fake.AddUser("other-gh")
 		a.fake.AddOrg("kazuhahub", "new-gh")
 		// An account made by signing in with GitHub has no other way in.

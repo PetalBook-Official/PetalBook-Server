@@ -353,10 +353,10 @@ func TestOAuth2FieldPathsAndSubjects(t *testing.T) {
 		admin.putSetting("registration.mode", "open").want(t, 200, "")
 		b := g.body("nest", nil)
 		b["oauth2"].(map[string]any)["fields"] = map[string]any{"subject": "data.user.id", "email": "emails.0.email", "emailVerified": "emails.0.verified",
-			"name": "data.user.profile.display", "username": "data.user.login"}
+			"name": "data.user.profile.display"}
 		admin.do("POST", "/api/admin/providers", b).want(t, 201, "")
 		c := a.newClient("")
-		if end := g.signIn(t, c, "nest", "nested", nil); end != "/" || signedInAs(t, c) != "trin" {
+		if end := g.signIn(t, c, "nest", "nested", nil); end != "/" || signedInAs(t, c) != "trinity" {
 			t.Fatalf("%s %q", end, signedInAs(t, c))
 		}
 		if u := c.do("GET", "/api/session", nil).user(); u["name"] != "Trinity" || u["email"] != "trin@example.test" {

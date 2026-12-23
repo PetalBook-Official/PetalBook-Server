@@ -238,8 +238,7 @@ func TestADeletedPersonIsInvisibleDisabledFirstAndTheirSpacesAreHandled(t *testi
 		f.edith().do("POST", "/api/spaces/"+f.sid+"/members", map[string]any{"username": "olive", "role": "viewer"}).want(t, 404, "user_not_found")
 		f.admin.do("POST", "/api/admin/groups/"+grp+"/members", map[string]any{"userIds": []string{f.ownerID}}).want(t, 404, "")
 		// The username stays taken while they are in the bin.
-		inv := f.admin.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
-		a.newClient("").do("POST", "/api/invites/accept", map[string]any{"token": inv.body["token"], "username": "olive", "name": "Other Olive", "password": pw}).want(t, 409, "exists")
+		f.admin.do("POST", adminUsers, map[string]any{"username": "olive", "name": "Other Olive"}).want(t, 409, "exists")
 		// The tenant has one person fewer.
 		if u, _ := store.GetUsage(context.Background(), a.st.Q(), store.UsageTenant, store.DefaultTenantID); u.People != usersBefore.People-1 {
 			t.Fatalf("people %d, were %d", u.People, usersBefore.People)
@@ -394,9 +393,6 @@ func TestPurgingAPersonDeletesTheirDataLeavesATombstoneAndRetiresTheName(t *test
 		if n := a.countRows(t, `SELECT COUNT(*) FROM users WHERE id = '`+f.ownerID+`' AND deleted_at IS NOT NULL AND username = 'deleted-`+f.ownerID+`'`); n != 1 {
 			t.Fatal("no tombstone")
 		}
-		if n := a.countRows(t, `SELECT COUNT(*) FROM retired_usernames WHERE name = 'olive'`); n != 1 {
-			t.Fatal("the name was not recorded as retired")
-		}
 		if ents := listDirOrNone(binDirs); len(ents) != 0 {
 			t.Fatalf("the recycle bin still holds %v", ents)
 		}
@@ -432,42 +428,16 @@ func listDirOrNone(dir string) []string {
 	return out
 }
 
-func TestAPurgedUsernameIsFreeByDefaultAndNeverWhenTheSiteSaysSo(t *testing.T) {
+// A purged person's username is free at once, and nothing is kept of it.
+func TestAPurgedUsernameIsFree(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newUdFix(t, a)
-		purge := func(id string) {
-			item := f.admin.do("DELETE", "/api/users/"+id, map[string]any{"heir": f.editorID}).want(t, 200, "").body["id"].(string)
-			tok := confirmFor(t, f.admin, "purge", "items", item)
-			f.admin.do("DELETE", "/api/admin/recycle/"+item+"?confirm="+tok, nil).want(t, 202, "")
-			waitPurges(t, a)
-		}
-		take := func(username string) result {
-			inv := f.admin.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
-			return a.newClient("").do("POST", "/api/invites/accept", map[string]any{"token": inv.body["token"], "username": username, "name": "New " + username, "password": pw})
-		}
-		// Two people are purged under the default; the setting is "after_purge".
-		purge(f.viewerID)
-		purge(f.ownerID)
-		r := f.admin.do("GET", "/api/admin/settings", nil).want(t, 200, "")
-		if !strings.Contains(r.raw, `"users.reuseUsernames"`) {
-			t.Fatal("the setting is not listed")
-		}
-		take("victor").want(t, 201, "")
-		// Site only: a tenant has no say, and the values are checked.
-		f.admin.putSetting("features.tenancy", true).want(t, 200, "")
-		org, _ := auditTenant(t, a, f.admin, "initech")
-		f.admin.do("PUT", "/api/admin/tenants/"+org+"/settings/users.reuseUsernames", map[string]any{"value": "never"}).want(t, 404, "")
-		f.admin.do("PUT", "/api/admin/settings/users.reuseUsernames", map[string]any{"value": "sometimes"}).want(t, 400, "invalid")
-		f.admin.do("PUT", "/api/admin/settings/users.reuseUsernames", map[string]any{"value": "never"}).want(t, 200, "")
-		// Names purged before the switch are protected too; every purge recorded its name.
-		take("olive").want(t, 409, "exists")
-		take("OLIVE").want(t, 409, "exists")
-		// ... and a name nobody ever had is free.
-		take("fresh").want(t, 201, "")
-		// Back to the default: the name is free again.
-		f.admin.do("PUT", "/api/admin/settings/users.reuseUsernames", map[string]any{"value": "after_purge"}).want(t, 200, "")
-		take("olive").want(t, 201, "")
+		item := f.admin.do("DELETE", "/api/users/"+f.viewerID, map[string]any{"heir": f.editorID}).want(t, 200, "").body["id"].(string)
+		tok := confirmFor(t, f.admin, "purge", "items", item)
+		f.admin.do("DELETE", "/api/admin/recycle/"+item+"?confirm="+tok, nil).want(t, 202, "")
+		waitPurges(t, a)
+		f.admin.do("POST", adminUsers, map[string]any{"username": "victor"}).want(t, 201, "")
 	})
 }
 

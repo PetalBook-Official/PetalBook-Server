@@ -122,7 +122,7 @@ func TestAnonymousMailIsChargedTheSameWhateverExists(t *testing.T) {
 				user, email := fmt.Sprintf("u%d", n), fmt.Sprintf("u%d@example.test", n)
 				c.setup(user, email)
 				before := counts()
-				p := auth.RegisterParams{TenantID: store0, Username: fmt.Sprintf("r%d", n), Name: "R", Email: email, Password: pw, AcceptTerms: true, IP: fmt.Sprintf("10.0.%d.9", n)}
+				p := auth.RegisterParams{TenantID: store0, Name: "R", Email: email, Password: pw, AcceptTerms: true, IP: fmt.Sprintf("10.0.%d.9", n)}
 				if k.org {
 					p.Org = &auth.OrgParams{Name: fmt.Sprintf("Org %d", n), Slug: fmt.Sprintf("org-%d", n)}
 				}

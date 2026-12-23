@@ -187,7 +187,7 @@ func TestTokenCommandsWithAccounts(t *testing.T) {
 	if _, _, err := runSplit(t, "token", "list", "--data", data); err == nil || !strings.Contains(err.Error(), "--user") {
 		t.Fatalf("%v", err)
 	}
-	if _, _, err := runSplit(t, "token", "list", "--data", data, "--user", "nobody"); err == nil || !strings.Contains(err.Error(), "no user") {
+	if _, _, err := runSplit(t, "token", "list", "--data", data, "--user", "nobody"); err == nil || !strings.Contains(err.Error(), "No user") {
 		t.Fatalf("%v", err)
 	}
 	list, _, err := runSplit(t, "token", "list", "--data", data, "--user", "Kazuha")

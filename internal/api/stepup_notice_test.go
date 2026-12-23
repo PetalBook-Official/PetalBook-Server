@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/mail/mailtest"
-	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -82,7 +81,6 @@ func TestEachHighRiskActionMailsTheOldPrimaryOneNotice(t *testing.T) {
 func TestMakingAnAddressPrimaryTellsBothOnce(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
-		a.setSetting(t, settings.AccountsMultipleEmails, true)
 		srv := fakeMail(t)
 		root := a.setup("root", pw)
 		enableMail(t, root, srv)

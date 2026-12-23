@@ -234,23 +234,23 @@ func en(kind string, v Vars) body {
 		}
 		return body{subject: "Confirm this as the address of an account", paras: []string{fmt.Sprintf("Someone asked to make %s the primary address of the account %s on %s. Follow this link to confirm that it is yours: %s, and if another account has it without having confirmed it, it is moved away from that account. It works once and for %d hours.", v.Email, account(v), v.Site, what, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegister:
-		return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to finish making your account %q on %s. It works once and for %d hours.", v.Username, v.Site, v.Hours)}, link: v.Link, foot: ignore}
+		return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to finish making your account on %s. It works once and for %d hours.", v.Site, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterOrg:
-		return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to finish making your account %q and your organization %q on %s. You will be its administrator. It works once and for %d hours.", v.Username, v.Org, v.Site, v.Hours)}, link: v.Link, foot: ignore}
+		return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to finish making your account and your organization %q on %s. You will be its administrator. It works once and for %d hours.", v.Org, v.Site, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterOrgRefused:
 		return body{subject: "Your organization was not made", paras: []string{fmt.Sprintf("Someone asked to register this address on %s and to make the organization %q, but no organization can be made right now, so nothing was made. You can try again later.", v.Site, v.Org)}, foot: ignore}
 	case KindRegisterJoin:
-		return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to finish making your account %q on %s. Your address is on a domain of the organization %q, so the account joins it. It works once and for %d hours.", v.Username, v.Site, v.Org, v.Hours)}, link: v.Link, foot: ignore}
+		return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to finish making your account on %s. Your address is on a domain of the organization %q, so the account joins it. It works once and for %d hours.", v.Site, v.Org, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterJoinRequest:
 		if v.Org == "" {
 			// The site's own registration, held for its administrators' approval (5.14).
-			return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to confirm your address and your registration on %s with the account %q. Its administrators then approve or deny it, and you get a message either way; no account is made before. The link works once and for %d hours.", v.Site, v.Username, v.Hours)}, link: v.Link, foot: ignore}
+			return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to confirm your address and your registration on %s. Its administrators then approve or deny it, and you get a message either way; no account is made before. The link works once and for %d hours.", v.Site, v.Hours)}, link: v.Link, foot: ignore}
 		}
-		return body{subject: "Confirm your request to join " + v.Org, paras: []string{fmt.Sprintf("Follow this link to confirm your address and ask to join the organization %q on %s with the account %q. Its administrators then approve or deny it, and you get a message either way. The link works once and for %d hours.", v.Org, v.Site, v.Username, v.Hours)}, link: v.Link, foot: ignore}
+		return body{subject: "Confirm your request to join " + v.Org, paras: []string{fmt.Sprintf("Follow this link to confirm your address and ask to join the organization %q on %s. Its administrators then approve or deny it, and you get a message either way. The link works once and for %d hours.", v.Org, v.Site, v.Hours)}, link: v.Link, foot: ignore}
 	case KindJoinApproved:
 		return body{subject: "You joined " + v.Org, paras: []string{fmt.Sprintf("Your request to join the organization %q on %s was approved. Your account %q is ready: sign in with the password you chose.", v.Org, v.Site, v.Username)}, link: v.Link}
 	case KindJoinDenied:
-		return body{subject: "Your request to join " + v.Org + " was not approved", paras: []string{fmt.Sprintf("Your request to join the organization %q on %s was not approved, so no account was made, and the username %q is free again. Ask the organization if you think this is a mistake.", v.Org, v.Site, v.Username)}}
+		return body{subject: "Your request to join " + v.Org + " was not approved", paras: []string{fmt.Sprintf("Your request to join the organization %q on %s was not approved, so no account was made. Ask the organization if you think this is a mistake.", v.Org, v.Site)}}
 	case KindRegisterDup:
 		return body{subject: "You already have an account", paras: []string{fmt.Sprintf("Someone tried to register this address on %s, but it already has an account. If it was you, you can reset the password with this link (it works once and for %d hour).", v.Site, v.Hours)}, link: v.Link, foot: ignore}
 	case KindReset:
@@ -258,7 +258,7 @@ func en(kind string, v Vars) body {
 	case KindResetSSO:
 		return body{subject: "Sign in with " + v.Provider, paras: []string{fmt.Sprintf("Someone asked to reset the password of your account on %s. Your account signs in with %s, so there is no password to reset: sign in with %s instead.", v.Site, v.Provider, v.Provider)}, foot: ignore}
 	case KindInvite:
-		return body{subject: "You are invited to " + v.Site, paras: []string{fmt.Sprintf("You were invited to make an account on %s. Follow this link to choose your username and password. It works once and for %d days.", v.Site, v.Hours/24)}, link: v.Link, foot: "If you were not expecting this, you can ignore this message; no account is made until you follow the link."}
+		return body{subject: "You are invited to " + v.Site, paras: []string{fmt.Sprintf("You were invited to make an account on %s. Follow this link to choose your name and password. It works once and for %d days.", v.Site, v.Hours/24)}, link: v.Link, foot: "If you were not expecting this, you can ignore this message; no account is made until you follow the link."}
 	case KindWelcome:
 		return body{subject: "An account was made for you on " + v.Site, paras: []string{fmt.Sprintf("An administrator made the account %s for you on %s. Follow this link to choose your password. It works once and for %d days.", account(v), v.Site, v.Hours/24)}, link: v.Link, foot: "If you were not expecting this, you can ignore this message; the account stays closed until a password is chosen."}
 	case KindEmergencySignin:
@@ -337,22 +337,22 @@ func zh(kind string, v Vars) body {
 		}
 		return body{subject: "确认这个邮箱作为账号的主邮箱", paras: []string{fmt.Sprintf("有人要把 %s 设为 %s 上账号 %s 的主邮箱。点开下面的链接确认它是你的：%s；如果另一个账号持有它但没有确认过，它会从那个账号移走。链接只能用一次，%d 小时内有效。", v.Email, v.Site, account(v), what, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegister:
-		return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，完成在 %s 上创建账号「%s」。链接只能用一次，%d 小时内有效。", v.Site, v.Username, v.Hours)}, link: v.Link, foot: ignore}
+		return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，完成在 %s 上创建账号。链接只能用一次，%d 小时内有效。", v.Site, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterOrg:
-		return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，完成在 %s 上创建账号「%s」和组织「%s」，你将是这个组织的管理员。链接只能用一次，%d 小时内有效。", v.Site, v.Username, v.Org, v.Hours)}, link: v.Link, foot: ignore}
+		return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，完成在 %s 上创建账号和组织「%s」，你将是这个组织的管理员。链接只能用一次，%d 小时内有效。", v.Site, v.Org, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterOrgRefused:
 		return body{subject: "你的组织没有创建", paras: []string{fmt.Sprintf("有人想用这个邮箱在 %s 上注册并创建组织「%s」，但现在不能再创建组织，所以什么都没有创建。可以稍后再试。", v.Site, v.Org)}, foot: ignore}
 	case KindRegisterJoin:
-		return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，完成在 %s 上创建账号「%s」。你的邮箱属于组织「%s」的域名，账号会加入这个组织。链接只能用一次，%d 小时内有效。", v.Site, v.Username, v.Org, v.Hours)}, link: v.Link, foot: ignore}
+		return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，完成在 %s 上创建账号。你的邮箱属于组织「%s」的域名，账号会加入这个组织。链接只能用一次，%d 小时内有效。", v.Site, v.Org, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterJoinRequest:
 		if v.Org == "" {
-			return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，确认你的邮箱，并以账号「%s」在 %s 上注册。站点的管理员会批准或拒绝，无论结果都会发邮件告诉你；批准之前不会创建账号。链接只能用一次，%d 小时内有效。", v.Username, v.Site, v.Hours)}, link: v.Link, foot: ignore}
+			return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，确认你的邮箱和在 %s 上的注册。站点的管理员会批准或拒绝，无论结果都会发邮件告诉你；批准之前不会创建账号。链接只能用一次，%d 小时内有效。", v.Site, v.Hours)}, link: v.Link, foot: ignore}
 		}
-		return body{subject: "确认申请加入" + v.Org, paras: []string{fmt.Sprintf("点开下面的链接，确认你的邮箱，并以账号「%s」申请加入 %s 上的组织「%s」。组织的管理员会批准或拒绝，无论结果都会发邮件告诉你。链接只能用一次，%d 小时内有效。", v.Username, v.Site, v.Org, v.Hours)}, link: v.Link, foot: ignore}
+		return body{subject: "确认申请加入" + v.Org, paras: []string{fmt.Sprintf("点开下面的链接，确认你的邮箱，并申请加入 %s 上的组织「%s」。组织的管理员会批准或拒绝，无论结果都会发邮件告诉你。链接只能用一次，%d 小时内有效。", v.Site, v.Org, v.Hours)}, link: v.Link, foot: ignore}
 	case KindJoinApproved:
 		return body{subject: "你已加入" + v.Org, paras: []string{fmt.Sprintf("你申请加入 %s 上的组织「%s」已获批准。账号「%s」已经创建好，用你注册时设置的密码登录即可。", v.Site, v.Org, v.Username)}, link: v.Link}
 	case KindJoinDenied:
-		return body{subject: "你加入" + v.Org + "的申请没有通过", paras: []string{fmt.Sprintf("你申请加入 %s 上的组织「%s」没有获得批准，所以没有创建账号，用户名「%s」也已释放。如果你觉得有误，请联系该组织。", v.Site, v.Org, v.Username)}}
+		return body{subject: "你加入" + v.Org + "的申请没有通过", paras: []string{fmt.Sprintf("你申请加入 %s 上的组织「%s」没有获得批准，所以没有创建账号。如果你觉得有误，请联系该组织。", v.Site, v.Org)}}
 	case KindRegisterDup:
 		return body{subject: "你已经有账号了", paras: []string{fmt.Sprintf("有人想用这个邮箱在 %s 上注册，但它已经有账号了。如果是你，可以用下面的链接重置密码（只能用一次，%d 小时内有效）。", v.Site, v.Hours)}, link: v.Link, foot: ignore}
 	case KindReset:
@@ -360,7 +360,7 @@ func zh(kind string, v Vars) body {
 	case KindResetSSO:
 		return body{subject: "请用 " + v.Provider + " 登录", paras: []string{fmt.Sprintf("有人要重置你在 %s 上的账号密码。你的账号通过 %s 登录，没有可以重置的密码，请直接用 %s 登录。", v.Site, v.Provider, v.Provider)}, foot: ignore}
 	case KindInvite:
-		return body{subject: "邀请你加入 " + v.Site, paras: []string{fmt.Sprintf("你被邀请在 %s 上创建账号。点开下面的链接，设置用户名和密码。链接只能用一次，%d 天内有效。", v.Site, v.Hours/24)}, link: v.Link, foot: "如果你没有预期这封邀请，忽略即可；点开链接之前不会创建任何账号。"}
+		return body{subject: "邀请你加入 " + v.Site, paras: []string{fmt.Sprintf("你被邀请在 %s 上创建账号。点开下面的链接，设置姓名和密码。链接只能用一次，%d 天内有效。", v.Site, v.Hours/24)}, link: v.Link, foot: "如果你没有预期这封邀请，忽略即可；点开链接之前不会创建任何账号。"}
 	case KindWelcome:
 		return body{subject: "管理员在 " + v.Site + " 上为你创建了账号", paras: []string{fmt.Sprintf("管理员在 %s 上为你创建了账号 %s。点开下面的链接，设置你的密码。链接只能用一次，%d 天内有效。", v.Site, account(v), v.Hours/24)}, link: v.Link, foot: "如果你没有预期这封邮件，忽略即可；设置密码之前账号无法登录。"}
 	case KindEmergencySignin:

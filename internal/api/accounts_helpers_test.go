@@ -97,6 +97,8 @@ type acc struct {
 	// noAutoEmergency turns off the emergency account a request that turns an organisation's
 	// signin.ssoOnly on is given when it has none (emergency_helpers_test.go).
 	noAutoEmergency bool
+	// usernames are the ones this test's accounts get.
+	usernames *testNames
 }
 
 type accOpts struct {
@@ -144,6 +146,9 @@ type accOpts struct {
 	hosts    bool
 	// publish is --publish-url.
 	publish string
+	// realNames makes usernames as the server does; otherwise they are the ones
+	// the test asks for (acc.usernames).
+	realNames bool
 }
 
 func needGit(t *testing.T) {
@@ -288,6 +293,13 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	if hosts != nil {
 		cfg.URLFor, cfg.ServesHost = hosts.URLFor, hosts.Serves
 	}
+	names := &testNames{}
+	if !o.realNames {
+		cfg.MakeUsername = names.make
+	}
+	if o.sso != nil {
+		names.useIDP(o.sso.srv.URL)
+	}
 	if o.mod != nil {
 		o.mod(&cfg)
 	}
@@ -371,7 +383,7 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	// Registered after the manager's: cleanups run last first, so the handler's
 	// background work has ended before the spaces under it are closed.
 	t.Cleanup(h.Close)
-	return &acc{apiOpts: opts, t: t, dir: dir, st: st, mgr: mgr, auth: svc, drafts: drf, tokens: tok, oauth: oa, clock: clk, h: h, public: o.public, fake: fake, fake2: fake2, ghm: ghm, ghsvc: ghsvc, linkTokens: linkTokens, gl: gl, gt: gt, fm: fm, dns: dns, domains: dom, hosts: hosts}
+	return &acc{usernames: names, apiOpts: opts, t: t, dir: dir, st: st, mgr: mgr, auth: svc, drafts: drf, tokens: tok, oauth: oa, clock: clk, h: h, public: o.public, fake: fake, fake2: fake2, ghm: ghm, ghsvc: ghsvc, linkTokens: linkTokens, gl: gl, gt: gt, fm: fm, dns: dns, domains: dom, hosts: hosts}
 }
 
 // client is a browser: it keeps cookies and has an address.
@@ -405,9 +417,12 @@ type result struct {
 func (c *client) do(method, path string, body any, extra ...string) result {
 	c.a.t.Helper()
 	c.a.autoEmergency(method, path, body)
+	c.a.usernames.noteBody(method, path, body)
 	var rdr io.Reader
 	switch b := body.(type) {
 	case nil:
+	case io.Reader:
+		rdr = b
 	case string:
 		rdr = strings.NewReader(b)
 	default:

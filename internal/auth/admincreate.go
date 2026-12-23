@@ -35,6 +35,7 @@ const (
 // invite's rule (CreateInvite): nil makes an administrator of the default
 // tenant one of the server when the actor manages site administrators.
 type AdminCreateParams struct {
+	// Username may be "": it is then made from the name, as everybody's is.
 	Tenant, Username, Name, Email, Role string
 	// UserLang is the language the administrator gave, which the account keeps
 	// ("" for none). The welcome mail is in it, else in the default language in
@@ -64,6 +65,12 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor store.User, access 
 	}
 	if err := checkRole(p.Role); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(p.Username) != "" {
+		var err error
+		if p.Username, err = chosenUsername(p.Username); err != nil {
+			return nil, err
+		}
 	}
 	tenantID := p.Tenant
 	if tenantID == "" {

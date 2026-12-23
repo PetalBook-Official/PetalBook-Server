@@ -916,7 +916,6 @@ func (s *server) adminTestResult(c *call) {
 		Email        string `json:"email"`
 		EmailTrusted bool   `json:"emailTrusted"`
 		Name         string `json:"name"`
-		Username     string `json:"username"`
 		// Unresolved: the paths of a plain OAuth 2.0 provider that found nothing.
 		Unresolved []string `json:"unresolved"`
 		// Groups are the groups the identity provider sent, where it names them
@@ -930,7 +929,7 @@ func (s *server) adminTestResult(c *call) {
 		for i, g := range r.Groups {
 			groups[i] = seenGroup{g.Value, g.Label}
 		}
-		out = &result{r.Subject, r.Email, r.EmailTrusted, r.Name, r.Username, append([]string{}, r.Unresolved...), groups, rfc3339(r.At)}
+		out = &result{r.Subject, r.Email, r.EmailTrusted, r.Name, append([]string{}, r.Unresolved...), groups, rfc3339(r.At)}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Result *result `json:"result"`

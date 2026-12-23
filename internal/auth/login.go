@@ -113,16 +113,15 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	}()
 	// An address (it has an @) finds the account that holds it verified, its
 	// primary or, while the tenant's accounts.multipleEmails is on, another of
-	// its addresses; the failures then count against the account's username,
-	// so an address and the username share one count. An address that finds
-	// nobody counts as typed, and is answered as a wrong username is.
+	// its addresses. The failures count against what was typed, whether it finds
+	// an account or not (typedKey), and an address that finds nobody is answered
+	// as a wrong username is.
 	var byEmail *store.User
-	ukey := userKey(p.Identifier)
-	if strings.Contains(p.Identifier, "@") && len(p.Identifier) <= 254 && (store.EmailIsASCII(p.Identifier) || s.nonASCIIEmail(ctx)) {
+	ukey := typedKey(p.Identifier)
+	if typedAddress(p.Identifier) && len(p.Identifier) <= 254 && (store.EmailIsASCII(p.Identifier) || s.nonASCIIEmail(ctx)) {
 		switch u, _, err := s.userBySignInEmail(ctx, strings.TrimSpace(p.Identifier)); {
 		case err == nil:
 			byEmail = u
-			ukey = userKey(u.Username)
 		case !errors.Is(err, store.ErrNotFound):
 			return nil, err
 		}
@@ -195,7 +194,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	}
 	// The password is right: what stands against the name is forgiven.
 	s.failUser.Reset(ukey)
-	s.failTyped.Reset(userKey(p.Identifier))
+	s.failTyped.Reset(ukey)
 	s.failPair.Reset(pkey)
 	s.refundIP(ip)
 	reserved = false
@@ -254,7 +253,7 @@ func errLocalRefused() *Error {
 	return coded(403, "local_login_refused", "Signing in with a password or a passkey is not allowed here; use single sign-on.")
 }
 
-// wrongPassword counts a failed password against the name and the pair (the
+// wrongPassword counts a failed password against what was typed and the pair (the
 // address's failure is the reservation already made), and answers. A key that
 // has reached the cap answers 429 at once.
 func (s *Service) wrongPassword(st *secState, p LoginParams, ukey, pkey, reason string, reserved *bool) error {
@@ -273,7 +272,7 @@ func (s *Service) wrongPassword(st *secState, p LoginParams, ukey, pkey, reason 
 			}
 		}
 	}
-	s.failTyped.Fail(userKey(p.Identifier), st.Limits.MaxFailures, st.window, 0)
+	s.failTyped.Fail(ukey, st.Limits.MaxFailures, st.window, 0)
 	resU := s.failUser.Fail(ukey, st.Limits.MaxFailures, st.window, lockUser)
 	resP := s.failPair.Fail(pkey, st.Limits.MaxFailures, st.window, lockPair)
 	detail := map[string]any{"method": "password", "reason": reason}
@@ -312,7 +311,7 @@ func (s *Service) passkeyRequiredOf(ctx context.Context, st *secState, u store.U
 }
 
 // Setup creates the first administrator from the first-run token.
-func (s *Service) Setup(ctx context.Context, token, username, name, password, ip string, cap *CaptchaAnswer) (*LoginResult, error) {
+func (s *Service) Setup(ctx context.Context, token, name, password, ip string, cap *CaptchaAnswer) (*LoginResult, error) {
 	if err := s.allow(ctx, ip); err != nil {
 		return nil, err
 	}
@@ -349,7 +348,7 @@ func (s *Service) Setup(ctx context.Context, token, username, name, password, ip
 		return nil, errf(Forbidden, "The setup token is wrong.")
 	}
 	good = true
-	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Username: username, Name: name, Role: "admin", Password: password, Setup: true})
+	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Name: name, Role: "admin", Password: password, Setup: true})
 	if err != nil {
 		return nil, err
 	}
@@ -414,16 +413,12 @@ func (s *Service) findInvite(ctx context.Context, token string) (*store.Invite, 
 // AcceptInvite makes the account an invite is for, and signs it in. While
 // ssoOnly is in effect a member cannot be made with a password: the account
 // could never sign in.
-func (s *Service) AcceptInvite(ctx context.Context, token, username, name, password, ip string, cap *CaptchaAnswer) (*LoginResult, error) {
+func (s *Service) AcceptInvite(ctx context.Context, token, name, password, ip string, cap *CaptchaAnswer) (*LoginResult, error) {
 	inv, st, err := s.inviteGate(ctx, token, ip, cap)
 	if err != nil {
 		return nil, err
 	}
-	// What the invite fills in is what the form starts with: a field left empty
-	// takes it.
-	if strings.TrimSpace(username) == "" {
-		username = inv.Username
-	}
+	// The name the invite fills in is what the form starts with: left empty, it is taken.
 	if strings.TrimSpace(name) == "" {
 		name = inv.Name
 	}
@@ -440,7 +435,7 @@ func (s *Service) AcceptInvite(ctx context.Context, token, username, name, passw
 			return nil, err
 		}
 	}
-	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Username: username, Name: name, Email: inv.Email, Role: inv.Role, Password: password, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Groups: inv.Groups, Via: store.ViaInvite})
+	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Name: name, Email: inv.Email, Role: inv.Role, Password: password, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Groups: inv.Groups, Via: store.ViaInvite})
 	if err != nil {
 		return nil, err
 	}

@@ -99,7 +99,7 @@ func TestRequestLimitsIgnoreTagsAndCapATenant(t *testing.T) {
 		err := a.st.Tx(t.Context(), func(q store.Q) error {
 			for i := range 1000 - 3 {
 				id := fmt.Sprintf("FILL%06d", i)
-				if err := store.InsertJoinRequest(t.Context(), q, store.JoinRequest{ID: id, TenantID: f.tenB, Username: "fill" + id[4:], Name: "x",
+				if err := store.InsertJoinRequest(t.Context(), q, store.JoinRequest{ID: id, TenantID: f.tenB, Name: "x",
 					Email: id + "@acme.example", EmailKey: strings.ToLower(id) + "@acme.example", Domain: "acme.example", Lang: "en", TokenHash: "t" + id,
 					Created: now, Expires: now.Add(time.Hour)}, now); err != nil {
 					return err
@@ -111,7 +111,7 @@ func TestRequestLimitsIgnoreTagsAndCapATenant(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.signUp(t, anon, "carl", "carl@acme.example").want(t, 429, "join_limit")
-		if !mustNoUser(a, "carl") || rowCount(t, a, `SELECT COUNT(*) FROM join_requests WHERE username = 'carl'`) != 0 {
+		if !mustNoUser(a, "carl") || rowCount(t, a, `SELECT COUNT(*) FROM join_requests WHERE email_key = 'carl@acme.example'`) != 0 {
 			t.Fatal("a request over the tenant's cap was stored")
 		}
 	})

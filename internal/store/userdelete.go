@@ -829,10 +829,7 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 			return err
 		}
 	}
-	if _, err := q.Exec(ctx, `INSERT INTO retired_usernames(name, purged_at) VALUES (?, ?) ON CONFLICT (name) DO NOTHING`, RetiredKey(username), ms(now)); err != nil {
-		return err
-	}
-	res, err := q.Exec(ctx, `UPDATE users SET username = ?, name = '', name_key = '', email = '', email_key = '', email_verified = 0, email_verified_by = '', quota = '',
+	res, err := q.Exec(ctx, `UPDATE users SET username = ?, username_changed = NULL, name = '', name_key = '', email = '', email_key = '', email_verified = 0, email_verified_by = '', quota = '',
 		passkey_required = 0, avatar_version = 0, lang = '', recycle_item = '' WHERE id = ? AND deleted_at IS NOT NULL AND recycle_item = ?`, TombstoneName(userID), userID, itemID)
 	return oneRow(res, err)
 }
@@ -843,19 +840,6 @@ var ErrUserNotDeleted = errors.New("the person is not deleted")
 
 // TombstoneName is the username a purged person's row keeps.
 func TombstoneName(id string) string { return "deleted-" + id }
-
-// RetiredKey is a username as retired_usernames has it: case folded.
-func RetiredKey(username string) string { return FoldName(username) }
-
-// UsernameRetired reports whether a username was ever purged.
-func UsernameRetired(ctx context.Context, q Q, username string) (bool, error) {
-	var one int
-	err := q.QueryRow(ctx, `SELECT 1 FROM retired_usernames WHERE name = ?`, RetiredKey(username)).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
-}
 
 // SweepTombstones hard-deletes the rows of purged people that nothing refers to
 // any more: no audit row names them, they made no invite and used none, no

@@ -36,7 +36,7 @@ func (s *Service) Discover(ctx context.Context, email, ip string) (*Discovered, 
 // route is where the domain of the address routes its sign-in now, or nil.
 func (s *Service) route(ctx context.Context, email string) *Discovered {
 	email = strings.TrimSpace(email)
-	if s.cfg.RouteDomain == nil || len(email) > 254 || !strings.Contains(email, "@") {
+	if s.cfg.RouteDomain == nil || len(email) > 254 || !typedAddress(email) {
 		return nil
 	}
 	tenant, id, ok := s.cfg.RouteDomain(ctx, email)

@@ -66,7 +66,7 @@ Registered keys (`registry.go:10-57`):
 - `files.maxBytes`;
 - `recycle.days`;
 - exports: `exports.days`, `.maxBytes`;
-- users: `users.reuseUsernames`, `users.emailNonAscii`;
+- users: `users.emailNonAscii`;
 - storage: `storage.assets`, `storage.assets.ownStorageExempt`;
 - quotas: `quota.spacesPerPerson`, `quota.bytesPerPerson`, `quota.pagesPerPerson`.
   Their person layer is `users.quota`, read by `internal/quota`.
@@ -389,7 +389,7 @@ question 1).
 - `serve --profile cn` on an empty database writes ordinary site rows with
   `set_by='profile:cn'`. The `set_by` column carries that.
 - `storage.assets.ownStorageExempt` (exists, default on).
-- `accounts.multipleEmails` (bool, S+T, default off).
+- `accounts.multipleEmails` (bool, S+T, default on).
 - `users.emailNonAscii` (exists, S!).
 - The `storage.assets` default `repository` (exists), with the precedence in 2.2.
 

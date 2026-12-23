@@ -72,12 +72,14 @@ type Resolved struct {
 }
 
 // ResolveKeys looks the keys up (a key with an @ is an address, any other a
-// username) among the people of tenant: one statement per 200 keys of each
+// username, which may be written with one @ before it) among the people of tenant: one statement per 200 keys of each
 // kind. A person of another tenant is "other_tenant", a disabled one of the
 // tenant "disabled" (nobody can be added who cannot sign in; hideOutside makes
 // both "not_found" for a space or group batch), a key that is
 // neither a username nor an address is "invalid". A key that repeats an
-// earlier one that named the same person is "duplicate".
+// earlier one that named the same person is "duplicate". An address finds
+// only the person who holds it (store.PersonHit.Held): what the row gives must
+// not go to somebody who only typed the address, and nobody is told who did.
 func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) ([]Resolved, error) {
 	out := make([]Resolved, len(keys))
 	var names, emails []string
@@ -88,7 +90,7 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 		switch {
 		case k == "" || len(k) > 254:
 			out[i].Status = BatchInvalid
-		case strings.Contains(k, "@"):
+		case strings.Contains(strings.TrimPrefix(k, "@"), "@"):
 			key, ok := store.EmailKey(k)
 			if !ok {
 				out[i].Status = BatchInvalid
@@ -97,7 +99,7 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 			norm[i], isMail[i] = key, true
 			emails = append(emails, key)
 		default:
-			norm[i] = asciiLower(k)
+			norm[i] = asciiLower(strings.TrimPrefix(k, "@"))
 			names = append(names, norm[i])
 		}
 	}
@@ -114,6 +116,7 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 		var ok bool
 		if isMail[i] {
 			h, ok = byMail[norm[i]]
+			ok = ok && h.Held
 		} else {
 			h, ok = byName[norm[i]]
 		}
