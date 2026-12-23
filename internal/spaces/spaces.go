@@ -322,6 +322,9 @@ type Options struct {
 	// PushDeadline bounds the first push of such a space, tries, waits and
 	// each push itself together (default 15 s).
 	PushDeadline time.Duration
+	// ConnectDeadline bounds the upload of a space's history and the switch to
+	// the repository it is connected to, all tries together (default 30 min).
+	ConnectDeadline time.Duration
 	// SyncHook, if set, is told the steps of making a space with a provider's
 	// repository ("repo-created", "connected"), before the next one (tests).
 	SyncHook func(step string)
@@ -623,6 +626,9 @@ func newManager(opt Options, single *space.Space) *Manager {
 	}
 	if opt.PushDeadline <= 0 {
 		opt.PushDeadline = 15 * time.Second
+	}
+	if opt.ConnectDeadline <= 0 {
+		opt.ConnectDeadline = 30 * time.Minute
 	}
 	m := &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pullWake: make(chan struct{}, 1), vs: visitState{noted: map[visitKey]time.Time{}, pending: map[visitKey]time.Time{}, wake: make(chan struct{}, 1)}, sizeSem: make(chan struct{}, 1)}
 	if single != nil {
@@ -1224,6 +1230,7 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	switch r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); {
 	case err == nil && r.Connected():
 		rem = m.remoteOptions(id, r)
+		m.resetLastGood(ctx, id, root, r)
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		return nil, err
 	}
@@ -1858,8 +1865,16 @@ func (m *Manager) Run(ctx context.Context) {
 	go func() { defer close(cleaned); m.RunAutoClean(ctx) }()
 	defer func() { <-cleaned }()
 	if m.single != nil {
-		<-ctx.Done()
-		return
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				m.Trim()
+			}
+		}
 	}
 	sized, counted := make(chan struct{}), make(chan struct{})
 	go func() { defer close(sized); m.runSizer(ctx) }()
@@ -1973,8 +1988,33 @@ func (m *Manager) goBg(f func()) bool {
 // closed, however much it costs. Each is flushed first, and one whose pending
 // changes cannot be committed (the repository is in the middle of a merge, say)
 // stays open and is tried again at the next trim: nothing is closed with
-// uncommitted writes it could not flush.
-func (m *Manager) Trim() { m.trim(true) }
+// uncommitted writes it could not flush. The spaces that are open drop the texts
+// they have kept for merging saves for more than a day.
+func (m *Manager) Trim() {
+	m.trim(true)
+	m.dropOldBases()
+}
+
+// dropOldBases removes, in every open space, the texts kept for merging that are
+// older than a day (a space looks at most once an hour, and one that is opened
+// looks by itself).
+func (m *Manager) dropOldBases() {
+	if m.single != nil {
+		m.single.DropOldBases()
+		return
+	}
+	m.mu.Lock()
+	var open []*space.Space
+	for _, e := range m.open {
+		if e.closing == nil && opened(e) && e.sp != nil {
+			open = append(open, e.sp)
+		}
+	}
+	m.mu.Unlock()
+	for _, sp := range open {
+		sp.DropOldBases()
+	}
+}
 
 // trim is Trim; idle false closes spaces only while over the budget or the
 // cap (trimSoon).

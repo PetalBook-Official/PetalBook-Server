@@ -719,9 +719,11 @@ func ReleaseTenantNames(ctx context.Context, q Q, tenant string) error {
 }
 
 // TenantCounted is what a tenant's shared spaces count toward the quotas of
-// whoever takes them: the number of spaces, their bytes and pages.
-func TenantCounted(ctx context.Context, q Q, tenant string) (spaces, bytes, pages int64, err error) {
-	err = q.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(usage_bytes), 0), COALESCE(SUM(page_count), 0) FROM spaces WHERE tenant_id = ? AND personal_of IS NULL`, tenant).Scan(&spaces, &bytes, &pages)
+// whoever takes them: the number of spaces, their bytes and pages. open is how
+// many of them are open to the tenant by their stored choice (org_role).
+func TenantCounted(ctx context.Context, q Q, tenant string) (spaces, bytes, pages, open int64, err error) {
+	err = q.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(usage_bytes), 0), COALESCE(SUM(page_count), 0), COALESCE(SUM(CASE WHEN org_role <> '' THEN 1 ELSE 0 END), 0)
+		FROM spaces WHERE tenant_id = ? AND personal_of IS NULL`, tenant).Scan(&spaces, &bytes, &pages, &open)
 	return
 }
 

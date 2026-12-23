@@ -107,6 +107,11 @@ type storageMoves struct {
 	// after a restart a move reads interrupted and the space is where it was,
 	// so there is nothing left to follow.
 	last map[string]string
+	// connecting is the spaces being connected to a repository by their owners,
+	// and reserved the addresses they are being connected to (store.NormRepoURL
+	// to space id).
+	connecting map[string]bool
+	reserved   map[string]string
 }
 
 // LastStorageMove is the latest move of the space started since the server
@@ -135,7 +140,7 @@ func (m *Manager) storageMoving(id string) bool {
 func (m *Manager) beginStorageMove(id, job string) bool {
 	m.sm.mu.Lock()
 	defer m.sm.mu.Unlock()
-	if _, ok := m.sm.active[id]; ok {
+	if _, ok := m.sm.active[id]; ok || m.sm.connecting[id] {
 		return false
 	}
 	if m.sm.active == nil {
@@ -152,12 +157,44 @@ func (m *Manager) endStorageMove(id string) {
 }
 
 // refuseWhileMoving refuses a change of the space's remotes while a move of it
-// is under way: the move decides where the space ends up.
+// or a connection is under way: that decides where the space ends up.
 func (m *Manager) refuseWhileMoving(id string) error {
-	if m.storageMoving(id) {
+	m.sm.mu.Lock()
+	defer m.sm.mu.Unlock()
+	return m.sm.refuse(id)
+}
+
+// refuse is refuseWhileMoving under sm.mu.
+func (s *storageMoves) refuse(id string) error {
+	if _, ok := s.active[id]; ok {
 		return fmt.Errorf("%w: it is being moved to another storage place; wait for the move to end", ErrMoveBusy)
 	}
+	if s.connecting[id] {
+		return fmt.Errorf("%w: it is being connected to a repository; wait for that to end", ErrMoveBusy)
+	}
 	return nil
+}
+
+// beginConnect marks the space as being connected, or refuses. It does not
+// keep the space from being closed or archived: the request that connects holds
+// it open.
+func (m *Manager) beginConnect(id string) error {
+	m.sm.mu.Lock()
+	defer m.sm.mu.Unlock()
+	if err := m.sm.refuse(id); err != nil {
+		return err
+	}
+	if m.sm.connecting == nil {
+		m.sm.connecting = map[string]bool{}
+	}
+	m.sm.connecting[id] = true
+	return nil
+}
+
+func (m *Manager) endConnect(id string) {
+	m.sm.mu.Lock()
+	delete(m.sm.connecting, id)
+	m.sm.mu.Unlock()
 }
 
 func (m *Manager) moveHook(ctx context.Context, id, step string) error {
@@ -435,7 +472,7 @@ func (m *Manager) RunMove(ctx context.Context, req MoveRequest, jobID string, p 
 		return fmt.Errorf("%w: a move to a remote of its own is the owner's connection", ErrInvalid)
 	}
 	if !m.beginStorageMove(req.SpaceID, jobID) {
-		return fmt.Errorf("%w: it is being moved already", ErrMoveBusy)
+		return fmt.Errorf("%w: it is being moved or connected already", ErrMoveBusy)
 	}
 	defer m.endStorageMove(req.SpaceID)
 	pl, err := m.planMove(ctx, req.SpaceID, req.To, true)
@@ -733,32 +770,62 @@ func (m *Manager) bringBack(ctx context.Context, id string, sp *space.Space, rep
 // one after what is pending is committed. A failure is not the move's: the
 // connection that follows pushes whatever is not there.
 func (m *Manager) prePush(ctx context.Context, id string, sp *space.Space, row *store.Remote) error {
-	if err := sp.Flush(); err != nil {
-		return err
-	}
+	_, err := m.pushAhead(ctx, id, sp, row, m.credential(id, row))
+	return err
+}
+
+// pushAhead is prePush with the credential given; it says which commit it
+// pushed, or tried to. That is never a commit that could still be taken back:
+// of a space that follows a remote, only what that remote has accepted.
+func (m *Manager) pushAhead(ctx context.Context, id string, sp *space.Space, row *store.Remote, cred gitstore.Credential) (string, error) {
 	root, _ := m.paths(id)
-	src := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, Cred: m.credential(id, row), NetTimeout: moveNetTimeout, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
-	head := src.Head(ctx)
-	if head == "" {
-		return nil
+	src := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, Cred: cred, NetTimeout: moveNetTimeout, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
+	head, err := settledHead(ctx, sp, src)
+	if err != nil || head == "" {
+		return "", err
 	}
 	dir := filepath.Join(m.opt.DataDir, "moves", id+"-push")
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
-		return err
+		return head, err
 	}
 	defer os.RemoveAll(dir)
-	var err error
 	for try := 0; ; try++ {
 		os.RemoveAll(dir)
 		if err = m.pushScratch(ctx, src, dir, head, row); err == nil || try >= len(m.opt.PushRetry) {
-			return err
+			return head, err
 		}
 		select { // a repository just made is sometimes not found for a few seconds
 		case <-ctx.Done():
-			return ctx.Err()
+			return head, ctx.Err()
 		case <-time.After(m.opt.PushRetry[try]):
 		}
 	}
+}
+
+// settledHead is the newest commit of the space that stays. A local space
+// commits what is pending; one that follows a remote has the commit that remote
+// last accepted, "" when none is known.
+func settledHead(ctx context.Context, sp *space.Space, src *gitstore.Repo) (string, error) {
+	st, ok := sp.Remote()
+	if !ok {
+		if err := sp.Flush(); err != nil {
+			return "", err
+		}
+		return src.Head(ctx), nil
+	}
+	if st.LastGood != "" {
+		return st.LastGood, nil
+	}
+	_, branch, _ := sp.RemoteInfo()
+	tip := src.RemoteTip(ctx, branch)
+	if tip == "" {
+		return "", nil
+	}
+	in, err := src.IsAncestor(ctx, tip, src.Head(ctx))
+	if err != nil || !in {
+		return "", err
+	}
+	return tip, nil
 }
 
 func (m *Manager) pushScratch(ctx context.Context, src *gitstore.Repo, dir, head string, row *store.Remote) error {
@@ -1324,6 +1391,7 @@ func (m *Manager) installAssets(ctx context.Context, id, trial string, sp *space
 	l.Lock()
 	defer l.Unlock()
 	m.forgetAssetRepo(id)
+	m.clearAssetsDamaged(id)
 	trialRepo.CloseWait()
 	dir := m.assetsDir(id)
 	aside := dir + ".old"

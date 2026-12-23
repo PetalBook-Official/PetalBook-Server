@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	"petalbook.app/core/client/userstate"
 )
 
 // DraftInfo describes a draft without its text.
@@ -51,14 +53,12 @@ func PageDrafts(ctx context.Context, q Q, spaceID, pageID string) ([]Draft, []st
 	var ds []Draft
 	var names []string
 	for rows.Next() {
-		var d Draft
-		var created, updated, held, due int64
 		var name string
-		if err := rows.Scan(&d.SpaceID, &d.PageID, &d.UserID, &d.Version, &d.BaseRev, &d.Meta, &d.Body, &created, &updated, &held, &due, &name); err != nil {
+		d, err := userstate.ScanDraft(rows, &name)
+		if err != nil {
 			return nil, nil, err
 		}
-		d.Created, d.Updated, d.Held, d.Due = fromMS(created), fromMS(updated), held != 0, fromMS(due)
-		ds, names = append(ds, d), append(names, name)
+		ds, names = append(ds, *d), append(names, name)
 	}
 	return ds, names, rows.Err()
 }
@@ -84,14 +84,12 @@ func SpaceDrafts(ctx context.Context, q Q, spaceID string) ([]Draft, []string, e
 	var ds []Draft
 	var names []string
 	for rows.Next() {
-		var d Draft
-		var created, updated, held, due int64
 		var name string
-		if err := rows.Scan(&d.SpaceID, &d.PageID, &d.UserID, &d.Version, &d.BaseRev, &d.Meta, &d.Body, &created, &updated, &held, &due, &name); err != nil {
+		d, err := userstate.ScanDraft(rows, &name)
+		if err != nil {
 			return nil, nil, err
 		}
-		d.Created, d.Updated, d.Held, d.Due = fromMS(created), fromMS(updated), held != 0, fromMS(due)
-		ds, names = append(ds, d), append(names, name)
+		ds, names = append(ds, *d), append(names, name)
 	}
 	return ds, names, rows.Err()
 }

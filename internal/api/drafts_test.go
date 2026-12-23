@@ -666,14 +666,15 @@ func TestA409ForASweptDraftCarriesCommitted(t *testing.T) {
 		same("commit", r.body["committed"])
 		r = c.do("DELETE", url+"/draft?version="+v1, nil).want(t, 409, "conflict")
 		same("delete", r.body["committed"])
-		// Once the file has moved on, there is nothing to report.
+		// Others saving since changes nothing about it: the record still says which
+		// draft was applied and to what, and what was typed since goes out on its
+		// textRev (docs/api.md, "Drafts").
 		c.do("PUT", url, map[string]any{"baseRev": cur["rev"], "meta": map[string]any{"title": "T"}, "body": "someone else\n"}).want(t, 200, "")
 		r = c.do("DELETE", url+"/draft?version="+v1, nil).want(t, 409, "conflict")
-		if _, has := r.body["committed"]; has {
+		same("delete after another save", r.body["committed"])
+		if now := r.body["current"].(map[string]any); now["rev"] == want["rev"] {
 			t.Fatalf("%s", r.raw)
 		}
-		if _, has := g(c, url)["committed"]; has {
-			t.Fatal("the page carries a record of an older file")
-		}
+		same("page after another save", g(c, url)["committed"])
 	})
 }

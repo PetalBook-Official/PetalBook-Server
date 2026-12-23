@@ -252,6 +252,7 @@ var scopeAllowlist = map[string]string{
 	"UpdateRemoteStatus":      "the remote of an open space, by its id",
 	"DeleteRemote":            "the remote of a space already opened by the caller",
 	"RemoteStates":            "the server's map of sync states, read by space id",
+	"SetAssetsFoundEmpty":     "the attachment repository of a space the server has open, by its id",
 	"MarkAssetsUsed":          "the attachment repository of an open space, by its id",
 	"MarkAssetsMoved":         "the attachment repository of a space whose move the server runs, by its id",
 	"MarkAssetsMovedBack":     "the attachment repository of a space whose move back the server runs, by its id",

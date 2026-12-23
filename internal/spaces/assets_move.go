@@ -486,7 +486,7 @@ func (m *Manager) doMove(ctx context.Context, id string, j *store.Job, p *jobs.P
 		return err
 	}
 	defer release()
-	repo, _, err := m.assetRepo(ctx, id)
+	repo, _, err := m.moveRepo(ctx, id)
 	if err != nil {
 		return err
 	}

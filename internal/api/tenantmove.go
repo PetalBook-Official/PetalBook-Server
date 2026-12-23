@@ -168,6 +168,27 @@ func (s *server) checkTargetNow(ctx context.Context, j *store.Job, mp tenantJobP
 	})
 }
 
+// checkMergeRoomNow is the look a merge's job takes at the target's totals when
+// it starts: they may have filled up since the merge was asked. Not once an
+// earlier run of it has begun (the source is switched off by then): stopping
+// there would leave the source in halves.
+func (s *server) checkMergeRoomNow(ctx context.Context, j *store.Job, src, dst string) error {
+	q := s.opt.Store.Q()
+	if j.Attempt > 1 {
+		if off, err := store.TenantDisabledRow(ctx, q, src); err != nil || off {
+			return err
+		}
+	}
+	nsp, nbytes, npages, _, err := store.TenantCounted(ctx, q, src)
+	if err != nil {
+		return err
+	}
+	if quota := s.spaces.TenantRoom(ctx, dst, nsp, nbytes, npages); quota != nil {
+		return quota
+	}
+	return nil
+}
+
 func tenantParamsOf(j *store.Job) (p tenantJobParams) {
 	_ = json.Unmarshal(j.Params, &p)
 	return p
@@ -632,7 +653,7 @@ func (s *server) adminMergeTenant(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	nsp, nbytes, npages, err := store.TenantCounted(ctx, q, src)
+	nsp, nbytes, npages, nopen, err := store.TenantCounted(ctx, q, src)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -652,7 +673,7 @@ func (s *server) adminMergeTenant(c *call) {
 			"dryRun": true, "source": s.tenantRefOf(src), "target": s.tenantRefOf(req.Target),
 			"members":     map[string]int{"total": counts.Members, "alsoInTarget": counts.Both, "raised": counts.Raised},
 			"groups":      map[string]int{"total": counts.Groups, "renamed": counts.Renamed},
-			"spaces":      map[string]int64{"total": nsp, "bytes": nbytes, "pages": npages},
+			"spaces":      map[string]int64{"total": nsp, "bytes": nbytes, "pages": npages, "open": nopen},
 			"invitations": counts.Invites, "requests": counts.Requests,
 			"quota": quotaResp(quota),
 			"notCarried": map[string]any{"settings": orEmpty(nc.Settings), "providers": provs, "domains": orEmpty(nc.Domains), "hosts": orEmpty(nc.Hosts),
@@ -708,6 +729,9 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 			}
 		}
 		return errors.New(errText(err) + " The merge was not made.")
+	}
+	if err := s.checkMergeRoomNow(ctx, j, src, dst); err != nil {
+		return err
 	}
 	// Nothing new arrives while it is merged: invitations and requests end, the
 	// organisation is switched off, and its emergency marks (which it will never
