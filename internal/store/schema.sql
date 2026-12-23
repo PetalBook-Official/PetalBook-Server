@@ -479,6 +479,7 @@ CREATE TABLE remotes (
   target_id       TEXT COLLATE "C" NOT NULL DEFAULT '',
   used            BIGINT NOT NULL DEFAULT 0,
   job_id          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  found_empty     BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (space_id, role)
 );
 -- "The spaces using a connection": one index scan for both roles.
@@ -792,7 +793,10 @@ CREATE TABLE pages_push (
   site_url      TEXT COLLATE "C" NOT NULL DEFAULT '',
   pages_branch  TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- What the last push left out: a JSON list of {path, reason}.
-  left_out      TEXT COLLATE "C" NOT NULL DEFAULT ''
+  left_out      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- While attachments cannot be had and pushes go out without them: a JSON
+  -- object with since when, how many tries, and when the next one is due.
+  waiting       TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 
 -- What the server wrote to GitHub, by target: each path with the name of the
@@ -807,6 +811,12 @@ CREATE TABLE pages_files (
   sha    TEXT COLLATE "C" NOT NULL,
   -- 1: the file was in the branch already with this very content; it is never removed.
   adopted BIGINT NOT NULL DEFAULT 0,
+  -- unsure 1: the push that wrote sha is not known to have moved the branch;
+  -- was is the name the path had there before ('' when the push was to add it).
+  -- The next push or removal reads the branch and settles it.
+  unsure BIGINT NOT NULL DEFAULT 0,
+  was    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  size   BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (repo, branch, path)
 );
 
@@ -2084,6 +2094,8 @@ CREATE INDEX bucket_removed_at ON bucket_removed(removed_at);
 -- less than 24 hours ago are queued again, the older ones are deleted. route is
 -- whose sender sends it ('' for the site's, else a tenant's id; no foreign key:
 -- a sender that is gone drops the row), owner the tenant whose allowance it was.
+-- handed is 1 from just before the message is handed to the mail server until its
+-- answer: a row a start finds so may have been accepted, and is deleted, not sent.
 CREATE TABLE mail_outbox (
   id        TEXT COLLATE "C" PRIMARY KEY,
   kind      TEXT COLLATE "C" NOT NULL,
@@ -2095,7 +2107,8 @@ CREATE TABLE mail_outbox (
   body_text TEXT COLLATE "C" NOT NULL,
   body_html TEXT COLLATE "C" NOT NULL,
   from_name TEXT COLLATE "C" NOT NULL DEFAULT '',
-  queued    BIGINT NOT NULL
+  queued    BIGINT NOT NULL,
+  handed    BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX mail_outbox_queued ON mail_outbox(queued);
 

@@ -127,7 +127,17 @@ type Options struct {
 	PagesMaxFile int64
 	// PagesRecordFault, for tests, fails the write of the record of what a push wrote, at the stage named ("final").
 	PagesRecordFault func(stage string) error
+	// PagesAssetFault, for tests, is what reading an attachment to be pushed
+	// answers instead, when it returns an error.
+	PagesAssetFault func(rel string) error
+	// PagesReadFault, for tests, is what reading it again, to send it, fails with.
+	// PagesFetchBudget is how long one push waits for attachments that are not
+	// at hand, all of them together (15 seconds when 0).
+	PagesFetchBudget time.Duration
+	PagesReadFault   func(rel string) error
 	PagesConcurrent  int
+	// PagesHTTP is the client that talks to GitHub's API (a default when nil).
+	PagesHTTP *http.Client
 	// RestrictHost is loopback-only mode: it refuses requests whose Host header
 	// is not a loopback name (or the host of an allowed origin), which stops a
 	// web page on another site from reaching the server through DNS rebinding,
@@ -437,9 +447,6 @@ func New(opt Options) *Handler {
 		opt.Connections = connections.NewRegistry(append(ps, connections.NewGit())...)
 	}
 	wireLoss()
-	// The requirement of a remote as the settings now make it (a rule on
-	// storage.mode written before this server started, say) begins its grace
-	// period now, not when the rule was written.
 	if opt.Spaces != nil {
 		caps := opt.ExportCaps
 		if caps.Free == nil {
@@ -447,6 +454,9 @@ func New(opt Options) *Handler {
 			caps.Free = func() (uint64, bool) { return diskFree(dir) }
 		}
 		opt.Spaces.SetExportCaps(caps)
+		// The requirement of a remote as the settings now make it (a rule on
+		// storage.mode written before this server started, say) begins its grace
+		// period now, not when the rule was written.
 		if err := opt.Spaces.SettlePolicy(context.Background()); err != nil && opt.Logger != nil {
 			opt.Logger.Error("could not settle when the remote requirement took its form", "error", err)
 		}
@@ -766,6 +776,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var pue *spaces.PartialUnsupportedError
 	var tgte *spaces.TargetError
 	var riu *spaces.RepoInUseError
+	var hie *spaces.HistoryIncompleteError
 	var rle *spaces.RateLimitedError
 	var full *spaces.SpaceFullError
 	var setErr *settings.Error
@@ -830,6 +841,8 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "conflict", "A personal space is restored with its person: restore the person.")
 	case errors.As(err, &nrs):
 		writeError(w, http.StatusConflict, "conflict", nrs.Error())
+	case errors.As(err, &hie):
+		writeError(w, http.StatusConflict, "history_incomplete", hie.Error())
 	case errors.As(err, &riu):
 		writeError(w, http.StatusConflict, "repo_in_use", riu.Error())
 	case errors.Is(err, spaces.ErrTargetBound):
@@ -880,6 +893,8 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeJSON(w, http.StatusServiceUnavailable, errorBody{Error: "unavailable", Message: rf.Msg, ErrorCode: rf.Code})
 	case errors.Is(err, spaces.ErrMoveBusy):
 		writeError(w, http.StatusConflict, "busy", strings.TrimPrefix(err.Error(), spaces.ErrMoveBusy.Error()+": "))
+	case errors.Is(err, spaces.ErrConnectConflict):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, spaces.ErrMoveConflict):
 		writeError(w, http.StatusConflict, "conflict", strings.TrimPrefix(err.Error(), spaces.ErrMoveConflict.Error()+": "))
 	case errors.Is(err, spaces.ErrAssetsConflict):

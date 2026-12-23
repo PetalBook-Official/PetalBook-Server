@@ -71,6 +71,16 @@ func tcOpts(f *tcVerify) accOpts {
 
 func tcPath(tenant string) string { return "/api/admin/tenants/" + tenant + "/captcha" }
 
+// eachTCAccounts is eachAccounts with a siteverify endpoint for every database:
+// it remembers what it was asked and the host it was told to report.
+func eachTCAccounts(t *testing.T, fn func(t *testing.T, a *acc, sv *tcVerify)) {
+	t.Helper()
+	eachAccountsOwn(t, func(t *testing.T) (*tcVerify, accOpts) {
+		sv := newTCVerify(t)
+		return sv, tcOpts(sv)
+	}, fn)
+}
+
 // own configures a tenant's own provider as its administrator.
 func (f *tlFx) own(t *testing.T, adm *client, tenant, provider, secret string) result {
 	t.Helper()
@@ -192,8 +202,7 @@ func TestATenantsCaptchaConfigurationIsItsOwnAndTheSecretIsWriteOnly(t *testing.
 
 func TestATenantsCaptchaCanBeTried(t *testing.T) {
 	t.Parallel()
-	sv := newTCVerify(t)
-	eachAccounts(t, tcOpts(sv), func(t *testing.T, a *acc) {
+	eachTCAccounts(t, func(t *testing.T, a *acc, sv *tcVerify) {
 		f := newTLFx(t, a)
 		f.admB.do("POST", tcPath(f.tenB)+"/test", map[string]any{"token": "t-good"}).want(t, 409, "captcha_not_configured")
 		f.admB.do("PUT", tcPath(f.tenB), map[string]any{"provider": "image"}).want(t, 200, "")
@@ -227,8 +236,7 @@ func TestATenantsCaptchaCanBeTried(t *testing.T) {
 // request naming none, are asked nothing.
 func TestATenantsOwnProviderServesItsFormsWhereOnlyItAsks(t *testing.T) {
 	t.Parallel()
-	sv := newTCVerify(t)
-	eachAccounts(t, tcOpts(sv), func(t *testing.T, a *acc) {
+	eachTCAccounts(t, func(t *testing.T, a *acc, sv *tcVerify) {
 		f := newTLFx(t, a)
 		srv := fakeMail(t)
 		enableMail(t, f.root, srv)
@@ -305,8 +313,7 @@ func TestATenantsOwnProviderServesItsFormsWhereOnlyItAsks(t *testing.T) {
 // The site's captcha is still what is asked, and what is checked.
 func TestATenantsOwnProviderNeverStandsInForTheSitesCaptcha(t *testing.T) {
 	t.Parallel()
-	sv := newTCVerify(t)
-	eachAccounts(t, tcOpts(sv), func(t *testing.T, a *acc) {
+	eachTCAccounts(t, func(t *testing.T, a *acc, sv *tcVerify) {
 		f := newTLFx(t, a)
 		srv := fakeMail(t)
 		enableMail(t, f.root, srv)

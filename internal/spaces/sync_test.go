@@ -606,6 +606,13 @@ func TestConnectingAnotherTenantsSpaceChecksTheSpacesTenant(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer h.Release()
+		// Connecting takes a member who manages the space.
+		if _, err := store.AddMembership(ctx, st.Q(), store.NewMembership{Tenant: tenB, User: admin.ID, Role: "member", Via: store.ViaAdmin, Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.m.AddMember(ctx, h, owner.ID, admin.Username, "owner"); err != nil {
+			t.Fatal(err)
+		}
 		req := ConnectRequest{URL: e.f.URL + "/kazuhahub/wiki.git", CredType: CredConnection, Provider: "github", Via: "app", UserID: admin.ID}
 		// Connected by another tenant: the space's tenant has no right to it.
 		e.claimOrg(tenC, "kazuhahub")
@@ -623,7 +630,8 @@ func TestConnectingAnotherTenantsSpaceChecksTheSpacesTenant(t *testing.T) {
 		// Through a person's own token: never, for an organisation's space.
 		req.Via = "user"
 		req.UserID = e.user.ID
-		if _, err := e.m.Connect(ctx, h, req); err == nil {
+		// (Connect refuses them already, as somebody who does not manage the space.)
+		if _, err := e.m.connectTarget(ctx, in.ID, req); err == nil {
 			t.Fatal("an organisation's space was connected through a person's own token")
 		}
 	})
