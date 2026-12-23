@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 
@@ -269,7 +268,7 @@ func (s *server) adminGetProvider(c *call) {
 // storage settings' allowed hosts and asked before anything is kept). The
 // GitHub App is set up with PUT on the GitHub provider.
 func (s *server) adminCreateProvider(c *call) {
-	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, authBodyLimit))
+	body, err := readRaw(c.w, c.r, authBodyLimit)
 	if err != nil {
 		writeError(c.w, http.StatusBadRequest, "invalid", "The body could not be read.")
 		return
@@ -402,7 +401,7 @@ func (s *server) saveRepoSide(c *call) {
 		}
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, authBodyLimit))
+	body, err := readRaw(c.w, c.r, authBodyLimit)
 	if err != nil {
 		s.connError(c, id, http.StatusBadRequest, connections.CodeInvalid, "The body could not be read.")
 		return

@@ -267,6 +267,8 @@ type Options struct {
 	// SyncFS replaces the flush of the file system a directory is on (tests);
 	// errors.ErrUnsupported has every file flushed by itself.
 	SyncFS func(d *os.File) error
+	// SyncDir replaces the flush of a folder (tests: one that fails).
+	SyncDir func(dir string) error
 
 	// AssetsHook is called at each step of moving a space's attachments into
 	// its attachment repository; an error ends the move there, without
