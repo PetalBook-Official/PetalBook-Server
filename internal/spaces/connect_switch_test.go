@@ -330,3 +330,130 @@ func TestAHistoryThatChangedDuringTheUploadRefusesTheConnection(t *testing.T) {
 		followsURL(t, f, in.ID, old)
 	})
 }
+
+// afterAsk runs then once, after the next question what a repository holds.
+type afterAsk struct {
+	gitstore.Runner
+	then func()
+}
+
+func (a *afterAsk) Run(c context.Context, cmd gitstore.Cmd) (string, string, error) {
+	out, errOut, err := a.Runner.Run(c, cmd)
+	if sub, _ := gitstore.Subcommand(cmd.Args); sub == "ls-remote" && a.then != nil {
+		then := a.then
+		a.then = nil
+		then()
+	}
+	return out, errOut, err
+}
+
+// Nothing to upload ahead: what was true when the connection was asked for is
+// asked again all the same.
+func TestRightsLostWithNothingToUploadRefuseTheConnection(t *testing.T) {
+	t.Parallel()
+	for _, want := range []error{ErrForbidden, ErrDisabled} {
+		t.Run(want.Error(), func(t *testing.T) {
+			t.Parallel()
+			storetest.Each(t, func(t *testing.T, st *store.Store) {
+				a := &afterAsk{}
+				f := remoteManager(t, st, func(o *Options) { a.Runner = o.RemoteRunner; o.RemoteRunner = a })
+				in, h, old := f.partialSpace(t)
+				mirror := filterBare(t)
+				runGit(t, old, "push", "-q", mirror, "main")
+				other := addUser(t, st, "U2", "danika")
+				a.then = func() {
+					var err error
+					if want == ErrForbidden {
+						_, err = f.m.Transfer(ctx, store.AllTenants(), in.ID, other.ID)
+					} else {
+						err = f.m.SetDisabled(ctx, store.AllTenants(), in.ID, true, store.ReportToSite)
+					}
+					if err != nil {
+						t.Error(err)
+					}
+				}
+				req := fileTokenReq(mirror)
+				req.UserID = f.user.ID
+				if _, err := f.m.Connect(ctx, h, req); !errors.Is(err, want) {
+					t.Fatalf("%v, want %v", err, want)
+				}
+				followsURL(t, f, in.ID, old)
+				if url, _, _ := h.Space.RemoteInfo(); url != "" && url != "file://"+old {
+					t.Fatalf("the space follows %q", url)
+				}
+			})
+		})
+	}
+}
+
+// Neither the new row stored nor the old remote reached: the next start with
+// the old remote back must not take it for rewritten.
+func TestAnOldRemoteThatCouldNotBeReturnedToIsNotTakenForRewritten(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var at func(context.Context, string)
+		noRetry := func(o *Options) { o.PushRetry = []time.Duration{} }
+		f := stepped(t, st, &at, noRetry)
+		in, h, old := f.partialSpace(t)
+		next := filterBare(t)
+		at = func(_ context.Context, step string) {
+			if step != "connect:switched" {
+				return
+			}
+			if err := os.Rename(old, old+".gone"); err != nil {
+				t.Error(err)
+			}
+			away := "ALTER TABLE remotes RENAME TO remotes_away"
+			if _, err := st.Q().Exec(ctx, away); err != nil {
+				t.Error(err)
+			}
+		}
+		_, err := f.m.Connect(ctx, h, fileTokenReq(next))
+		at = nil
+		if _, e := st.Q().Exec(ctx, "ALTER TABLE remotes_away RENAME TO remotes"); e != nil {
+			t.Fatal(e)
+		}
+		if err == nil {
+			t.Fatal("connected")
+		}
+		if msg := err.Error(); strings.Contains(msg, "fatal") || strings.Contains(msg, "does not appear") {
+			t.Fatalf("the message holds what Git said: %q", msg)
+		}
+		before, err := store.GetRemote(ctx, st.Q(), in.ID, store.RoleContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, h.Space, "After") // to the new remote, which the engine still follows
+		if err := os.Rename(next, next+".gone"); err != nil {
+			t.Fatal(err)
+		}
+		_ = h.Space.Pull(ctx, true) // a change of state, which is what is stored
+		after, err := store.GetRemote(ctx, st.Q(), in.ID, store.RoleContent)
+		if err != nil || after.LastGood != before.LastGood || after.State != before.State {
+			t.Fatalf("the old remote's row was given the state of the new one: %+v, %v", after, err)
+		}
+		if err := os.Rename(old+".gone", old); err != nil {
+			t.Fatal(err)
+		}
+		h.Release()
+		if err := f.m.Close(); err != nil {
+			t.Fatal(err)
+		}
+		f.m = f.open(noRetry)
+		h2, err := f.m.Open(ctx, f.user, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h2.Release()
+		if err := f.m.PullNow(ctx, in.ID); err != nil {
+			t.Fatal(err)
+		}
+		if s, ok := h2.Space.Remote(); !ok || s.State != space.RemoteOK {
+			t.Fatalf("%v %+v", ok, s)
+		}
+		mustWrite(t, h2.Space, "Later")
+		if got := files(t, old); !slices.Contains(got, "Later.md") || !slices.Contains(got, "After.md") {
+			t.Fatalf("the old remote holds %v", got)
+		}
+	})
+}

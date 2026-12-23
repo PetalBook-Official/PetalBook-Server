@@ -1136,6 +1136,7 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	switch r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); {
 	case err == nil && r.Connected():
 		rem = m.remoteOptions(id, r)
+		m.resetLastGood(ctx, id, root, r)
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		return nil, err
 	}

@@ -192,6 +192,22 @@ func (m *Manager) connectionGitUser(prov string) string {
 	return ""
 }
 
+// resetLastGood runs before a space is opened: a clone whose origin is not the
+// row's address (a connection that was not undone) keeps another remote's last
+// accepted commit, which would read as a rewritten history. The row's replaces it.
+func (m *Manager) resetLastGood(ctx context.Context, id, root string, r *store.Remote) {
+	if r.LastGood == "" {
+		return
+	}
+	repo := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
+	if url := repo.RemoteURL(ctx); url == "" || url == r.URL {
+		return
+	}
+	if err := repo.WriteLastGood(ctx, r.Branch, r.LastGood); err != nil {
+		m.log.Warn("could not restore the last good commit of a space's remote", "space", id, "error", err)
+	}
+}
+
 func statusOf(r *store.Remote) space.RemoteStatus {
 	return space.RemoteStatus{State: r.State, Kind: r.ErrorKind, Error: r.LastError, LastGood: r.LastGood, RemoteTip: r.RemoteTip, LastSync: r.LastSync}
 }
@@ -545,6 +561,10 @@ func (m *Manager) Connect(ctx context.Context, h *Handle, req ConnectRequest) (*
 	if !wants {
 		m.remoteMu.Lock()
 		defer m.remoteMu.Unlock()
+		// The question to the repository and the wait for the lock take time.
+		if err := m.stillConnectable(ctx, h, req, tenant); err != nil {
+			return nil, err
+		}
 		if a, err = m.connectAttempt(ctx, id, req, to, box); err != nil {
 			return nil, err
 		}
@@ -845,8 +865,12 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 			return nil, err
 		}
 	}
+	// The row names the old remote until it is stored: what the engine reports
+	// of the new one is held back until then.
+	g := &gatedStatus{persist: m.persistStatus(id)}
 	// After an upload the clone has everything: it stays a full one.
 	connect := func(ro space.RemoteOptions) error {
+		ro.OnStatus = g.note
 		if uploaded != "" {
 			ro.Partial = false
 		}
@@ -870,10 +894,12 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 		restoreHosts() // before the old remote is connected again
 		if berr := m.followBefore(ctx, id, h.Space, old); berr != nil {
 			m.log.Error("a space could not follow what it followed after its new remote could not be stored", "space", id, "error", berr)
+			berr = m.plainConnectError(id, berr)
 			return nil, errors.Join(err, fmt.Errorf("the space could not be put back on its old remote (it still has everything, and the next start follows the old remote): %w", berr))
 		}
 		return nil, err
 	}
+	g.release()
 	dropOldHosts()
 	m.setSync(id, row.State)
 	m.dropFacts(id) // it follows a remote now: the requirement may be met
