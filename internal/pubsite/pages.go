@@ -257,7 +257,8 @@ func (s *Service) scheduleRetry(id string, d time.Duration) {
 // SweepPages looks, now, for what must go: the files of targets no space holds
 // any more (a space that was recycled, purged or deleted, or whose target changed
 // or was turned off), and the files of spaces whose target a layer above turned
-// off. What failed waits for its backoff.
+// off. A space that may publish again, has public pages and has no files there is
+// pushed. What failed waits for its backoff.
 func (s *Service) SweepPages(ctx context.Context) {
 	s.sweepOrphans(ctx)
 	s.load(ctx)
@@ -272,15 +273,34 @@ func (s *Service) SweepPages(ctx context.Context) {
 	now := s.opt.Now().UnixMilli()
 	for _, id := range ids {
 		site, err := store.PublishOfSpace(ctx, q, id)
-		if err != nil || !site.Github.On() || s.pushes(ctx, site.Tenant, site.PublishRow, site.Off) {
+		if err != nil || !site.Github.On() {
 			continue
 		}
 		st, err := store.GetPagesPush(ctx, q, id)
-		if err != nil || st.Repo == "" || st.NextAt > now {
+		if err != nil || st.NextAt > now {
+			continue
+		}
+		if s.pushes(ctx, site.Tenant, site.PublishRow, site.Off) {
+			if st.Repo != "" || s.pagesWaiting(id) {
+				continue
+			}
+			if has, err := store.HasPublicPages(ctx, q, id); err != nil || !has {
+				continue
+			}
+		} else if st.Repo == "" {
 			continue
 		}
 		s.PagesNow(ctx, id)
 	}
+}
+
+// pagesWaiting says whether a push of the space is under way or waits for its
+// quiet time.
+func (s *Service) pagesWaiting(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.ctl[id]
+	return c != nil && (c.running || c.timer != nil)
 }
 
 // KickOrphans removes, in the background, the files of targets no space holds
