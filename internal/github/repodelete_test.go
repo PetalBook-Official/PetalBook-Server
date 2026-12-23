@@ -2,6 +2,7 @@ package github_test
 
 import (
 	"os/exec"
+	"strings"
 	"testing"
 
 	"petalbook.app/server/internal/connections"
@@ -69,4 +70,44 @@ func commitOf(t *testing.T, bare string) string {
 		t.Fatalf("commit: %v", err)
 	}
 	return string(out[:len(out)-1])
+}
+
+// While a repository is emptied its name goes to another one: the credential
+// is for the repository with the id, so the other one is out of its reach.
+func TestEmptyingNeverReachesARepositoryThatTookTheName(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		o := newOrg(t, st)
+		o.installOrg("A1", "T1", "petal-team", "kaz-admin")
+		o.f.AppPerms = creationOnly()
+		r, p, err := create(t, o.world, "M1", "petal-team", "wiki")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fill := func() {
+			commit(t, o.world, "petal-team/wiki")
+			for _, b := range []string{"one", "two"} {
+				if out, err := exec.Command("git", "--git-dir", o.f.BareDir("petal-team/wiki"), "branch", b, "main").CombinedOutput(); err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+			}
+		}
+		fill()
+		swapped := false
+		o.f.RefChange = func(string, string, string) int {
+			if !swapped {
+				swapped = true
+				o.f.DeleteRepo("petal-team/wiki")
+				o.f.AddRepo("petal-team", "wiki", true)
+				fill()
+			}
+			return 0
+		}
+		if err := o.svc.EmptyOrgRepo(ctx, p, r, "gone"); err == nil || !swapped {
+			t.Fatalf("no error (%v)", swapped)
+		}
+		out, err := exec.Command("git", "--git-dir", o.f.BareDir("petal-team/wiki"), "for-each-ref", "--format=%(refname)").Output()
+		if err != nil || strings.Join(strings.Fields(string(out)), " ") != "refs/heads/main refs/heads/one refs/heads/two" {
+			t.Fatalf("the other repository has %q", out)
+		}
+	})
 }

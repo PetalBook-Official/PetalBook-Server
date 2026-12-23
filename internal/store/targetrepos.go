@@ -18,6 +18,9 @@ const (
 	// it there; the server deletes it once recycle.days have passed and no space
 	// points to it.
 	TargetRepoBehind = "behind"
+	// TargetRepoWaiting: the server should delete it at the site's target and
+	// could not: tried again, or deleted by an administrator on the platform.
+	TargetRepoWaiting = "waiting"
 )
 
 // TargetRepo is a repository made at a storage target.

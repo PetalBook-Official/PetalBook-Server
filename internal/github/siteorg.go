@@ -204,8 +204,147 @@ func (s *Service) LookRepo(ctx context.Context, p *connections.Plan, id int64) (
 	return out, nil
 }
 
+// oneRepo is the repository the id names, read with a token that reaches no
+// other: whatever has its name by the time of a later call is out of reach.
+func (s *Service) oneRepo(ctx context.Context, p *connections.Plan, repo *connections.Repo, level string) (token, owner, name, branch string, err error) {
+	st, err := s.need(ctx)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	if p.Via != ViaApp || p.InstallationID == 0 || p.Owner == "" || repo.ID == 0 {
+		return "", "", "", "", s.errf(http.StatusBadRequest, CodeInvalid, "The site's storage organization is reached through the App's installation.")
+	}
+	perms := map[string]string{"contents": level}
+	token, err = st.app.Token(ctx, githubapp.TokenSpec{Installation: p.InstallationID, RepoIDs: []int64{repo.ID}, Perms: perms})
+	switch {
+	case githubapp.IsPermissionRefusal(err):
+		return "", "", "", "", s.missingPermission(ctx, st, p.InstallationID, perms)
+	case githubapp.IsStatus(err, http.StatusNotFound, http.StatusUnprocessableEntity) && !limited(err):
+		return "", "", "", "", s.errf(http.StatusNotFound, CodeNotFound, "The repository is not there any more, or the installation does not reach it.")
+	case err != nil:
+		return "", "", "", "", s.siteErr(err)
+	}
+	got, err := s.orgRepo(ctx, token, p, repo)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	if got == nil {
+		return "", "", "", "", s.errf(http.StatusNotFound, CodeNotFound, "The repository is not there any more.")
+	}
+	owner, name, ok := strings.Cut(got.FullName, "/")
+	if !ok || !strings.EqualFold(owner, p.Owner) || got.DefaultBranch == "" {
+		return "", "", "", "", s.errf(http.StatusConflict, CodeRefused, "The repository %s is not in %s.", got.FullName, p.Owner)
+	}
+	return token, owner, name, got.DefaultBranch, nil
+}
+
+func (s *Service) headOf(ctx context.Context, token, owner, name, branch string, refs []githubapp.Ref) (*connections.RepoHead, error) {
+	for _, r := range refs {
+		if r.Ref != "refs/heads/"+branch {
+			continue
+		}
+		c, err := s.c.GetCommit(ctx, token, owner, name, r.Object.SHA)
+		if err != nil {
+			return nil, s.siteErr(err)
+		}
+		return &connections.RepoHead{Blank: c.Blank(), Message: c.Message, Others: len(refs) > 1}, nil
+	}
+	return &connections.RepoHead{None: len(refs) == 0, Others: len(refs) > 0}, nil
+}
+
+// OrgRepoHead says what the default branch is on (see connections.SiteOrg).
+func (s *Service) OrgRepoHead(ctx context.Context, p *connections.Plan, repo *connections.Repo) (*connections.RepoHead, error) {
+	token, owner, name, branch, err := s.oneRepo(ctx, p, repo, "read")
+	if err != nil {
+		return nil, err
+	}
+	refs, err := s.c.Refs(ctx, token, owner, name)
+	if err != nil {
+		return nil, s.siteErr(err)
+	}
+	return s.headOf(ctx, token, owner, name, branch, refs)
+}
+
+// EmptyOrgRepo takes the content of a repository away (see
+// connections.SiteOrg). The default branch is last: until then the repository
+// still says which space it is of, so that a run cut short can be taken up.
+func (s *Service) EmptyOrgRepo(ctx context.Context, p *connections.Plan, repo *connections.Repo, message string) error {
+	token, owner, name, branch, err := s.oneRepo(ctx, p, repo, "write")
+	if err != nil {
+		return err
+	}
+	refs, err := s.c.Refs(ctx, token, owner, name)
+	if err != nil {
+		return s.siteErr(err)
+	}
+	var refused error
+	change := func(err error) error {
+		switch {
+		case err == nil:
+			return nil
+		case !limited(err) && githubapp.IsStatus(err, http.StatusForbidden, http.StatusConflict, http.StatusUnprocessableEntity):
+			// One that is gone by now is among these: the look at the end says.
+			if refused == nil {
+				refused = s.errf(http.StatusConflict, connections.CodeRefRefused, "GitHub refused to change a branch or a tag: a rule of the organization or of the repository protects it.")
+			}
+			return nil
+		}
+		return s.siteErr(err)
+	}
+	head := "refs/heads/" + branch
+	for _, r := range refs {
+		if r.Ref == head {
+			continue
+		}
+		if err := change(s.c.DeleteRef(ctx, token, owner, name, r.Ref)); err != nil {
+			return err
+		}
+	}
+	// What is there now decides, not what was answered.
+	left := func() (*connections.RepoHead, error) {
+		if refs, err = s.c.Refs(ctx, token, owner, name); err != nil {
+			return nil, s.siteErr(err)
+		}
+		now, err := s.headOf(ctx, token, owner, name, branch, refs)
+		if err != nil {
+			return nil, err
+		}
+		if now.Others {
+			if refused != nil {
+				return nil, refused
+			}
+			return nil, s.errf(http.StatusConflict, CodeUnavailable, "The repository has other content than before.")
+		}
+		return now, nil
+	}
+	now, err := left()
+	if err != nil {
+		return err
+	}
+	if now.None || now.Blank {
+		return nil
+	}
+	sha, err := s.c.CreateBlankCommit(ctx, token, owner, name, message, s.opt.Now())
+	if err != nil {
+		return s.siteErr(err)
+	}
+	refused = nil
+	if err := change(s.c.ForceRef(ctx, token, owner, name, head, sha)); err != nil {
+		return err
+	}
+	if now, err = left(); err != nil {
+		return err
+	}
+	switch {
+	case now.None, now.Blank:
+		return nil
+	case refused != nil:
+		return refused
+	}
+	return s.errf(http.StatusConflict, CodeUnavailable, "The repository has other content than before.")
+}
+
 var (
 	_ connections.SiteOrg     = (*Service)(nil)
-	_ connections.RepoLooker  = (*Service)(nil)
 	_ connections.RepoRemover = (*Service)(nil)
 )

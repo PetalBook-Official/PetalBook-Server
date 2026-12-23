@@ -218,7 +218,7 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 				continue
 			}
 			if empty {
-				continue // a failed try left it: no space
+				continue // a failed try left it, or its space was deleted for good
 			}
 		}
 		if !page.ValidID(id.spaceID) {
@@ -260,6 +260,9 @@ func (m *Manager) rebuildFromSite(ctx context.Context, adminID string, p *jobs.P
 		}
 		if len(pr.content) == 0 {
 			// Its name may be like a space's, and still it is another's.
+			if gone, err := emptiedBefore(ctx, so, plan, pr.assets[0]); err == nil && gone {
+				continue
+			}
 			fail(pr.assets[0], "no_space", "it holds the attachments of the space "+sid+", whose own repository is not here")
 			continue
 		}
@@ -301,13 +304,20 @@ func repoNames(lists ...[]*connections.ListedRepo) string {
 // notRebuilt says whether the record of a repository, in this state, is of one
 // whose space is gone for good.
 func notRebuilt(state string) bool {
-	return state == store.TargetRepoBehind || state == store.TargetRepoReleased
+	return state == store.TargetRepoBehind || state == store.TargetRepoReleased || state == store.TargetRepoWaiting
+}
+
+// emptiedBefore says whether the server took a repository's content away: its
+// space was deleted for good, which its description does not say.
+func emptiedBefore(ctx context.Context, so connections.SiteOrg, plan *connections.Plan, r *connections.ListedRepo) (bool, error) {
+	h, err := so.OrgRepoHead(ctx, plan, &r.Repo)
+	return err == nil && h.Blank && strings.HasPrefix(h.Message, emptiedPrefix), err
 }
 
 // identityInRepo is what a space's repository says of its space: what its
 // .petalbook/space.yml has decides, and the description (said) counts only when
 // the repository has commits and no such file. empty is a repository without a
-// commit. A file that cannot be read, or that names no space, is an error: the
+// commit, or one the server emptied. A file that cannot be read, or that names no space, is an error: the
 // description may be of another space, when a failed try's repository was used
 // again.
 func (m *Manager) identityInRepo(ctx context.Context, so connections.SiteOrg, plan *connections.Plan, r *connections.ListedRepo, said repoIdentity) (id repoIdentity, empty bool, err error) {
@@ -325,7 +335,11 @@ func (m *Manager) identityInRepo(ctx context.Context, so connections.SiteOrg, pl
 				return said, true, nil
 			}
 		}
-		return said, false, nil
+		gone, err := emptiedBefore(ctx, so, plan, r)
+		if err != nil {
+			return said, false, fmt.Errorf("the repository could not be read: %w", err)
+		}
+		return said, gone, nil
 	}
 	var y spaceYML
 	if err := yaml.Unmarshal(b, &y); err != nil || y.ID == "" {

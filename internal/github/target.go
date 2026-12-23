@@ -34,6 +34,11 @@ const (
 // GitHub adds it (the new space then waits for it).
 const WarnSelectedRepositories = "repository_selection_selected"
 
+// WarnNoAdministration warns that the site's installation may not delete
+// repositories: what a purged space had is emptied, and an administrator deletes
+// it on GitHub.
+const WarnNoAdministration = "administration_missing"
+
 // TargetChange is what happened to a tenant's target without a person's
 // request: GitHub suspended, uninstalled or changed its installation, or the
 // organisation installed the App again.
@@ -288,6 +293,9 @@ func (s *Service) verifyInstalled(ctx context.Context, st *appState, tenant stri
 	if live.RepositorySelection == "selected" {
 		res.Warnings = append(res.Warnings, WarnSelectedRepositories)
 	}
+	if tenant == store.DefaultTenantID && !hasPermission(live.Permissions, "administration", "write") {
+		res.Warnings = append(res.Warnings, WarnNoAdministration) // only the site's target is the default tenant's
+	}
 	// What makes a repository: one request's token that creates them.
 	if _, err := creationToken(ctx, st, id, nil); err != nil {
 		switch {
@@ -421,6 +429,10 @@ func (s *Service) siteTargetEvent(ctx context.Context, action string, id int64) 
 				s.targetChanged(ctx, t, "github")
 			}
 		case "unsuspend", "new_permissions_accepted":
+			// What waits for an administrator to delete it may be the server's now.
+			if err := store.WakeWaitingRepos(ctx, q, t.ID, now); err != nil {
+				return err
+			}
 			if t.State == store.TargetOK {
 				continue
 			}

@@ -298,6 +298,10 @@ type Fake struct {
 	// FailContents, when set, is asked for every file read through the contents
 	// API (owner and name); a status other than 0 is the answer.
 	FailContents func(owner, name string) int
+	// RefChange, when set, is asked for every change of a branch or tag through
+	// the Git Data API (method, lowercase "owner/name", "refs/..."), before it is
+	// made; a status other than 0 is the answer (a protected branch, a failure).
+	RefChange func(method, full, ref string) int
 	// FailDelete, when set, is asked for every repository deletion (owner and
 	// name); a status other than 0 is the answer, and nothing is deleted.
 	FailDelete func(owner, name string) int
@@ -1116,8 +1120,10 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 		f.createRepo(w, r, p, seg[1])
 	case r.Method == "POST" && path == "/user/repos" && p.kind == "user":
 		f.createRepo(w, r, p, "")
+	case len(seg) >= 5 && seg[0] == "repos" && seg[3] == "git" && f.gd.Repo(seg[1], seg[2]) == nil:
+		f.serveRefs(w, r, p, seg)
 	case len(seg) >= 4 && seg[0] == "repos" && (seg[3] == "git" || seg[3] == "pages"):
-		f.gd.Handle(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)), seg)
+		f.gd.Handle(w, withPrincipal(r, p), seg)
 	case r.Method == "GET" && len(seg) == 3 && seg[0] == "repos":
 		f.getRepo(w, p, seg[1], seg[2])
 	case r.Method == "GET" && len(seg) == 2 && seg[0] == "repositories":

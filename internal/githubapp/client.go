@@ -348,6 +348,8 @@ func kindOf(method, path string) string {
 		return "list_user_repos"
 	case n == 3 && seg[0] == "repos":
 		return "get_repo"
+	case n >= 5 && seg[0] == "repos" && seg[3] == "git":
+		return "git_data"
 	case path == "/installation/repositories":
 		return "list_installation_repos"
 	case path == "/user":

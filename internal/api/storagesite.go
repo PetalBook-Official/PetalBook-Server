@@ -108,8 +108,48 @@ func (s *server) siteTargets(c *call, warnings []string) (*siteTargetResp, []sit
 	return cur, old, nil
 }
 
+// toDeleteResp is a repository in the site's organisation that the server should
+// have deleted and could not: an administrator deletes it on GitHub.
+type toDeleteResp struct {
+	Target     string `json:"target"`
+	Repository string `json:"repository"`
+	URL        string `json:"url"`
+	Role       string `json:"role"`
+	Space      string `json:"space"`
+	// Why it should go: purged or moved_out.
+	Why   string `json:"why"`
+	Since string `json:"since"`
+	// EmptiedAt is when its content was taken away; Reason is why it was not, ""
+	// while it has not been tried.
+	EmptiedAt *string `json:"emptiedAt"`
+	Reason    string  `json:"reason"`
+	NextLook  string  `json:"nextLook"`
+}
+
+func (s *server) siteToDelete(c *call) ([]toDeleteResp, error) {
+	all, err := s.spaces.WaitingRepos(c.r.Context())
+	if err != nil {
+		return nil, err
+	}
+	out := []toDeleteResp{}
+	for _, r := range all {
+		w := toDeleteResp{Target: r.TargetID, Repository: r.FullName, URL: r.URL, Role: r.Role, Space: r.SpaceID, Why: r.Why, Since: rfc3339(r.BehindAt), Reason: r.Reason, NextLook: rfc3339(r.TryAt)}
+		if !r.EmptiedAt.IsZero() {
+			at := rfc3339(r.EmptiedAt)
+			w.EmptiedAt = &at
+		}
+		out = append(out, w)
+	}
+	return out, nil
+}
+
 func (s *server) answerSiteTarget(c *call, status int, warnings []string) {
 	cur, old, err := s.siteTargets(c, warnings)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	toDelete, err := s.siteToDelete(c)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -118,7 +158,9 @@ func (s *server) answerSiteTarget(c *call, status int, warnings []string) {
 	writeJSON(c.w, status, struct {
 		Target *siteTargetResp  `json:"target"`
 		Old    []siteTargetResp `json:"old"`
-	}{cur, old})
+		// ToDelete are at any of the site's targets.
+		ToDelete []toDeleteResp `json:"toDelete"`
+	}{cur, old, toDelete})
 }
 
 func (s *server) siteGetStorageTarget(c *call) { s.answerSiteTarget(c, http.StatusOK, nil) }
@@ -323,7 +365,9 @@ func (s *server) siteCheckStorageTarget(c *call) {
 		var res *github.TargetCheck
 		if _, res, err = svc.CheckTarget(ctx, check); err == nil {
 			warnings = res.Warnings
-			err = s.spaces.LookAtLeftoversOf(ctx, cur.ID)
+			if err = s.spaces.LookAtLeftoversOf(ctx, cur.ID); err == nil {
+				err = s.spaces.LookAtWaiting(ctx)
+			}
 		}
 	}
 	if err != nil {

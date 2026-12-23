@@ -1514,14 +1514,17 @@ CREATE UNIQUE INDEX storage_targets_in_use ON storage_targets(owner) WHERE in_us
 -- GitHub, and its row goes once it is gone (looked at last at checked_at). At a
 -- target of the site, whose organisation the server manages, a purge deletes the
 -- space's repositories at GitHub; a space that moved out of the site leaves them
--- 'behind' (behind_at is when), to be deleted after recycle.days.
+-- 'behind' (behind_at is when), to be deleted after recycle.days. One the server
+-- should delete and could not is 'waiting' (since behind_at; why is purged or
+-- moved_out): emptied_at is when its content was taken away, reason why it was
+-- not, try_at when it is looked at next, after tries failures in a row.
 CREATE TABLE storage_target_repos (
   target_id TEXT COLLATE "C" NOT NULL REFERENCES storage_targets(id) ON DELETE CASCADE,
   repo_id   BIGINT NOT NULL,
   full_name TEXT COLLATE "C" NOT NULL,
   role      TEXT COLLATE "C" NOT NULL CHECK (role IN ('content', 'assets')),
   space_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
-  state     TEXT COLLATE "C" NOT NULL CHECK (state IN ('made', 'used', 'released', 'left', 'behind')),
+  state     TEXT COLLATE "C" NOT NULL CHECK (state IN ('made', 'used', 'released', 'left', 'behind', 'waiting')),
   created   BIGINT NOT NULL,
   behind_at BIGINT NOT NULL DEFAULT 0,
   made_by    TEXT COLLATE "C" NOT NULL DEFAULT '',
@@ -1529,11 +1532,17 @@ CREATE TABLE storage_target_repos (
   space_name TEXT COLLATE "C" NOT NULL DEFAULT '',
   by_hand    BIGINT NOT NULL DEFAULT 0 CHECK (by_hand IN (0, 1)),
   checked_at BIGINT NOT NULL DEFAULT 0,
+  why        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  reason     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  emptied_at BIGINT NOT NULL DEFAULT 0,
+  try_at     BIGINT NOT NULL DEFAULT 0,
+  tries      BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (target_id, repo_id)
 );
 CREATE INDEX storage_target_repos_space ON storage_target_repos(space_id) WHERE space_id <> '';
 CREATE INDEX storage_target_repos_made ON storage_target_repos(created) WHERE state = 'made';
 CREATE INDEX storage_target_repos_behind ON storage_target_repos(behind_at) WHERE state = 'behind';
+CREATE INDEX storage_target_repos_waiting ON storage_target_repos(try_at) WHERE state = 'waiting';
 
 -- A target of the site offered to a tenant (as provider_shares does for sign-in).
 CREATE TABLE storage_target_shares (
