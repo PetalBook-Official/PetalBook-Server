@@ -697,11 +697,19 @@ func fromIdentityProvider(r *http.Request) bool {
 // readJSON decodes the request body into v (localapi.ReadJSON), at most
 // --max-body bytes.
 func (s *server) readJSON(w http.ResponseWriter, r *http.Request, v any, optional bool) bool {
-	return localapi.ReadJSON(w, r, v, optional, s.opt.MaxBody)
+	return s.readJSONMax(w, r, v, optional, s.opt.MaxBody)
 }
 
 func (s *server) readJSONMax(w http.ResponseWriter, r *http.Request, v any, optional bool, max int64) bool {
-	return localapi.ReadJSON(w, r, v, optional, max)
+	r, body := textOf(r)
+	if !localapi.ReadJSON(w, r, v, optional, max) {
+		return false
+	}
+	if body.nul {
+		writeError(w, http.StatusBadRequest, "invalid", "The request body holds a NUL character.")
+		return false
+	}
+	return true
 }
 
 // --- errors -----------------------------------------------------------------

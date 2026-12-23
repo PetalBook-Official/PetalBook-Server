@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"encoding/base64"
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -72,4 +75,62 @@ func plainAbove(mux *http.ServeMux, r *http.Request) bool {
 func readCursor(cur string) (string, bool) {
 	b, err := base64.RawURLEncoding.DecodeString(cur)
 	return string(b), err == nil && plainText(string(b))
+}
+
+// textBody looks for a NUL in the strings of a JSON body as it is read. JSON has
+// it only as the escape \u0000. The bodies the server reads itself are ids,
+// names and settings; the engine reads those that hold the text of a page, where
+// a NUL may be.
+type textBody struct {
+	io.ReadCloser
+	seen int // how much of an escape was read
+	nul  bool
+}
+
+const nulEscape = `\u0000`
+
+func (b *textBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	for rest := p[:n]; len(rest) > 0 && !b.nul; {
+		if b.seen == 0 {
+			i := bytes.IndexByte(rest, '\\')
+			if i < 0 {
+				break
+			}
+			b.seen, rest = 1, rest[i+1:]
+			continue
+		}
+		// Another character ends the escape: that of an escaped backslash too.
+		if rest[0] == nulEscape[b.seen] {
+			b.seen++
+		} else {
+			b.seen = 0
+		}
+		rest = rest[1:]
+		if b.seen == len(nulEscape) {
+			b.nul = true
+		}
+	}
+	return n, err
+}
+
+// textOf is r with a body that is looked at as it is read.
+func textOf(r *http.Request) (*http.Request, *textBody) {
+	b := &textBody{ReadCloser: r.Body}
+	r = r.WithContext(r.Context())
+	r.Body = b
+	return r, b
+}
+
+var errNUL = errors.New("the body holds a NUL character")
+
+// readRaw reads a JSON body of at most max bytes for a handler that decodes it
+// itself.
+func readRaw(w http.ResponseWriter, r *http.Request, max int64) ([]byte, error) {
+	r, body := textOf(r)
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, max))
+	if err == nil && body.nul {
+		err = errNUL
+	}
+	return raw, err
 }

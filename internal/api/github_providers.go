@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 
@@ -150,7 +149,7 @@ func (s *server) orgCreateGitHubProvider(c *call) {
 		s.connError(c, "", http.StatusNotFound, connections.CodeNotFound, "This server makes no providers.")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, authBodyLimit))
+	body, err := readRaw(c.w, c.r, authBodyLimit)
 	if err != nil {
 		writeError(c.w, http.StatusBadRequest, "invalid", "The body could not be read.")
 		return
@@ -189,7 +188,7 @@ func (s *server) orgPutGitHubProvider(c *call) {
 	if !ok {
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, authBodyLimit))
+	body, err := readRaw(c.w, c.r, authBodyLimit)
 	if err != nil {
 		s.connError(c, svc.ID(), http.StatusBadRequest, connections.CodeInvalid, "The body could not be read.")
 		return

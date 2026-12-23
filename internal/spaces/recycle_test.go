@@ -39,6 +39,7 @@ type rbFix struct {
 	// removeAll, when set, replaces os.RemoveAll for deleting the source of a
 	// move across filesystems.
 	removeAll func(path string) error
+	disk      folders // the flush of folders
 }
 
 func (f *rbFix) clock() time.Time {
@@ -93,6 +94,7 @@ func newRbFix(t *testing.T, st *store.Store) *rbFix {
 			}
 			return os.Rename(oldpath, newpath)
 		},
+		SyncDir: f.disk.sync,
 		RemoveAll: func(path string) error {
 			f.mu.Lock()
 			r := f.removeAll

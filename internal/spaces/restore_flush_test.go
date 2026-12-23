@@ -256,3 +256,54 @@ func TestAStartFlushesWhatItKeptBeforeItRemovesATree(t *testing.T) {
 		}
 	})
 }
+
+// A start that finishes many re-fetches holds one directory open at a time.
+func TestAStartHoldsOneSpaceOpenAtATime(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		crash := "refetch:placed"
+		hook := func(o *Options) {
+			o.EvictHook = func(step string) error {
+				if step == crash {
+					return errors.New("crash at " + step)
+				}
+				return nil
+			}
+		}
+		f := remoteManager(t, st, hook)
+		var ids []string
+		for _, name := range []string{"One", "Two"} {
+			remote := filterBare(t)
+			seedRemote(t, remote, 1)
+			in, h := f.connected(name, remote)
+			h.Release()
+			ids = append(ids, in.ID)
+		}
+		f.m.Close()
+		for _, id := range ids {
+			os.RemoveAll(filepath.Join(f.root(id), ".git"))
+		}
+		f.m = f.open(serving, hook)
+		for _, id := range ids {
+			if _, err := f.m.Open(ctx, f.user, id); err == nil {
+				t.Fatal("no crash")
+			}
+		}
+		f.m.Close()
+		var dirs []*os.File
+		f.m = f.open(serving, func(o *Options) {
+			o.SyncFS = func(d *os.File) error {
+				for _, before := range dirs {
+					if _, err := before.Stat(); !errors.Is(err, os.ErrClosed) {
+						t.Errorf("%s is still open", before.Name())
+					}
+				}
+				dirs = append(dirs, d)
+				return nil
+			}
+		})
+		if len(dirs) != 2 {
+			t.Fatalf("%d spaces were finished", len(dirs))
+		}
+	})
+}

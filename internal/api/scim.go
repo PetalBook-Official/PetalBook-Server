@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
 	"strconv"
@@ -268,7 +267,7 @@ func (s *server) scimBody(c *scimCall, v any) bool {
 		s.scimErr(c.w, http.StatusUnsupportedMediaType, "invalidSyntax", "Send the body as application/scim+json.", "invalid")
 		return false
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, scimBodyLimit))
+	raw, err := readRaw(c.w, c.r, scimBodyLimit)
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
@@ -356,6 +355,10 @@ func scimList(w http.ResponseWriter, total, start int, resources any, n int) {
 // scimFilter is a filter this server takes: an attribute equal to a value (the
 // only form Entra ID and Okta send to look a resource up).
 type scimFilter struct{ attr, value string }
+
+// nobody: the filter asks for a value nothing has, so that the answer is an
+// empty list and the database is not asked.
+func (f scimFilter) nobody() bool { return f.attr != "" && (f.value == "" || !plainText(f.value)) }
 
 // parseSCIMFilter reads `attr eq "value"`; the attribute is any of allowed (a
 // case-insensitive name). The empty filter is the zero scimFilter.

@@ -177,44 +177,43 @@ func badControl(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0
 }
 
-// scimUserFilter reads the filter of a list of users.
-func (s *server) scimUserFilter(c *scimCall) (store.SCIMUserFilter, bool) {
-	var f store.SCIMUserFilter
+// scimUserFilter reads the filter of a list of users; nobody says that none can
+// match it.
+func (s *server) scimUserFilter(c *scimCall) (f store.SCIMUserFilter, nobody, ok bool) {
 	flt, ok := parseSCIMFilter(c.r.URL.Query().Get("filter"), "userName", "externalId", "id")
 	if !ok {
 		s.scimErr(c.w, http.StatusBadRequest, "invalidFilter", `Filter with userName, externalId or id equal to a value: userName eq "ada@example.com".`, "invalid")
-		return f, false
+		return f, false, false
+	}
+	if flt.nobody() {
+		return f, true, true
 	}
 	switch flt.attr {
 	case "userName":
-		key, ok := store.EmailKey(flt.value)
-		if !ok {
-			// No address has this name: nobody matches.
-			key = "\x00"
+		key, isAddress := store.EmailKey(flt.value)
+		if !isAddress || !plainText(key) {
+			return f, true, true // an account's name here is its address
 		}
 		f.EmailKey = key
 	case "externalId":
-		if flt.value == "" {
-			f.ID = "\x00"
-		} else {
-			f.ExternalID = flt.value
-		}
+		f.ExternalID = flt.value
 	case "id":
 		f.ID = flt.value
-		if f.ID == "" {
-			f.ID = "\x00"
-		}
 	}
-	return f, true
+	return f, false, true
 }
 
 func (s *server) scimListUsers(c *scimCall) {
-	f, ok := s.scimUserFilter(c)
+	f, nobody, ok := s.scimUserFilter(c)
 	if !ok {
 		return
 	}
 	start, count, ok := s.scimPage(c)
 	if !ok {
+		return
+	}
+	if nobody {
+		scimList(c.w, 0, start, []scimUserResp{}, 0)
 		return
 	}
 	rows, total, err := store.ListSCIMUsers(c.r.Context(), s.opt.Store.Q(), c.tenant, f, start, count)
