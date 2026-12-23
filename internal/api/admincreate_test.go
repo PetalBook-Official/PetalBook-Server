@@ -157,11 +157,12 @@ func TestMakingAnAccountByHandKeepsTheRulesOfNamesAndAddresses(t *testing.T) {
 		root := a.setup("root", pw)
 		root.do("POST", adminUsers, map[string]any{"username": "d1", "email": "d1@mail.test"}).want(t, 201, "")
 		root.do("POST", adminUsers, map[string]any{"username": "D1", "email": "other@mail.test"}).want(t, 409, "")
-		root.do("POST", adminUsers, map[string]any{"username": "root", "email": "other@mail.test"}).want(t, 409, "")
+		root.do("POST", adminUsers, map[string]any{"username": "root", "email": "other@mail.test"}).want(t, 400, "username_reserved")
 		root.do("POST", adminUsers, map[string]any{"username": "d2", "email": "D1@mail.test"}).want(t, 409, "email_taken")
 		root.do("POST", adminUsers, map[string]any{"username": "d3", "email": "not an address"}).want(t, 400, "")
 		root.do("POST", adminUsers, map[string]any{"username": "no spaces", "email": "d3@mail.test"}).want(t, 400, "")
-		root.do("POST", adminUsers, map[string]any{"email": "d3@mail.test"}).want(t, 400, "")
+		// Without a username one is made, here from no name.
+		root.do("POST", adminUsers, map[string]any{"email": "d4@mail.test"}).want(t, 201, "")
 		root.do("POST", adminUsers, map[string]any{"username": "d3", "tenant": "nowhere"}).want(t, 404, "not_found")
 		// An account without an address has no mail to send: the link is the way in.
 		r := root.do("POST", adminUsers, map[string]any{"username": "d4"}).want(t, 201, "")

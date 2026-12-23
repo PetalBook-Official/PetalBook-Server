@@ -198,7 +198,6 @@ func validToken(t string) bool { return t != "" && len(t) <= 256 }
 // RegisterParams is POST /api/register.
 type RegisterParams struct {
 	TenantID    string
-	Username    string
 	Name        string
 	Email       string
 	Password    string
@@ -271,10 +270,6 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		return err
 	}
 	// 4. the fields
-	username, err := NormalizeUsername(p.Username)
-	if err != nil {
-		return err
-	}
 	name, err := cleanDisplayName(p.Name)
 	if err != nil {
 		return err
@@ -318,23 +313,7 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	if !p.AcceptTerms {
 		return coded(400, "terms_required", "Accept the terms or the content rules to register.")
 	}
-	// 7. the username
-	if _, err := store.GetUserByUsername(ctx, s.st.Q(), username); err == nil {
-		return errf(Exists, "That username is taken.")
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return err
-	}
-	if barred, err := s.retiredName(ctx, s.st.Q(), username); err != nil {
-		return err
-	} else if barred {
-		return errf(Exists, "That username is taken.")
-	}
-	if held, err := store.PendingUsername(ctx, s.st.Q(), username, s.now()); err != nil {
-		return err
-	} else if held {
-		return errf(Exists, "That username is taken.")
-	}
-	// 8. the tenant's hour and its pending registrations. Every request counts,
+	// 7. the tenant's hour and its pending registrations. Every request counts,
 	// whether or not the address already has an account, so the answer is the same.
 	// An organisation's caps are checked before anything is written; over one,
 	// the answer is the same 202 and the message says that none was made.
@@ -368,10 +347,9 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	if err != nil {
 		return err
 	}
-	// The address's allowance, then the username is held, whether or not the
-	// address has an account: for one that has, the registration is a decoy
-	// whose link is never sent, so a second request for the username gets the
-	// same answer either way.
+	// The address's allowance, then the registration is stored, whether or not
+	// the address has an account: for one that has, it is a decoy whose link is
+	// never sent, so the work and the answer are the same either way.
 	if _, ok := s.mailSlot(email, p.IP); !ok {
 		return nil
 	}
@@ -384,7 +362,7 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		s.chargeMail(p.TenantID)
 	}
 	if capped {
-		// Nothing is held: not the username, not the slug.
+		// Nothing is held: not even the slug.
 		if exists != nil {
 			return s.mailExisting(ctx, *exists, lang, p.IP)
 		}
@@ -403,7 +381,7 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	terms := encodeTerms(inForce)
 	tok := randomToken()
 	now := s.now().UTC()
-	r := store.Registration{TenantID: p.TenantID, Username: username, Name: name, Email: email, PasswordHash: hash, TokenHash: hashToken(tok),
+	r := store.Registration{TenantID: p.TenantID, Name: name, Email: email, PasswordHash: hash, TokenHash: hashToken(tok),
 		Terms: terms, Created: now, Expires: now.Add(registrationTTL), OrgName: orgName, OrgSlug: orgSlug, JoinDomain: joinDomain}
 	for attempt := 0; ; attempt++ {
 		r.ID = s.newID()
@@ -414,9 +392,6 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		if on, ok := store.UniqueOn(err); ok {
 			if strings.Contains(on, "org_slug") {
 				return errSlugTaken()
-			}
-			if strings.Contains(on, "username") {
-				return errf(Exists, "That username is taken.")
 			}
 			if attempt < 5 {
 				continue
@@ -441,7 +416,7 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	case joining:
 		kind, orgName = mail.KindRegisterJoin, s.tenantName(p.TenantID)
 	}
-	if err := s.sendMail("", kind, lang, email, mail.Vars{Username: username, Org: orgName, Link: s.linkIn(p.TenantID, "/register/confirm", tok), Hours: 24}); err != nil {
+	if err := s.sendMail("", kind, lang, email, mail.Vars{Org: orgName, Link: s.linkIn(p.TenantID, "/register/confirm", tok), Hours: 24}); err != nil {
 		s.log.Warn("could not queue a registration message", "reason", err.Error())
 	}
 	return nil
@@ -676,7 +651,7 @@ func (s *Service) RegisterConfirm(ctx context.Context, token, lang, ip string) (
 		}
 		return &Registered{Request: req}, nil
 	}
-	p := CreateParams{Lang: lang, Username: reg.Username, Name: reg.Name, Email: reg.Email, EmailVerified: true, TakeUnverified: true, Role: "member",
+	p := CreateParams{Lang: lang, Name: reg.Name, Email: reg.Email, EmailVerified: true, TakeUnverified: true, Role: "member",
 		PasswordHash: reg.PasswordHash, TenantID: reg.TenantID, RegistrationID: reg.ID, Terms: reg.Terms, Via: store.ViaOpen}
 	if joinMode == store.JoinModeAuto {
 		p.Role = s.joinRole(ctx, reg.TenantID)
@@ -910,7 +885,7 @@ func (s *Service) Forgot(ctx context.Context, p ForgotParams) error {
 // forgotFor is Forgot's work for the login, after the answer.
 func (s *Service) forgotFor(ctx context.Context, p ForgotParams, login string) error {
 	var accounts []store.User
-	if strings.Contains(login, "@") {
+	if typedAddress(login) {
 		// By a verified address of an account, on the whole server (an
 		// address belongs to one account; one that is not the primary while
 		// the tenant's accounts.multipleEmails is on); the mail goes to that

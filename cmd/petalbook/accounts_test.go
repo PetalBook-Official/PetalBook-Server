@@ -223,6 +223,14 @@ func TestServeHelpDescribesBothModes(t *testing.T) {
 	}
 }
 
+// usernameOf is the username of the account the browser is signed in to.
+func usernameOf(b *browser) string {
+	_, r := b.do("GET", "/api/session", nil)
+	u, _ := r["user"].(map[string]any)
+	name, _ := u["username"].(string)
+	return name
+}
+
 func TestAccountsModeEndToEnd(t *testing.T) {
 	data := filepath.Join(tempDir(t), "data")
 	srv := start(t, serveConfig{data: data, committer: "Svc <svc@example.test>", commitIdle: time.Hour, commitMax: time.Hour})
@@ -244,9 +252,10 @@ func TestAccountsModeEndToEnd(t *testing.T) {
 		t.Fatalf("%d %v", code, r)
 	}
 	const password = "a long enough password"
-	if code, r := b.do("POST", "/api/setup", map[string]any{"token": token, "username": "kazuha", "name": "Kazuha Z", "password": password}); code != 201 {
+	if code, r := b.do("POST", "/api/setup", map[string]any{"token": token, "name": "Kazuha Z", "password": password}); code != 201 {
 		t.Fatalf("%d %v", code, r)
 	}
+	username := usernameOf(b)
 	_, r := b.do("GET", "/api/spaces", nil)
 	sid := r["spaces"].([]any)[0].(map[string]any)["id"].(string)
 	if code, r := b.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"meta": map[string]any{"title": "退出前写的"}, "body": "x"}); code != 201 {
@@ -267,7 +276,7 @@ func TestAccountsModeEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Shutdown committed the page, as its owner, as the service.
-	owner := regexp.MustCompile(`(?m)^Kazuha Z <[0-9A-Z]{10}\+kazuha@users\.petalbook\.invalid>\|Svc <svc@example\.test>\|Add 退出前写的`)
+	owner := regexp.MustCompile(`(?m)^Kazuha Z <[0-9A-Z]{10}\+kazuha-z-[1-9][0-9]{4}@users\.petalbook\.invalid>\|Svc <svc@example\.test>\|Add 退出前写的`)
 	out, err := exec.Command("git", "-C", filepath.Join(data, "spaces", sid), "log", "--format=%an <%ae>|%cn <%ce>|%s").Output()
 	if err != nil || !owner.Match(out) {
 		t.Fatalf("%q %v", out, err)
@@ -284,7 +293,7 @@ func TestAccountsModeEndToEnd(t *testing.T) {
 		t.Fatalf("set-up link logged although an account exists:\n%s", srv2.log)
 	}
 	b2 := &browser{t: t, base: srv2.base}
-	if code, _ := b2.do("POST", "/api/login", map[string]any{"identifier": "kazuha", "password": password}); code != 200 {
+	if code, _ := b2.do("POST", "/api/login", map[string]any{"identifier": username, "password": password}); code != 200 {
 		t.Fatal("cannot sign in after a restart")
 	}
 }
@@ -416,10 +425,10 @@ func TestUserCommands(t *testing.T) {
 	const pw1, pw2 = "first password here", "second password here"
 
 	out, err := runIn(t, pw1+"\n", "user", "add", "--data", data, "--username", "Kazuha", "--admin", "--name", "Kazuha Z")
-	if err != nil || !strings.Contains(out, "added kazuha (admin)") || strings.Contains(out, pw1) {
+	if err != nil || !strings.Contains(out, "added Kazuha Z (admin); the username is kazuha\n") || strings.Contains(out, pw1) {
 		t.Fatalf("%q %v", out, err)
 	}
-	if out, err = runIn(t, pw1+"\r\n", "user", "add", "--data", data, "--username", "tang"); err != nil || !strings.Contains(out, "added tang (member)") {
+	if out, err = runIn(t, pw1+"\r\n", "user", "add", "--data", data, "--username", "tang"); err != nil || !strings.Contains(out, "added tang (member); the username is tang\n") {
 		t.Fatalf("%q %v", out, err)
 	}
 	// Refusals.
@@ -432,16 +441,29 @@ func TestUserCommands(t *testing.T) {
 		{"short", []string{"user", "add", "--data", data, "--username", "newbie"}, "at least 8"},
 		{"", []string{"user", "add", "--data", data, "--username", "newbie"}, "no password"},
 		{pw1, []string{"user", "add", "--data", data, "--username", "bad name"}, "username"},
-		{pw1, []string{"user", "add", "--data", data}, "username"},
+		{pw1, []string{"user", "add", "--data", data}, "--name"},
+		{pw1, []string{"user", "add", "--data", data, "--name", "tang@mail.example"}, "not an email address"},
 		{pw1, []string{"user", "add", "--username", "x1"}, "data"},
-		{pw2, []string{"user", "passwd", "--data", data, "--username", "nobody"}, "No user"},
+		{pw2, []string{"user", "passwd", "--data", data, "--user", "nobody"}, "No user"},
 	} {
 		if _, err := runIn(t, c.stdin, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%v: %v (want %q)", c.args, err, c.want)
 		}
 	}
+	// The username is made from the name when none is given, never from the address; the address names the
+	// person as well as the username does. Whoever has the machine may give a reserved one.
+	out, err = runIn(t, pw1+"\n", "user", "add", "--data", data, "--name", "Li Wen", "--email", "secret@mail.example")
+	if err != nil || !regexp.MustCompile(`^added Li Wen \(member\); the username is li-wen-[1-9][0-9]{4}\n$`).MatchString(out[strings.LastIndex(out, "added"):]) {
+		t.Fatalf("%q %v", out, err)
+	}
+	if out, err := runIn(t, pw2+"\n", "user", "passwd", "--data", data, "--user", "Secret@Mail.example"); err != nil || !strings.Contains(out, "password set for") {
+		t.Fatalf("%q %v", out, err)
+	}
+	if out, err := runIn(t, pw1+"\n", "user", "add", "--data", data, "--username", "support"); err != nil {
+		t.Fatalf("%q %v", out, err)
+	}
 	list, err := runIn(t, "", "user", "list", "--data", data)
-	if err != nil || !strings.Contains(list, "kazuha") || !strings.Contains(list, "admin") || !strings.Contains(list, "tang") || !strings.Contains(list, "member") || !strings.Contains(list, "enabled") || strings.Contains(list, "newbie") {
+	if err != nil || !strings.Contains(list, "kazuha") || !strings.Contains(list, "admin") || !strings.Contains(list, "tang") || !strings.Contains(list, "member") || !strings.Contains(list, "enabled") || !strings.Contains(list, "secret@mail.example") || strings.Contains(list, "newbie") {
 		t.Fatalf("%q %v", list, err)
 	}
 	if strings.Contains(list, pw1) {
@@ -465,7 +487,7 @@ func TestUserCommands(t *testing.T) {
 	}
 
 	// A new password ends sessions and replaces the old one; the server notices without a restart.
-	if out, err := runIn(t, pw2+"\n", "user", "passwd", "--data", data, "--username", "kazuha"); err != nil || !strings.Contains(out, "password set for kazuha") || strings.Contains(out, pw2) {
+	if out, err := runIn(t, pw2+"\n", "user", "passwd", "--data", data, "--user", "@Kazuha"); err != nil || !strings.Contains(out, "password set for @Kazuha") || strings.Contains(out, pw2) {
 		t.Fatalf("%q %v", out, err)
 	}
 	b2 := &browser{t: t, base: srv.base}
@@ -557,7 +579,7 @@ func TestGitHubFlagsAndTheAppThroughTheServer(t *testing.T) {
 		t.Fatalf("no set-up link in the log:\n%s", srv.log)
 	}
 	b := &browser{t: t, base: srv.base}
-	if code, r := b.do("POST", "/api/setup", map[string]any{"token": strings.Trim(m[1], `"`), "username": "kazuha", "password": "a long enough password"}); code != 201 {
+	if code, r := b.do("POST", "/api/setup", map[string]any{"token": strings.Trim(m[1], `"`), "name": "Kazuha Z", "password": "a long enough password"}); code != 201 {
 		t.Fatalf("%d %v", code, r)
 	}
 	if code, r := b.do("GET", "/api/admin/providers/github", nil); code != 200 || r["configured"] != false {
@@ -608,7 +630,7 @@ func TestShutdownDoesNotWaitForAnOpenDropStream(t *testing.T) {
 		t.Fatalf("no set-up link in the log:\n%s", srv.log)
 	}
 	b := &browser{t: t, base: srv.base}
-	if code, r := b.do("POST", "/api/setup", map[string]any{"token": strings.Trim(m[1], `"`), "username": "kazuha", "name": "Kazuha Z", "password": "a long enough password"}); code != 201 {
+	if code, r := b.do("POST", "/api/setup", map[string]any{"token": strings.Trim(m[1], `"`), "name": "Kazuha Z", "password": "a long enough password"}); code != 201 {
 		t.Fatalf("%d %v", code, r)
 	}
 	req, _ := http.NewRequest("GET", srv.base+"/api/drop/events", nil)

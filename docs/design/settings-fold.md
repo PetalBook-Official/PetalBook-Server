@@ -66,7 +66,7 @@ Registered keys (`registry.go:10-57`):
 - `files.maxBytes`;
 - `recycle.days`;
 - exports: `exports.days`, `.maxBytes`;
-- users: `users.reuseUsernames`, `users.emailNonAscii`;
+- users: `users.emailNonAscii`;
 - storage: `storage.assets`, `storage.assets.ownStorageExempt`;
 - quotas: `quota.spacesPerPerson`, `quota.bytesPerPerson`, `quota.pagesPerPerson`.
   Their person layer is `users.quota`, read by `internal/quota`.

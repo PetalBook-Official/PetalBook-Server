@@ -311,7 +311,7 @@ func (s *Service) passkeyRequiredOf(ctx context.Context, st *secState, u store.U
 }
 
 // Setup creates the first administrator from the first-run token.
-func (s *Service) Setup(ctx context.Context, token, username, name, password, ip string, cap *CaptchaAnswer) (*LoginResult, error) {
+func (s *Service) Setup(ctx context.Context, token, name, password, ip string, cap *CaptchaAnswer) (*LoginResult, error) {
 	if err := s.allow(ctx, ip); err != nil {
 		return nil, err
 	}
@@ -348,7 +348,7 @@ func (s *Service) Setup(ctx context.Context, token, username, name, password, ip
 		return nil, errf(Forbidden, "The setup token is wrong.")
 	}
 	good = true
-	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Username: username, Name: name, Role: "admin", Password: password, Setup: true})
+	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Name: name, Role: "admin", Password: password, Setup: true})
 	if err != nil {
 		return nil, err
 	}
@@ -413,16 +413,12 @@ func (s *Service) findInvite(ctx context.Context, token string) (*store.Invite, 
 // AcceptInvite makes the account an invite is for, and signs it in. While
 // ssoOnly is in effect a member cannot be made with a password: the account
 // could never sign in.
-func (s *Service) AcceptInvite(ctx context.Context, token, username, name, password, ip string, cap *CaptchaAnswer) (*LoginResult, error) {
+func (s *Service) AcceptInvite(ctx context.Context, token, name, password, ip string, cap *CaptchaAnswer) (*LoginResult, error) {
 	inv, st, err := s.inviteGate(ctx, token, ip, cap)
 	if err != nil {
 		return nil, err
 	}
-	// What the invite fills in is what the form starts with: a field left empty
-	// takes it.
-	if strings.TrimSpace(username) == "" {
-		username = inv.Username
-	}
+	// The name the invite fills in is what the form starts with: left empty, it is taken.
 	if strings.TrimSpace(name) == "" {
 		name = inv.Name
 	}
@@ -439,7 +435,7 @@ func (s *Service) AcceptInvite(ctx context.Context, token, username, name, passw
 			return nil, err
 		}
 	}
-	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Username: username, Name: name, Email: inv.Email, Role: inv.Role, Password: password, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Groups: inv.Groups, Via: store.ViaInvite})
+	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Name: name, Email: inv.Email, Role: inv.Role, Password: password, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Groups: inv.Groups, Via: store.ViaInvite})
 	if err != nil {
 		return nil, err
 	}

@@ -209,7 +209,6 @@ type credentials struct {
 	// captcha settings of the login (absent: the site's).
 	Tenant   string              `json:"tenant"`
 	Token    string              `json:"token"`
-	Username string              `json:"username"`
 	Name     string              `json:"name"`
 	Password string              `json:"password"`
 	Captcha  *auth.CaptchaAnswer `json:"captcha"`
@@ -220,7 +219,7 @@ func (s *server) setup(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
-	res, err := s.auth.Setup(c.r.Context(), req.Token, req.Username, req.Name, req.Password, s.auth.ClientAddr(c.r), req.Captcha)
+	res, err := s.auth.Setup(c.r.Context(), req.Token, req.Name, req.Password, s.auth.ClientAddr(c.r), req.Captcha)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -304,14 +303,13 @@ func (s *server) checkInvite(c *call) {
 		return
 	}
 	writeJSON(c.w, http.StatusOK, struct {
-		Role     string `json:"role"`
-		Expires  string `json:"expires"`
-		Username string `json:"username"`
-		Name     string `json:"name"`
-		Email    string `json:"email"`
+		Role    string `json:"role"`
+		Expires string `json:"expires"`
+		Name    string `json:"name"`
+		Email   string `json:"email"`
 		// Tenant is the organisation the invitation is for (null for none): what the page says it asks of the person.
 		Tenant *tenantRefResp `json:"tenant"`
-	}{inv.Role, rfc3339(inv.Expires), inv.Username, inv.Name, inv.Email, s.inviteTenant(inv)})
+	}{inv.Role, rfc3339(inv.Expires), inv.Name, inv.Email, s.inviteTenant(inv)})
 }
 
 func (s *server) acceptInvite(c *call) {
@@ -322,7 +320,7 @@ func (s *server) acceptInvite(c *call) {
 	if !s.tokenOnHost(c, auth.LinkInvite, req.Token) {
 		return
 	}
-	res, err := s.auth.AcceptInvite(c.r.Context(), req.Token, req.Username, req.Name, req.Password, s.auth.ClientAddr(c.r), req.Captcha)
+	res, err := s.auth.AcceptInvite(c.r.Context(), req.Token, req.Name, req.Password, s.auth.ClientAddr(c.r), req.Captcha)
 	if err != nil {
 		s.fail(c.w, err)
 		return

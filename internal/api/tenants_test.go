@@ -57,7 +57,7 @@ func TestTenantCrudAndItsErrors(t *testing.T) {
 		root := a.setup("root", pw)
 		root.putSetting("features.tenancy", true).want(t, 200, "")
 		for _, bad := range []map[string]any{{"slug": "A", "name": "x"}, {"slug": "-a", "name": "x"}, {"slug": "a", "name": "x"}, {"slug": "ok", "name": " "},
-			{"slug": "ok", "name": strings.Repeat("n", 81)}, {"slug": "ok", "name": "x", "admin": map[string]any{"username": "A B"}}} {
+			{"slug": "ok", "name": strings.Repeat("n", 81)}, {"slug": "ok", "name": "x", "admin": map[string]any{"name": "a@b.example"}}} {
 			root.do("POST", "/api/admin/tenants", bad).want(t, 400, "invalid")
 		}
 		r := root.do("POST", "/api/admin/tenants", map[string]any{"slug": "acme", "name": " Acme "}).want(t, 201, "")
@@ -215,9 +215,8 @@ func TestUsernamesAreUniqueOnTheWholeServerAndGroupNamesPerTenant(t *testing.T) 
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
 		// The same username in the other tenant is taken.
-		ri := f.admB.do("POST", "/api/invites", map[string]any{"role": "member"}).want(t, 201, "")
-		c := a.newClient("")
-		c.do("POST", "/api/invites/accept", map[string]any{"token": ri.body["token"], "username": "mem-a", "name": "x", "password": pw}).want(t, 409, "exists")
+		f.admB.do("POST", adminUsers, map[string]any{"username": "mem-a"}).want(t, 409, "exists")
+		f.memB.do("PATCH", "/api/account", map[string]any{"username": "mem-a"}).want(t, 409, "exists")
 		// Group names: the same in both tenants, once in each.
 		f.admB.do("POST", "/api/admin/groups", map[string]any{"name": "Group A", "source": "local"}).want(t, 201, "")
 		f.admB.do("POST", "/api/admin/groups", map[string]any{"name": "group a", "source": "local"}).want(t, 409, "exists")

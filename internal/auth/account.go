@@ -158,10 +158,8 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			return nil, "", err
 		}
 		if un != u.Username {
-			if barred, err := s.retiredName(ctx, s.st.Q(), un); err != nil {
+			if un, err = chosenUsername(un); err != nil {
 				return nil, "", err
-			} else if barred {
-				return nil, "", errf(Exists, "That username is taken.")
 			}
 		}
 	}
@@ -203,10 +201,12 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			}
 		}
 		if un != u.Username {
-			if err := store.SetUsername(ctx, q, u.ID, un); store.IsUnique(err) {
+			if next, err := store.ChangeUsername(ctx, q, u.ID, un, UsernameChangeEvery, s.now()); store.IsUnique(err) {
 				return errf(Exists, "That username is taken.")
 			} else if err != nil {
 				return err
+			} else if !next.IsZero() {
+				return errUsernameChange(next)
 			}
 		}
 		if email == nil {
@@ -448,8 +448,12 @@ func (s *Service) unlinkAccount(ctx context.Context, userID, linkID, actor, by, 
 type UserPatch struct {
 	// Name and Username change how the person is shown and signs in. Both are
 	// the person's own to change as well; an administrator may too.
-	Name            *string
-	Username        *string
+	Name     *string
+	Username *string
+	// HoldUsername, with Username, makes the person wait UsernameChangeEvery
+	// before they change it (their profile was cleared). Without it their own
+	// time stays as it was.
+	HoldUsername    bool
 	Role            *string
 	Disabled        *bool
 	PasskeyRequired *bool
@@ -578,15 +582,18 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 			u.Name = name
 		}
 		if patch.Username != nil && username != u.Username {
-			if barred, err := s.retiredName(ctx, q, username); err != nil {
-				return err
-			} else if barred {
-				return errf(Exists, "That username is taken.")
+			if UsernameReserved(username) {
+				return errUsernameReserved()
 			}
 			if err := store.SetUsername(ctx, q, u.ID, username); store.IsUnique(err) {
 				return errf(Exists, "That username is taken.")
 			} else if err != nil {
 				return err
+			}
+			if patch.HoldUsername {
+				if err := store.HoldUsername(ctx, q, u.ID, s.now()); err != nil {
+					return err
+				}
 			}
 			old["username"], changed["username"] = u.Username, username
 			u.Username = username
@@ -802,11 +809,11 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 
 // --- invites -----------------------------------------------------------------
 
-// InviteFill is what an invite fills in on the form that accepts it: the
-// username and name it starts with, and the address the account gets (not
-// verified). Any may be empty.
+// InviteFill is what an invite fills in on the form that accepts it: the name
+// it starts with, and the address the account gets (not verified). Either may be
+// empty.
 type InviteFill struct {
-	Username, Name, Email string
+	Name, Email string
 }
 
 // CleanInviteFill checks and trims what an invite fills in, as CreateInvite
@@ -847,13 +854,6 @@ func (s *Service) cleanInviteFillFor(ctx context.Context, f InviteFill) (InviteF
 
 func cleanInviteFill(f InviteFill) (InviteFill, error) {
 	var out InviteFill
-	if strings.TrimSpace(f.Username) != "" {
-		u, err := NormalizeUsername(f.Username)
-		if err != nil {
-			return out, err
-		}
-		out.Username = u
-	}
 	if strings.TrimSpace(f.Name) != "" {
 		n, err := cleanDisplayName(f.Name)
 		if err != nil {
@@ -931,14 +931,7 @@ func (s *Service) CreateInvite(ctx context.Context, actor store.User, access aut
 		if err != nil {
 			return nil, err
 		}
-		inv.Username, inv.Name, inv.Email = f.Username, f.Name, f.Email
-		if f.Username != "" {
-			if barred, err := s.retiredName(ctx, s.st.Q(), f.Username); err != nil {
-				return nil, err
-			} else if barred {
-				return nil, errf(Exists, "That username is taken.")
-			}
-		}
+		inv.Name, inv.Email = f.Name, f.Email
 	}
 	for attempt := 0; ; attempt++ {
 		inv.ID = s.newRowID()

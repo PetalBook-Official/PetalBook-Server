@@ -13,7 +13,6 @@ import (
 type Registration struct {
 	ID           string
 	TenantID     string
-	Username     string
 	Name         string
 	Email        string
 	PasswordHash string
@@ -33,22 +32,19 @@ type Registration struct {
 	JoinDomain string
 }
 
-const registrationCols = `id, tenant_id, username, name, email, password_hash, token_hash, terms, created, expires, org_name, org_slug, join_domain`
+const registrationCols = `id, tenant_id, name, email, password_hash, token_hash, terms, created, expires, org_name, org_slug, join_domain`
 
-// InsertRegistration holds a username for a registration. A pending
-// registration of the same username that has expired is removed first; one
-// that is live is a unique violation (see UniqueOn). Run it in a transaction.
+// InsertRegistration stores a registration. A pending one that has expired and
+// holds the same slug of an organisation is removed first; one that is live is
+// a unique violation (see UniqueOn). Run it in a transaction.
 func InsertRegistration(ctx context.Context, q Q, r Registration, now time.Time) error {
-	if _, err := q.Exec(ctx, `DELETE FROM registrations WHERE username = ? AND expires <= ?`, r.Username, ms(now)); err != nil {
-		return err
-	}
 	if r.OrgSlug != "" {
 		if _, err := q.Exec(ctx, `DELETE FROM registrations WHERE org_slug = ? AND expires <= ?`, r.OrgSlug, ms(now)); err != nil {
 			return err
 		}
 	}
-	_, err := q.Exec(ctx, `INSERT INTO registrations(`+registrationCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.TenantID, r.Username, r.Name, r.Email, r.PasswordHash, r.TokenHash, r.Terms, ms(r.Created), ms(r.Expires), r.OrgName, r.OrgSlug, r.JoinDomain)
+	_, err := q.Exec(ctx, `INSERT INTO registrations(`+registrationCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.TenantID, r.Name, r.Email, r.PasswordHash, r.TokenHash, r.Terms, ms(r.Created), ms(r.Expires), r.OrgName, r.OrgSlug, r.JoinDomain)
 	return err
 }
 
@@ -72,18 +68,6 @@ func DeleteOrgRegistrations(ctx context.Context, q Q) (int64, error) {
 	return res.RowsAffected()
 }
 
-// PendingUsername reports whether a live registration, or a pending request
-// to join a tenant that has not expired, holds the username.
-func PendingUsername(ctx context.Context, q Q, username string, now time.Time) (bool, error) {
-	var one int
-	err := q.QueryRow(ctx, `SELECT 1 FROM registrations WHERE username = ? AND expires > ?
-		UNION ALL SELECT 1 FROM join_requests WHERE username = ? AND state = 'pending' AND expires > ?`, username, ms(now), username, ms(now)).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
 // CountPendingRegistrations is how many live registrations a tenant has (those
 // that join it; the ones that make an organisation are CountPendingOrgRegistrations).
 func CountPendingRegistrations(ctx context.Context, q Q, tenant string, now time.Time) (n int, err error) {
@@ -102,7 +86,7 @@ func FindRegistration(ctx context.Context, q Q, tokenHash string, now time.Time)
 	var r Registration
 	var created, expires int64
 	err := q.QueryRow(ctx, `SELECT `+registrationCols+` FROM registrations WHERE token_hash = ? AND expires > ?`, tokenHash, ms(now)).
-		Scan(&r.ID, &r.TenantID, &r.Username, &r.Name, &r.Email, &r.PasswordHash, &r.TokenHash, &r.Terms, &created, &expires, &r.OrgName, &r.OrgSlug, &r.JoinDomain)
+		Scan(&r.ID, &r.TenantID, &r.Name, &r.Email, &r.PasswordHash, &r.TokenHash, &r.Terms, &created, &expires, &r.OrgName, &r.OrgSlug, &r.JoinDomain)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

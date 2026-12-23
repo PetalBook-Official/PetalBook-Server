@@ -450,7 +450,7 @@ func TestTheSiteClearsAProfileAndDisablesAnAccount(t *testing.T) {
 		id := oneReport(t, f.root)
 		res := wantClosed(t, f.root, id, []string{"clear_profile"})
 		name, _ := res["username"].(string)
-		if !strings.HasPrefix(name, "user-") || len(name) != 13 {
+		if !strings.HasPrefix(name, "user-") || len(name) != 10 {
 			t.Fatal(res)
 		}
 		u, err := store.GetUser(context.Background(), a.st.Q(), store.AllTenants(), f.userB)

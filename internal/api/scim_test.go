@@ -258,7 +258,7 @@ func TestEntraIDMakesAPersonAndSuspendsThem(t *testing.T) {
 		}
 		// A person of the organisation: an account with the address verified and no password, a member, a personal space.
 		u := userByID(t, a, id)
-		if u.Email != "Alice@Acme.example" || !u.EmailVerified || u.Name != "Alice Lee" || u.Username != "alice" {
+		if u.Email != "Alice@Acme.example" || !u.EmailVerified || u.Name != "Alice Lee" || u.Username != "alice-lee" {
 			t.Fatalf("the account: %+v", u)
 		}
 		if a.hasPassword(t, id) {
@@ -290,9 +290,9 @@ func TestEntraIDMakesAPersonAndSuspendsThem(t *testing.T) {
 			t.Fatalf("the new name: %s", r.raw)
 		}
 		// She signs in through the organisation (here: a password is set by an administrator of the site), and works in a space of it.
-		a.setPassword(t, "alice", pw)
+		a.setPassword(t, "alice-lee", pw)
 		alice := a.newClient("")
-		alice.do("POST", "/api/login", map[string]any{"identifier": "alice", "password": pw}).want(t, 200, "")
+		alice.do("POST", "/api/login", map[string]any{"identifier": "alice-lee", "password": pw}).want(t, 200, "")
 		alice.headers[tenantHeader] = f.tenB
 		alice.do("GET", "/api/spaces", nil).want(t, 200, "")
 		space := alice.do("POST", "/api/spaces", map[string]any{"name": "Alice notes"}).want(t, 201, "").body["id"].(string)
@@ -334,7 +334,7 @@ func TestEntraIDMakesAPersonAndSuspendsThem(t *testing.T) {
 		if _, err := store.GetMembership(context.Background(), a.st.Q(), f.tenB, id); err == nil {
 			t.Fatal("still a member")
 		}
-		if userByID(t, a, id).Username != "alice" {
+		if userByID(t, a, id).Username != "alice-lee" {
 			t.Fatal("the account is gone")
 		}
 		if len(auditKinds(t, f.admB, "scim_user_removed")) != 1 {
@@ -424,9 +424,9 @@ func TestAnExistingAccountIsAMembershipNotANewPerson(t *testing.T) {
 		// The name SCIM wrote follows SCIM; once the person changes it, it does not.
 		f.b("POST", "/Users", entraUser("lin@acme.example", "Lin One", "ext-lin")).want(t, 201, "")
 		lin := f.find(t, "lin@acme.example")
-		a.setPassword(t, "lin", pw)
+		a.setPassword(t, "lin-one", pw)
 		lc := a.newClient("")
-		lc.do("POST", "/api/login", map[string]any{"identifier": "lin", "password": pw}).want(t, 200, "")
+		lc.do("POST", "/api/login", map[string]any{"identifier": "lin-one", "password": pw}).want(t, 200, "")
 		lc.do("PATCH", "/api/account", map[string]any{"name": "Lin Own"}).want(t, 200, "")
 		f.b("PATCH", "/Users/"+lin, entraPatch("Replace", "displayName", `"Lin Two"`)).want(t, 200, "")
 		if got := userByID(t, a, lin).Name; got != "Lin Own" {
@@ -595,7 +595,7 @@ func TestDeletingAPersonWhoOwnsASharedSpaceNeedsAnHeir(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newSCIMFx(t, a)
 		ctx := context.Background()
-		id := f.b("POST", "/Users", entraUser("own@acme.example", "Owner", "e5")).want(t, 201, "").body["id"].(string)
+		id := f.b("POST", "/Users", entraUser("own@acme.example", "Own", "e5")).want(t, 201, "").body["id"].(string)
 		a.setPassword(t, "own", pw)
 		own := a.newClient("")
 		own.do("POST", "/api/login", map[string]any{"identifier": "own", "password": pw}).want(t, 200, "")
@@ -722,9 +722,9 @@ func TestSCIMGroupsAreSyncedGroupsOfTheOrganisation(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newSCIMFx(t, a)
 		ctx := context.Background()
-		x := f.b("POST", "/Users", entraUser("xan@acme.example", "X", "ex")).want(t, 201, "").body["id"].(string)
-		y := f.b("POST", "/Users", entraUser("yan@acme.example", "Y", "ey")).want(t, 201, "").body["id"].(string)
-		z := f.b("POST", "/Users", entraUser("zed@acme.example", "Z", "ez")).want(t, 201, "").body["id"].(string)
+		x := f.b("POST", "/Users", entraUser("xan@acme.example", "Xan", "ex")).want(t, 201, "").body["id"].(string)
+		y := f.b("POST", "/Users", entraUser("yan@acme.example", "Yan", "ey")).want(t, 201, "").body["id"].(string)
+		z := f.b("POST", "/Users", entraUser("zed@acme.example", "Zed", "ez")).want(t, 201, "").body["id"].(string)
 		// Entra looks the group up by name, makes it with its members.
 		if l := resources(t, f.b("GET", "/Groups?filter=displayName%20eq%20%22Engineering%22&excludedAttributes=members", nil).want(t, 200, "")); len(l) != 0 {
 			t.Fatalf("%v", l)

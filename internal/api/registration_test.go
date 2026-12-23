@@ -35,9 +35,6 @@ func TestRegistrationStartsToEndWithTheLinkInTheMail(t *testing.T) {
 			t.Fatal(p)
 		}
 		reg(anon, map[string]any{"acceptTerms": true}).want(t, 202, "")
-		if r := reg(anon, map[string]any{"acceptTerms": true, "username": "tang"}); r.code != 409 || r.body["error"] != "exists" {
-			t.Fatalf("a pending registration holds its username: %s", r.raw)
-		}
 		// Nothing exists yet: no account, and the password is a hash.
 		if _, err := a.auth.Users(context.Background(), store.AllTenants()); err != nil {
 			t.Fatal(err)
@@ -98,14 +95,14 @@ func TestRegistrationRefusalsComeInTheContractsOrder(t *testing.T) {
 		root := a.setup("root", pw)
 		anon := a.newClient("")
 		// By invitation only (the default): 403 before anything else, even with garbage fields.
-		reg(anon, map[string]any{"username": "!"}).want(t, 403, "invite_required")
+		reg(anon, map[string]any{"name": ""}).want(t, 403, "invite_required")
 		openRegistration(t, root, srv)
 		root.putSetting("captcha.contexts", map[string]any{"register": map[string]any{"on": true, "when": "always"}}).want(t, 200, "")
 		// The captcha comes before the fields.
-		reg(anon, map[string]any{"username": "!"}).want(t, 400, "captcha_failed")
+		reg(anon, map[string]any{"name": ""}).want(t, 400, "captcha_failed")
 		root.putSetting("captcha.contexts", map[string]any{"register": map[string]any{"on": false}}).want(t, 200, "")
 		for name, body := range map[string]map[string]any{
-			"username": {"username": "!"}, "name": {"name": strings.Repeat("n", 81)}, "email": {"email": "not-an-address"}, "name-in-address": {"email": "Tang <t@example.test>"},
+			"address for a name": {"name": "tang@example.test"}, "no name": {"name": " "}, "name": {"name": strings.Repeat("n", 81)}, "email": {"email": "not-an-address"}, "name-in-address": {"email": "Tang <t@example.test>"},
 			"long email": {"email": strings.Repeat("a", 250) + "@example.test"}, "password": {"password": "short"}, "no email": {"email": ""},
 		} {
 			if r := reg(anon, body); r.code != 400 || r.body["error"] != "invalid" {
@@ -120,8 +117,6 @@ func TestRegistrationRefusalsComeInTheContractsOrder(t *testing.T) {
 		reg(anon, map[string]any{"username": "other", "acceptTerms": nil}).want(t, 400, "terms_required")
 		reg(anon, map[string]any{"username": "other", "acceptTerms": false}).want(t, 400, "terms_required")
 		reg(anon, map[string]any{"username": "other", "acceptTerms": true}).want(t, 202, "")
-		verifiedUser(t, a, "taken", "taken@example.test")
-		reg(anon, map[string]any{"username": "Taken", "acceptTerms": true, "email": "x@example.test"}).want(t, 409, "exists")
 	})
 }
 
@@ -135,7 +130,7 @@ func TestRegistrationAnswersTheSameWhetherOrNotAMessageGoes(t *testing.T) {
 		anon := a.newClient("")
 		// An address that already has an account: the same 202, no registration,
 		// and a message that says so with a link to reset the password.
-		r1 := reg(anon, map[string]any{"username": "newname", "email": "owner@example.test"}).want(t, 202, "")
+		r1 := reg(anon, map[string]any{"username": "newname", "name": "newname", "email": "owner@example.test"}).want(t, 202, "")
 		r2 := reg(anon, map[string]any{"username": "another", "email": "nobody@example.test"}).want(t, 202, "")
 		if r1.raw != r2.raw {
 			t.Fatalf("the answers differ: %s / %s", r1.raw, r2.raw)
@@ -145,16 +140,16 @@ func TestRegistrationAnswersTheSameWhetherOrNotAMessageGoes(t *testing.T) {
 		if !contains(dup.Text, "already") || !contains(dup.Text, "/reset-password#") {
 			t.Fatalf("%s", dup.Text)
 		}
-		// The username is held all the same (a decoy whose link is never sent).
-		if rowCount(t, a, `SELECT COUNT(*) FROM registrations WHERE username = 'newname'`) != 1 || !mustNoUser(a, "newname") {
-			t.Fatal("the username is not held, or an account was made, for an address that has an account")
+		// It is stored all the same (a decoy whose link is never sent).
+		if rowCount(t, a, `SELECT COUNT(*) FROM registrations WHERE name = 'newname'`) != 1 || !mustNoUser(a, "newname") {
+			t.Fatal("nothing is stored, or an account was made, for an address that has an account")
 		}
 		// The 3-an-hour cap of one address: the fourth message is not sent, and not said.
 		for i := 0; i < 3; i++ {
 			reg(a.newClient("203.0.113."+string(rune('1'+i))), map[string]any{"username": "u" + string(rune('a'+i)), "email": "busy@example.test"}).want(t, 202, "")
 		}
 		srv.Wait(5)
-		r := reg(a.newClient("203.0.113.9"), map[string]any{"username": "ud", "email": "busy@example.test"}).want(t, 202, "")
+		r := reg(a.newClient("203.0.113.9"), map[string]any{"username": "ud", "name": "ud", "email": "busy@example.test"}).want(t, 202, "")
 		if r.raw != r1.raw {
 			t.Fatal("the answer differs when the cap is hit")
 		}
@@ -162,7 +157,7 @@ func TestRegistrationAnswersTheSameWhetherOrNotAMessageGoes(t *testing.T) {
 		if countTo(srv, "busy@example.test") != 3 {
 			t.Fatalf("messages to the address: %d", countTo(srv, "busy@example.test"))
 		}
-		if rowCount(t, a, `SELECT COUNT(*) FROM registrations WHERE username = 'ud'`) != 0 {
+		if rowCount(t, a, `SELECT COUNT(*) FROM registrations WHERE name = 'ud'`) != 0 {
 			t.Fatal("a registration that no message carries was stored")
 		}
 		// Five messages caused by one caller's address.

@@ -2,14 +2,11 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,7 +67,6 @@ var (
 	reportViews = newOnceAnHour(10000)
 	// reportCloseLocks make two closings of one report one after the other, so its actions run once.
 	reportCloseLocks [64]sync.Mutex
-	clearedName      = regexp.MustCompile(`^user-[a-z0-9]{8}$`)
 )
 
 func reportLock(id string) *sync.Mutex {
@@ -997,26 +993,17 @@ func (s *server) clearProfile(c *call, r *store.Report, id string) (string, erro
 	}
 	ctx := c.r.Context()
 	q := s.opt.Store.Q()
-	u, err := store.GetUser(ctx, q, store.AllTenants(), id)
-	if err != nil {
-		return "", err
-	}
-	_, _, perr := s.avatarFiles().Get(avatar.Users, id)
-	if clearedName.MatchString(u.Username) && u.Name == u.Username && errors.Is(perr, fs.ErrNotExist) {
-		return u.Username, nil // done already
-	}
+	// Made as for an account without a name, and kept for the time between two
+	// changes of the person's own: what was reported is not back a minute later.
 	var username string
 	for attempt := 0; ; attempt++ {
-		var raw [5]byte
-		if _, err := rand.Read(raw[:]); err != nil {
-			return "", err
-		}
-		username = "user-" + strings.ToLower(base32.StdEncoding.EncodeToString(raw[:]))
-		_, err = s.auth.UpdateUser(ctx, c.user(), c.p.Access, s.clientAddr(c.r), id, auth.UserPatch{Name: &username, Username: &username})
+		username = auth.MakeUsername("", attempt)
+		_, err := s.auth.UpdateUser(ctx, c.user(), c.p.Access, s.clientAddr(c.r), id, auth.UserPatch{Name: &username, Username: &username, HoldUsername: true})
 		if err == nil {
 			break
 		}
-		if attempt >= 3 {
+		var ae *auth.Error
+		if !errors.As(err, &ae) || ae.Kind != auth.Exists || attempt >= 20 {
 			return "", err
 		}
 	}

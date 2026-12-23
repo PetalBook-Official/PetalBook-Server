@@ -978,6 +978,13 @@ func (s *server) failAuth(w http.ResponseWriter, e *auth.Error) {
 		if e.SSO != nil {
 			body.SSO = e.SSO
 		}
+		if !e.NextAt.IsZero() {
+			writeJSON(w, e.Status, struct {
+				errorBody
+				NextAt string `json:"nextAt"`
+			}{body, rfc3339(e.NextAt)})
+			return
+		}
 		writeJSON(w, e.Status, body)
 	case auth.Invalid:
 		writeError(w, http.StatusBadRequest, "invalid", e.Msg)

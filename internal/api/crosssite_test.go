@@ -162,8 +162,9 @@ func TestTheFirstCommitOfAnAccountNamesItAndNotItsAddress(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		ctx := context.Background()
 		a.setup("kazuha", pw)
+		a.usernames.note("Li Wen", "kazuha")
 		for _, verified := range []bool{true, false} {
-			u, err := a.auth.CreateUser(ctx, auth.CreateParams{Username: "kazuha", RetryUsername: true, Name: "Li Wen", Role: "member", Password: pw,
+			u, err := a.auth.CreateUser(ctx, auth.CreateParams{Name: "Li Wen", Role: "member", Password: pw,
 				Email: fmt.Sprintf("secret-%v@mail.example", verified), EmailVerified: verified})
 			if err != nil {
 				t.Fatal(err)

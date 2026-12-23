@@ -23,8 +23,11 @@ type joinDecidedByResp struct {
 
 // joinRequestResp is a request as the tenant's administrators list it.
 type joinRequestResp struct {
-	ID        string             `json:"id"`
-	Username  string             `json:"username"`
+	ID string `json:"id"`
+	// Username is that of the account that asks, or that the approval made; ""
+	// while there is no account.
+	Username string `json:"username"`
+	// Name is the address, or the provider's label, of one who gave no name.
 	Name      string             `json:"name"`
 	Email     string             `json:"email"`
 	Domain    string             `json:"domain"`
@@ -38,7 +41,7 @@ type joinRequestResp struct {
 }
 
 func (s *server) joinRequestOf(c *call, r store.JoinRequest, names map[string]string) joinRequestResp {
-	out := joinRequestResp{ID: r.ID, Username: r.Username, Name: r.Name, Email: r.Email, Domain: r.Domain, State: r.StateAt(s.now()),
+	out := joinRequestResp{ID: r.ID, Username: r.Username, Name: r.ShownName(), Email: r.Email, Domain: r.Domain, State: r.StateAt(s.now()),
 		Created: rfc3339(r.Created), Expires: rfc3339(r.Expires), DecidedAt: optTime(r.DecidedAt)}
 	if r.DecidedBy != "" {
 		name, ok := names[r.DecidedBy]

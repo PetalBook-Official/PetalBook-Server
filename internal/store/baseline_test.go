@@ -96,7 +96,7 @@ func TestTenantForeignKeys(t *testing.T) {
 			`INSERT INTO usage(kind, id, tenant_id) VALUES ('tenant', 'nowhere', 'nowhere')`,
 			`INSERT INTO recycle_items(id, tenant_id, kind, deleted_at) VALUES ('R1', 'nowhere', 'space', 0)`,
 			`INSERT INTO jobs(id, tenant_id, kind, created, updated) VALUES ('B1', 'nowhere', 'bulk', 0, 0)`,
-			`INSERT INTO registrations(id, tenant_id, username, name, email, password_hash, token_hash, created, expires) VALUES ('R1', 'nowhere', 'r', 'r', 'r@x', 'h', 'h', 0, 0)`,
+			`INSERT INTO registrations(id, tenant_id, name, email, password_hash, token_hash, created, expires) VALUES ('R1', 'nowhere', 'r', 'r@x', 'h', 'h', 0, 0)`,
 		} {
 			if _, err := st.Q().Exec(ctx, stmt); err == nil {
 				t.Fatalf("stored: %s", stmt)

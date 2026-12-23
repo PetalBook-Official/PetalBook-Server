@@ -639,11 +639,10 @@ func (s *Service) codeRefused(ctx context.Context, u *store.User) (bool, error) 
 
 // EmailSignupParams is POST /api/auth/email/signup.
 type EmailSignupParams struct {
-	Ticket string
-	// Username is the account's name; "" derives one from the address.
-	Username, Name string
-	AcceptTerms    bool
-	Lang, IP       string
+	Ticket      string
+	Name        string
+	AcceptTerms bool
+	Lang, IP    string
 }
 
 // EmailSignup makes the account a sign-up ticket is for, by the rules of
@@ -675,12 +674,6 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 	} else if decoy {
 		return nil, coded(409, "sign_in_required", "An account already has this address: sign in to it.")
 	}
-	username, retry := strings.TrimSpace(p.Username), false
-	if username == "" {
-		username, retry = usernameFrom(claimed{email: t.email}), true
-	} else if username, err = NormalizeUsername(username); err != nil {
-		return nil, err
-	}
 	name := ""
 	if strings.TrimSpace(p.Name) != "" {
 		if name, err = cleanDisplayName(p.Name); err != nil {
@@ -693,13 +686,6 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 	if !p.AcceptTerms {
 		return nil, coded(400, "terms_required", "Accept the terms or the content rules to register.")
 	}
-	if !retry {
-		if taken, err := s.usernameTaken(ctx, username); err != nil {
-			return nil, err
-		} else if taken {
-			return nil, errf(Exists, "That username is taken.")
-		}
-	}
 	if wait, ok := s.regCaps.TakeAll(ratelimit.Cost{Key: "reg:" + pl.tenant, Limit: pl.rules.PerHour}); !ok {
 		return nil, retryAfter(wait)
 	}
@@ -711,13 +697,10 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 	lang := s.mailLang(ctx, pl.tenant, nil, p.Lang)
 	if pl.joinMode == store.JoinModeRequest || s.approvalOn(ctx, pl.tenant) {
 		// Held for the organisation's administrators: a request, no account yet.
-		if name == "" {
-			name = username
-		}
 		if !s.emailCodes.useTicket(p.Ticket) {
 			return nil, errSignupExpired()
 		}
-		req, err := s.submitJoin(ctx, store.JoinRequest{TenantID: pl.tenant, Username: username, Name: name, Email: t.email, Domain: pl.joinDomain,
+		req, err := s.submitJoin(ctx, store.JoinRequest{TenantID: pl.tenant, Name: name, Email: t.email, Domain: pl.joinDomain,
 			Terms: terms, Lang: lang, TokenHash: hashToken(randomToken())}, "", p.IP)
 		if err != nil {
 			s.emailCodes.restoreTicket(p.Ticket, *t)
@@ -725,8 +708,8 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 		}
 		return &Registered{Request: req}, nil
 	}
-	cp := CreateParams{Lang: lang, Username: username, Name: name, Email: t.email, EmailVerified: true, TakeUnverified: true, Role: "member",
-		TenantID: pl.tenant, Terms: terms, Via: store.ViaOpen, RetryUsername: retry}
+	cp := CreateParams{Lang: lang, Name: name, Email: t.email, EmailVerified: true, TakeUnverified: true, Role: "member",
+		TenantID: pl.tenant, Terms: terms, Via: store.ViaOpen}
 	if pl.joining {
 		cp.Role, cp.Via = s.joinRole(ctx, pl.tenant), store.ViaDomain
 	}
@@ -757,18 +740,4 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 	}
 	s.Audit(AuditEvent{Kind: "login", Tenant: store.DefaultTenantID, Actor: u.ID, User: u.ID, Username: u.Username, IP: p.IP, Detail: map[string]any{"method": MethodEmailCode, "created": true}})
 	return res, nil
-}
-
-// usernameTaken says whether a username is someone's, retired, or held by a
-// pending registration.
-func (s *Service) usernameTaken(ctx context.Context, username string) (bool, error) {
-	if _, err := store.GetUserByUsername(ctx, s.st.Q(), username); err == nil {
-		return true, nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return false, err
-	}
-	if barred, err := s.retiredName(ctx, s.st.Q(), username); err != nil || barred {
-		return barred, err
-	}
-	return store.PendingUsername(ctx, s.st.Q(), username, s.now())
 }

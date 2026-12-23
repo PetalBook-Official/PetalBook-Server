@@ -27,7 +27,7 @@ func TestEverySettingIsPerTenantOrServerWide(t *testing.T) {
 				d.Key, d.Layers, d.ForTenant, d.ServerWide)
 		}
 	}
-	for _, k := range []string{settings.UsersReuseUsernames, settings.UsersEmailNonASCII, settings.RecycleDays} {
+	for _, k := range []string{settings.UsersEmailNonASCII, settings.RecycleDays} {
 		if d, _ := settings.New(nil).Def(k); d.ServerWide == "" {
 			t.Errorf("%s is not server-wide", k)
 		}
@@ -332,10 +332,10 @@ func TestSiteOnlyKeysForOneTenant(t *testing.T) {
 		if e.Value != false || e.Tenant.SiteRule == nil || e.Tenant.SiteRule.Value != false || e.Tenant.Value != nil {
 			t.Fatalf("%+v %+v", e, e.Tenant)
 		}
-		if c := code(s.SetTenant(ctx, ten, settings.UsersReuseUsernames, settings.Change{Site: true, HasValue: true, Value: "never"})); c != settings.CodeNotFound {
+		if c := code(s.SetTenant(ctx, ten, settings.UsersEmailNonASCII, settings.Change{Site: true, HasValue: true, Value: true})); c != settings.CodeNotFound {
 			t.Fatalf("server-wide: %s", c)
 		}
-		if e, _ := s.Get(ctx, ten, settings.UsersReuseUsernames); e.Tenant != nil {
+		if e, _ := s.Get(ctx, ten, settings.UsersEmailNonASCII); e.Tenant != nil {
 			t.Fatal("a tenant view of a server-wide key")
 		}
 	})

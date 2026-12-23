@@ -486,8 +486,40 @@ func PasswordMustChange(ctx context.Context, q Q, userID string) (bool, error) {
 	return n != 0, err
 }
 
-// SetUsername renames an account. The unique key on usernames refuses one that
-// is taken (IsUnique).
+// ChangeUsername is a person changing their own username, at most once in
+// every: the first change of the one the server made is not counted. The time
+// is checked in the statement that writes it, so two changes at once are one.
+// next is zero when it was changed, else when it may be. The unique key on
+// usernames refuses one that is taken (IsUnique).
+func ChangeUsername(ctx context.Context, q Q, userID, username string, every time.Duration, now time.Time) (next time.Time, err error) {
+	res, err := q.Exec(ctx, `UPDATE users SET username = ?, username_changed = CASE WHEN username_changed IS NULL THEN 0 ELSE ? END
+		WHERE id = ? AND deleted_at IS NULL AND (username_changed IS NULL OR username_changed <= ?)`, username, ms(now), userID, ms(now.Add(-every)))
+	if err != nil {
+		return time.Time{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return time.Time{}, err
+	}
+	var at sql.NullInt64
+	err = q.QueryRow(ctx, `SELECT username_changed FROM users WHERE id = ? AND deleted_at IS NULL`, userID).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, ErrNotFound
+	} else if err != nil {
+		return time.Time{}, err
+	}
+	return fromMS(at.Int64).Add(every), nil
+}
+
+// HoldUsername starts a person's time between two changes at now, as if they
+// had just changed it (their profile was cleared).
+func HoldUsername(ctx context.Context, q Q, userID string, now time.Time) error {
+	res, err := q.Exec(ctx, `UPDATE users SET username_changed = ? WHERE id = ? AND deleted_at IS NULL`, ms(now), userID)
+	return oneRow(res, err)
+}
+
+// SetUsername renames an account as its administrator, at any time: the
+// person's own time between two changes stays as it was. The unique key on
+// usernames refuses one that is taken (IsUnique).
 func SetUsername(ctx context.Context, q Q, userID, username string) error {
 	res, err := q.Exec(ctx, `UPDATE users SET username = ? WHERE id = ? AND deleted_at IS NULL`, username, userID)
 	return oneRow(res, err)

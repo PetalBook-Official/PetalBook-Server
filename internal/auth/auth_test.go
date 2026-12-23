@@ -240,40 +240,6 @@ func TestPendingStoreIsOneTimeBoundAndExpires(t *testing.T) {
 	}
 }
 
-func TestSuffixedUsernamesStayValid(t *testing.T) {
-	long := strings.Repeat("a", 32)
-	got := suffixed(long, 1)
-	if len(got) > 32 || !strings.HasSuffix(got, "-2") {
-		t.Fatalf("%q", got)
-	}
-	if _, err := NormalizeUsername(got); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestUsernameFromClaims(t *testing.T) {
-	for _, c := range []struct {
-		in   claimed
-		want string
-	}{
-		{claimed{preferred: "Kazuha.Z"}, "kazuha.z"},
-		{claimed{email: "Tang.Lin@example.test"}, "tang.lin"},
-		{claimed{preferred: "a b/c"}, "a-b-c"},
-		{claimed{preferred: "名前名前"}, "user"},
-		{claimed{}, "user"},
-		{claimed{preferred: "_.-x"}, "user"},
-		{claimed{preferred: strings.Repeat("z", 50)}, strings.Repeat("z", 32)},
-	} {
-		got := usernameFrom(c.in)
-		if got != c.want {
-			t.Errorf("%+v: %q, want %q", c.in, got, c.want)
-		}
-		if _, err := NormalizeUsername(got); err != nil {
-			t.Errorf("%q is not a valid username: %v", got, err)
-		}
-	}
-}
-
 func TestUserKeyIsTheUsernameSignInReads(t *testing.T) {
 	for _, in := range []string{"kazuha", " kazuha", "KAZUHA\n", "\tKaZuHa "} {
 		if got := userKey(in); got != "u:kazuha" {

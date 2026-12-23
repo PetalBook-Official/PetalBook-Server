@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -22,18 +23,17 @@ const (
 	JoinCancelled = "cancelled"
 )
 
-// Refusals of a new request: the username is held by another pending one, or
-// the person (the address) has one pending in the tenant already.
-var (
-	ErrJoinUsername = errors.New("a pending request holds the username")
-	ErrJoinPending  = errors.New("the person has a pending request in the tenant")
-)
+// ErrJoinPending refuses a new request: the person (the address) has one
+// pending in the tenant already.
+var ErrJoinPending = errors.New("the person has a pending request in the tenant")
 
 // JoinRequest is one request. A zero time is 0 in the row.
 type JoinRequest struct {
-	ID           string
-	TenantID     string
-	UserID       string
+	ID       string
+	TenantID string
+	UserID   string
+	// Username is that of the account that asks, or that the approval made; ""
+	// while there is none. It is read from the account and stored nowhere here.
 	Username     string
 	Name         string
 	Email        string
@@ -60,6 +60,12 @@ type JoinRequest struct {
 	EmailRelay bool
 }
 
+// ShownName is what an administrator reads the request by: the name, else the
+// address, else what the provider calls the person.
+func (r JoinRequest) ShownName() string {
+	return cmp.Or(r.Name, r.Email, r.IdentityLabel, r.Username)
+}
+
 // StateAt is the request's state at now: a pending one past its expiry is expired.
 func (r JoinRequest) StateAt(now time.Time) string {
 	if r.State == JoinPending && !r.Expires.After(now) {
@@ -68,14 +74,19 @@ func (r JoinRequest) StateAt(now time.Time) string {
 	return r.State
 }
 
-const joinCols = `id, tenant_id, user_id, username, name, email, email_key, domain, password_hash, terms, lang, token_hash, state,
+// joinCols are the columns a request is stored with; joinSelect reads them,
+// with the username of its account.
+const joinCols = `id, tenant_id, user_id, name, email, email_key, domain, password_hash, terms, lang, token_hash, state,
 	created, expires, decided_at, decided_by, made_user, provider_id, subject, identity_label, email_unverified, email_relay`
+
+const joinSelect = joinCols + `,
+	COALESCE((SELECT u.username FROM users u WHERE u.id = CASE WHEN join_requests.user_id <> '' THEN join_requests.user_id ELSE join_requests.made_user END), '')`
 
 func scanJoin(sc interface{ Scan(...any) error }) (JoinRequest, error) {
 	var r JoinRequest
 	var cr, ex, de, unv, rel int64
-	err := sc.Scan(&r.ID, &r.TenantID, &r.UserID, &r.Username, &r.Name, &r.Email, &r.EmailKey, &r.Domain, &r.PasswordHash, &r.Terms, &r.Lang,
-		&r.TokenHash, &r.State, &cr, &ex, &de, &r.DecidedBy, &r.MadeUser, &r.ProviderID, &r.Subject, &r.IdentityLabel, &unv, &rel)
+	err := sc.Scan(&r.ID, &r.TenantID, &r.UserID, &r.Name, &r.Email, &r.EmailKey, &r.Domain, &r.PasswordHash, &r.Terms, &r.Lang,
+		&r.TokenHash, &r.State, &cr, &ex, &de, &r.DecidedBy, &r.MadeUser, &r.ProviderID, &r.Subject, &r.IdentityLabel, &unv, &rel, &r.Username)
 	r.EmailUnverified, r.EmailRelay = unv != 0, rel != 0
 	r.Created, r.Expires, r.DecidedAt = fromMS(cr), fromMS(ex), optFromMS(de)
 	return r, err
@@ -99,22 +110,19 @@ func queryJoins(ctx context.Context, q Q, query string, args ...any) ([]JoinRequ
 }
 
 // InsertJoinRequest stores a new pending request. The pending ones of the
-// same username, or of the same person in the tenant, that have expired are
-// written expired first; a live one is ErrJoinUsername or ErrJoinPending.
+// same person in the tenant that have expired are written expired first; a
+// live one is ErrJoinPending.
 // Run it in a transaction.
 func InsertJoinRequest(ctx context.Context, q Q, r JoinRequest, now time.Time) error {
 	if _, err := q.Exec(ctx, `UPDATE join_requests SET state = 'expired', password_hash = '', provider_id = '', subject = '', identity_label = '' WHERE state = 'pending' AND expires <= ?
-		AND (username = ? OR tenant_id = ? AND email_key = ?)`, ms(now), r.Username, r.TenantID, r.EmailKey); err != nil {
+		AND tenant_id = ? AND email_key = ?`, ms(now), r.TenantID, r.EmailKey); err != nil {
 		return err
 	}
 	return atomically(ctx, q, func(q Q) error {
-		_, err := q.Exec(ctx, `INSERT INTO join_requests(`+joinCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, '', '', ?, ?, ?, ?, ?)`,
-			r.ID, r.TenantID, r.UserID, r.Username, r.Name, r.Email, r.EmailKey, r.Domain, r.PasswordHash, r.Terms, r.Lang, r.TokenHash,
+		_, err := q.Exec(ctx, `INSERT INTO join_requests(`+joinCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, '', '', ?, ?, ?, ?, ?)`,
+			r.ID, r.TenantID, r.UserID, r.Name, r.Email, r.EmailKey, r.Domain, r.PasswordHash, r.Terms, r.Lang, r.TokenHash,
 			ms(r.Created), ms(r.Expires), r.ProviderID, r.Subject, r.IdentityLabel, b2i(r.EmailUnverified), b2i(r.EmailRelay))
 		if on, ok := UniqueOn(err); ok {
-			if strings.Contains(on, "username") {
-				return ErrJoinUsername
-			}
 			if strings.Contains(on, "email_key") || strings.Contains(on, "person") || strings.Contains(on, "user_id") || strings.Contains(on, "account") {
 				return ErrJoinPending
 			}
@@ -126,7 +134,7 @@ func InsertJoinRequest(ctx context.Context, q Q, r JoinRequest, now time.Time) e
 // JoinRequestByToken is the request of a registration link's token (its
 // hash), whatever its state; ErrNotFound when there is none.
 func JoinRequestByToken(ctx context.Context, q Q, tokenHash string) (JoinRequest, error) {
-	r, err := scanJoin(q.QueryRow(ctx, `SELECT `+joinCols+` FROM join_requests WHERE token_hash = ?`, tokenHash))
+	r, err := scanJoin(q.QueryRow(ctx, `SELECT `+joinSelect+` FROM join_requests WHERE token_hash = ?`, tokenHash))
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -135,7 +143,7 @@ func JoinRequestByToken(ctx context.Context, q Q, tokenHash string) (JoinRequest
 
 // GetJoinRequest is a tenant's request; ErrNotFound when the tenant has no such one.
 func GetJoinRequest(ctx context.Context, q Q, tenantID, id string) (JoinRequest, error) {
-	r, err := scanJoin(q.QueryRow(ctx, `SELECT `+joinCols+` FROM join_requests WHERE id = ? AND tenant_id = ?`, id, tenantID))
+	r, err := scanJoin(q.QueryRow(ctx, `SELECT `+joinSelect+` FROM join_requests WHERE id = ? AND tenant_id = ?`, id, tenantID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -166,7 +174,7 @@ func ListJoinRequests(ctx context.Context, q Q, tenantID string, f JoinFilter, n
 		args = append(args, ms(f.AfterCreated), ms(f.AfterCreated), f.AfterID)
 	}
 	args = append(args, f.Limit)
-	return queryJoins(ctx, q, `SELECT `+joinCols+` FROM join_requests WHERE `+where+` ORDER BY created DESC, id DESC LIMIT ?`, args...)
+	return queryJoins(ctx, q, `SELECT `+joinSelect+` FROM join_requests WHERE `+where+` ORDER BY created DESC, id DESC LIMIT ?`, args...)
 }
 
 // DecideJoinRequest moves a tenant's pending request that has not expired to
@@ -202,7 +210,7 @@ func WithdrawJoinRequest(ctx context.Context, q Q, tokenHash string, now time.Ti
 func CancelJoinRequests(ctx context.Context, q Q, tenantID, domain string, now time.Time) ([]JoinRequest, error) {
 	var out []JoinRequest
 	err := atomically(ctx, q, func(q Q) error {
-		read, err := queryJoins(ctx, q, `SELECT `+joinCols+` FROM join_requests WHERE tenant_id = ? AND domain = ? AND state = 'pending' AND expires > ?`,
+		read, err := queryJoins(ctx, q, `SELECT `+joinSelect+` FROM join_requests WHERE tenant_id = ? AND domain = ? AND state = 'pending' AND expires > ?`,
 			tenantID, domain, ms(now))
 		if err != nil {
 			return err
