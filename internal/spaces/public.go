@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"syscall"
 
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/store"
@@ -68,7 +69,8 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 	root, _ := m.paths(id)
 	f, st, err := space.OpenFileIn(root, rel)
 	if err != nil {
-		if errors.Is(err, space.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+		// A name longer than a file's can be is the name of no file.
+		if errors.Is(err, space.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) {
 			if repo != nil && repo.Unknown(below) {
 				if r := repo.repo(); r != nil {
 					m.refreshUnknown(id, r)

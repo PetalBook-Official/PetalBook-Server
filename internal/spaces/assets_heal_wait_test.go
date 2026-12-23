@@ -1,0 +1,57 @@
+package spaces
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"petalbook.app/server/internal/store"
+)
+
+// A repository that does not open is soon tried again, however long the looks
+// at the healthy clone had come to wait.
+func TestARepositoryThatDoesNotOpenIsSoonTriedAgain(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		t.Run(map[bool]string{false: "within the hour of the last look", true: "after it"}[after], func(t *testing.T) {
+			eachStore(t, func(t *testing.T, st *store.Store) {
+				a := newAssetFixture(t, st)
+				a.connectAssets()
+				look := func() {
+					a.m.healAssets(a.in.ID)
+					a.m.waitAssetHeal(a.in.ID)
+				}
+				for range 8 {
+					look()
+					a.clk.Advance(2 * time.Hour)
+				}
+				look() // the next waits an hour
+				l := a.m.assetOpenLock(a.in.ID)
+				l.Lock()
+				a.m.forgetAssetRepo(a.in.ID)
+				l.Unlock()
+				config := filepath.Join(a.m.assetsDir(a.in.ID), ".git", "config")
+				if err := os.Chmod(config, 0); err != nil {
+					t.Fatal(err)
+				}
+				if after {
+					a.clk.Advance(2 * time.Hour)
+				}
+				if _, _, err := a.m.assetRepo(ctx, a.in.ID); err == nil {
+					t.Fatal("it opened")
+				}
+				if err := os.Chmod(config, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				a.clk.Advance(2 * healRetry)
+				look() // what a request that finds none open starts
+				a.m.as.mu.Lock()
+				open := a.m.as.repos[a.in.ID] != nil
+				a.m.as.mu.Unlock()
+				if !open {
+					t.Fatal("still waiting")
+				}
+			})
+		})
+	}
+}

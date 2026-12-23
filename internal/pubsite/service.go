@@ -109,6 +109,9 @@ type Options struct {
 	// PagesAssetFault, for tests, is what reading an attachment to be pushed
 	// answers instead, when it returns an error.
 	PagesAssetFault func(rel string) error
+	// PagesAttachmentWait is how long a push that only an unavailable attachment
+	// holds up waits for it (15 minutes when zero).
+	PagesAttachmentWait time.Duration
 	// PagesHTTP is the client that talks to GitHub's API (a default with a timeout when nil).
 	PagesHTTP *http.Client
 }
