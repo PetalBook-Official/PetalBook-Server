@@ -35,6 +35,8 @@ type assetHeal struct {
 	cleanWait  time.Duration // what the last look that found nothing waits
 	cleanUntil time.Time     // a failed open is believed healthy until this
 	damaged    bool          // found so, and not replaced yet
+	refreshing bool          // for a public reader (refreshUnknown)
+	refreshAt  time.Time     // no other one before this
 	gen        int           // goes up when the clone is replaced or taken away
 }
 
@@ -131,7 +133,11 @@ func (m *Manager) lookAtClone(ctx context.Context, id string, r *assetrepo.Repo)
 	}
 	return m.lookAt(ctx, func() string {
 		m.at("assets-look")
-		return assetrepo.Damage(ctx, m.assetsDir(id), m.opt.RemoteRunner)
+		row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
+		if err != nil {
+			return ""
+		}
+		return assetrepo.Damage(ctx, m.assetsDir(id), row.Branch, m.opt.RemoteRunner)
 	})
 }
 
@@ -146,9 +152,12 @@ func (m *Manager) assetOpenFailed(ctx context.Context, id string, err error) err
 			return err
 		}
 		if m.lookAtClone(ctx, id, nil) == "" {
-			m.as.mu.Lock()
-			m.noteClean(m.healOf(id))
-			m.as.mu.Unlock()
+			// One cut short found nothing out.
+			if ctx.Err() == nil {
+				m.as.mu.Lock()
+				m.noteClean(m.healOf(id))
+				m.as.mu.Unlock()
+			}
 			return err
 		}
 	}
@@ -200,6 +209,28 @@ func (m *Manager) startHeal(id string, forMove bool) {
 		h.running = nil
 		close(done)
 	}
+}
+
+// refreshUnknown refreshes, in the background, a repository whose table a
+// public reader found not known: nothing else refreshes it while the space is
+// not open. One runs for a space at a time, and not more often than healRetry.
+// One that fails starts the look for damage.
+func (m *Manager) refreshUnknown(id string, r *assetrepo.Repo) {
+	m.as.mu.Lock()
+	defer m.as.mu.Unlock()
+	h := m.healOf(id)
+	if h.refreshing || m.opt.Now().Before(h.refreshAt) {
+		return
+	}
+	h.refreshing = m.goBg(func() {
+		ctx, cancel := context.WithTimeout(m.closedCtx(), 2*time.Minute)
+		defer cancel()
+		r.Refresh(ctx, true)
+		m.as.mu.Lock()
+		h.refreshing, h.refreshAt = false, m.opt.Now().Add(healRetry)
+		m.as.mu.Unlock()
+		m.at("assets-public-refreshed")
+	})
 }
 
 // awaitHeal waits for a look under way, no longer than the caller does.
@@ -301,6 +332,9 @@ func (m *Manager) healAssetsNow(id string, forMove bool, gen int) (outcome healO
 	cur = m.as.repos[id]
 	m.as.mu.Unlock()
 	what := m.lookAtClone(ctx, id, cur)
+	if what == "" && (ctx.Err() != nil || cur != nil && cur.Closed()) {
+		return healLater, m.assetsDamaged(id), cur // cut short: nothing is known
+	}
 	if what == "" {
 		if cur == nil {
 			// Whole, and not open: opened for those that found none.

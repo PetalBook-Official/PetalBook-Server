@@ -557,16 +557,16 @@ func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) 
 		return
 	}
 	r, row, err := m.assetRepo(ctx, id)
-	if errors.Is(err, assetrepo.ErrDamaged) {
-		// It has the repository all the same, so that nothing is stored in the
-		// space instead while the clone is made again.
-		if row, rerr := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); rerr == nil && !row.MovedBack() {
-			sp.SetAssets(backend{m, id, nil})
-			return
-		}
-	}
 	if err != nil {
-		m.log.Error("could not open the attachment repository of a space; its attachments are not available", "space", id, "error", err)
+		// It has the repository all the same, so that nothing is stored in the
+		// space instead: a request starts the look that opens it, or makes a
+		// damaged clone again.
+		if row, rerr := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); rerr == nil && row.URL != "" && !row.MovedBack() {
+			sp.SetAssets(backend{m, id, nil})
+		}
+		if !errors.Is(err, assetrepo.ErrDamaged) {
+			m.log.Error("could not open the attachment repository of a space; its attachments are not available", "space", id, "error", err)
+		}
 		return
 	}
 	if r == nil || row.MovedBack() {
@@ -1097,9 +1097,8 @@ func (m *Manager) disconnectAssetsOf(ctx context.Context, id string, sp *space.S
 		// Put back as it was: the repository is opened again from its row.
 		if r, _, rerr := m.assetRepoLocked(context.WithoutCancel(ctx), id); rerr == nil && r != nil {
 			sp.SetAssets(backend{m, id, r})
-		} else if errors.Is(rerr, assetrepo.ErrDamaged) {
-			sp.SetAssets(backend{m, id, nil})
 		} else if rerr != nil {
+			sp.SetAssets(backend{m, id, nil})
 			m.log.Error("could not open the attachment repository again after a disconnect that did not go through", "space", id, "error", rerr)
 		}
 		return held

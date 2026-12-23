@@ -250,7 +250,7 @@ func (b bucketBackend) fetch(o store.BucketObject) error {
 	}
 	client, err := b.m.bucketClient(ctx)
 	if err != nil {
-		return &space.UnavailableError{Msg: "The attachment bucket is not set up.", Err: fmt.Errorf("%w: %w", errBucketNotSetUp, err)}
+		return &space.UnavailableError{Msg: "The attachment bucket is not set up.", Err: err}
 	}
 	body, err := client.Get(ctx, client.Key(b.id, o.Path), o.Bytes)
 	if err != nil {

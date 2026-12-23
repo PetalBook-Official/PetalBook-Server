@@ -137,7 +137,8 @@ type Repo struct {
 	// known: the table is what the branch holds, or held when last fetched:
 	// read from a fetched commit, or the remote answered. While it is not, a
 	// path the table does not have may well be in the repository.
-	known atomic.Bool
+	lookWaits func() // a test is told that a look waits for a place
+	known     atomic.Bool
 
 	used atomic.Bool
 	seq  atomic.Int64

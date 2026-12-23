@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"petalbook.app/core/engine/gitstore"
 )
@@ -67,3 +69,33 @@ func TestClosingTheRepositoryEndsTheLookAtIt(t *testing.T) {
 }
 
 const testLimit = 5e9
+
+// A look that waits for one of the server's places holds nothing that the
+// repository's operations need, and closing the repository ends the wait.
+func TestALookThatWaitsForAPlaceHoldsNothingUp(t *testing.T) {
+	r := openRepo(t, "s", remoteWith(t, 1), newCache(t), nil)
+	r.o.Looks = make(chan struct{}, 1)
+	r.o.Looks <- struct{}{}
+	waits := make(chan struct{})
+	r.lookWaits = sync.OnceFunc(func() { close(waits) })
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	looked := make(chan struct{})
+	go func() { defer close(looked); r.Damage(ctx) }()
+	<-waits
+	for what, f := range map[string]func(){
+		"a refresh": func() { r.Refresh(context.Background(), true) },
+		"closing":   r.CloseWait,
+		"the look":  func() { <-looked },
+	} {
+		done := make(chan struct{})
+		go func() { defer close(done); f() }()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Errorf("%s waits for a place", what)
+			cancel()
+			<-done
+		}
+	}
+}

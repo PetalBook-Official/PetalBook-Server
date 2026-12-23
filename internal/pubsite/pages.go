@@ -791,16 +791,21 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 			f, size, _, err = s.opt.Spaces.OpenPublicAsset(ctx, id, rel)
 		}
 		if err != nil {
-			// One that is there and cannot be had for now stops the push.
+			// Only one that is not there is passed over in silence. One that will
+			// not be had by waiting is left out and said to be; anything else
+			// stops the push, to be tried again.
 			var ue *space.UnavailableError
 			var nc *space.NotCachedError
-			// One that will not be had by waiting is left out instead.
-			if errors.As(err, &ue) || errors.As(err, &nc) {
+			switch {
+			case errors.Is(err, spaces.ErrNotFound), errors.Is(err, space.ErrNotFound):
+			case errors.As(err, &ue) || errors.As(err, &nc):
 				if why := spaces.AssetPushReason(err); why == "" {
 					plan.unavailable = err
 				} else {
 					plan.lost[rel] = why
 				}
+			default:
+				plan.unavailable = err
 			}
 			return 0, false
 		}

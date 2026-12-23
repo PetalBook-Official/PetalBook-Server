@@ -78,8 +78,10 @@ func unreadable(gd string) bool {
 // Damage says what is wrong with the meta repository at dir, "" when nothing
 // is found, or nothing can be told. It reads HEAD and has Git walk from the
 // refs to every commit and tree (the contents a partial clone leaves on its
-// promisor remote are not missing to it).
-func Damage(ctx context.Context, dir string, run gitstore.Runner) string {
+// promisor remote are not missing to it), then lists the tree of the branch's
+// tip: to fsck, what an unreadable pack of a partial clone held counts as
+// left on the remote.
+func Damage(ctx context.Context, dir, branch string, run gitstore.Runner) string {
 	if gd := filepath.Join(dir, ".git"); !isDir(gd) || unreadable(gd) {
 		return ""
 	}
@@ -89,7 +91,21 @@ func Damage(ctx context.Context, dir string, run gitstore.Runner) string {
 	case headBroken:
 		return "HEAD is empty or not a reference"
 	}
-	err := gitstore.New(gitstore.Options{Dir: dir, Runner: run}).CheckConnectivity(ctx)
+	git := gitstore.New(gitstore.Options{Dir: dir, Runner: run})
+	if what := judge(ctx, "git fsck", git.CheckConnectivity(ctx)); what != "" {
+		return what
+	}
+	tip := git.RemoteTip(ctx, branch)
+	if tip == "" {
+		return ""
+	}
+	_, err := git.ListTree(ctx, tip) // local: nothing is fetched for it
+	return judge(ctx, "git ls-tree", err)
+}
+
+// judge says what the failure of a check says is wrong with the clone, "" for
+// none, or one that is not the clone's.
+func judge(ctx context.Context, check string, err error) string {
 	var ge *gitstore.GitError
 	if err == nil || ctx.Err() != nil || !errors.As(err, &ge) || ge.ExitCode() <= 0 {
 		return "" // not run, or stopped
@@ -101,32 +117,58 @@ func Damage(ctx context.Context, dir string, run gitstore.Runner) string {
 		}
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(ge.Stderr), "\n")
-	return fmt.Sprintf("git fsck ended with %d: %s", ge.ExitCode(), gitstore.Scrub(line))
+	return fmt.Sprintf("%s ended with %d: %s", check, ge.ExitCode(), gitstore.Scrub(line))
 }
 
 // Damage is the package's Damage of this repository's directory, while nothing
 // fetches into it. "" for a closed repository, and closing it ends the look.
 func (r *Repo) Damage(ctx context.Context) string {
-	r.opMu.Lock()
-	defer r.opMu.Unlock()
-	if r.ctx.Err() != nil {
-		return ""
-	}
-	// Taken only now: a look that waits for its repository is in no one's way.
-	if r.o.Looks != nil {
-		select {
-		case r.o.Looks <- struct{}{}:
-			defer func() { <-r.o.Looks }()
-		case <-ctx.Done():
-			return ""
-		}
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
-	return Damage(ctx, r.o.Dir, r.o.Runner)
+	done, ok := r.lockForLook(ctx)
+	if !ok {
+		return ""
+	}
+	defer done()
+	return Damage(ctx, r.o.Dir, r.o.Branch, r.o.Runner)
 }
+
+// lockForLook takes opMu and one of the server's places for looks, and waits
+// for neither while it holds the other: a look that waits for its repository
+// keeps no place from others, and one that waits for a place keeps nothing
+// from its repository. done gives both back; false when ctx ends first.
+func (r *Repo) lockForLook(ctx context.Context) (done func(), ok bool) {
+	for {
+		r.opMu.Lock()
+		if ctx.Err() != nil || r.ctx.Err() != nil {
+			r.opMu.Unlock()
+			return nil, false
+		}
+		if r.o.Looks == nil {
+			return r.opMu.Unlock, true
+		}
+		select {
+		case r.o.Looks <- struct{}{}:
+			return func() { <-r.o.Looks; r.opMu.Unlock() }, true
+		default:
+		}
+		r.opMu.Unlock()
+		if r.lookWaits != nil {
+			r.lookWaits()
+		}
+		select {
+		case r.o.Looks <- struct{}{}:
+			<-r.o.Looks // one is free: try for both again
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
+}
+
+// Closed reports whether the repository was closed: a look at it says nothing.
+func (r *Repo) Closed() bool { return r.ctx.Err() != nil }
 
 // failed tells the owner of the repository that an operation on it did not
 // work, unless its caller or Close stopped it.

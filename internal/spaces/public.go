@@ -70,6 +70,9 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 	if err != nil {
 		if errors.Is(err, space.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 			if repo != nil && repo.Unknown(below) {
+				if r := repo.repo(); r != nil {
+					m.refreshUnknown(id, r)
+				}
 				return nil, 0, "", errAssetsUnknown()
 			}
 			return nil, 0, "", ErrNotFound
