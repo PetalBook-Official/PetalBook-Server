@@ -22,13 +22,15 @@ func TestARefreshThatWorksLooksAtADamagedCloneAgain(t *testing.T) {
 		lookAgain(a, h)
 		mark := markClone(t, a)
 		a.r.setDown(true)
-		// What a power cut leaves of a pack being written: git still fetches
-		// around it, and a look finds it.
-		for _, ext := range []string{".pack", ".idx"} {
-			p := filepath.Join(a.m.assetsDir(a.in.ID), ".git", "objects", "pack", "pack-"+strings.Repeat("0", 40)+ext)
-			if err := os.WriteFile(p, nil, 0o444); err != nil {
-				t.Fatal(err)
-			}
+		// A ref to an object that was never written: git still fetches around it,
+		// and a look finds it. (An empty pack is damage to some versions of Git
+		// and nothing to others.)
+		p := filepath.Join(a.m.assetsDir(a.in.ID), ".git", "refs", "tags", "cut")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(strings.Repeat("1", 40)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
 		}
 		a.m.healAssets(a.in.ID)
 		a.m.waitAssetHeal(a.in.ID)

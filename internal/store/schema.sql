@@ -431,11 +431,13 @@ CREATE TABLE drafts (
   updated  BIGINT NOT NULL,
   held     BIGINT NOT NULL DEFAULT 0,
   due      BIGINT NOT NULL,
+  applying BIGINT NOT NULL DEFAULT 0,
   meta     TEXT COLLATE "C" NOT NULL,
   body     TEXT COLLATE "C" NOT NULL,
   PRIMARY KEY (space_id, page_id, user_id)
 );
 CREATE INDEX drafts_due ON drafts(held, due);
+CREATE INDEX drafts_applying ON drafts(applying) WHERE applying = 1;
 -- Deleting a person deletes their drafts (the foreign key's cascade).
 CREATE INDEX drafts_user ON drafts(user_id);
 
