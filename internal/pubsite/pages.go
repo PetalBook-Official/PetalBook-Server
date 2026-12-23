@@ -647,19 +647,40 @@ func (s *Service) pushOnce(id string, force, due bool) {
 	defer done()
 	// The site was built without the target: meanwhile it may have been turned
 	// off, or given to another space, whose site this one must not replace.
-	switch cur, err := store.PublishOfSpace(ctx, q, id); {
-	case errors.Is(err, store.ErrNotFound):
+	ours := func() error {
+		cur, err := store.PublishOfSpace(ctx, q, id)
+		if err == nil && (cur.Github != g || !s.pushes(ctx, cur.Tenant, cur.PublishRow, cur.Off)) {
+			return errTargetGone
+		}
+		return err
+	}
+	gone := func(err error) {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case errors.Is(err, errTargetGone):
+			s.mu.Lock()
+			if !s.closed {
+				s.pagesKickLocked(id)
+			}
+			s.mu.Unlock()
+		default:
+			failed(err)
+		}
+	}
+	if err := ours(); err != nil {
+		gone(err)
 		return
-	case err != nil:
+	}
+	// Pages may have been withdrawn or changed meanwhile as well.
+	now, err := s.pagesPlan(ctx, id, site, g, st)
+	if err != nil {
 		failed(err)
 		return
-	case cur.Github != g || !s.pushes(ctx, cur.Tenant, cur.PublishRow, cur.Off):
-		s.mu.Lock()
-		if !s.closed {
-			s.pagesKickLocked(id)
-		}
-		s.mu.Unlock()
-		return
+	}
+	changed := now.fp != plan.fp
+	if changed {
+		now.take(plan)
+		plan = now
 	}
 	rec, err := store.PagesFiles(ctx, q, g.Repo, g.Branch)
 	if err != nil {
@@ -716,7 +737,7 @@ func (s *Service) pushOnce(id string, force, due bool) {
 	// An attachment that left the cache since the site was built is waited for
 	// again, each on its own, until one cannot be had.
 	sending := assetrepo.WithoutBudget(ctx)
-	rebuild := !maps.Equal(rec, seen)
+	rebuild := changed || !maps.Equal(rec, seen)
 	plan.rec = rec
 	for {
 		if rebuild {
@@ -757,6 +778,19 @@ func (s *Service) pushOnce(id string, force, due bool) {
 		// beside them; and as it is, after. The fingerprint goes first, so that a push
 		// that does not reach its end is not taken as made.
 		pending := func(intended map[string]ghpages.Recorded) error {
+			// Sending took its time too: the last look before the branch moves.
+			if err := ours(); err != nil {
+				return errors.Join(errTargetGone, err)
+			}
+			now, err := s.pagesPlan(ctx, id, site, g, st)
+			if err != nil {
+				return err
+			}
+			if !now.hasAll(plan) {
+				now.take(plan)
+				plan = now
+				return errWithdrawn
+			}
 			st.Fingerprint = ""
 			if err := store.PutPagesPush(ctx, q, st); err != nil {
 				return err
@@ -777,6 +811,13 @@ func (s *Service) pushOnce(id string, force, due bool) {
 			return store1(ctx, withFiles(files, keep))
 		}
 		res, info, err = s.pushTo(sending, id, true, inst, users, g.Repo, g.Branch, &send, goBy, true, pending, nil)
+		if errors.Is(err, errWithdrawn) {
+			continue // each time there is a page less
+		}
+		if errors.Is(err, errTargetGone) {
+			gone(err)
+			return
+		}
 		var bad *assetReadError
 		if errors.As(err, &bad) && plan.marked[bad.rel] == nil {
 			// Built again with that one marked, and with every other that is not
@@ -820,6 +861,8 @@ func (s *Service) pushOnce(id string, force, due bool) {
 		s.log.Warn("could not store what was written to GitHub Pages", "space", id, "error", err)
 	}
 	for _, c := range res.Conflicts {
+		// What somebody changed there is said once, also when it cannot be read now.
+		left = slices.DeleteFunc(left, func(l leftItem) bool { return l.Path == c.Path })
 		left = append(left, leftItem{Path: c.Path, Reason: c.Reason})
 	}
 	lb, _ := json.Marshal(left)
@@ -1202,6 +1245,27 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 func (p *pagesPlan) reset() {
 	p.lost, p.waiting, p.kept = map[string]string{}, map[string]bool{}, map[string]int64{}
 }
+
+// take gives a plan made again in the same push what the first one learned.
+func (p *pagesPlan) take(old *pagesPlan) {
+	p.rec, p.marked, p.there, p.probe = old.rec, old.marked, old.there, old.probe
+}
+
+// hasAll reports whether every page of old is public still.
+func (p *pagesPlan) hasAll(old *pagesPlan) bool {
+	ids := map[string]bool{}
+	for _, pg := range p.spec.Pages {
+		ids[pg.ID] = true
+	}
+	return !slices.ContainsFunc(old.spec.Pages, func(pg publish.SitePage) bool { return !ids[pg.ID] })
+}
+
+var (
+	// errWithdrawn: a page of the site that was about to go out is no longer public.
+	errWithdrawn = errors.New("a page was withdrawn")
+	// errTargetGone: the space no longer publishes to the target.
+	errTargetGone = errors.New("the target is no longer the space's")
+)
 
 // onSite reports whether the site has the attachment at rel already, as the
 // record says the server wrote it, and it is not known to have changed since:

@@ -1,0 +1,126 @@
+package api_test
+
+import (
+	"encoding/json"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"petalbook.app/server/internal/api"
+)
+
+// A kept picture that somebody changed on the branch is listed once.
+func TestAKeptPictureChangedOnTheBranchIsListedOnce(t *testing.T) {
+	t.Parallel()
+	var fail atomic.Bool
+	var alpha atomic.Value
+	var asked atomic.Int32
+	eachAccounts(t, pagesOpts(alphaFault(&fail, &alpha, &asked)), func(t *testing.T, a *acc) {
+		fail.Store(false)
+		alpha.Store("")
+		e, _, beta := withPictures(t, a, &fail, &alpha)
+		theirs := map[string][]byte{}
+		for p := range e.files() {
+			if strings.HasSuffix(p, ".png") {
+				theirs[p] = []byte("THEIRS")
+			}
+		}
+		a.fake.GitData().Commit("tang-gh", "site", "gh-pages", theirs, nil, "theirs")
+		editBody(t, e, beta, "hello")
+		eventually(t, "the push", func() bool {
+			return strings.Contains(string(e.files()["beta/index.html"]), "hello") && len(e.notPublished(t)) > 0
+		})
+		a.h.WaitPublic()
+		b, _ := json.Marshal(e.notPublished(t))
+		for p := range theirs {
+			if n := strings.Count(string(b), `"`+p+`"`); n > 1 {
+				t.Errorf("%s is listed %d times: %s", p, n, b)
+			}
+		}
+		if !strings.Contains(string(b), ".png") {
+			t.Errorf("not listed: %s", b)
+		}
+		fail.Store(false)
+	})
+}
+
+// A page withdrawn, or a text changed, while a push waits for an attachment or
+// sends one never reaches the branch, also not its history.
+func TestWhatIsWithdrawnDuringAPushDoesNotGoOut(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"building", "sending"} {
+		for _, how := range []string{"withdrawn", "deleted", "changed"} {
+			if when == "sending" && how == "changed" {
+				continue // the next push brings the change
+			}
+			t.Run(when+" "+how, func(t *testing.T) {
+				t.Parallel()
+				var arm, leaked atomic.Bool
+				var look atomic.Value
+				in, goOn := make(chan struct{}, 4), make(chan struct{}, 4)
+				stop := func(string) error {
+					if arm.CompareAndSwap(true, false) {
+						in <- struct{}{}
+						<-goOn
+					}
+					return nil
+				}
+				opts := pagesOpts(func(o *api.Options) {
+					if when == "building" {
+						o.PagesAssetFault = stop
+					} else {
+						o.PagesReadFault = stop
+					}
+					o.PagesRecordFault = func(stage string) error {
+						if f, ok := look.Load().(func()); ok && stage == "final" {
+							f()
+						}
+						return nil
+					}
+				})
+				eachAccounts(t, opts, func(t *testing.T, a *acc) {
+					leaked.Store(false)
+					look.Store(func() {})
+					var none atomic.Bool
+					var first atomic.Value
+					e, _, _ := withPictures(t, a, &none, &first)
+					eventually(t, "the first site", func() bool { return e.files()["beta/index.html"] != nil && settled(t, e) })
+					id := mkPage(t, e.owner, e.sid, "Oops", "x", nil)
+					setBody(t, e, id, "NEVERPUBLIC ![p]("+uploadAsset(t, e.owner, e.sid, id, "p.png", []byte("\x89PNG\x00oops"))+")\n")
+					look.Store(func() {
+						if strings.Contains(string(e.files()["oops/index.html"]), "NEVERPUBLIC") {
+							leaked.Store(true)
+						}
+					})
+					arm.Store(true)
+					page := "/api/spaces/" + e.sid + "/pages/" + id
+					e.owner.do("PUT", page+"/publish", map[string]any{"publish": true}).want(t, 200, "")
+					<-in
+					switch how {
+					case "withdrawn":
+						e.owner.do("PUT", page+"/publish", map[string]any{"publish": false}).want(t, 200, "")
+					case "deleted":
+						e.owner.do("DELETE", page, nil).want(t, 204, "")
+					case "changed":
+						setBody(t, e, id, "better")
+					}
+					goOn <- struct{}{}
+					a.h.WaitPublic()
+					eventually(t, "the end", func() bool { return settled(t, e) })
+					if leaked.Load() {
+						t.Error("what was taken back went out")
+					}
+					f := e.files()
+					if there := f["oops/index.html"] != nil; there != (how == "changed") || f["beta/index.html"] == nil {
+						t.Errorf("on the site: %v", keysOf(f))
+					}
+					// It can be made public again.
+					if how == "withdrawn" {
+						e.owner.do("PUT", page+"/publish", map[string]any{"publish": true}).want(t, 200, "")
+						eventually(t, "the page again", func() bool { return e.files()["oops/index.html"] != nil && settled(t, e) })
+					}
+				})
+			})
+		}
+	}
+}
