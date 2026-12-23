@@ -471,6 +471,46 @@ func TestAnAddressThatIsAnIPStartsWithPasskeysOff(t *testing.T) {
 	}
 }
 
+// Passkeys that are off because of the public URL are said to the
+// administrators while people have one or must use one.
+func TestAdministratorsAreToldWhenTheAddressTurnsPasskeysOff(t *testing.T) {
+	t.Parallel()
+	for _, has := range []string{"nothing", "a passkey", "a person who must", "a role that must"} {
+		t.Run(has, func(t *testing.T) {
+			t.Parallel()
+			eachAccounts(t, accOpts{public: "https://192.0.2.7"}, func(t *testing.T, a *acc) {
+				admin := a.setup("kazuha", pw)
+				a.addUser("tang", pw, "member")
+				tid := mustUserID(t, a, "tang")
+				switch has {
+				case "a passkey":
+					if err := store.InsertPasskey(context.Background(), a.st.Q(), store.PasskeyRow{ID: "old-1", UserID: tid, CredentialID: "b2xk", Credential: `{"id":"b2xk"}`, Name: "Old", RPID: "old.example.test", Created: time.Now().UTC()}); err != nil {
+						t.Fatal(err)
+					}
+				case "a person who must":
+					if _, err := a.st.Q().Exec(context.Background(), `UPDATE users SET passkey_required = 1 WHERE id = ?`, tid); err != nil {
+						t.Fatal(err)
+					}
+				case "a role that must":
+					row := store.LayeredRow{Layer: store.LayeredSite, Key: settings.SigninPasskeyRoles, Source: store.SourceManual, Value: `["member"]`, Updated: time.Now()}
+					if err := store.PutLayered(context.Background(), a.st.Q(), row); err != nil {
+						t.Fatal(err)
+					}
+					settings.Of(a.st).Invalidate()
+				}
+				sec := admin.do("GET", "/api/admin/security", nil).want(t, 200, "")
+				if told := strings.Contains(sec.raw, `"passkeys_off_public_url"`); told != (has != "nothing") {
+					t.Fatal(sec.raw)
+				}
+				r := admin.putSetting("signin.passkeyRoles", []string{"admin"}).want(t, 400, "passkey_unavailable")
+				if !strings.Contains(r.raw, "host name") {
+					t.Error(r.raw)
+				}
+			})
+		})
+	}
+}
+
 // A passkey made for another host cannot be used here, so it does not count:
 // a person required to use one signs in with the password into a held session
 // and registers a new one.

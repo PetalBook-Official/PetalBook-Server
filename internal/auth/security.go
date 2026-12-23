@@ -383,7 +383,7 @@ func (s *Service) bindSettings() {
 			// asks is for the organisation (the site's lock-out check counts the
 			// site's roles).
 			if len(roles) > 0 && !s.passkeysOn(st) {
-				return nil, coded(400, "passkey_unavailable", "Passkeys cannot be used here: they need a --public-url that is https, and passkeys switched on.")
+				return nil, coded(400, "passkey_unavailable", "Passkeys cannot be used here: they need a --public-url with a host name (not an IP address) that is https, and passkeys switched on.")
 			}
 			return roles, nil
 		}
@@ -549,7 +549,7 @@ func (s *Service) checkPasskeys(ctx context.Context, enabled bool, roles []strin
 	}
 	hostOK := s.passkeyHostOK()
 	if len(roles) > 0 && !hostOK || enabled && !curEnabled && required > 0 && !hostOK {
-		return coded(400, "passkey_unavailable", "Passkeys need a --public-url that is https (or http on a loopback name).")
+		return coded(400, "passkey_unavailable", "Passkeys need a --public-url with a host name (not an IP address) that is https, or http on localhost.")
 	}
 	if !enabled && required > 0 {
 		return coded(400, "passkey_requirement_unsatisfiable", "A passkey is required of someone: lift the requirements before switching passkeys off.")

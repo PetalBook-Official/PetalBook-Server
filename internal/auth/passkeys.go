@@ -70,8 +70,25 @@ func (s *Service) passkeyHostOK() bool {
 	return u.Scheme == "http" && (host == "localhost" || strings.HasSuffix(host, ".localhost"))
 }
 
+// passkeysLeftOff reports whether passkeys are off because of the public URL
+// while somebody has one or must use one.
+func (s *Service) passkeysLeftOff(ctx context.Context) bool {
+	st := s.sec(ctx)
+	if s.passkeyHostOK() || !st.Passkeys.Enabled {
+		return false
+	}
+	if n, err := store.PasskeysOfOtherHost(ctx, s.st.Q(), ""); err == nil && n > 0 {
+		return true
+	}
+	required, _, err := store.CountPasskeyRequired(ctx, s.st.Q(), st.Passkeys.RequireRoles)
+	return err == nil && required > 0
+}
+
 func (s *Service) initPasskeys(ctx context.Context) error {
 	if !s.passkeyHostOK() {
+		if s.passkeysLeftOff(ctx) {
+			s.log.Warn("passkeys are off because the --public-url has no host name over https (or http on localhost): passkeys cannot be used and a requirement to use one is not enforced")
+		}
 		return nil
 	}
 	u, _ := url.Parse(s.cfg.PublicURL)
