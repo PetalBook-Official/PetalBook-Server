@@ -536,7 +536,12 @@ func (m *Manager) runMove(ctx context.Context, r *moveRun) error {
 		return fmt.Errorf("%w: a move to a remote of its own is the owner's connection", ErrInvalid)
 	}
 	if !m.beginStorageMove(req.SpaceID, jobID) {
-		return fmt.Errorf("%w: it is being moved or connected already", ErrMoveBusy)
+		err := fmt.Errorf("%w: it is being moved or connected already", ErrMoveBusy)
+		if r.resume != nil {
+			// A second mover marks the space before it finds this job and leaves.
+			return jobs.Later{At: r.p.Now().Add(30 * time.Second), Err: err}
+		}
+		return err
 	}
 	defer m.endStorageMove(req.SpaceID)
 	// A bulk move and a merge come here without the space's job lock. Asked once
@@ -694,7 +699,8 @@ func (r *moveRun) toServer(ctx context.Context) error {
 		if _, ok := sp.Remote(); !ok {
 			if rerr := m.connectRetry(rctx, sp, *m.remoteOptions(id, old)); rerr != nil {
 				m.log.Error("a space could not follow its remote again after a move to the server failed", "space", id, "error", rerr)
-				return errors.Join(cause, fmt.Errorf("the space could not be put back on its old remote (it has everything, and the next start follows it): %w", rerr))
+				// Not waited out: the space is not where its record says.
+				return finalError{errors.Join(cause, fmt.Errorf("the space could not be put back on its old remote (it has everything, and the next start follows it): %w", rerr))}
 			}
 		}
 		return cause
@@ -713,6 +719,10 @@ func (r *moveRun) toServer(ctx context.Context) error {
 			return err
 		}
 		files = repo.Files()
+	}
+	if err := m.pullOld(ctx, id, sp); err != nil {
+		reattach()
+		return err
 	}
 	// The changes waiting for their push go out first, to the old remote. From
 	// here the space is local, so the attachments written into it are in no
@@ -1119,10 +1129,13 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 				newRepo.CloseWait()
 			}
 		}()
-		if err := m.copyAssets(ctx, oldRepo, newRepo); err != nil {
+		copied, err := m.copyAssets(ctx, oldRepo, newRepo)
+		if err != nil {
 			return fmt.Errorf("the attachments could not be copied: %w", err)
 		}
-		r.advanced()
+		if copied > 0 {
+			r.advanced()
+		}
 	}
 	if err := m.moveHook(ctx, id, "assets-copied"); err != nil {
 		return err
@@ -1141,7 +1154,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	if err := r.prePush(ctx, sp, &newRow); err != nil {
 		// What did not go in pieces would go no better in one push at the switch.
 		// A job that can go on later keeps the pieces the repository has for then.
-		return err
+		return r.ownLater(ctx, &newRow, err)
 	}
 	if err := m.moveHook(ctx, id, "pushed"); err != nil {
 		return err
@@ -1167,8 +1180,11 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		if err := m.quiet(ctx, oldRepo); err != nil {
 			return err
 		}
-		if err := m.copyAssets(ctx, oldRepo, newRepo); err != nil {
+		if _, err := m.copyAssets(ctx, oldRepo, newRepo); err != nil {
 			return fmt.Errorf("the attachments could not be copied: %w", err)
+		}
+		if err := m.dropRemoved(ctx, oldRepo, newRepo); err != nil {
+			return fmt.Errorf("the attachments removed meanwhile could not be removed: %w", err)
 		}
 		if err := m.checkAssetsThere(ctx, oldRepo, newRepo); err != nil {
 			return err
@@ -1184,18 +1200,38 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	ro := m.remoteOptions(id, &newRow)
 	ro.OnStatus = g.note
 	ro.Partial = false
+	if oldRow != nil {
+		if err := m.pullOld(ctx, id, sp); err != nil {
+			return err
+		}
+	}
 	if err := r.ownHistory(ctx, &newRow); err != nil {
+		return r.ownLater(ctx, &newRow, err)
+	}
+	if err := sp.Flush(); err != nil {
+		return err
+	}
+	root, _ := m.paths(id)
+	if err := r.beforeSwitch(ctx, gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe}).Head(ctx)); err != nil {
 		return err
 	}
 	if err := m.connectRetry(ctx, sp, *ro); err != nil {
 		return fmt.Errorf("the history could not be pushed to the new repository: %w", err)
 	}
-	revert := func(cause error) error {
+	connected, _ := sp.Remote()
+	if r.resume != nil && connected.LastGood != "" {
+		r.resume.cp.Pushing, r.resume.cp.Landed = connected.LastGood, connected.LastGood
+		if err := r.checkpoint(); err != nil {
+			m.log.Warn("could not record what a move pushed", "space", id, "error", err)
+		}
+	}
+	// revert goes back to the old remote (or none). stuck says it could not and
+	// the space goes on following the new one.
+	revert := func(cause error) (stuck bool, _ error) {
 		if errors.Is(cause, ErrMoveCrash) {
 			<-ctx.Done()
-			return ctx.Err()
+			return false, ctx.Err()
 		}
-		// Back to the old remote (or none): all or nothing.
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
 		var rerr error
@@ -1204,27 +1240,36 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		} else {
 			rerr = m.connectRetry(rctx, sp, *m.remoteOptions(id, oldRow))
 		}
-		if rerr != nil {
-			m.log.Error("a space could not follow its old remote again after a failed move", "space", id, "error", rerr)
-			return errors.Join(cause, fmt.Errorf("the space could not be put back on its old remote (it still has everything, and the next start follows the old remote): %w", rerr))
+		if rerr == nil {
+			return false, cause
 		}
-		return cause
+		m.log.Error("a space could not follow its old remote again after a failed move", "space", id, "cause", cause, "error", rerr)
+		url, _, _ := sp.RemoteInfo()
+		// Not waited out: the space is not where its record says.
+		return url == newRow.URL, finalError{errors.Join(cause, fmt.Errorf("the space could not be put back on its old remote (it still has everything, and the next start follows the old remote): %w", rerr))}
 	}
-	if err := m.moveHook(ctx, id, "switched"); err != nil {
-		return revert(err)
+	// What was pushed and read back is kept when the way back is shut: the
+	// record must name the repository the space follows.
+	check := func() error {
+		if err := m.moveHook(ctx, id, "switched"); err != nil {
+			return err
+		}
+		st, _ := sp.Remote()
+		r.at("verify", 4)
+		// 5. Verify: the new remote's branch is read back from it.
+		if err := m.verifyRemote(ctx, id, &newRow, st.LastGood); err != nil {
+			return err
+		}
+		return m.moveHook(ctx, id, "verified")
 	}
-	st, _ := sp.Remote()
-	r.at("verify", 4)
-
-	// 5. Verify: the new remote's branch is read back from it.
-	if err := m.verifyRemote(ctx, id, &newRow, st.LastGood); err != nil {
-		return revert(err)
-	}
-	if err := m.moveHook(ctx, id, "verified"); err != nil {
-		return revert(err)
+	if err := check(); err != nil {
+		if stuck, err := revert(err); !stuck {
+			return err
+		}
 	}
 
 	// 6. One transaction.
+	st, _ := sp.Remote()
 	newRow.State, newRow.LastGood, newRow.LastSync = st.State, st.LastGood, st.LastSync
 	dctx := context.WithoutCancel(ctx)
 	err = m.opt.Store.Tx(dctx, func(q store.Q) error {
@@ -1269,7 +1314,8 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		return nil
 	})
 	if err != nil {
-		return revert(err)
+		_, err = revert(err)
+		return err
 	}
 	committed = true
 	g.release()
@@ -1421,19 +1467,19 @@ func (m *Manager) openTrialAssets(ctx context.Context, id, dir string, row *stor
 // copyAssets puts into dst every file src has that dst lacks, in commits of at
 // most assetrepo.MaxCommitBytes. A file at one path with other contents in the
 // two is an error: nothing is overwritten.
-func (m *Manager) copyAssets(ctx context.Context, src, dst *assetrepo.Repo) error {
+func (m *Manager) copyAssets(ctx context.Context, src, dst *assetrepo.Repo) (copied int, _ error) {
 	if _, _, err := src.Refresh(ctx, true); err != nil {
-		return err
+		return copied, err
 	}
 	if _, _, err := dst.Refresh(ctx, true); err != nil {
-		return err
+		return copied, err
 	}
 	have := dst.Files()
 	var todo []string
 	for rel, id := range src.Files() {
 		if cur, ok := have[rel]; ok {
 			if cur != id {
-				return fmt.Errorf("the new attachment repository has a different file at %s", rel)
+				return copied, fmt.Errorf("the new attachment repository has a different file at %s", rel)
 			}
 			continue
 		}
@@ -1452,7 +1498,7 @@ func (m *Manager) copyAssets(ctx context.Context, src, dst *assetrepo.Repo) erro
 				for _, f := range files {
 					f.Close()
 				}
-				return fmt.Errorf("the attachment %s could not be read: %w", todo[i], err)
+				return copied, fmt.Errorf("the attachment %s could not be read: %w", todo[i], err)
 			}
 			if len(chunk) > 0 && n+info.Size > assetrepo.MaxCommitBytes {
 				f.Close()
@@ -1467,11 +1513,28 @@ func (m *Manager) copyAssets(ctx context.Context, src, dst *assetrepo.Repo) erro
 			f.Close()
 		}
 		if err != nil {
-			return err
+			return copied, err
 		}
+		copied += i
 		todo = todo[i:]
 	}
-	return nil
+	return copied, nil
+}
+
+// dropRemoved removes from dst, which the move made and filled from src, what
+// src no longer has.
+func (m *Manager) dropRemoved(ctx context.Context, src, dst *assetrepo.Repo) error {
+	have := src.Files()
+	var gone []string
+	for rel := range dst.Files() {
+		if _, ok := have[rel]; !ok {
+			gone = append(gone, rel)
+		}
+	}
+	sort.Strings(gone)
+	svc := m.serviceIdentity()
+	_, err := dst.RemoveFiles(ctx, gone, "Remove attachments removed while the move waited", svc, svc)
+	return err
 }
 
 // checkAssetsThere checks, on the new repository's remote, that it has every

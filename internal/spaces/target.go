@@ -54,6 +54,8 @@ func (e *TargetError) Unwrap() error { return e.Err }
 type RateLimitedError struct {
 	Msg        string
 	RetryAfter time.Duration
+	// Never says that no wait helps: the cap itself is too small.
+	Never bool
 }
 
 func (e *RateLimitedError) Error() string { return e.Msg }
@@ -324,7 +326,7 @@ func (m *Manager) takeCreates(ctx context.Context, tgt *atTarget, tenant string,
 	}
 	if burst := min(burstOfCreates, perHour); n > burst {
 		if !optional || burst < 1 {
-			return 0, &RateLimitedError{Msg: "This organization's hourly cap on repositories is too small for a space with its attachment repository.", RetryAfter: time.Hour}
+			return 0, &RateLimitedError{Msg: "This organization's hourly cap on repositories is too small for a space with its attachment repository.", RetryAfter: time.Hour, Never: true}
 		}
 		n = burst
 	}

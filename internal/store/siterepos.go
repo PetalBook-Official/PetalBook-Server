@@ -116,7 +116,8 @@ func SpaceTenantAny(ctx context.Context, q Q, spaceID string) (string, error) {
 // SiteTargetHolds is how many spaces a target of the site is still needed by: the
 // spaces that follow it (live), and the ones that have repositories there that the
 // server keeps record of (in the recycle bin, or repositories a move left behind
-// and are to be deleted). A target held by any is never deleted.
+// and are to be deleted), or that a move which waits has made. A target held by
+// any is never deleted.
 func SiteTargetHolds(ctx context.Context, q Q, targetID string) (int, error) {
 	var n int
 	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM (
@@ -124,7 +125,11 @@ func SiteTargetHolds(ctx context.Context, q Q, targetID string) (int, error) {
 		UNION
 		SELECT space_id AS sid FROM storage_target_repos WHERE target_id = ? AND state IN (?, ?) AND space_id <> ''
 	) h`, targetID, targetID, TargetRepoUsed, TargetRepoBehind).Scan(&n)
-	return n, err
+	if err != nil {
+		return 0, err
+	}
+	moving, err := TargetMoveHolds(ctx, q, targetID)
+	return n + moving, err
 }
 
 // PersonInTenant says whether the person is in the tenant as a space's owner may
@@ -332,4 +337,13 @@ func QueueSizeNow(ctx context.Context, q Q, spaceID string) error {
 	}
 	_, err := q.Exec(ctx, `UPDATE space_measure SET size_at = NULL WHERE space_id = ?`, spaceID)
 	return err
+}
+
+// TargetMoveHolds is how many spaces have a repository made at the target that
+// no space follows yet, as a move that waits has: deleting the target would
+// drop its record. One left behind is listed as such and no longer counts.
+func TargetMoveHolds(ctx context.Context, q Q, targetID string) (int, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM storage_target_repos WHERE target_id = ? AND state = ? AND role = ?`, targetID, TargetRepoMade, RoleContent).Scan(&n)
+	return n, err
 }

@@ -84,20 +84,21 @@ func (r *moveRun) orLater(ctx context.Context, err error) error {
 		later jobs.Later
 		ce    *connections.Error
 		rl    *RateLimitedError
+		final finalError
 	)
-	if err == nil || r.resume == nil || ctx.Err() != nil || errors.As(err, &later) {
+	if err == nil || r.resume == nil || ctx.Err() != nil || errors.As(err, &later) || errors.As(err, &final) {
 		return err
 	}
 	now, j := r.p.Now(), r.resume.j
 	switch {
-	case errors.As(err, &rl):
+	case errors.As(err, &rl) && !rl.Never:
 		return jobs.Later{At: now.Add(max(rl.RetryAfter, time.Minute)), Err: err}
 	case errors.As(err, &ce) && ce.Code == connections.CodeRateLimited:
 		return jobs.Later{At: now.Add(max(ce.RetryAfter, time.Minute)), Err: err}
 	case netKind(err) != gitstore.KindOffline && !(ce != nil && ce.Code == connections.CodeUnavailable) && !errors.Is(err, context.DeadlineExceeded):
 		return err
 	case !r.resume.advanced && j.Stalled >= maxFruitless:
-		return fmt.Errorf("the move made no progress in several tries: %w", err)
+		return finalError{fmt.Errorf("the move made no progress in several tries: %w", err)}
 	}
 	wait := 30 * time.Second
 	if !r.resume.advanced && j.Stalled > 1 {
@@ -163,6 +164,55 @@ func (r *moveRun) keptRepo(ctx context.Context, gh connections.Provider, tgt *at
 		return nil, err
 	}
 	return repo, nil
+}
+
+// pullOld takes in what reached the remote the space follows, so that the
+// switch away from it leaves nothing behind there. A remote that is away is
+// waited for; one that refuses (access lost, a repository gone) does not keep the
+// space on it, as moving is the way off such a remote and what it holds stays.
+func (m *Manager) pullOld(ctx context.Context, id string, sp *space.Space) error {
+	if _, ok := sp.Remote(); !ok {
+		return nil
+	}
+	err := sp.Pull(ctx, true)
+	if err == nil {
+		return nil
+	}
+	var ce *connections.Error
+	if ctx.Err() != nil || netKind(err) == gitstore.KindOffline || errors.As(err, &ce) && ce.Code == connections.CodeRateLimited {
+		return fmt.Errorf("what the old remote holds could not be fetched: %w", err)
+	}
+	m.log.Warn("the old remote of a space being moved could not be read", "space", id, "error", err)
+	return nil
+}
+
+// beforeSwitch records the head the new repository is about to be given, so
+// that a later run knows its own pages there.
+func (r *moveRun) beforeSwitch(ctx context.Context, commit string) error {
+	if r.resume == nil || commit == "" {
+		return nil
+	}
+	r.resume.cp.Pushing, r.resume.cp.PushingSent = commit, r.resume.cp.Sent
+	return r.checkpoint()
+}
+
+// ownLater says, where the new repository is refused for what it holds, that
+// this may be the space's own: written there after a switch that did not last.
+func (r *moveRun) ownLater(ctx context.Context, row *store.Remote, err error) error {
+	if r.resume == nil || r.resume.cp.Repo == nil || r.resume.cp.Pushing == "" || !errors.Is(err, ErrConnectConflict) {
+		return err
+	}
+	m, id := r.m, r.pl.SpaceID
+	tip, terr := m.remoteTip(ctx, id, row, m.credential(id, row))
+	if terr != nil || tip == "" {
+		return err
+	}
+	root, _ := m.paths(id)
+	repo := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
+	if ours, aerr := repo.IsAncestor(ctx, r.resume.cp.Pushing, tip); tip != r.resume.cp.Pushing && (aerr != nil || !ours) {
+		return err
+	}
+	return fmt.Errorf("the repository %s holds commits the space does not have, which may be the space's own later edits: look there before deleting it: %w", r.resume.cp.Repo.FullName, err)
 }
 
 // prePush pushes the space's head to the new repository from a scratch
