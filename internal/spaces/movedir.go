@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -44,17 +45,21 @@ func (m *Manager) removeAll(path string) error {
 }
 
 // moveDir moves the directory src to dst (which must not exist): a rename, or a
-// copy and a delete across filesystems.
+// copy and a delete across filesystems. Without an error the move is on the disk;
+// with one it may have been made and not be there yet (syncMove).
 func (m *Manager) moveDir(src, dst string) error {
 	err := m.rename(src, dst)
-	if err == nil || !errors.Is(err, syscall.EXDEV) {
+	if err == nil {
+		return m.syncMove(src, dst)
+	}
+	if !errors.Is(err, syscall.EXDEV) {
 		return err
 	}
 	tmp := dst + partialSuffix
 	if err := os.RemoveAll(tmp); err != nil {
 		return err
 	}
-	if err := copyTree(src, tmp); err != nil {
+	if err := m.copyTree(src, tmp); err != nil {
 		os.RemoveAll(tmp)
 		return err
 	}
@@ -64,7 +69,7 @@ func (m *Manager) moveDir(src, dst string) error {
 	}
 	// The copy must be on disk before the source is set aside: a failed sync
 	// followed by a power cut could otherwise leave no whole copy at all.
-	if err := syncDir(filepath.Dir(dst)); err != nil {
+	if err := m.syncDir(filepath.Dir(dst)); err != nil {
 		return fmt.Errorf("could not make the copy durable: %w", err)
 	}
 	if err := m.recycleStep("recycle:copied"); err != nil {
@@ -79,16 +84,37 @@ func (m *Manager) moveDir(src, dst string) error {
 	if err := os.Rename(src, aside); err != nil { // beside it: the same filesystem
 		return err
 	}
-	syncDir(filepath.Dir(src))
+	if err := m.syncDir(filepath.Dir(src)); err != nil {
+		return fmt.Errorf("could not make the move of the source durable: %w", err)
+	}
 	return m.removeAll(aside)
+}
+
+// syncMove puts on the disk that a directory is at dst and no longer at src: the
+// new place first, so that a power cut leaves it in one of them. The folder it was
+// in may be gone.
+func (m *Manager) syncMove(src, dst string) error {
+	for _, p := range []string{dst, src} {
+		if err := m.syncDir(filepath.Dir(p)); err != nil && (p == dst || !errors.Is(err, os.ErrNotExist)) {
+			return fmt.Errorf("could not make the move of a directory durable: %w", err)
+		}
+	}
+	return nil
 }
 
 // removeLeftovers deletes what a move across filesystems cut short left beside
 // the two places of a directory: a copy not finished (.partial) and a source
 // set aside whose delete did not finish (.moved). None of them is ever the only
-// whole copy. The caller holds the item, so no move of it is running.
-func removeLeftovers(a, b string) error {
+// whole copy. The caller holds the item, so no move of it is running. A .moved
+// goes only when its name is on the disk: a power cut could otherwise bring it
+// back under the real one with files missing, to be taken for whole.
+func (m *Manager) removeLeftovers(a, b string) error {
 	for _, p := range []string{a + partialSuffix, a + movedSuffix, b + partialSuffix, b + movedSuffix} {
+		if strings.HasSuffix(p, movedSuffix) && pathExists(p) {
+			if err := m.syncDir(filepath.Dir(p)); err != nil {
+				return err
+			}
+		}
 		if err := os.RemoveAll(p); err != nil {
 			return err
 		}
@@ -96,9 +122,9 @@ func removeLeftovers(a, b string) error {
 	return nil
 }
 
-// copyTree copies a directory tree: directories, regular files (synced) and
-// symbolic links (as links, never followed), with their permissions.
-func copyTree(src, dst string) error {
+// copyTree copies a directory tree: directories and regular files (each synced)
+// and symbolic links (as links, never followed), with their permissions.
+func (m *Manager) copyTree(src, dst string) error {
 	st, err := os.Lstat(src)
 	if err != nil {
 		return err
@@ -126,7 +152,7 @@ func copyTree(src, dst string) error {
 				return err
 			}
 		case info.IsDir():
-			if err := copyTree(s, d); err != nil {
+			if err := m.copyTree(s, d); err != nil {
 				return err
 			}
 		case info.Mode().IsRegular():
@@ -139,8 +165,7 @@ func copyTree(src, dst string) error {
 	if err := os.Chmod(dst, st.Mode().Perm()); err != nil {
 		return err
 	}
-	syncDir(dst)
-	return nil
+	return m.syncDir(dst)
 }
 
 func copyFile(src, dst string, perm os.FileMode) error {

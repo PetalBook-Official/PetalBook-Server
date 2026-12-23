@@ -106,23 +106,33 @@ func (m *Manager) asideTrees(id string) []string {
 
 // setAsideLostTree is steps 2 and 3: the directory of a space whose repository is
 // gone is moved aside whole and the space is recorded as evicted. It does
-// nothing for a space whose directory is gone or whole.
+// nothing for a space whose directory is gone or whole, but for a tree set aside
+// before: no clone takes the place it had until its move is on the disk, or a
+// power cut could leave neither.
 func (m *Manager) setAsideLostTree(ctx context.Context, id, root string) error {
+	dir := filepath.Join(m.lostGitDir(), id)
+	durable := func() error {
+		if err := errors.Join(m.syncDir(dir), m.syncDir(filepath.Dir(root))); err != nil {
+			return fmt.Errorf("could not make the move of a directory set aside durable: %w", err)
+		}
+		return nil
+	}
 	if !lostGit(root) {
+		if len(m.asideTrees(id)) > 0 {
+			return durable()
+		}
 		return nil
 	}
 	var rnd [3]byte
 	rand.Read(rnd[:])
 	name := m.opt.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(rnd[:])
-	dir := filepath.Join(m.lostGitDir(), id)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := m.mkdirDurable(dir); err != nil {
 		return err
 	}
 	if err := os.Rename(root, filepath.Join(dir, name)); err != nil {
 		return err
 	}
-	syncDir(dir)
-	syncDir(filepath.Dir(root))
+	synced := durable()
 	m.log.Warn("the repository inside a space's directory is gone; the directory is set aside and the space is fetched again from its remote", "space", id, "aside", filepath.Join(dir, name))
 	if err := m.evictHook("refetch:aside"); err != nil {
 		return err
@@ -130,7 +140,10 @@ func (m *Manager) setAsideLostTree(ctx context.Context, id, root string) error {
 	if err := m.setCacheState(context.WithoutCancel(ctx), id, store.CacheEvicted); err != nil {
 		return err
 	}
-	return m.evictHook("refetch:marked")
+	if err := m.evictHook("refetch:marked"); err != nil {
+		return err
+	}
+	return synced
 }
 
 // refetched is what keeping the aside trees of a restore came to.
@@ -384,7 +397,7 @@ func (m *Manager) recoverLostGit(ctx context.Context) error {
 		// clone go on the disk before the trees are removed.
 		err = m.flushRepo(ctx, repo, disk, root, ".git")
 		disk.Close()
-		if err := errors.Join(err, syncDir(filepath.Dir(root))); err != nil {
+		if err := errors.Join(err, m.syncDir(filepath.Dir(root))); err != nil {
 			m.log.Error("could not make what was kept of a tree set aside durable; it stays", "space", id, "error", err)
 			continue
 		}
