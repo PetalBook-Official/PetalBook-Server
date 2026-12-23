@@ -37,8 +37,9 @@ const (
 	// 409 publish_too_large when a page is made public.
 	MaxPages = 10000
 	MaxBytes = 200 << 20
-	// ReadersPerMinute is the most requests a minute one address makes of public pages.
-	ReadersPerMinute = 300
+	// ReadersPerMinute is the most requests a minute one address makes of public
+	// pages: a class behind one address stays below it.
+	ReadersPerMinute = 3000
 	// maxReaderKeys bounds the table of addresses.
 	maxReaderKeys = 100000
 	// defaultDelay is how long a commit waits for more before the pages are rendered.
@@ -117,6 +118,7 @@ type Service struct {
 	pubBase string // PublishURL without a trailing slash
 	appBase string // PublicURL without a trailing slash
 	readers *ratelimit.Bucket
+	traffic *meter
 
 	mu      sync.Mutex
 	active  map[string]bool // spaces that have a publish row with the site target on
@@ -181,6 +183,7 @@ func New(opt Options) *Service {
 	}
 	now := func() time.Time { return opt.Now() }
 	s.readers = ratelimit.NewBucket(maxReaderKeys, ReadersPerMinute, ReadersPerMinute, now).OnFull(ratelimit.Overflow)
+	s.traffic = newMeter(now)
 	return s
 }
 

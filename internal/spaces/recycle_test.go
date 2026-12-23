@@ -446,6 +446,7 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 			"public_redirects":     "the retired slugs of public pages: gone with them",
 			"pages_targets":        "who a GitHub Pages target belongs to, kept on purpose past the space (no foreign key): the sweep removes the files a binned, purged or deleted space published, and then forgets the target",
 			"pages_push":           "the state of the pushes to GitHub Pages: its public row goes with the space's name (see space_publish), so the next sweep of the pushes removes the files it had pushed; a restored space is made public again by its owners",
+			"publish_traffic":      "what a public site sent each day, kept on purpose with no foreign key: deleting and restoring a space does not reset the day",
 			"reports":              "a report outlives the space it is about, its copy kept (no foreign key); it goes with its days",
 			"publish_takedowns":    "an administrator's takedown, kept on purpose with no foreign key and apart from space_publish: it survives the bin and a restore, and only the administrator lifts it",
 			"role_grants":          "a custom role held in a space names it with no foreign key, and is kept while the space is in the bin",
@@ -1164,6 +1165,30 @@ func TestTheDailySweepMarksToDosOfPagesThePersonCanNoLongerReadAndClearsTheOnesT
 		}
 		if _, err := store.GetTodo(ctx, st.Q(), "mia", "MEMBER0001"); err != nil {
 			t.Fatal(err)
+		}
+	})
+}
+
+func TestTheDailySweepDeletesOldDaysOfPublicTraffic(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newRbFix(t, st)
+		ctx := context.Background()
+		now := f.m.opt.Now()
+		day := func(ago int) string { return store.UsageDay(now.AddDate(0, 0, -ago)) }
+		for _, ago := range []int{0, 34, 35, 400} {
+			if err := store.AddPublishTraffic(ctx, st.Q(), day(ago), "S1", store.Traffic{Sent: 1}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.m.sweepTombstonesDaily(ctx)
+		var n int
+		var oldest string
+		if err := st.Q().QueryRow(ctx, `SELECT COUNT(*), MIN(day) FROM publish_traffic`).Scan(&n, &oldest); err != nil {
+			t.Fatal(err)
+		}
+		if n != 2 || oldest != day(34) {
+			t.Fatalf("%d rows, the oldest of %s", n, oldest)
 		}
 	})
 }

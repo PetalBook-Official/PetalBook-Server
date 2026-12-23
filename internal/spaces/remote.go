@@ -282,7 +282,7 @@ func (m *Manager) withSync(ctx context.Context, in []Info) []Info {
 			x.Sync = st
 		}
 		x.Disabled = m.disabled[x.ID]
-		x.Icon = iconOfKey(icons[x.ID])
+		x.Icon = IconOfKey(icons[x.ID])
 		out[i] = x
 	}
 	m.mu.Unlock()

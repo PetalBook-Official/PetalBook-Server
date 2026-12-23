@@ -452,6 +452,9 @@ var isolationRoutes = map[string]isoEntry{
 
 	"GET /api/admin/spaces":         {kind: isoList},
 	"GET /api/admin/spaces/{space}": {kind: isoParam},
+	// The public sites by traffic are read through the caller's scope (traffic_test.go).
+	"GET /api/admin/publishing/traffic":         {kind: isoList},
+	"GET /api/admin/publishing/traffic/{space}": {kind: isoParam},
 	// 3.5 part 4: the storage summary and the lists of people. They read the
 	// usage rows through the caller's scope; B's people are B's ids (the item) or
 	// are not in the list (the others), and ?tenant=B is answered as a tenant

@@ -359,6 +359,13 @@ func (s *server) close() {
 	s.bgCancel()
 	s.jobs.Close() // stops the running jobs and waits for them
 	s.bg.Wait()
+	if s.pub != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := s.pub.CloseTraffic(ctx); err != nil {
+			s.log.Warn("could not write what the public sites sent when closing", "error", err)
+		}
+		cancel()
+	}
 	// What was counted since the meter's own last flush (it ran when the
 	// background work was told to stop): the server has stopped answering by now,
 	// and the database is still open.
