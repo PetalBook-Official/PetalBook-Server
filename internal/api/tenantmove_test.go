@@ -914,6 +914,56 @@ func (f *mvFx) wantUntouched(t *testing.T, a *acc, tenant string, people int, sp
 	}
 }
 
+// A merge that waited looks at the target's totals again when it starts: with no room left it fails as the
+// request would, before it changes anything.
+func TestAMergeWhoseTargetFilledUpWhileItWaitedFailsAndLeavesTheSourceAlone(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f := mergeFx(t, a)
+		// B holds one space and may have no other.
+		setTotals(t, f.root, f.tenB, map[string]any{"spaces": 1})
+		want := f.merge(f.root, f.tenA, f.tenB, false).want(t, 507, "quota_exceeded").body["message"]
+		f.queueJobs(t, a, mergeJob("MERGEAB004", f.tenA, f.tenB))
+		a.restart(t)
+		if j := waitJob(t, f.root, "MERGEAB004"); j["state"] != "failed" || j["error"] != want {
+			t.Fatalf("not failed with %q: %v", want, j)
+		}
+		f.wantUntouched(t, a, f.tenA, 4, f.spaceX)
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM invites WHERE id = ?`, f.inviteA); n != 1 {
+			t.Error("the source's invitation is gone")
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND user_id = ?`, f.tenB, f.userA); n != 0 {
+			t.Error("a membership was copied")
+		}
+	})
+}
+
+// A merge that has begun is not stopped by the totals when it is taken up again: it would leave the source in halves.
+func TestAMergeThatHasBegunFinishesThoughItsTargetFilledUp(t *testing.T) {
+	t.Parallel()
+	p := &moveProbe{}
+	eachAccounts(t, mvOpts(p), func(t *testing.T, a *acc) {
+		f := mergeFx(t, a)
+		f.admA.do("POST", "/api/spaces", map[string]any{"name": "Second"}).want(t, 201, "")
+		// Cut short with one of the two spaces moved.
+		entered := p.block("merge:space")
+		id := f.merge(f.root, f.tenA, f.tenB, false).want(t, 202, "").body["job"].(map[string]any)["id"].(string)
+		<-entered
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE tenant_id = ?`, f.tenA); n != 1 {
+			t.Fatalf("%d spaces are left in the source", n)
+		}
+		setTotals(t, f.root, f.tenB, map[string]any{"spaces": 1})
+		p.set(nil)
+		a.restart(t)
+		if j := waitJob(t, f.root, id); j["state"] != "done" {
+			t.Fatalf("%v", j)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE tenant_id = ?`, f.tenB); n != 3 {
+			t.Errorf("the target has %d spaces", n)
+		}
+	})
+}
+
 // While A merges into B, B cannot merge away (into C, or into A: no chains, no
 // cycles), nothing merges into A, and no space moves into A.
 func TestAMergeIsRefusedWhileItsOrganisationsAreInAnotherMerge(t *testing.T) {
