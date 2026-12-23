@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -54,6 +55,8 @@ type serveConfig struct {
 	// profile is --profile: the site values to seed when the database is empty.
 	profile   string
 	publicURL string
+	// web is the web app to serve in place of the one built in (tests).
+	web fs.FS
 	// publishURL is --publish-url: the address that serves public pages alone.
 	publishURL string
 	// tenantHostBase is --tenant-host-base: {slug}.<base> serves each organisation.
@@ -605,7 +608,11 @@ func runServe(ctx context.Context, c serveConfig) error {
 		// The page's policy lets the widget of every captcha provider in force load (the site's and the organisations').
 		webOpts = append(webOpts, webui.WithCaptcha(func(r *http.Request) []string { return svc.CaptchaProviders(r.Context()) }))
 	}
-	webApp := webui.New(webFS(log), webOpts...)
+	web := c.web
+	if web == nil {
+		web = webFS(log)
+	}
+	webApp := webui.New(web, webOpts...)
 	// Requests still running when the shutdown's grace ends are cancelled,
 	// and the git commands they run (a clone, a push) with them. The cause tells them from those the client
 	// gave up (the log's lines).
