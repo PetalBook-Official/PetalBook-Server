@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -1183,30 +1184,43 @@ type Identity struct {
 // String is the "Name <email>" form the space package takes.
 func (i Identity) String() string { return i.Name + " <" + i.Email + ">" }
 
-// IdentityOf is the Git author for a user: their name and email, with the
-// email falling back to <username>@users.petalbook.invalid. Characters Git
-// would mangle or that would break the "Name <email>" form are dropped.
+// GuestIdentity is the Git author of what somebody without an account writes.
+// It has no "+", so it is never taken for the address of an account.
+func GuestIdentity() Identity {
+	return Identity{Name: "Guest", Email: "guest@" + identityDomain}
+}
+
+// identityDomain is the domain of the addresses in commits. It can never exist
+// (RFC 6761), so nothing can be sent to them.
+const identityDomain = "users.petalbook.invalid"
+
+// IdentityOf is the Git author for a user: their name, and an address made of
+// their id and username, "<id>+<username>@users.petalbook.invalid". The
+// person's own address is never in it: a history is copied to other machines,
+// pushed to other hosts, and cannot be taken back. The id stays when the name
+// or the username changes; it is a hint for a reader and proves nothing, since
+// whoever can push to a space's remote can write any id into a commit.
+//
+// Characters Git would mangle or that would break the "Name <email>" form are
+// dropped, and a name that holds an address is replaced by the username.
 func IdentityOf(u store.User) Identity {
-	clean := func(s string) string {
-		return strings.TrimSpace(strings.Map(func(r rune) rune {
-			if r < 0x20 || r == 0x7f || r == '<' || r == '>' || r == '\n' {
-				return -1
-			}
-			return r
-		}, s))
-	}
-	name, email := clean(u.Name), clean(u.Email)
-	if name == "" {
-		name = clean(u.Username)
+	name := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '<' || r == '>' {
+			return -1
+		}
+		return r
+	}, u.Name))
+	if name == "" || holdsAddress.MatchString(name) {
+		name = u.Username
 	}
 	if name == "" {
 		name = "unknown"
 	}
-	if email == "" || strings.ContainsAny(email, " \t") {
-		email = u.Username + "@users.petalbook.invalid"
-	}
-	return Identity{Name: name, Email: email}
+	return Identity{Name: name, Email: u.ID + "+" + u.Username + "@" + identityDomain}
 }
+
+// holdsAddress finds something of the form x@y in a name.
+var holdsAddress = regexp.MustCompile(`[^\s@]@[^\s@]`)
 
 // Staged is a space whose repository exists on disk but that no one can see
 // yet: it has no database row. Commit it in the same step that makes the row,
