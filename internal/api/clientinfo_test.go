@@ -988,11 +988,13 @@ func TestTheClientOfACancelledRequestIsKept(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		serveUnder(ctx, a, c, "/api/session", appHeader)
-		c.do("GET", "/api/session", nil, clientHeader, appHeader).want(t, 200, "")
-		if got := sessionRows(t, a, "ada"); got[len(got)-1] != "desktop|windows||1.2.0|b7|"+today(a) {
-			t.Fatal(got)
+		for range 2 { // before the next request, and after it
+			if got := sessionRows(t, a, "ada"); got[len(got)-1] != "desktop|windows||1.2.0|b7|"+today(a) {
+				t.Fatal(got)
+			}
+			wantCounts(t, a, today(a), "=1/1", "app=1/1", "desktop.windows=1/1", "desktop.windows 1.2.0=1/1")
+			c.do("GET", "/api/session", nil, clientHeader, appHeader).want(t, 200, "")
 		}
-		wantCounts(t, a, today(a), "=1/1", "app=1/1", "desktop.windows=1/1", "desktop.windows 1.2.0=1/1")
 	})
 }
 

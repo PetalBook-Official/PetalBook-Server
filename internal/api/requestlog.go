@@ -66,12 +66,13 @@ func apiPath(p string) bool {
 	return strings.HasPrefix(p, "/api/") || p == mcpPath || strings.HasPrefix(p, "/scim/") || strings.HasPrefix(p, "/oauth/")
 }
 
-// requestLine is the line a request gets, if it gets one. route is "" for a request that matched none.
-func requestLine(status int, route string, took time.Duration) (level slog.Level, msg string, ok bool) {
+// requestLine is the line a request gets, if it gets one. route is "" for a request that matched none; gone is that
+// the client went away before the answer.
+func requestLine(status int, route string, took time.Duration, gone bool) (level slog.Level, msg string, ok bool) {
 	switch {
-	case status >= 500:
+	case status >= 500 && !gone:
 		return slog.LevelWarn, "request failed", true
-	case status >= 400 && status != http.StatusUnauthorized && status != http.StatusTooManyRequests && route != "":
+	case status >= 400 && !gone && status != http.StatusUnauthorized && status != http.StatusTooManyRequests && route != "":
 		return slog.LevelInfo, "request refused", true
 	case took > slowRequest && !slowByNature[route]:
 		return slog.LevelInfo, "slow request", true
@@ -97,11 +98,11 @@ func (h *Handler) traced(w http.ResponseWriter, r *http.Request) (http.ResponseW
 			status = http.StatusOK
 		}
 		took := time.Since(start)
-		if status < 400 && took <= slowRequest || sw.givenUp() {
+		if status < 400 && took <= slowRequest {
 			return
 		}
 		route := h.routeOf(r, status)
-		level, msg, ok := requestLine(status, route, took)
+		level, msg, ok := requestLine(status, route, took, sw.givenUp())
 		if !ok {
 			return
 		}
@@ -142,6 +143,12 @@ type statusRecorder struct {
 // writing runs into the connection's deadline.
 func (w *statusRecorder) givenUp() bool {
 	return context.Cause(w.ctx) == context.Canceled && !w.late.Load()
+}
+
+// ofLeaving says whether err is only that the client of the request w answers went away. Any other error is a fault,
+// whoever still waits for the answer.
+func ofLeaving(w http.ResponseWriter, err error) bool {
+	return errors.Is(err, context.Canceled) && clientGone(w)
 }
 
 // clientGone is givenUp for the request that w, which may wrap the recorder, answers.

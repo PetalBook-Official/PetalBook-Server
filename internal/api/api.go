@@ -736,8 +736,8 @@ type restoringBody struct {
 func (s *server) fail(w http.ResponseWriter, err error) {
 	if !s.failServer(w, err) {
 		log := s.log
-		if clientGone(w) {
-			log = slog.New(slog.DiscardHandler) // what a request that was given up ran into is no fault
+		if ofLeaving(w, err) {
+			log = slog.New(slog.DiscardHandler)
 		}
 		localapi.Fail(w, err, log)
 	}
