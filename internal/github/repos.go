@@ -38,16 +38,33 @@ func (s *Service) connected(ctx context.Context, userID string) (*store.RepoLink
 	return row, tok, nil
 }
 
-// userFailed turns an error of a call made with a user's token into an answer;
-// a token GitHub no longer accepts ends the connection.
-func (s *Service) userFailed(ctx context.Context, userID string, err error) error {
-	if githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err) {
-		if row, gerr := store.GetRepoLink(ctx, s.opt.Store.Q(), s.id, userID); gerr == nil {
-			s.expire(ctx, row)
-		}
+// userFailed turns an error of a call made with a user's token (after asUser
+// has had its say) into an answer.
+func (s *Service) userFailed(err error) error {
+	if unauthorized(err) {
 		return s.notConnected()
 	}
 	return s.wrap(err)
+}
+
+// unauthorized reports GitHub refusing a token; a rate limit is not that.
+func unauthorized(err error) bool {
+	return githubapp.IsStatus(err, http.StatusUnauthorized) && !limited(err)
+}
+
+// asUser makes a call with a person's token, renewing it once after a 401
+// (connections.Tokens.AsUser); *tok becomes the token the call was last made
+// with, for the calls that follow.
+func (s *Service) asUser(ctx context.Context, userID string, tok *string, call func(tok string) error) error {
+	used, err := s.tok.AsUser(ctx, s.id, userID, *tok, unauthorized, call)
+	*tok = used
+	switch {
+	case errors.Is(err, ErrNoAuthorization), errors.Is(err, ErrAuthorizationExpired):
+		return s.notConnected()
+	case err != nil && !errors.As(err, new(*githubapp.StatusError)):
+		return s.wrap(err)
+	}
+	return err
 }
 
 // noAppFor is how long "the App is not installed for this person" is
@@ -198,7 +215,17 @@ func (s *Service) CreateRepo(ctx context.Context, p *connections.Plan, n connect
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.c.CreateRepo(ctx, token, p.Org, githubapp.NewRepo{Name: n.Name, Private: n.Private, Description: n.Description})
+	var r *githubapp.Repo
+	create := func(tok string) (err error) {
+		r, err = s.c.CreateRepo(ctx, tok, p.Org, githubapp.NewRepo{Name: n.Name, Private: n.Private, Description: n.Description})
+		return err
+	}
+	if p.Via == ViaUser {
+		// A second POST after a 401 is safe: the first made nothing.
+		err = s.asUser(ctx, p.UserID, &token, create)
+	} else {
+		err = create(token)
+	}
 	if err != nil {
 		return nil, s.createError(ctx, p, err)
 	}
@@ -314,7 +341,7 @@ func (s *Service) createError(ctx context.Context, p *connections.Plan, err erro
 		return s.errf(http.StatusForbidden, CodeRefused, "GitHub refused to create the repository: %s.", said)
 	case http.StatusUnauthorized:
 		if p.Via == ViaUser {
-			return s.userFailed(ctx, p.UserID, err)
+			return s.userFailed(err) // asUser has tried again
 		}
 		return s.errf(http.StatusConflict, CodeNotConfigured, "GitHub no longer accepts the App's key; an administrator must fix the App.")
 	}

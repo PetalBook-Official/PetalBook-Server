@@ -70,9 +70,13 @@ func (s *Service) Owners(ctx context.Context, userID, cur string) ([]connections
 		own.NeedsInstall = s.notInstalledFor(ctx, st, row.Login)
 		out = append(out, own)
 	}
-	list, next, err := s.c.UserInstallations(ctx, tok, c.Page)
-	if err != nil {
-		return nil, "", s.userFailed(ctx, userID, err)
+	var list []githubapp.Installation
+	var next int
+	if err := s.asUser(ctx, userID, &tok, func(tok string) (err error) {
+		list, next, err = s.c.UserInstallations(ctx, tok, c.Page)
+		return err
+	}); err != nil {
+		return nil, "", s.userFailed(err)
 	}
 	for _, in := range list {
 		if in.Account.Type != "Organization" || in.Suspended() {
@@ -125,8 +129,11 @@ func (s *Service) Repos(ctx context.Context, userID string, q connections.RepoQu
 		if tok == "" {
 			return nil, "", s.notConnected()
 		}
-		if list, next, err = s.c.UserRepos(ctx, tok, c.Page); err != nil {
-			return nil, "", s.userFailed(ctx, userID, err)
+		if err = s.asUser(ctx, userID, &tok, func(tok string) (err error) {
+			list, next, err = s.c.UserRepos(ctx, tok, c.Page)
+			return err
+		}); err != nil {
+			return nil, "", s.userFailed(err)
 		}
 	case q.Installation > 0:
 		claim, err := s.claimOf(ctx, sc, q.Installation)
@@ -146,11 +153,14 @@ func (s *Service) Repos(ctx context.Context, userID string, q connections.RepoQu
 		if tok == "" {
 			return nil, "", s.errf(http.StatusNotFound, CodeNotFound, "No such installation.")
 		}
-		if list, next, err = s.c.UserInstallationRepos(ctx, tok, q.Installation, c.Page); err != nil {
+		if err = s.asUser(ctx, userID, &tok, func(tok string) (err error) {
+			list, next, err = s.c.UserInstallationRepos(ctx, tok, q.Installation, c.Page)
+			return err
+		}); err != nil {
 			if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden) && !limited(err) {
 				return nil, "", s.errf(http.StatusNotFound, CodeNotFound, "No such installation.")
 			}
-			return nil, "", s.userFailed(ctx, userID, err)
+			return nil, "", s.userFailed(err)
 		}
 	default:
 		return nil, "", s.errf(http.StatusBadRequest, CodeInvalid, "Give installation or mine=true.")
@@ -224,9 +234,13 @@ func (s *Service) planCreate(ctx context.Context, sc spaceCtx, owner string) (*c
 		return nil, s.notConnected()
 	}
 	for page := 1; page > 0 && page <= maxOwnerPages; {
-		list, next, err := s.c.UserInstallations(ctx, tok, page)
-		if err != nil {
-			return nil, s.userFailed(ctx, userID, err)
+		var list []githubapp.Installation
+		var next int
+		if err := s.asUser(ctx, userID, &tok, func(tok string) (err error) {
+			list, next, err = s.c.UserInstallations(ctx, tok, page)
+			return err
+		}); err != nil {
+			return nil, s.userFailed(err)
 		}
 		for _, in := range list {
 			if in.Account.Type == "Organization" && !in.Suspended() && strings.EqualFold(in.Account.Login, owner) {
@@ -273,8 +287,9 @@ func (s *Service) ChooseCredential(ctx context.Context, p *connections.Plan, rep
 			}
 			if !ok {
 				if _, tok, cerr := s.connected(ctx, p.UserID); cerr == nil && tok != "" {
-					if aerr := s.c.AddRepoToInstallation(ctx, tok, in.ID, repo.ID); aerr != nil && !githubapp.IsStatus(aerr, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity) {
-						return nil, s.userFailed(ctx, p.UserID, aerr)
+					aerr := s.asUser(ctx, p.UserID, &tok, func(tok string) error { return s.c.AddRepoToInstallation(ctx, tok, in.ID, repo.ID) })
+					if aerr != nil && !githubapp.IsStatus(aerr, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity) {
+						return nil, s.userFailed(aerr)
 					} else if aerr == nil {
 						if ok, err = s.reaches(ctx, st, in.ID, repo.ID); err != nil {
 							return nil, err
@@ -362,12 +377,15 @@ func (s *Service) existingUser(ctx context.Context, userID, owner, name string) 
 	if tok == "" {
 		return nil, nil, s.notConnected()
 	}
-	r, err := s.c.GetRepo(ctx, tok, owner, name)
-	if err != nil {
+	var r *githubapp.Repo
+	if err := s.asUser(ctx, userID, &tok, func(tok string) (err error) {
+		r, err = s.c.GetRepo(ctx, tok, owner, name)
+		return err
+	}); err != nil {
 		if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden) && !limited(err) {
 			return nil, nil, s.errf(http.StatusForbidden, CodeOwnerNotAllowed, "Your GitHub connection cannot push to %s/%s.", owner, name)
 		}
-		return nil, nil, s.userFailed(ctx, userID, err)
+		return nil, nil, s.userFailed(err)
 	}
 	if !r.Permissions.Push {
 		return nil, nil, s.errf(http.StatusForbidden, CodeOwnerNotAllowed, "Your GitHub connection cannot push to %s.", r.FullName)

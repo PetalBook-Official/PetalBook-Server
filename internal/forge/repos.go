@@ -55,62 +55,17 @@ func isUnauthorized(err error) bool {
 	return errors.As(err, &se) && se.Status == http.StatusUnauthorized && !se.RateLimited
 }
 
-// asUser makes a call with a person's token. A 401 does not by itself end the
-// connection: the access token may be one the host dropped, or one a parallel
-// request has just replaced. So the token is renewed (once, one renewal at a
-// time) and the call made again, once. The connection ends only when the
-// renewal itself is refused as revoked, and then only the very row the token
-// came from (see afterUnauthorized).
+// asUser makes a call with a person's token, renewing it once after a 401
+// (connections.Tokens.AsUser).
 func (p *Provider) asUser(ctx context.Context, userID, tok string, call func(tok string) error) error {
-	err := call(tok)
-	if !isUnauthorized(err) {
-		return err
-	}
-	fresh, rerr := p.afterUnauthorized(ctx, userID, tok)
-	if rerr != nil {
-		return rerr
-	}
-	return call(fresh)
-}
-
-// afterUnauthorized is the token to try again with after the host refused tok.
-// If the stored token is no longer tok, someone renewed meanwhile: the stored
-// one is used and nothing is spent. Otherwise the stored pair is renewed; a
-// refresh token the host refuses ends that version of the connection, and a
-// token that has no refresh token to renew with is ended too, as it can do
-// nothing more.
-func (p *Provider) afterUnauthorized(ctx context.Context, userID, tok string) (string, error) {
-	row, err := store.GetRepoLink(ctx, p.m.opt.Store.Q(), p.id, userID)
-	if errors.Is(err, store.ErrNotFound) {
-		return "", p.notConnected()
-	}
-	if err != nil {
-		return "", err
-	}
-	if row.State != store.LinkOK {
-		return "", p.notConnected()
-	}
-	cur, err := p.m.tokens.OpenAccess(row)
-	if err != nil {
-		return "", err
-	}
-	var fresh string
-	switch {
-	case string(cur) != tok:
-		fresh, err = p.UserToken(ctx, userID)
-	case row.RefreshEnc == "":
-		p.m.tokens.Expire(ctx, row) // only if the row is still the one the token came from
-		return "", p.notConnected()
-	default:
-		fresh, err = p.m.tokens.Renew(ctx, p.id, userID)
-	}
+	_, err := p.m.tokens.AsUser(ctx, p.id, userID, tok, isUnauthorized, call)
 	switch {
 	case errors.Is(err, ErrNoAuthorization), errors.Is(err, ErrAuthorizationExpired):
-		return "", p.notConnected()
-	case err != nil:
-		return "", p.wrap(err)
+		return p.notConnected()
+	case err != nil && !errors.As(err, new(*StatusError)):
+		return p.wrap(err)
 	}
-	return fresh, nil
+	return err
 }
 
 // ready is what every call made for a person needs: the provider is set up and

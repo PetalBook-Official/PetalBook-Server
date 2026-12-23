@@ -273,6 +273,11 @@ type Fake struct {
 	// BreakRefreshReply makes the answer to a renewal one the client cannot use
 	// (after the old refresh token was spent), to test that a pair is kept.
 	BreakRefreshReply bool
+	// FailRefresh makes a renewal answer 503: GitHub could not be asked (the
+	// refresh token is not spent).
+	FailRefresh bool
+	// RejectUsers makes the API refuse every user's token (401), a new one too.
+	RejectUsers bool
 	// WebhookSecret signs the webhook events the fake delivers; an App made
 	// from a manifest is given it.
 	WebhookSecret string
@@ -666,6 +671,16 @@ func (f *Fake) RevokeUser(login string) {
 	}
 }
 
+// DropAccess makes GitHub refuse one access token from now on; the refresh
+// tokens stay good.
+func (f *Fake) DropAccess(access string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if u := f.users[access]; u != nil {
+		u.revoked = true
+	}
+}
+
 // LimitUntil makes every API request answer with a rate limit until t.
 func (f *Fake) LimitUntil(t time.Time) { f.mu.Lock(); f.limitTo = t; f.mu.Unlock() }
 
@@ -892,7 +907,7 @@ func (f *Fake) who(w http.ResponseWriter, r *http.Request) (principal, bool) {
 			return principal{kind: "installation", inst: it}, true
 		}
 	}
-	if ut, ok := f.users[tok]; ok && !ut.revoked && (ut.expires.IsZero() || now.Before(ut.expires)) {
+	if ut, ok := f.users[tok]; ok && !f.RejectUsers && !ut.revoked && (ut.expires.IsZero() || now.Before(ut.expires)) {
 		return principal{kind: "user", login: ut.login}, true
 	}
 	apiError(w, http.StatusUnauthorized, "Bad credentials")
@@ -1740,6 +1755,10 @@ func (f *Fake) serveWeb(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	var login string
 	if r.Form.Get("grant_type") == "refresh_token" {
+		if f.FailRefresh {
+			w.WriteHeader(503)
+			return
+		}
 		rt := f.refresh[r.Form.Get("refresh_token")]
 		if rt == nil || rt.used || rt.revoked || !now.Before(rt.expires) {
 			fail("bad_refresh_token", "The refresh token passed is incorrect or expired.")

@@ -3,9 +3,11 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
+	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/githubapp"
 	"petalbook.app/server/internal/store"
 )
@@ -134,7 +136,7 @@ func (s *Service) PushToken(ctx context.Context, spaceID string, live bool, io s
 			note(err)
 			continue
 		}
-		if err := s.canPushWith(ctx, tok, owner, name); err != nil {
+		if tok, err = s.canPushWith(ctx, u, tok, owner, name); err != nil {
 			note(err)
 			continue
 		}
@@ -146,19 +148,36 @@ func (s *Service) PushToken(ctx context.Context, spaceID string, live bool, io s
 	return "", first
 }
 
-// canPushWith says whether the token may write to the repository (nil), or why not.
-func (s *Service) canPushWith(ctx context.Context, tok, owner, name string) error {
-	repo, err := s.c.GetRepo(ctx, tok, owner, name)
+// canPushWith says whether the token may write to the repository (nil), or why
+// not. With userID the token is that person's live connection, renewed once
+// after a 401 (the token returned is the one that was looked with); without,
+// it is a sealed copy's.
+func (s *Service) canPushWith(ctx context.Context, userID, tok, owner, name string) (string, error) {
+	var repo *githubapp.Repo
+	get := func(tok string) (err error) {
+		repo, err = s.c.GetRepo(ctx, tok, owner, name)
+		return err
+	}
+	var err error
+	if userID != "" {
+		err = s.asUser(ctx, userID, &tok, get)
+	} else {
+		err = get(tok)
+	}
 	if err != nil {
-		if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden) && !limited(err) {
-			return credErr(CodeAccessLost, "that connection does not reach the repository", err)
+		var ce *connections.Error
+		if errors.As(err, &ce) && ce.Code == CodeNotConnected {
+			return "", credErr(CodeConnectionExpired, "the GitHub authorisation of that connection has expired or was revoked; its owner must connect again", err)
 		}
-		return offlineErr(s.wrap(err))
+		if githubapp.IsStatus(err, http.StatusNotFound, http.StatusForbidden) && !limited(err) {
+			return "", credErr(CodeAccessLost, "that connection does not reach the repository", err)
+		}
+		return "", offlineErr(s.wrap(err))
 	}
 	if !repo.Permissions.Push && !repo.Permissions.Admin {
-		return credErr(CodeAccessLost, "that connection may not write to the repository", nil)
+		return "", credErr(CodeAccessLost, "that connection may not write to the repository", nil)
 	}
-	return nil
+	return tok, nil
 }
 
 // ownInstallation is the installation of the App on owner/name that belongs to
@@ -255,7 +274,7 @@ func (s *Service) SealedPushToken(ctx context.Context, userID, copy, owner, name
 	if err != nil {
 		return "", resealed, err
 	}
-	if err := s.canPushWith(ctx, c.Access, owner, name); err != nil {
+	if _, err := s.canPushWith(ctx, "", c.Access, owner, name); err != nil {
 		return "", resealed, err
 	}
 	return c.Access, resealed, nil

@@ -117,6 +117,9 @@ type Tokens struct {
 	// claimLostHook, when set, runs when a claim of a lease failed, before the
 	// link is read again (tests).
 	claimLostHook func()
+	// joinHook, when set, runs when a caller finds a renewal in flight, before
+	// it waits for it (tests).
+	joinHook func()
 	// renewCtx makes a renewal's context from its caller's (tests; default:
 	// not cancelled with the caller, bounded at renewTimeout).
 	renewCtx func(context.Context) (context.Context, context.CancelFunc)
@@ -372,22 +375,35 @@ func (t *Tokens) Token(ctx context.Context, providerID, userID string) (string, 
 		return c.access, nil
 	}
 	t.mu.Unlock()
-	return t.renew(ctx, providerID, userID, false, 0)
+	return t.renew(ctx, providerID, userID, false, 0, false)
 }
 
 // renew renews one link's tokens, one renewal at a time per link; a caller that
 // arrives meanwhile waits for it. force renews even if the token is still good.
-func (t *Tokens) renew(ctx context.Context, providerID, userID string, force bool, ifVersion int64) (string, error) {
+// With own, the answer of a renewal that was in flight is not taken (it may be
+// the very token the caller knows is refused): once it ended, the caller looks
+// for itself, and ifVersion keeps it from renewing again what that one renewed.
+func (t *Tokens) renew(ctx context.Context, providerID, userID string, force bool, ifVersion int64, own bool) (string, error) {
 	k := Key(providerID, userID)
 	t.mu.Lock()
-	if r, ok := t.renewing[k]; ok {
+	for {
+		r, ok := t.renewing[k]
+		if !ok {
+			break
+		}
 		t.mu.Unlock()
+		if t.joinHook != nil {
+			t.joinHook()
+		}
 		select {
 		case <-r.done:
-			return r.access, r.err
+			if !own || r.err != nil {
+				return r.access, r.err
+			}
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
+		t.mu.Lock()
 	}
 	r := &renewal{done: make(chan struct{})}
 	t.renewing[k] = r
@@ -489,6 +505,12 @@ func (t *Tokens) doRenew(ctx context.Context, providerID, userID string, force b
 		if again {
 			force = false
 			continue
+		}
+		// A renewal made early that could not be made does not fail the call: the
+		// present token serves to its end.
+		if err != nil && !force && !errors.Is(err, ErrAuthorizationExpired) && (row.AccessExpires.IsZero() || t.opt.Now().Before(row.AccessExpires)) {
+			t.log.Info("could not renew an authorisation early; the present token is used", "provider", providerID, "user", userID, "reason", err.Error())
+			return string(access), nil
 		}
 		return tok, err
 	}
@@ -678,7 +700,7 @@ func (t *Tokens) renewDue(ctx context.Context, now time.Time) (renewed int, look
 }
 
 func (t *Tokens) renewOne(ctx context.Context, l store.RepoLink, now time.Time) bool {
-	_, err := t.renew(ctx, l.ProviderID, l.UserID, true, l.Version)
+	_, err := t.renew(ctx, l.ProviderID, l.UserID, true, l.Version, false)
 	switch {
 	case err == nil:
 		t.clearBackoff(l.ID)
@@ -828,7 +850,65 @@ func (t *Tokens) Run(ctx context.Context) {
 // Renew renews the person's tokens now, even if the access token is still
 // good (a host refused it: it was dropped there). The errors are Token's.
 func (t *Tokens) Renew(ctx context.Context, providerID, userID string) (string, error) {
-	return t.renew(ctx, providerID, userID, true, 0)
+	row, err := store.GetRepoLink(ctx, t.opt.Store.Q(), providerID, userID)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", ErrNoAuthorization
+	}
+	if err != nil {
+		return "", err
+	}
+	return t.renew(ctx, providerID, userID, true, row.Version, true)
+}
+
+// AsUser makes a call with a person's token tok. A 401 (refused says which
+// errors are one) does not by itself end the connection: the access token may
+// be one the host dropped, or one a parallel request has just replaced. So the
+// token is renewed (once, one renewal at a time) and the call made again, once.
+// The connection ends only when the renewal itself is refused as revoked, or
+// there is nothing to renew with, and then only the very row the token came
+// from. It returns the token the last call was made with; the error is the
+// call's, ErrNoAuthorization, ErrAuthorizationExpired or the renewal's.
+func (t *Tokens) AsUser(ctx context.Context, providerID, userID, tok string, refused func(error) bool, call func(tok string) error) (string, error) {
+	err := call(tok)
+	if !refused(err) {
+		return tok, err
+	}
+	fresh, rerr := t.afterRefusal(ctx, providerID, userID, tok)
+	if rerr != nil {
+		return tok, rerr
+	}
+	return fresh, call(fresh)
+}
+
+// afterRefusal is the token to try again with after the host refused tok. If
+// the stored token is no longer tok, someone renewed meanwhile: the stored one
+// is used and nothing is spent. Otherwise the stored pair is renewed; a refresh
+// token the host refuses ends that version of the connection, and a token that
+// has no refresh token is ended too, as it can do nothing more.
+func (t *Tokens) afterRefusal(ctx context.Context, providerID, userID, tok string) (string, error) {
+	row, err := store.GetRepoLink(ctx, t.opt.Store.Q(), providerID, userID)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", ErrNoAuthorization
+	}
+	if err != nil {
+		return "", err
+	}
+	if row.State != store.LinkOK {
+		return "", ErrAuthorizationExpired
+	}
+	cur, err := t.OpenAccess(row)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case string(cur) != tok:
+		// Read from the database: the cache here may hold the refused one.
+		return t.renew(ctx, providerID, userID, false, 0, true)
+	case row.RefreshEnc == "":
+		t.expire(ctx, row) // only if the row is still the one the token came from
+		return "", ErrAuthorizationExpired
+	}
+	return t.renew(ctx, providerID, userID, true, row.Version, true)
 }
 
 // Expire ends a link whose tokens cannot be used any more (only if it is still
