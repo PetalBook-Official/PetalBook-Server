@@ -282,9 +282,12 @@ func TestSAMLSingleLogoutIsInTheMetadata(t *testing.T) {
 
 func TestSAMLSingleLogoutFromPetalBook(t *testing.T) {
 	t.Parallel()
-	idp := newFakeSAML(t, false)
-	idp.setSLO(t, "redirect")
-	eachAccounts(t, sloOpts(), func(t *testing.T, a *acc) {
+	// The test ends with an identity provider that has no logout service.
+	eachAccountsOwn(t, func(t *testing.T) (*fakeSAML, accOpts) {
+		idp := newFakeSAML(t, false)
+		idp.setSLO(t, "redirect")
+		return idp, sloOpts()
+	}, func(t *testing.T, a *acc, idp *fakeSAML) {
 		a.setSetting(t, "registration.mode", "open")
 		admin := samlFixture(t, a, idp, nil)
 		p := admin.do("GET", "/api/admin/providers/campus", nil).want(t, 200, "").body["saml"].(map[string]any)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"petalbook.app/server/internal/spaces"
 )
@@ -138,8 +139,10 @@ func (s *server) putRemote(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, remoteBodyLimit) {
 		return
 	}
-	// Connecting reaches the network and may clone a whole repository; the
-	// client going away must not leave it half done.
+	// Connecting reaches the network and may upload a whole history: it goes on
+	// when the client leaves, and the answer may come later than the server's
+	// write limit.
+	_ = http.NewResponseController(c.w).SetWriteDeadline(time.Now().Add(s.spaces.ConnectBound() + 5*time.Minute))
 	v, err := s.spaces.Connect(c.r.Context(), c.sp, spaces.ConnectRequest{URL: req.URL, Branch: req.Branch,
 		CredType: req.Credential.Type, Username: req.Credential.Username, Token: req.Credential.Token,
 		Provider: req.Credential.Provider, Via: req.Credential.Via, UserID: c.user().ID})

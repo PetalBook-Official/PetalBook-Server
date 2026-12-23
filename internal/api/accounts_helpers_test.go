@@ -168,9 +168,19 @@ func eachAccounts(t *testing.T, o accOpts, fn func(t *testing.T, a *acc)) {
 
 func eachAccountsWith(t *testing.T, o accOpts, fn func(t *testing.T, a *acc)) {
 	t.Helper()
+	eachAccountsOwn(t, func(*testing.T) (struct{}, accOpts) { return struct{}{}, o },
+		func(t *testing.T, a *acc, _ struct{}) { fn(t, a) })
+}
+
+// eachAccountsOwn is eachAccounts for a test that changes its fakes or gates.
+// One made outside would reach the PostgreSQL run as the SQLite run left it, so
+// setup makes it, and the options that name it, anew for every database.
+func eachAccountsOwn[F any](t *testing.T, setup func(t *testing.T) (F, accOpts), fn func(t *testing.T, a *acc, own F)) {
+	t.Helper()
 	needGit(t)
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		fn(t, newAcc(t, st, o))
+		own, o := setup(t)
+		fn(t, newAcc(t, st, o), own)
 		assertMembershipsMatchAccounts(t, st)
 	})
 }

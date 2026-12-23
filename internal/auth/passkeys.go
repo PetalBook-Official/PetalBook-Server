@@ -55,26 +55,40 @@ type passkeyState struct {
 	verifies *ceremonyUsers
 }
 
-// passkeyHostOK says whether the public URL can be a relying party: https, or
-// http on a loopback name (for trying things out).
+// passkeyHostOK says whether the public URL can be a relying party: a host
+// name (WebAuthn takes no IP address) over https, or over http on a loopback
+// name (for trying things out).
 func (s *Service) passkeyHostOK() bool {
 	u, err := url.Parse(s.cfg.PublicURL)
-	if err != nil || u.Hostname() == "" {
+	if err != nil || u.Hostname() == "" || net.ParseIP(u.Hostname()) != nil {
 		return false
 	}
 	if u.Scheme == "https" {
 		return true
 	}
 	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return u.Scheme == "http"
+	return u.Scheme == "http" && (host == "localhost" || strings.HasSuffix(host, ".localhost"))
+}
+
+// passkeysLeftOff reports whether passkeys are off because of the public URL
+// while somebody has one or must use one.
+func (s *Service) passkeysLeftOff(ctx context.Context) bool {
+	st := s.sec(ctx)
+	if s.passkeyHostOK() || !st.Passkeys.Enabled {
+		return false
 	}
-	ip := net.ParseIP(host)
-	return u.Scheme == "http" && ip != nil && ip.IsLoopback()
+	if n, err := store.PasskeysOfOtherHost(ctx, s.st.Q(), ""); err == nil && n > 0 {
+		return true
+	}
+	required, _, err := store.CountPasskeyRequired(ctx, s.st.Q(), st.Passkeys.RequireRoles)
+	return err == nil && required > 0
 }
 
 func (s *Service) initPasskeys(ctx context.Context) error {
 	if !s.passkeyHostOK() {
+		if s.passkeysLeftOff(ctx) {
+			s.log.Warn("passkeys are off because the --public-url has no host name over https (or http on localhost): passkeys cannot be used and a requirement to use one is not enforced")
+		}
 		return nil
 	}
 	u, _ := url.Parse(s.cfg.PublicURL)

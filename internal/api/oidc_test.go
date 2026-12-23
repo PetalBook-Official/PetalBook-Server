@@ -618,8 +618,11 @@ func TestOIDCReturnPathCannotLeaveTheApp(t *testing.T) {
 
 func TestOIDCProviderDown(t *testing.T) {
 	t.Parallel()
-	f := newFakeIDP(t)
-	eachAccounts(t, f.opts(false), func(t *testing.T, a *acc) {
+	// The test takes the provider down.
+	eachAccountsOwn(t, func(t *testing.T) (*fakeIDP, accOpts) {
+		f := newFakeIDP(t)
+		return f, f.opts(false)
+	}, func(t *testing.T, a *acc, f *fakeIDP) {
 		c := a.newClient("")
 		at := f.begin(t, c, "alice", map[string]any{})
 		// The provider's discovery document is kept, so a start still works; the

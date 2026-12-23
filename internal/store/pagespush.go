@@ -35,13 +35,16 @@ type PagesPush struct {
 	PagesState, SiteURL, PagesBranch string
 	// LeftOut is what the last push left out, as JSON: a list of {path, reason}.
 	LeftOut string
+	// Waiting is the back-off of the tries for attachments that could not be
+	// had, as JSON; "" when none is waited for.
+	Waiting string
 }
 
-const pagesPushCols = `space_id, repo, branch, via, user_id, fp, pushed_at, commit_sha, files, bytes, err_code, err_msg, err_at, failing_since, told, attempts, next_at, pages_state, site_url, pages_branch, left_out`
+const pagesPushCols = `space_id, repo, branch, via, user_id, fp, pushed_at, commit_sha, files, bytes, err_code, err_msg, err_at, failing_since, told, attempts, next_at, pages_state, site_url, pages_branch, left_out, waiting`
 
 func (p *PagesPush) fields() []any {
 	return []any{&p.SpaceID, &p.Repo, &p.Branch, &p.Via, &p.User, &p.Fingerprint, &p.PushedAt, &p.Commit, &p.Files, &p.Bytes, &p.ErrCode, &p.ErrMsg, &p.ErrAt,
-		&p.FailingSince, &p.Told, &p.Attempts, &p.NextAt, &p.PagesState, &p.SiteURL, &p.PagesBranch, &p.LeftOut}
+		&p.FailingSince, &p.Told, &p.Attempts, &p.NextAt, &p.PagesState, &p.SiteURL, &p.PagesBranch, &p.LeftOut, &p.Waiting}
 }
 
 // GetPagesPush returns the space's state; the zero state (with the id) when it has none.
@@ -56,13 +59,13 @@ func GetPagesPush(ctx context.Context, q Q, spaceID string) (PagesPush, error) {
 
 // PutPagesPush stores the state whole.
 func PutPagesPush(ctx context.Context, q Q, p PagesPush) error {
-	_, err := q.Exec(ctx, `INSERT INTO pages_push(`+pagesPushCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := q.Exec(ctx, `INSERT INTO pages_push(`+pagesPushCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (space_id) DO UPDATE SET repo = excluded.repo, branch = excluded.branch, via = excluded.via, user_id = excluded.user_id, fp = excluded.fp,
 		pushed_at = excluded.pushed_at, commit_sha = excluded.commit_sha, files = excluded.files, bytes = excluded.bytes, err_code = excluded.err_code,
 		err_msg = excluded.err_msg, err_at = excluded.err_at, failing_since = excluded.failing_since, told = excluded.told, attempts = excluded.attempts,
-		next_at = excluded.next_at, pages_state = excluded.pages_state, site_url = excluded.site_url, pages_branch = excluded.pages_branch, left_out = excluded.left_out`,
+		next_at = excluded.next_at, pages_state = excluded.pages_state, site_url = excluded.site_url, pages_branch = excluded.pages_branch, left_out = excluded.left_out, waiting = excluded.waiting`,
 		p.SpaceID, p.Repo, p.Branch, p.Via, p.User, p.Fingerprint, p.PushedAt, p.Commit, p.Files, p.Bytes, p.ErrCode, p.ErrMsg, p.ErrAt,
-		p.FailingSince, p.Told, p.Attempts, p.NextAt, p.PagesState, p.SiteURL, p.PagesBranch, p.LeftOut)
+		p.FailingSince, p.Told, p.Attempts, p.NextAt, p.PagesState, p.SiteURL, p.PagesBranch, p.LeftOut, p.Waiting)
 	return err
 }
 
@@ -72,12 +75,17 @@ func PutPagesPush(ctx context.Context, q Q, p PagesPush) error {
 type PagesFile struct {
 	SHA     string
 	Adopted bool
+	// Unsure: the push that wrote SHA is not known to have landed; Was is what
+	// the path held before it ("" for a new one).
+	Unsure bool
+	Was    string
+	Size   int64
 }
 
 // PagesFiles is what the server wrote to a target, by path: its own record, kept
 // here and never read from the branch.
 func PagesFiles(ctx context.Context, q Q, repo, branch string) (map[string]PagesFile, error) {
-	rows, err := q.Query(ctx, `SELECT path, sha, adopted FROM pages_files WHERE repo = ? AND branch = ?`, strings.ToLower(repo), branch)
+	rows, err := q.Query(ctx, `SELECT path, sha, adopted, unsure, was, size FROM pages_files WHERE repo = ? AND branch = ?`, strings.ToLower(repo), branch)
 	if err != nil {
 		return nil, err
 	}
@@ -86,11 +94,11 @@ func PagesFiles(ctx context.Context, q Q, repo, branch string) (map[string]Pages
 	for rows.Next() {
 		var p string
 		var f PagesFile
-		var ad int64
-		if err := rows.Scan(&p, &f.SHA, &ad); err != nil {
+		var ad, un int64
+		if err := rows.Scan(&p, &f.SHA, &ad, &un, &f.Was, &f.Size); err != nil {
 			return nil, err
 		}
-		f.Adopted = ad != 0
+		f.Adopted, f.Unsure = ad != 0, un != 0
 		out[p] = f
 	}
 	return out, rows.Err()
@@ -112,8 +120,9 @@ func SetPagesFiles(ctx context.Context, q Q, repo, branch string, old, now map[s
 			if old[p] == f {
 				continue
 			}
-			if _, err := q.Exec(ctx, `INSERT INTO pages_files(repo, branch, path, sha, adopted) VALUES (?, ?, ?, ?, ?)
-				ON CONFLICT (repo, branch, path) DO UPDATE SET sha = excluded.sha, adopted = excluded.adopted`, repo, branch, p, f.SHA, b2i(f.Adopted)); err != nil {
+			if _, err := q.Exec(ctx, `INSERT INTO pages_files(repo, branch, path, sha, adopted, unsure, was, size) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT (repo, branch, path) DO UPDATE SET sha = excluded.sha, adopted = excluded.adopted, unsure = excluded.unsure, was = excluded.was, size = excluded.size`,
+				repo, branch, p, f.SHA, b2i(f.Adopted), b2i(f.Unsure), f.Was, f.Size); err != nil {
 				return err
 			}
 		}
