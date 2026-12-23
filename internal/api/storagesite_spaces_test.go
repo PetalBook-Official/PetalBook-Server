@@ -255,6 +255,11 @@ func TestASpaceMovesIntoTheSiteOrganisationAndItsQuotaIsCheckedFirst(t *testing.
 		if bj := waitJob(t, f.admB, b.body["job"].(map[string]any)["id"].(string)); bj["state"] != "done" || len(bj["failed"].([]any)) != 0 {
 			t.Fatalf("%v", bj)
 		}
+		// The bulk job ends when each space has a move of its own.
+		mv := f.memB.do("GET", "/api/spaces/"+srv+"/storage/move", nil).want(t, 200, "").body["job"].(map[string]any)
+		if mj := waitJob(t, f.admB, mv["id"].(string)); mj["state"] != "done" || mj["error"] != "" {
+			t.Fatalf("%v", mj)
+		}
 		if !repoNamed(a, "storage-gh", slug+"-stays") {
 			t.Fatal("the bulk move made no repository")
 		}
