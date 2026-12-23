@@ -42,6 +42,7 @@ func (s *server) startPublic() {
 		Pages: pages, PagesDelay: s.opt.PagesDelay, PagesBackoff: s.opt.PagesBackoff, PagesMaxBytes: s.opt.PagesMaxBytes, PagesSweepEvery: s.opt.PagesSweep, PagesMaxFile: s.opt.PagesMaxFile, PagesConcurrent: s.opt.PagesConcurrent, PagesRecordFault: s.opt.PagesRecordFault})
 	s.opt.Spaces.SetOnCommit(func(id string, _ []string) { s.pub.Touch(id) })
 	s.pub.Start(s.bgCtx)
+	s.goBg(s.pub.RunTraffic)
 }
 
 // clientAddr is the address a request is from, as the sign-in's limits judge it.
@@ -56,6 +57,14 @@ func (s *server) clientAddr(r *http.Request) string {
 // under /p/, or on the host of --publish-url): the web app does not answer it.
 func (h *Handler) ServesPublic(r *http.Request) bool {
 	return h.s.pub != nil && h.s.pub.ServesRequest(r)
+}
+
+// FlushTraffic writes what the public sites sent now (tests).
+func (h *Handler) FlushTraffic(ctx context.Context) error {
+	if h.s.pub == nil {
+		return nil
+	}
+	return h.s.pub.FlushTraffic(ctx)
 }
 
 // WaitPublic returns when the public pages queued for rendering are done, and

@@ -592,7 +592,7 @@ func (m *Manager) OpenSpaces(ctx context.Context, userID, tenant, query, afterKe
 		}
 		_, member := findCell(u.cells, r.ID)
 		_, added := slices.BinarySearch(u.added, r.ID)
-		out[i] = OpenSpace{ID: r.ID, Name: r.Name, NameKey: r.NameKey, Icon: iconOfKey(r.Icon), Access: a, Listed: member || added}
+		out[i] = OpenSpace{ID: r.ID, Name: r.Name, NameKey: r.NameKey, Icon: IconOfKey(r.Icon), Access: a, Listed: member || added}
 	}
 	return out, nil
 }

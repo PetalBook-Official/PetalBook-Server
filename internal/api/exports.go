@@ -8,6 +8,7 @@ import (
 
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/lowprio"
+	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -433,7 +434,8 @@ func (s *server) adminDownloadExport(c *call) {
 	h.Set("Content-Type", "application/zip")
 	h.Set("Content-Disposition", `attachment; filename="petalbook-export-`+e.ID+`.zip"`)
 	h.Set("Cache-Control", "private, no-store")
-	http.ServeContent(c.w, c.r, "", st.ModTime(), f)
+	// The server's write timeout would cut a large export short.
+	http.ServeContent(pubsite.Paced(c.w), c.r, "", st.ModTime(), f)
 }
 
 // exportUserSources adds what an export of a person holds: their personal space

@@ -685,6 +685,21 @@ CREATE TABLE publish_takedowns (
   layer       TEXT COLLATE "C" NOT NULL DEFAULT 'organisation' CHECK (layer IN ('organisation', 'site'))
 );
 
+-- What a public site sent in bytes and how often it was opened, a row per UTC day ('YYYY-MM-DD') and space
+-- (docs/api.md, "Traffic of public sites"), kept 35 days. It has no foreign key
+-- to the space: deleting a space and restoring it does not reset the day.
+CREATE TABLE publish_traffic (
+  day       TEXT COLLATE "C" NOT NULL CHECK (length(day) = 10),
+  space_id  TEXT COLLATE "C" NOT NULL,
+  sent      BIGINT NOT NULL DEFAULT 0,
+  pictures  BIGINT NOT NULL DEFAULT 0,
+  downloads BIGINT NOT NULL DEFAULT 0,
+  views     BIGINT NOT NULL DEFAULT 0,
+  -- Reserved for a later notice to the owners; nothing writes it now.
+  told      BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, space_id)
+);
+
 CREATE TABLE public_pages (
   space_id TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   page_id  TEXT COLLATE "C" NOT NULL,

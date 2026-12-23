@@ -48,8 +48,8 @@ func knownColor(color string) string {
 	return ""
 }
 
-// iconOfKey is the icon iconKey made the string of.
-func iconOfKey(k string) space.Icon {
+// IconOfKey is the icon of what spaces.icon keeps (the string iconKey makes).
+func IconOfKey(k string) space.Icon {
 	switch {
 	case strings.HasPrefix(k, "e:"):
 		return space.Icon{Emoji: k[2:]}
@@ -170,7 +170,7 @@ func (m *Manager) IconSmall(ctx context.Context, id string) (version string, png
 		}
 		return "", nil, false, err
 	}
-	ic := iconOfKey(key)
+	ic := IconOfKey(key)
 	if !ic.Image || small == "" {
 		return "", nil, false, nil
 	}

@@ -74,6 +74,9 @@ var routeAccessAdded = map[string][4]string{
 	"PUT /api/spaces/{space}/sharing":  {"ok", "ok", "403 no_permission", "403 token_scope"},
 	"PUT /api/spaces/{space}/added":    {"403 no_permission", "403 no_permission", "ok", "403 token_scope"},
 	"DELETE /api/spaces/{space}/added": {"404 not_found", "404 not_found", "ok", "403 token_scope"},
+	// Traffic of public sites: whoever may list the spaces (traffic_test.go).
+	"GET /api/admin/publishing/traffic":         {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/publishing/traffic/{space}": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// Reports: a signed-in person sends one; the administration reads and closes them (reports_test.go).
 	"POST /api/reports":                                {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/admin/reports":                           {"ok", "ok", "403 forbidden", "403 token_scope"},
