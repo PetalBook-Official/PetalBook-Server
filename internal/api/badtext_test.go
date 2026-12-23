@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/base64"
 	"net/url"
 	"regexp"
@@ -147,6 +148,95 @@ func TestACursorThatHoldsNoTextIsRefused(t *testing.T) {
 				}
 			}
 		}
+	})
+}
+
+// A NUL in a body the database would be asked about is bad input; the text of a
+// page, and a backslash before "u0000", are not touched.
+func TestABodyThatHoldsANULIsRefused(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("kazuha", pw)
+		sid := root.do("POST", "/api/spaces", map[string]any{"name": "S"}).want(t, 201, "").body["id"].(string)
+		sp := "/api/spaces/" + sid
+		g := root.mkGroup(t, "Readers", "local")
+		for _, c := range []struct {
+			method, path string
+			body         any
+		}{
+			{"POST", sp + "/groups", map[string]any{"groupId": "a\x00b", "role": "viewer"}},
+			{"POST", sp + "/members", map[string]any{"username": "a\x00b", "role": "viewer"}},
+			{"POST", "/api/admin/groups", map[string]any{"name": "a\x00b", "source": "local"}},
+			{"POST", "/api/admin/groups/" + g + "/members", map[string]any{"userIds": []string{"a\x00b"}}},
+			{"POST", "/api/admin/spaces/" + sid + "/transfer", map[string]any{"userId": "a\x00b"}},
+			{"POST", "/api/login", map[string]any{"identifier": "a\x00b", "password": pw}},
+			{"POST", "/api/admin/providers", map[string]any{"kind": "oidc", "id": "a\x00b", "name": "a\x00b"}},
+			{"POST", "/api/admin/groups/" + g + "/members", `{"userIds": ["\\\u0000"]}`},
+		} {
+			if r := root.do(c.method, c.path, c.body); r.code != 400 || r.body["error"] != "invalid" {
+				t.Errorf("%s %s: %d %s", c.method, c.path, r.code, r.raw)
+			}
+		}
+		const slash = `a \u0000 b` // a backslash and five characters
+		if r := root.do("PATCH", "/api/admin/groups/"+g, map[string]any{"description": slash}).want(t, 200, ""); r.body["description"] != slash {
+			t.Errorf("%s", r.raw)
+		}
+		root.do("POST", sp+"/pages", map[string]any{"meta": map[string]any{"title": "Odd"}, "body": "before \x00 after"}).want(t, 201, "")
+	})
+}
+
+// The name a browser gives itself is any bytes, and never in the way of a sign-in.
+func TestASignInWithAUserAgentThatIsNoText(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		for ua, want := range map[string]string{
+			"Fire\xfffox": "Firefox", "Fire\x00fox": "Firefox", "\xff\x00": "",
+			strings.Repeat("a", store.MaxUserAgent-1) + "春": strings.Repeat("a", store.MaxUserAgent-1),
+		} {
+			c := a.newClient("")
+			r := c.do("POST", "/api/login", map[string]any{"identifier": "kazuha", "password": pw}, "User-Agent", ua)
+			if r.code != 200 {
+				t.Errorf("%q: %d %s", ua, r.code, r.raw)
+				continue
+			}
+			id := c.do("GET", "/api/session", nil).want(t, 200, "").body["user"].(map[string]any)["id"].(string)
+			l, err := store.ListUserSessions(context.Background(), a.st.Q(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, s := range l {
+				found = found || s.UserAgent == want
+			}
+			if !found {
+				t.Errorf("%q: no session has %q", ua, want)
+			}
+		}
+	})
+}
+
+// A SCIM filter whose value nobody can have finds nobody.
+func TestASCIMFilterNobodyMatchesIsAnEmptyList(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSCIMFx(t, a)
+		for _, filter := range []string{
+			`userName eq "5f2b0c1e-guid"`, `userName eq ""`, `userName eq "a\u0000@acme.example"`,
+			`id eq ""`, `id eq "a\u0000b"`, `externalId eq ""`, `externalId eq "a\u0000b"`,
+		} {
+			r := f.b("GET", "/Users?filter="+url.QueryEscape(filter), nil)
+			if r.code != 200 || r.body["totalResults"] != float64(0) || r.body["Resources"] == nil {
+				t.Errorf("Users, %s: %d %s", filter, r.code, r.raw)
+			}
+		}
+		for _, filter := range []string{`displayName eq ""`, `displayName eq "a\u0000b"`, `id eq ""`, `id eq "a\u0000b"`, `externalId eq "a\u0000b"`} {
+			r := f.b("GET", "/Groups?filter="+url.QueryEscape(filter), nil)
+			if r.code != 200 || r.body["totalResults"] != float64(0) || r.body["Resources"] == nil {
+				t.Errorf("Groups, %s: %d %s", filter, r.code, r.raw)
+			}
+		}
+		f.b("POST", "/Users", `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"externalId":"a\u0000b","userName":"nul@acme.example","active":true}`).want(t, 400, "invalid")
 	})
 }
 
