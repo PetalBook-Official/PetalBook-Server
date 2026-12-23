@@ -424,6 +424,9 @@ func (s *server) groupSpacesPage(c *call, sc store.Scope, id string) {
 		return
 	}
 	rows, next, err := s.spaces.GroupSpaces(c.r.Context(), sc, id, c.r.URL.Query().Get("cursor"), limit)
+	if s.badList(c, err) {
+		return
+	}
 	if err != nil {
 		s.failAdminGroup(c.w, err)
 		return

@@ -263,6 +263,9 @@ type Options struct {
 	// RemoveAll replaces os.RemoveAll for deleting the source of a move across
 	// filesystems once its copy is in place (tests: a delete cut short).
 	RemoveAll func(path string) error
+	// SyncFS replaces the flush of the file system a directory is on (tests);
+	// errors.ErrUnsupported has every file flushed by itself.
+	SyncFS func(d *os.File) error
 
 	// AssetsHook is called at each step of moving a space's attachments into
 	// its attachment repository; an error ends the move there, without
