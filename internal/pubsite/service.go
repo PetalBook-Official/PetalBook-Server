@@ -106,6 +106,9 @@ type Options struct {
 	PagesConcurrent int
 	// PagesRecordFault, for tests, fails the write of what a push wrote, at the stage named ("final").
 	PagesRecordFault func(stage string) error
+	// PagesAssetFault, for tests, is what reading an attachment to be pushed
+	// answers instead, when it returns an error.
+	PagesAssetFault func(rel string) error
 	// PagesHTTP is the client that talks to GitHub's API (a default with a timeout when nil).
 	PagesHTTP *http.Client
 }

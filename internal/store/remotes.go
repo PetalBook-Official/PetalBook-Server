@@ -78,6 +78,21 @@ type Remote struct {
 	// stays the same.
 	Used  int
 	JobID string
+	// FoundEmpty (role "assets"): the last refresh that worked found no file in
+	// the repository, and none has gone to it since. PutRemote keeps it while
+	// the address stays the same; SetAssetsFoundEmpty changes it.
+	FoundEmpty bool
+}
+
+// SetAssetsFoundEmpty records what a space's attachment repository was last
+// found to hold (Remote.FoundEmpty).
+func SetAssetsFoundEmpty(ctx context.Context, q Q, spaceID string, empty bool) error {
+	var v int
+	if empty {
+		v = 1
+	}
+	_, err := q.Exec(ctx, `UPDATE remotes SET found_empty = ? WHERE space_id = ? AND role = 'assets' AND found_empty <> ?`, v, spaceID, v)
+	return err
 }
 
 // Connected reports whether the space follows a remote (it is not just a key).
@@ -103,14 +118,14 @@ func roleOr(role string) string {
 }
 
 const remoteCols = `space_id, role, url, branch, cred_type, username, token_enc, privkey_enc, pubkey, last_good, state, error_kind, last_error, remote_tip,
-	last_sync, updated, provider, via, installation_id, repo_id, cred_user_id, target_id, used, job_id`
+	last_sync, updated, provider, via, installation_id, repo_id, cred_user_id, target_id, used, job_id, found_empty`
 
 func scanRemote(row interface{ Scan(...any) error }) (*Remote, error) {
 	var r Remote
-	var sync, upd int64
+	var sync, upd, foundEmpty int64
 	if err := row.Scan(&r.SpaceID, &r.Role, &r.URL, &r.Branch, &r.CredType, &r.Username, &r.TokenEnc, &r.PrivKeyEnc, &r.PubKey, &r.LastGood,
 		&r.State, &r.ErrorKind, &r.LastError, &r.RemoteTip, &sync, &upd, &r.Provider, &r.Via, &r.InstallationID, &r.RepoID, &r.CredUserID,
-		&r.TargetID, &r.Used, &r.JobID); err != nil {
+		&r.TargetID, &r.Used, &r.JobID, &foundEmpty); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -120,6 +135,7 @@ func scanRemote(row interface{ Scan(...any) error }) (*Remote, error) {
 		r.LastSync = fromMS(sync)
 	}
 	r.Updated = fromMS(upd)
+	r.FoundEmpty = foundEmpty != 0
 	return &r, nil
 }
 
@@ -185,11 +201,15 @@ func PutRemote(ctx context.Context, q Q, r Remote) error {
 				return err
 			}
 		}
+		var foundEmpty int
+		if r.FoundEmpty {
+			foundEmpty = 1
+		}
 		var sync int64
 		if !r.LastSync.IsZero() {
 			sync = ms(r.LastSync)
 		}
-		_, err := q.Exec(ctx, `INSERT INTO remotes(`+remoteCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		_, err := q.Exec(ctx, `INSERT INTO remotes(`+remoteCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT (space_id, role) DO UPDATE SET url = excluded.url, branch = excluded.branch, cred_type = excluded.cred_type,
 			username = excluded.username, token_enc = excluded.token_enc, privkey_enc = excluded.privkey_enc, pubkey = excluded.pubkey,
 			last_good = excluded.last_good, state = excluded.state, error_kind = excluded.error_kind, last_error = excluded.last_error,
@@ -197,10 +217,11 @@ func PutRemote(ctx context.Context, q Q, r Remote) error {
 			via = excluded.via, installation_id = excluded.installation_id, repo_id = excluded.repo_id, cred_user_id = excluded.cred_user_id,
 			target_id = excluded.target_id,
 			used = CASE WHEN remotes.url = excluded.url THEN remotes.used ELSE excluded.used END,
+			found_empty = CASE WHEN remotes.url = excluded.url THEN remotes.found_empty ELSE excluded.found_empty END,
 			job_id = CASE WHEN remotes.url = excluded.url THEN remotes.job_id ELSE excluded.job_id END`,
 			r.SpaceID, r.Role, r.URL, r.Branch, r.CredType, r.Username, r.TokenEnc, r.PrivKeyEnc, r.PubKey, r.LastGood,
 			r.State, r.ErrorKind, r.LastError, r.RemoteTip, sync, ms(r.Updated), r.Provider, r.Via, r.InstallationID, r.RepoID, r.CredUserID,
-			r.TargetID, r.Used, r.JobID)
+			r.TargetID, r.Used, r.JobID, foundEmpty)
 		if err != nil || r.URL == "" || r.RepoID == 0 {
 			return err
 		}

@@ -29,6 +29,7 @@ import (
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/notify"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -574,6 +575,18 @@ func (s *Service) pushOnce(id string, force bool) {
 		return
 	}
 	built, left := s.fit(plan.spec)
+	if plan.unavailable != nil {
+		// Before anything is stored of this state of the pages: it is tried again.
+		s.pagesFailed(ctx, id, &st, plan.unavailable)
+		save()
+		return
+	}
+	if len(plan.lost) > 0 {
+		for rel, why := range plan.lost {
+			left = append(left, leftItem{Path: assetSitePath(rel), Reason: why})
+		}
+		sort.Slice(left, func(i, j int) bool { return left[i].Path < left[j].Path })
+	}
 	done, err := s.begin(ctx, g.Repo, g.Branch)
 	if err != nil {
 		return
@@ -688,6 +701,11 @@ func clearFailure(st *store.PagesPush) {
 type pagesPlan struct {
 	spec publish.SiteSpec
 	fp   string
+	// unavailable is why an attachment the site refers to could not be had,
+	// while spec was built.
+	unavailable error
+	// lost are the attachments left out because they cannot be had, with why.
+	lost map[string]string
 }
 
 // renderVersion changes when the rendering does: the version of Core the server was built with.
@@ -733,7 +751,7 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	if title == "" {
 		_, title, _ = strings.Cut(want.Repo, "/") // never the space's own name: it is not public
 	}
-	plan := &pagesPlan{}
+	plan := &pagesPlan{lost: map[string]string{}}
 	agree := cfg != nil && perr == nil && gp != nil && gp.Equal(space.GithubPagesConfig{Repository: want.Repo, Branch: want.Branch, Via: want.Via, Domain: domainPtr(want.Domain)})
 	if !agree {
 		// The settings are not the row's (a pull rewrote them): nothing is published until they agree.
@@ -763,8 +781,27 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 		parts = append(parts, p.row.PageID+"="+p.slug+"@"+p.page.Rev)
 	}
 	spec.AssetSize = func(rel string) (int64, bool) {
-		f, size, _, err := s.opt.Spaces.OpenPublicAsset(ctx, id, rel)
+		var f io.Closer
+		var size int64
+		var err error
+		if s.opt.PagesAssetFault != nil {
+			err = s.opt.PagesAssetFault(rel)
+		}
+		if err == nil {
+			f, size, _, err = s.opt.Spaces.OpenPublicAsset(ctx, id, rel)
+		}
 		if err != nil {
+			// One that is there and cannot be had for now stops the push.
+			var ue *space.UnavailableError
+			var nc *space.NotCachedError
+			// One that will not be had by waiting is left out instead.
+			if errors.As(err, &ue) || errors.As(err, &nc) {
+				if why := spaces.AssetPushReason(err); why == "" {
+					plan.unavailable = err
+				} else {
+					plan.lost[rel] = why
+				}
+			}
 			return 0, false
 		}
 		f.Close()
