@@ -422,6 +422,13 @@ func (f *Fake) Account(login string) *Account {
 	return f.accounts[strings.ToLower(login)]
 }
 
+// Set calls fn, which changes exported fields, while no request reads them.
+func (f *Fake) Set(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
+}
+
 // SetAccount changes an account's switches under the lock.
 func (f *Fake) SetAccount(login string, fn func(*Account)) {
 	f.mu.Lock()

@@ -125,11 +125,11 @@ func TestARefusedTokenEndsTheConnectionOnlyWhenItCannotBeRenewed(t *testing.T) {
 
 		// The renewal cannot be asked for: the connection stays.
 		w.f.DropAccess(w.f.AccessTokenOf("tang"))
-		w.f.FailRefresh = true
+		w.f.Set(func() { w.f.FailRefresh = true })
 		if err := w.mine(); code(err) != "unavailable" || w.link("U1").State != store.LinkOK {
 			t.Fatalf("passing failure: %v, link %s", err, w.link("U1").State)
 		}
-		w.f.FailRefresh = false
+		w.f.Set(func() { w.f.FailRefresh = false })
 
 		// The new token is refused too: told to connect, the connection stays.
 		w.f.RejectUsers = true
@@ -181,7 +181,7 @@ func TestAnEarlyRenewalThatFailsUsesTheTokenStillGood(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		w := newWorld(t, st)
 		w.clk.Advance(8*time.Hour - 3*time.Minute) // within five minutes of its end
-		w.f.FailRefresh = true
+		w.f.Set(func() { w.f.FailRefresh = true })
 		if err := w.mine(); err != nil {
 			t.Fatalf("the token is still good: %v", err)
 		}
@@ -201,7 +201,7 @@ func TestARefusedRenewalRequestIsNotAnAnswerAboutTheRepository(t *testing.T) {
 		w.spaceIn(store.DefaultTenantID, "S1", "U1", store.Remote{Via: "user", CredUserID: "U1"})
 		w.f.DropAccess(w.f.AccessTokenOf("tang"))
 		for _, answer := range []int{401, 403, 404, 422} {
-			w.f.RefreshStatus = answer
+			w.f.Set(func() { w.f.RefreshStatus = answer })
 			_, err := w.svc.PushToken(ctx, "S1", true, store.InstallOwner{}, []string{"U1"}, "tang", "site")
 			var ce *gitstore.CredentialError
 			if !errors.As(err, &ce) || !ce.Offline {

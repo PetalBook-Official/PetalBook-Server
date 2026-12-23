@@ -34,7 +34,7 @@ func TestDisconnectingWhileGitHubFailsStillRemovesTheTokens(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		w := newWorld(t, st)
 		w.clk.Advance(9 * time.Hour)
-		w.f.FailRefresh = true
+		w.f.Set(func() { w.f.FailRefresh = true })
 		if err := w.svc.Disconnect(ctx, "U1"); err != nil {
 			t.Fatal(err)
 		}

@@ -210,11 +210,11 @@ func TestACopyThatCannotBeAskedAboutKeepsTheGrant(t *testing.T) {
 		w.user("U2", "again")
 		w.connect("U2", "tang")
 		w.clk.Advance(9 * time.Hour)
-		w.f.FailRefresh = true
+		w.f.Set(func() { w.f.FailRefresh = true })
 		if err := w.svc.Disconnect(ctx, "U2"); err != nil {
 			t.Fatal(err)
 		}
-		w.f.FailRefresh = false
+		w.f.Set(func() { w.f.FailRefresh = false })
 		if w.revokes() != 0 {
 			t.Fatal("the grant was revoked")
 		}
