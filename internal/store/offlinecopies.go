@@ -276,24 +276,61 @@ func ConfirmOfflineRemovals(ctx context.Context, q Q, user, install string, spac
 // PendingOfflineRemovals are the spaces whose copy, last registered with the
 // credential, is to be removed and is not yet. A credential that several devices
 // use says so only of a space that all of them are to remove: a credential does not
-// say which device is asking (PendingOfflineRemovalsOn is for one that says it).
+// say which device is asking (PendingOfflineRemovalsOf is for one that says it).
 func PendingOfflineRemovals(ctx context.Context, q Q, kind, credential string) ([]string, error) {
-	return strCol(ctx, q, `SELECT space_id FROM offline_copies WHERE credential_kind = ? AND credential = ? GROUP BY space_id
-		HAVING MIN(CASE WHEN removal_asked > 0 THEN 1 ELSE 0 END) = 1 AND MIN(removal_done) = 0 ORDER BY space_id`, kind, credential)
+	return strCol(ctx, q, `SELECT space_id FROM offline_copies WHERE credential_kind = ? AND credential = ? `+allRemoved, kind, credential)
 }
 
-// PendingOfflineRemovalsOn are the spaces whose copy on an installation of a person's is
-// to be removed and is not yet, whichever credential it had: for a device that said which
-// one it is.
-func PendingOfflineRemovalsOn(ctx context.Context, q Q, user, install string) ([]string, error) {
-	return strCol(ctx, q, `SELECT space_id FROM offline_copies WHERE user_id = ? AND install = ? AND removal_asked > 0 AND removal_done = 0 ORDER BY space_id`, user, install)
+const allRemoved = `GROUP BY space_id
+	HAVING MIN(CASE WHEN removal_asked > 0 THEN 1 ELSE 0 END) = 1 AND MIN(removal_done) = 0 ORDER BY space_id`
+
+// PendingOfflineRemovalsOf are the spaces whose copy, of those a keeper has (CopyKeeper.Of),
+// is to be removed and is not yet.
+func PendingOfflineRemovalsOf(ctx context.Context, q Q, user string, k CopyKeeper) ([]string, error) {
+	if k.Install == "" {
+		return PendingOfflineRemovals(ctx, q, k.Kind, k.Credential)
+	}
+	return strCol(ctx, q, `SELECT space_id FROM offline_copies WHERE user_id = ? AND install = ? AND removal_asked > 0 AND removal_done = 0
+		UNION SELECT space_id FROM offline_copies WHERE credential_kind = ? AND credential = ?
+			AND space_id NOT IN (SELECT space_id FROM offline_copies WHERE user_id = ? AND install = ?) `+allRemoved,
+		user, k.Install, k.Kind, k.Credential, user, k.Install)
 }
 
 // CopyKeeper is who asks about the copies of a person: the installation, when the
-// request names it, and else whatever was last registered with the credential.
+// request names it, and the credential.
 type CopyKeeper struct{ Install, Kind, Credential string }
 
-// Has says whether a copy of the person is the keeper's.
+// Of are those of the person's copies of one space by which the keeper is judged: the one
+// of its installation, whichever credential it had, and where it names none, or one that is
+// not registered for the space, whatever was last registered with the credential. The id of
+// an installation is taken as said, so an unknown one must not get round a removal.
+func (k CopyKeeper) Of(rows []OfflineCopy) []OfflineCopy {
+	var with []OfflineCopy
+	for _, c := range rows {
+		if k.Install != "" && c.Install == k.Install {
+			return []OfflineCopy{c}
+		}
+		if c.Kind == k.Kind && c.Credential == k.Credential {
+			with = append(with, c)
+		}
+	}
+	return with
+}
+
+// Removed says whether the keeper's copy of one space, of which rows are the person's
+// copies, is to be removed, confirmed or not. PendingOfflineRemovalsOf has the same rule.
+func (k CopyKeeper) Removed(rows []OfflineCopy) bool {
+	mine := k.Of(rows)
+	for _, c := range mine {
+		if c.RemovalAsked.IsZero() {
+			return false
+		}
+	}
+	return len(mine) > 0
+}
+
+// Has says whether a copy is surely the keeper's, for what is written of it: nothing is
+// written of the copy of another installation than the one that is named.
 func (k CopyKeeper) Has(c OfflineCopy) bool {
 	if k.Install != "" {
 		return c.Install == k.Install
@@ -301,22 +338,10 @@ func (k CopyKeeper) Has(c OfflineCopy) bool {
 	return c.Kind == k.Kind && c.Credential == k.Credential
 }
 
-func (k CopyKeeper) where() (cond string, args []any) {
-	if k.Install != "" {
-		return `install = ?`, []any{k.Install}
-	}
-	return `credential_kind = ? AND credential = ?`, []any{k.Kind, k.Credential}
-}
-
-// OfflineCopyRemoved reports whether the copy a keeper has of a space is to be
-// removed, with the same rule as PendingOfflineRemovals or PendingOfflineRemovalsOn,
-// confirmed or not.
+// OfflineCopyRemoved is CopyKeeper.Removed of a space.
 func OfflineCopyRemoved(ctx context.Context, q Q, user, space string, k CopyKeeper) (bool, error) {
-	var n, asked int64
-	cond, args := k.where()
-	err := q.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN removal_asked > 0 THEN 1 ELSE 0 END), 0) FROM offline_copies
-		WHERE user_id = ? AND space_id = ? AND `+cond, append([]any{user, space}, args...)...).Scan(&n, &asked)
-	return n > 0 && n == asked, err
+	rows, err := OfflineCopiesIn(ctx, q, user, []string{space})
+	return k.Removed(rows), err
 }
 
 // OfflineReport is what a device says of one of its copies.
@@ -338,9 +363,13 @@ func ReportOffline(ctx context.Context, q Q, user string, reports []OfflineRepor
 	return nil
 }
 
-// OfflineFetched notes that a keeper took in what changed in a space.
+// OfflineFetched notes that a keeper took in what changed in a space, on the copies that
+// are its own (CopyKeeper.Has).
 func OfflineFetched(ctx context.Context, q Q, user, space string, k CopyKeeper, now time.Time) error {
-	cond, args := k.where()
+	cond, args := `install = ?`, []any{k.Install}
+	if k.Install == "" {
+		cond, args = `credential_kind = ? AND credential = ?`, []any{k.Kind, k.Credential}
+	}
 	_, err := q.Exec(ctx, `UPDATE offline_copies SET last_fetch = ? WHERE user_id = ? AND space_id = ? AND last_fetch < ? AND `+cond,
 		append([]any{ms(now), user, space, ms(now)}, args...)...)
 	return err

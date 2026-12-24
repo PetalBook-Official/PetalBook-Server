@@ -427,6 +427,66 @@ func TestARemovalReachesTheInstallationThatIsNamed(t *testing.T) {
 	})
 }
 
+// An installation that was never registered for a space is judged by its credential, as one
+// that names none: an id nobody knows is no way round a removal, and one that lost its id
+// still hears it.
+func TestARemovalHoldsForAnInstallationNobodyKnows(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		tm := newTeam(t, a)
+		a.flush(tm.sid)
+		tok, secret := mkToken(t, tm.editor, "write", nil, tm.sid)
+		one := &device{t: t, a: a, url: a.listen(), tok: secret, install: phoneID}
+		as := func(install string) *device {
+			return &device{t: t, a: a, url: one.url, tok: secret, install: install}
+		}
+		unknown := as("never-registered")
+		one.keep(tm.sid).want(t, 200, "")
+		one.headOf(tm.sid, 3)
+		root.reverify(t)
+		root.do("POST", "/api/admin/offline-copies/remove", obj{"user": tm.editorID, "install": phoneID, "spaces": []string{tm.sid}}).want(t, 200, "")
+
+		for i, d := range []*device{one, as(""), as("x y"), as(strings.Repeat("a", 65)), unknown} {
+			a.clock.Advance(time.Minute)
+			wantHead(t, d.headOf(tm.sid, 0), "remove", nil)
+			d.send("GET", "/api/app/spaces/"+tm.sid+"/changes", "", nil).want(t, 403, "copy_removed")
+			d.ask("POST", "/api/app/spaces/"+tm.sid+"/files", obj{"paths": []string{"a.png"}}).want(t, 403, "copy_removed")
+			d.apply(tm.sid, fmt.Sprint("chg-", i), newFile(fmt.Sprintf("AAAAAAAAA%d", i), fmt.Sprintf("A%d.md", i), "a")).want(t, 403, "copy_removed")
+		}
+		// Another installation may still take a copy with that token: it is told what the space
+		// is, and once it is registered the removal is not its own.
+		unknown.ask("GET", "/api/app/copies/"+tm.sid, nil).want(t, 200, "")
+		two := as(otherPhone)
+		two.ask("PUT", "/api/app/copies/"+tm.sid, obj{"install": otherPhone}).want(t, 200, "")
+		wantHead(t, two.headOf(tm.sid, 0), "ok", nil)
+		two.send("GET", "/api/app/spaces/"+tm.sid+"/changes", "", nil).want(t, 200, "")
+		// Now the token has a copy that stays, and who is not known must not be told to delete it.
+		wantHead(t, unknown.headOf(tm.sid, 7), "ok", nil)
+		rows, err := store.OfflineCopiesIn(context.Background(), a.st.Q(), tm.editorID, []string{tm.sid})
+		if err != nil || len(rows) != 2 {
+			t.Fatal(rows, err)
+		}
+		for _, r := range rows {
+			if r.Unsent == 7 {
+				t.Errorf("what an unknown installation reports is written of %s", r.Install)
+			}
+		}
+		two.ask("DELETE", "/api/app/copies/"+tm.sid, obj{"install": otherPhone}).want(t, 200, "")
+
+		root.reverify(t)
+		root.do("DELETE", "/api/admin/tokens/"+tok, nil).want(t, 204, "")
+		for _, d := range []*device{one, as(""), unknown} {
+			a.clock.Advance(time.Minute)
+			for _, r := range []devAnswer{d.ask("GET", "/api/app/copies", nil), d.ask("PUT", "/api/app/copies/"+tm.sid, obj{"install": "never-registered"})} {
+				if got, _ := r.want(t, 401, "token_revoked").body["remove"].([]any); !slices.Equal(got, []any{tm.sid}) {
+					t.Errorf("%q: %s", d.install, r.raw)
+				}
+			}
+		}
+	})
+}
+
 // The list of an organization has the copies of its own spaces, page by page.
 func TestTheOfflineCopiesOfAnOrganization(t *testing.T) {
 	t.Parallel()

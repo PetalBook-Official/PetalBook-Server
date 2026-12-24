@@ -229,12 +229,16 @@ which it registers its copies, on every request of an app. Several installations
 one token, and nothing else tells them apart. With the header an answer is about the copies
 of that installation alone, whichever credential they were registered with: a removal asked
 for it is in its next heads, refuses it the content at once, and is named when its
-credential has ended, and the others go on. The header is taken as said. It opens nothing:
-what may be read is decided by the credential, and an app that gives another id keeps its
-access to the space, as one that hides a copy does. A registration names the installation in
-its body too, and there the body counts. For a request that does not name one, the credential
-decides: it is told only what is asked of all the copies registered with it, as the wrong one
-must not be told to delete what it keeps. Git sends no such header, so its routes, which are
+credential has ended, and the others go on. A registration names the installation in its body
+too, and there the body counts. For a request that names none, or one that is not registered
+for the space, the credential decides: it is told only what is asked of all the copies
+registered with it, as the wrong one must not be told to delete what it keeps. So a removal
+is not got round with an id nobody knows, and a device that lost its id still hears it. Only
+the information about one space (`GET /api/app/copies/{space}`), which has no content, is
+given to an installation that is not registered: it may be about to take its first copy.
+The header is taken as said. It opens nothing: what may be read is decided by the credential.
+An app that registers under another id keeps its access to the space, as one that hides a
+copy does, and that registration is in the organization's list and in its log. Git sends no such header, so its routes, which are
 not built yet, will go by the credential.
 
 **An organization that is closed to the app** is not in the list of what may be copied, and

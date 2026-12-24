@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -85,9 +86,10 @@ func newCopyLimits(now ratelimit.Clock) *copyLimits {
 
 // installHeader names the installation that asks, by the id it registers its copies
 // with. Several may have one credential: with it an answer is about the copies of this
-// one, whichever credential they were registered with, and about nothing else. It is
-// taken as said, like the id of a registration: it opens nothing, a space is reached by
-// what the credential may do.
+// one, whichever credential they were registered with. Of a space it is not registered for,
+// it is judged by the credential like one that names none. It is taken as said, like the id
+// of a registration: it opens nothing, a space is reached by what the credential may do, and
+// an id that nobody knows gets round no removal.
 const installHeader = "PetalBook-Install"
 
 // namedInstall is the installation a request names, "" when it names none that could be
@@ -162,13 +164,8 @@ func (s *server) failCredential(w http.ResponseWriter, r *http.Request, rt route
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "Asking too often; wait a moment.")
 		return
 	}
-	var remove []string
-	var qerr error
-	if install := installOf(r, rt); install != "" {
-		remove, qerr = store.PendingOfflineRemovalsOn(r.Context(), s.opt.Store.Q(), te.Of.User.ID, install)
-	} else {
-		remove, qerr = store.PendingOfflineRemovals(r.Context(), s.opt.Store.Q(), te.Of.Grant.Kind, te.Of.Grant.ID)
-	}
+	remove, qerr := store.PendingOfflineRemovalsOf(r.Context(), s.opt.Store.Q(), te.Of.User.ID,
+		store.CopyKeeper{Install: installOf(r, rt), Kind: te.Of.Grant.Kind, Credential: te.Of.Grant.ID})
 	if qerr != nil {
 		s.fail(w, qerr) // or the device would take it that nothing is to be removed
 		return
@@ -252,7 +249,7 @@ func (s *server) copyStates(ctx context.Context, p *auth.Principal, k store.Copy
 // copyState is copyStates of one space. in is zero for one the person does not reach,
 // and there says that the space is there all the same.
 func (s *server) copyState(ctx context.Context, p *auth.Principal, k store.CopyKeeper, id string, in spaces.Info, there bool, rows []store.OfflineCopy) (copyState, error) {
-	if removalAsked(k, rows) {
+	if k.Removed(rows) {
 		return copyState{state: copyRemove}, nil
 	}
 	if in.ID == "" || !p.Grant.Names(id) || !p.Grant.InTenant(in.TenantID) || !in.Perms.Has(perm.Read) {
@@ -324,22 +321,6 @@ func (s *server) closeCopy(ctx context.Context, p *auth.Principal, st *copyState
 	}
 	st.terms, err = s.auth.TermsDue(ctx, p.User.ID, t)
 	return err
-}
-
-// removalAsked says whether the keeper's copy of a space is to be removed, by the rule
-// of store.OfflineCopyRemoved.
-func removalAsked(k store.CopyKeeper, rows []store.OfflineCopy) bool {
-	n := 0
-	for _, c := range rows {
-		if !k.Has(c) {
-			continue
-		}
-		if c.RemovalAsked.IsZero() {
-			return false
-		}
-		n++
-	}
-	return n > 0
 }
 
 // removalHolds answers a request about the content of a space whose copy an
@@ -488,6 +469,8 @@ func (s *server) copyInfo(c *call) {
 			s.fail(c.w, err)
 			return
 		}
+		// Nor when it is not registered: it may be about to take its first copy.
+		rows = slices.DeleteFunc(rows, func(r store.OfflineCopy) bool { return r.Install != k.Install })
 	}
 	sts, err := s.copyStates(c.r.Context(), c.p, k, []string{id}, rows)
 	if err != nil {

@@ -218,6 +218,18 @@ func TestAnOfflineCopyAndItsRemoval(t *testing.T) {
 		if removals("T1") != 1 || removals("T2") != 0 {
 			t.Fatal("the device is not told")
 		}
+		// One that is registered for no copy of the space is judged by its credential.
+		for _, c := range []struct {
+			install, cred string
+			want          bool
+		}{{"phone", "T1", true}, {"phone", "T2", true}, {"tablet", "T1", false}, {"tablet", "T2", false}, {"other", "T1", true}, {"other", "T2", false}, {"", "T1", true}} {
+			k := store.CopyKeeper{Install: c.install, Kind: "token", Credential: c.cred}
+			is, err := store.OfflineCopyRemoved(ctx, q, "Ub", "Sb", k)
+			ids, perr := store.PendingOfflineRemovalsOf(ctx, q, "Ub", k)
+			if err != nil || perr != nil || is != c.want || (len(ids) == 1) != c.want {
+				t.Fatalf("%+v: %v %v %v %v", k, is, ids, err, perr)
+			}
+		}
 		c.Credential = "T3"
 		if _, err := store.PutOfflineCopy(ctx, q, c, now); !errors.Is(err, store.ErrCopyRemoved) {
 			t.Fatalf("registered again: %v", err)
