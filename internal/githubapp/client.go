@@ -54,6 +54,9 @@ type Client struct {
 	http     *http.Client
 	now      func() time.Time
 	log      atomic.Pointer[slog.Logger]
+	// ownHTTP: no client was given. stream is that of blob requests (blob.go).
+	ownHTTP bool
+	stream  atomic.Pointer[http.Client]
 }
 
 // IsLoopback reports whether host is localhost or a loopback address; plain
@@ -94,13 +97,17 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	ownHTTP := cfg.HTTP == nil
 	if cfg.HTTP == nil {
 		cfg.HTTP = &http.Client{Timeout: 30 * time.Second}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	c := &Client{api: api, web: web, http: cfg.HTTP, now: cfg.Now}
+	c := &Client{api: api, web: web, http: cfg.HTTP, now: cfg.Now, ownHTTP: ownHTTP}
+	if ownHTTP {
+		c.stream.Store(guardedClient(api))
+	}
 	if cfg.Logger != nil {
 		c.log.Store(cfg.Logger)
 	}

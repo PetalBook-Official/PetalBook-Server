@@ -35,6 +35,9 @@ func (f *Fake) serveGitea(w http.ResponseWriter, r *http.Request, path string) {
 		writeJSON(w, 200, map[string]string{"version": f.Version})
 		return
 	}
+	if f.gtFile(w, r, path) {
+		return
+	}
 	me, ok := f.who(w, r)
 	if !ok {
 		return

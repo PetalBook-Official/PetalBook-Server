@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"petalbook.app/core/engine/gitstore"
+	"petalbook.app/server/internal/connections/conntest"
 )
 
 // Clocker is a source of time; tests give the fake the one the service under
@@ -138,6 +139,8 @@ type Fake struct {
 	NotThisPlatform bool
 	// Redirect makes the API answer a redirect to Redirect (a token must not follow it).
 	Redirect string
+	// Files are the contents the raw file endpoints serve.
+	Files *conntest.Files
 
 	mu      sync.Mutex
 	nextID  int64
@@ -177,7 +180,7 @@ func newFake(t testing.TB, clock Clocker, kind string) *Fake {
 	}
 	f := &Fake{t: t, Clock: clock, Kind: kind, ClientID: "fake-client-id-" + kind, ClientSecret: "fake-client-secret-" + kind + "-0123456789", nextID: 100,
 		users: map[string]*User{}, hooks: map[int64]*Hook{}, groups: map[string]*Group{}, repos: map[string]*Repo{}, access: map[string]*accessToken{}, refresh: map[string]*refreshToken{},
-		codes: map[string]*code{}, gone: map[string]bool{}, admins: map[string]bool{}, gitRoot: t.TempDir()}
+		codes: map[string]*code{}, Files: conntest.NewFiles(), gone: map[string]bool{}, admins: map[string]bool{}, gitRoot: t.TempDir()}
 	switch kind {
 	case "gitlab":
 		f.Version, f.AccessTTL = "16.7.2", 2*time.Hour
