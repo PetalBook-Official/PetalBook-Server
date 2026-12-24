@@ -1,0 +1,1 @@
+{"Replace": {"internal/api/phone_test.go": "internal/api/testdata/corephone/phone_test.go"}}

@@ -46,7 +46,7 @@ func WithSignInRoutes(ctx context.Context) context.Context {
 }
 
 // ErrSignInUnfinished is the refusal of what an app may do only once its sign-in is
-// finished. needs is what is still to be done first ("" for nothing).
+// finished.
 func ErrSignInUnfinished() *Error {
 	return coded(409, "signin_unfinished", "Finish signing in first.")
 }
