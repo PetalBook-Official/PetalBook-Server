@@ -85,6 +85,19 @@ func TestTheDiskShareOfExportsIsASiteSetting(t *testing.T) {
 		// What exports take is a tenth of the room by default and the free room twice what they take:
 		// a tenth of the three is under what they take, so no new one.
 		a.insertExport(t, f.tenA, f.userB, f.spaceB, "done", 1000)
+		// The archives the fixture asked for have ended, so what exports take stays as it is read here.
+		for until := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			var n int
+			if err := a.st.Q().QueryRow(t.Context(), `SELECT COUNT(*) FROM jobs WHERE kind = 'export' AND state IN ('queued', 'running')`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n == 0 {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatal("the fixture's archives did not end")
+			}
+		}
 		used, err := store.ExportBytes(t.Context(), a.st.Q())
 		if err != nil {
 			t.Fatal(err)
