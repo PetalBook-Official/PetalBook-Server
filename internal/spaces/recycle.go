@@ -1152,6 +1152,11 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	} else if n > 0 {
 		m.log.Info("deleted old notifications", "count", n)
 	}
+	if n, err := store.TrimAnnouncements(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up announcements", "error", err)
+	} else if n > 0 {
+		m.log.Info("deleted old announcements and marks of reading", "count", n)
+	}
 }
 
 // StepHook runs the test hook of the recycle bin at a named step of another

@@ -830,6 +830,9 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM user_emails WHERE user_id = ?`,
 		`DELETE FROM awaiting_sso WHERE user_id = ?`,
 		`DELETE FROM terms_acceptances WHERE user_id = ?`,
+		`DELETE FROM announcement_reads WHERE user_id = ?`,
+		`DELETE FROM announcement_failures WHERE user_id = ?`,
+		`DELETE FROM announcement_targets WHERE kind = 'user' AND target_id = ?`,
 	} {
 		if _, err := q.Exec(ctx, stmt, userID); err != nil {
 			return err
