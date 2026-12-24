@@ -360,6 +360,13 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 	if s.pub != nil {
 		s.pub.SealCredentialsOf(ctx, id)
 	}
+	by := "admin"
+	if in.Self {
+		by = "self"
+	}
+	if err := s.endAppsOf(ctx, in.Actor.ID, in.IP, id, by); err != nil {
+		return nil, err // as below
+	}
 	if err := s.revokeUserAccess(ctx, id); err != nil {
 		return nil, err // the deletion goes on from here when it is asked for again
 	}

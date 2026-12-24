@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"petalbook.app/server/internal/auth"
@@ -43,10 +44,11 @@ const (
 	signInHeader = "PetalBook-Signin"
 	signInPrefix = "pbs_"
 
-	signInsPerMinute  = 30 // of an address
-	maxSignIns        = 10_000
-	finishesOfASignIn = 10
-	finishRepeat      = time.Minute // a repeat of finish gets the same answer
+	signInsPerMinute   = 30  // of an address
+	signInsOfAnAddress = 100 // at once
+	maxSignIns         = 10_000
+	finishesOfASignIn  = 10
+	finishRepeat       = time.Minute // a repeat of finish gets the same answer
 )
 
 // signInAlways are the routes that the session of an app's sign-in reaches. While it is
@@ -68,7 +70,10 @@ func signInReaches(route string) bool {
 // appAttempt is a sign-in that an app began.
 type appAttempt struct {
 	platform, os, name, was string
+	addr                    string // the address that began it
 	expires                 time.Time
+	// inUse: a person signed in in it, and it is not finished yet.
+	inUse atomic.Bool
 
 	mu sync.Mutex
 	// session is the id of the last session that was made in it.
@@ -81,29 +86,57 @@ type appAttempt struct {
 type appAttempts struct {
 	begins *ratelimit.Bucket
 	mu     sync.Mutex
-	m      map[[sha256.Size]byte]*appAttempt
+	m      map[attemptKey]*appAttempt
+	of     map[string]int // how many of m each address has
 }
+
+type attemptKey = [sha256.Size]byte
 
 func newAppAttempts(now ratelimit.Clock) *appAttempts {
-	return &appAttempts{begins: ratelimit.NewBucket(maxGateKeys, signInsPerMinute, signInsPerMinute, now), m: map[[sha256.Size]byte]*appAttempt{}}
+	return &appAttempts{begins: ratelimit.NewBucket(maxGateKeys, signInsPerMinute, signInsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}}
 }
 
-// put keeps an attempt; false when there are too many.
+// put keeps an attempt. Anybody may begin one, so where there are too many, of its address
+// or in all, one that nobody signed in in makes room: in all, one of the address that has
+// the most, and of those the oldest. false when there is none.
 func (l *appAttempts) put(secret string, a *appAttempt, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.m) >= maxSignIns {
+	if l.of[a.addr] >= signInsOfAnAddress || len(l.m) >= maxSignIns {
 		for k, o := range l.m {
 			if now.After(o.expires) {
-				delete(l.m, k)
+				l.drop(k)
 			}
 		}
-		if len(l.m) >= maxSignIns {
-			return false
+		own := l.of[a.addr] >= signInsOfAnAddress
+		if own || len(l.m) >= maxSignIns {
+			var last attemptKey
+			var is *appAttempt
+			for k, o := range l.m {
+				if o.inUse.Load() || own && o.addr != a.addr {
+					continue
+				}
+				if n := l.of[o.addr]; is == nil || n > l.of[is.addr] || n == l.of[is.addr] && o.expires.Before(is.expires) {
+					last, is = k, o
+				}
+			}
+			if is == nil {
+				return false
+			}
+			l.drop(last)
 		}
 	}
 	l.m[sha256.Sum256([]byte(secret))] = a
+	l.of[a.addr]++
 	return true
+}
+
+func (l *appAttempts) drop(k attemptKey) {
+	a := l.m[k]
+	delete(l.m, k)
+	if l.of[a.addr]--; l.of[a.addr] == 0 {
+		delete(l.of, a.addr)
+	}
 }
 
 func (l *appAttempts) get(secret string, now time.Time) *appAttempt {
@@ -112,7 +145,7 @@ func (l *appAttempts) get(secret string, now time.Time) *appAttempt {
 	k := sha256.Sum256([]byte(secret))
 	a := l.m[k]
 	if a != nil && now.After(a.expires) {
-		delete(l.m, k)
+		l.drop(k)
 		return nil
 	}
 	return a
@@ -148,6 +181,7 @@ func (a *appAttempt) startedIn(session string) {
 	a.mu.Lock()
 	a.session = session
 	a.mu.Unlock()
+	a.inUse.Store(true)
 }
 
 // appSystems are the systems of each platform, and appDefaults what a device is called
@@ -173,7 +207,8 @@ func (s *server) appSignIn(c *call) {
 		writeError(c.w, http.StatusNotFound, "not_found", "This server has no public address, so apps cannot sign in to it.")
 		return
 	}
-	if wait, ok := s.signIns.begins.Take(s.auth.ClientAddr(c.r)); !ok {
+	addr := s.auth.ClientAddr(c.r)
+	if wait, ok := s.signIns.begins.Take(addr); !ok {
 		s.tooOften(c, wait)
 		return
 	}
@@ -200,7 +235,7 @@ func (s *server) appSignIn(c *call) {
 	}
 	secret, id := signInPrefix+randomText(32), randomText(12)
 	now := s.now()
-	a := &appAttempt{platform: in.Client, os: in.OS, name: name, was: in.Device, expires: now.Add(auth.SignInLifetime)}
+	a := &appAttempt{platform: in.Client, os: in.OS, name: name, was: in.Device, addr: addr, expires: now.Add(auth.SignInLifetime)}
 	if !s.signIns.put(secret, a, now) {
 		s.tooOften(c, time.Minute)
 		return
@@ -318,16 +353,20 @@ func (s *server) appSignInFinish(c *call) {
 	if again {
 		kind = "device_reauthorized"
 	}
-	s.auditDevice(c, kind, d.UserID, *d, "device")
+	s.auditDevice(ctx, kind, d.UserID, s.auth.ClientAddr(c.r), *d, "device")
 	s.auth.Logout(context.WithoutCancel(ctx), ck.Value)
 	http.SetCookie(c.w, s.auth.ClearSessionCookie())
 	a.answer, a.answered = &appSignedIn{AppTokens: tok}, now
+	a.inUse.Store(false)
 	a.answer.Device.ID, a.answer.Device.Name = d.ID, d.Name
 	writeJSON(c.w, http.StatusOK, a.answer)
 }
 
-func (s *server) auditDevice(c *call, kind, actor string, d store.AppDevice, by string) {
-	s.audit(c, auth.AuditEvent{Kind: kind, Actor: actor, User: d.UserID, Tenant: store.DefaultTenantID,
+func (s *server) auditDevice(ctx context.Context, kind, actor, ip string, d store.AppDevice, by string) {
+	if s.auth == nil {
+		return
+	}
+	s.auth.AuditIn(ctx, auth.AuditEvent{Kind: kind, Actor: actor, User: d.UserID, Tenant: store.DefaultTenantID, IP: ip,
 		Detail: map[string]any{"device": d.ID, "name": d.Name, "client": d.Platform, "by": by}})
 }
 
@@ -352,7 +391,11 @@ func appEnded(a *auth.Service) func(oauth.AppEnded) {
 // endApps signs a person out of the apps on all their devices, as what ends their
 // sessions everywhere does. by is self or admin. Their copies stay, read only.
 func (s *server) endApps(c *call, user, by string) error {
-	ctx := c.r.Context()
+	return s.endAppsOf(c.r.Context(), c.p.User.ID, s.auth.ClientAddr(c.r), user, by)
+}
+
+// endAppsOf is endApps for actor at ip, without a request.
+func (s *server) endAppsOf(ctx context.Context, actor, ip, user, by string) error {
 	var l []store.AppDevice
 	var err error
 	if s.oauth != nil {
@@ -361,7 +404,7 @@ func (s *server) endApps(c *call, user, by string) error {
 		l, err = store.EndAppDevices(ctx, s.opt.Store.Q(), user, nil, by, store.AppSignedOut, s.now())
 	}
 	for _, d := range l {
-		s.auditDevice(c, "device_signed_out", c.p.User.ID, d, by)
+		s.auditDevice(ctx, "device_signed_out", actor, ip, d, by)
 	}
 	return err
 }

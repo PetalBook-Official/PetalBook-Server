@@ -206,8 +206,13 @@ cannot be turned into one.
   organization. `apps.idleDays` and `apps.maxDays` say how long the sign-in lasts.
   `sessions.idleDays` and `sessions.maxDays` count for apps only where an administrator set
   them, not by their defaults.
-- Signing out everywhere, a temporary password and the deletion of the account end every
-  device of the person. One's own new password does not.
+- Signing out everywhere, a temporary password, a password reset by a mailed link and the
+  deletion of the account, by its person or an administrator, end every device of the
+  person, and a restored account does not bring them back. One's own new password does not
+  end them: the person holds the account, and is usually on one of the devices.
+- Anybody may begin a sign-in, so what was begun is bounded: 100 at once for an address
+  and 10,000 in all. Where there are too many, one in which nobody signed in makes room:
+  one of the address that has the most, and of those the oldest.
 
 **The copies.** `offline_copies` has a row for a person, a space and an installation of an
 app. The space is no foreign key: a row outlives it, and so a device is told that a space
@@ -219,9 +224,23 @@ the row of the credential is gone (`credential_ends`). A removal that an adminis
 for is told to the device at every request about the space until the device confirms it, for
 which a credential that has ended will do.
 
+**Which installation is asking** is said only by a registration (`PUT
+/api/app/copies/{space}`), which an app sends for every copy at each start. Where several
+installations use one token, nothing but a registration can tell them apart: it is answered
+with the removals of that installation, also when the token has ended, and every other
+request only with what is asked of all of them. Until its next start such a device goes on
+fetching; the others must not be told to delete what they keep.
+
+**An organization that is closed to the app** is not in the list of what may be copied, and
+none of its names is: its rules keep the app out, it is disabled, or its terms changed and
+the person has not agreed to them. A copy that a device has of it is `disabled` in heads, and
+every other request about it gets the refusal that says what is missing.
+
 `POST /api/app/copies/heads` is asked every minute by every phone. It opens no space and
 starts no git process: the rights are in memory, one query reads the copies and one the
-remotes, and the commit is read from the repository's files.
+remotes, and the commit is read from the repository's files. A credential may ask 40 times a
+minute, 100 spaces at a time, which is twice all the copies a person may have (2,000): a
+device that is refused one part of its question begins again with the first.
 
 ## 16. Reserved: custom roles and permissions
 

@@ -3,6 +3,7 @@ package api
 import (
 	"archive/tar"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -36,13 +37,15 @@ var copyRoutes = []route{
 	// What features.offline closes is a state of each space (copyStates): an app's sign-in reaches spaces of
 	// several organizations, and with it off a device is still heard.
 	{"GET", "/api/app/copies", signedIn.always().forDevices(), false, false, false, (*server).listCopies},
-	{"GET", "/api/app/copies/{space}", signedIn.always().forDevices(), false, false, false, (*server).copyInfo},
-	{"PUT", "/api/app/copies/{space}", signedIn.always().forDevices(), false, false, false, (*server).registerCopy},
-	{"DELETE", "/api/app/copies/{space}", signedIn.always().forDevices(), false, false, false, (*server).unregisterCopy},
+	{"GET", copyRoute, signedIn.always().forDevices(), false, false, false, (*server).copyInfo},
+	{"PUT", copyRoute, signedIn.always().forDevices(), false, false, false, (*server).registerCopy},
+	{"DELETE", copyRoute, signedIn.always().forDevices(), false, false, false, (*server).unregisterCopy},
 	{"POST", "/api/app/copies/heads", signedIn.always().forDevices(), false, false, false, (*server).copyHeads},
 	{"POST", "/api/app/copies/removed", signedIn.always().forDevices().alsoEnded(), false, false, false, (*server).copiesRemoved},
 	{"POST", "/api/app/spaces/{space}/files", inSpace(perm.Read).on(settings.FeatureOffline).forDevices(), false, false, false, (*server).deviceFiles},
 }
+
+const copyRoute = "/api/app/copies/{space}"
 
 const (
 	maxHeads      = 100
@@ -55,8 +58,10 @@ const (
 	copyListsPerMinute = 6
 	copyInfosPerMinute = 60
 	// A phone registers every copy at each start.
-	copyWritesPerMinute  = 300
-	copyHeadsPerMinute   = 6
+	copyWritesPerMinute = 300
+	// A device asks for all of its copies every minute, maxHeads at a time, and begins
+	// again when it is refused one: as many as a person may have have to fit, twice.
+	copyHeadsPerMinute   = 2 * maxCopies / maxHeads
 	copyRemovedPerMinute = 30
 	copyFilesPerMinute   = 30 // and a space
 	filesAtOnce          = 64 // on the server
@@ -137,7 +142,13 @@ func (s *server) failCredential(w http.ResponseWriter, r *http.Request, rt route
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "Asking too often; wait a moment.")
 		return
 	}
-	remove, qerr := store.PendingOfflineRemovals(r.Context(), s.opt.Store.Q(), te.Of.Grant.Kind, te.Of.Grant.ID)
+	var remove []string
+	var qerr error
+	if install := installOf(r, rt); install != "" {
+		remove, qerr = store.PendingOfflineRemovalsOn(r.Context(), s.opt.Store.Q(), te.Of.User.ID, install)
+	} else {
+		remove, qerr = store.PendingOfflineRemovals(r.Context(), s.opt.Store.Q(), te.Of.Grant.Kind, te.Of.Grant.ID)
+	}
 	if qerr != nil {
 		s.fail(w, qerr) // or the device would take it that nothing is to be removed
 		return
@@ -146,6 +157,19 @@ func (s *server) failCredential(w http.ResponseWriter, r *http.Request, rt route
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 	}
 	writeJSON(w, te.Status, endedBody{tokenErrorBody(te), te.Copies, remove})
+}
+
+// installOf is the installation that a refused registration of a copy names; "" for any
+// other request. Of several with one credential it is the only one that says which it is.
+func installOf(r *http.Request, rt route) string {
+	if rt.method != http.MethodPut || rt.pattern != copyRoute {
+		return ""
+	}
+	var in installReq
+	if json.NewDecoder(io.LimitReader(r.Body, authBodyLimit)).Decode(&in) != nil || !installID.MatchString(in.Install) {
+		return ""
+	}
+	return in.Install
 }
 
 // --- what a credential may do with the spaces --------------------------------------
@@ -166,11 +190,19 @@ const (
 
 type copyState struct {
 	state, reason string
-	gate          auth.Gate   // why an app's sign-in may not act in the organization now
 	info          spaces.Info // zero without access
+
+	// The organization is closed to the credential now, and lists nothing to it: it is
+	// disabled (shut), its rules keep the app's sign-in out (gate), or its terms changed
+	// and the person has not agreed to them (terms).
+	shut  bool
+	gate  auth.Gate
+	terms *auth.TermsLayer
 }
 
 func (st copyState) reached() bool { return st.info.ID != "" }
+
+func (st copyState) closed() bool { return st.shut || !st.gate.Open() || st.terms != nil }
 
 // copyStates says of each space what a device may do with its copy: the one place
 // that decides it. rows are the person's copies of the spaces (store.OfflineCopiesIn).
@@ -227,15 +259,15 @@ func (s *server) copyState(ctx context.Context, p *auth.Principal, id string, in
 	}
 	in.Perms &= p.Grant.Perms()
 	st := copyState{info: in}
-	if in.Disabled || !s.single && s.opt.Store.TenantDisabled(in.TenantID) {
+	// The organization comes before the space, as on every other route.
+	if !s.single {
+		if err := s.closeCopy(ctx, p, &st); err != nil {
+			return st, err
+		}
+	}
+	if st.closed() || in.Disabled {
 		st.state = copyDisabled
 		return st, nil
-	}
-	if s.auth != nil && isApp(p) {
-		if st.gate = s.auth.GateOf(ctx, p, in.TenantID); !st.gate.Open() {
-			st.state = copyDisabled
-			return st, nil
-		}
 	}
 	if !s.single && s.settings != nil {
 		on, err := s.featureOn(ctx, in.TenantID, settings.FeatureOffline)
@@ -256,6 +288,22 @@ func (s *server) copyState(ctx context.Context, p *auth.Principal, id string, in
 		st.state = copyReadOnly
 	}
 	return st, nil
+}
+
+// closeCopy says in st whether the organization of its space is closed to the credential,
+// in the order in which a request about the space is refused.
+func (s *server) closeCopy(ctx context.Context, p *auth.Principal, st *copyState) (err error) {
+	t := st.info.TenantID
+	if st.shut = s.opt.Store.TenantDisabled(t); st.shut || s.auth == nil {
+		return nil
+	}
+	if isApp(p) {
+		if st.gate = s.auth.GateOf(ctx, p, t); !st.gate.Open() {
+			return nil
+		}
+	}
+	st.terms, err = s.auth.TermsDue(ctx, p.User.ID, t)
+	return err
 }
 
 // removalAsked says whether the credential's copy of a space is to be removed, by the
@@ -301,11 +349,14 @@ func (s *server) refuseCopy(c *call, st copyState) bool {
 	case copyGone, copyUnshared:
 		s.fail(c.w, spaces.ErrNotFound)
 	case copyDisabled:
-		if !st.gate.Open() {
+		switch {
+		case !st.gate.Open():
 			refuseGate(c, st.gate)
-			return true
+		case st.terms != nil:
+			writeTermsRequired(c.w, *st.terms)
+		default:
+			deviceShut(c.w)
 		}
-		deviceShut(c.w)
 	case copyOff:
 		s.refuse(c.w, featureOffError(settings.FeatureOffline, ""))
 	default:
@@ -391,7 +442,7 @@ func (s *server) listCopies(c *call) {
 			s.fail(c.w, err)
 			return
 		}
-		if st.reached() {
+		if st.reached() && !st.closed() {
 			sts = append(sts, st)
 		}
 	}

@@ -297,6 +297,52 @@ func TestARemovalReachesADevice(t *testing.T) {
 	})
 }
 
+// Two installations with one token: which of them is asking is known only from a
+// registration, and there it is told of its own removal, also when the token has ended.
+func TestARemovalOfOneOfTwoInstallations(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		tm := newTeam(t, a)
+		tok, secret := mkToken(t, tm.editor, "write", nil, tm.sid)
+		d := &device{t: t, a: a, url: a.listen(), tok: secret}
+		put := func(install, sid string) devAnswer {
+			t.Helper()
+			a.clock.Advance(time.Minute)
+			return d.ask("PUT", "/api/app/copies/"+sid, obj{"install": install})
+		}
+		put(phoneID, tm.sid).want(t, 200, "")
+		put(otherPhone, tm.sid).want(t, 200, "")
+		root.reverify(t)
+		root.do("POST", "/api/admin/offline-copies/remove", obj{"user": tm.editorID, "install": phoneID, "spaces": []string{tm.sid}}).want(t, 200, "")
+		put(phoneID, tm.sid).want(t, 403, "copy_removed")
+		put(otherPhone, tm.sid).want(t, 200, "")
+		wantHead(t, d.headOf(tm.sid, 0), "ok", nil) // the other goes on
+		says := func(r devAnswer, remove ...any) {
+			t.Helper()
+			r.want(t, 401, "token_revoked")
+			if got, _ := r.body["remove"].([]any); r.body["copies"] != "keep" || !slices.Equal(got, remove) {
+				t.Fatalf("%s", r.raw)
+			}
+		}
+		root.do("DELETE", "/api/admin/tokens/"+tok, nil).want(t, 204, "")
+		says(put(phoneID, tm.sid), tm.sid)
+		says(put(phoneID, "01JD3K8Q7Z"), tm.sid) // whichever copy it registers
+		says(put(otherPhone, tm.sid))
+		says(d.ask("GET", "/api/app/copies", nil))
+		a.clock.Advance(time.Minute)
+		for _, in := range []obj{{}, {"install": "x"}, {"install": 1}} { // nothing is known of who asks
+			says(d.ask("PUT", "/api/app/copies/"+tm.sid, in))
+		}
+		// Another person's installation of the same name is another one.
+		tokV, secretV := mkToken(t, tm.viewer, "write", nil, tm.sid)
+		root.do("DELETE", "/api/admin/tokens/"+tokV, nil).want(t, 204, "")
+		says((&device{t: t, a: a, url: d.url, tok: secretV}).keep(tm.sid))
+		d.ask("POST", "/api/app/copies/removed", obj{"install": phoneID, "spaces": []string{tm.sid}}).want(t, 200, "")
+		says(put(phoneID, tm.sid))
+	})
+}
+
 // The list of an organization has the copies of its own spaces, page by page.
 func TestTheOfflineCopiesOfAnOrganization(t *testing.T) {
 	t.Parallel()
@@ -356,8 +402,9 @@ func TestTheLimitsOfCopies(t *testing.T) {
 		if l := d.ask("POST", "/api/app/copies/heads", obj{"spaces": many[:100]}).want(t, 200, "").body["spaces"].([]any); len(l) != 100 {
 			t.Error(len(l))
 		}
-		for range 5 {
-			d.ask("POST", "/api/app/copies/heads", obj{"spaces": []obj{}}).want(t, 200, "")
+		// As many as a person may keep, twice in a minute.
+		for range 39 {
+			d.ask("POST", "/api/app/copies/heads", obj{"spaces": many[:100]}).want(t, 200, "")
 		}
 		d.ask("POST", "/api/app/copies/heads", obj{"spaces": []obj{}}).want(t, 429, "rate_limited")
 		// Off: nothing new is kept, and what is there stays.

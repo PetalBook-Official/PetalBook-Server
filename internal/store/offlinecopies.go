@@ -282,6 +282,13 @@ func PendingOfflineRemovals(ctx context.Context, q Q, kind, credential string) (
 		HAVING MIN(CASE WHEN removal_asked > 0 THEN 1 ELSE 0 END) = 1 AND MIN(removal_done) = 0 ORDER BY space_id`, kind, credential)
 }
 
+// PendingOfflineRemovalsOn are the spaces whose copy on an installation of a person's is
+// to be removed and is not yet, whichever credential it had: for a device that said which
+// one it is.
+func PendingOfflineRemovalsOn(ctx context.Context, q Q, user, install string) ([]string, error) {
+	return strCol(ctx, q, `SELECT space_id FROM offline_copies WHERE user_id = ? AND install = ? AND removal_asked > 0 AND removal_done = 0 ORDER BY space_id`, user, install)
+}
+
 // OfflineCopyRemoved reports whether the copy a credential has of a space is to be
 // removed, with the same rule as PendingOfflineRemovals, confirmed or not.
 func OfflineCopyRemoved(ctx context.Context, q Q, user, space, kind, credential string) (bool, error) {

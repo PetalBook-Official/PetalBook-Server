@@ -2,7 +2,9 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -319,6 +321,92 @@ func TestWhatEndsAnApp(t *testing.T) {
 	})
 }
 
+// An account that an administrator deletes takes the apps with it, and brings none of
+// them back: a phone that was lost stays out after a restore.
+func TestADeletedAccountEndsItsAppsForGood(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		tm := newTeam(t, a)
+		p := a.signInApp(t, "victor")
+		p.keep(tm.sid).want(t, 200, "")
+		item := root.do("DELETE", "/api/users/"+tm.viewerID, obj{"reason": "left"}).want(t, 200, "").body["id"].(string)
+		if n := a.countRows(t, `SELECT COUNT(*) FROM app_devices WHERE ended > 0 AND ended_by = 'admin'`); n != 1 {
+			t.Errorf("%d devices ended", n)
+		}
+		a.auth.FlushAudit(context.Background())
+		if n := a.countRows(t, `SELECT COUNT(*) FROM audit_log WHERE kind = 'device_signed_out'`); n != 1 {
+			t.Errorf("%d rows of the log", n)
+		}
+		p.ask("GET", "/api/app/copies", nil).want(t, 401, "token_revoked")
+		wantRefused(t, p.refreshWith(p.refresh), "device_signed_out", "keep")
+		root.do("POST", "/api/admin/recycle/"+item+"/restore", obj{}).want(t, 200, "")
+		p.ask("GET", "/api/app/copies", nil).want(t, 401, "token_revoked")
+		wantRefused(t, p.refreshWith(p.refresh), "device_signed_out", "keep")
+	})
+}
+
+// A password reset by a mailed link takes the account back, as a temporary password does.
+func TestAResetLinkEndsTheApps(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		verifiedUser(t, a, "tang", "tang@example.test")
+		p := a.signInApp(t, "tang")
+		anon := a.newClient("")
+		forgot(anon, "tang").want(t, 202, "")
+		link := srv.Wait(1)[0].Token(t)
+		anon.do("POST", "/api/password/reset", obj{"token": link, "password": "short"}).want(t, 400, "invalid")
+		p.renew(t) // nothing was reset
+		anon.do("POST", "/api/password/reset", obj{"token": link, "password": pw + "2"}).want(t, 204, "")
+		p.ask("GET", "/api/app/copies", nil).want(t, 401, "token_revoked")
+		wantRefused(t, p.refreshWith(p.refresh), "device_signed_out", "keep")
+		a.auth.FlushAudit(context.Background())
+		if n := a.countRows(t, `SELECT COUNT(*) FROM audit_log WHERE kind = 'device_signed_out'`); n != 1 {
+			t.Errorf("%d rows of the log", n)
+		}
+	})
+}
+
+// Whoever begins sign-ins and finishes none keeps nobody else from signing in.
+func TestSignInsThatNobodyFinishes(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		a.setup("root", pw)
+		a.addUser("edith", pw, "member")
+		a.addUser("oscar", pw, "member")
+		begin := func(ip string) *client {
+			c := a.newClient(ip)
+			c.headers[signinHeader] = c.do("POST", "/api/app/signin", phoneApp()).want(t, 200, "").body["secret"].(string)
+			return c
+		}
+		edith, oscar := begin("192.0.2.1"), begin("192.0.2.2")
+		edith.do("POST", "/api/login", good("edith")).want(t, 200, "")
+		// One address has so many; the oldest of its own that has no session yet makes room.
+		first := begin("192.0.2.1")
+		for i := range 119 {
+			if i%30 == 0 {
+				a.clock.Advance(time.Minute)
+			}
+			begin("192.0.2.1")
+		}
+		first.do("POST", "/api/login", good("edith")).want(t, 409, "signin_expired")
+		// Many addresses fill the server: it is they who lose theirs.
+		for n := range 340 {
+			for range 30 {
+				begin(fmt.Sprintf("203.0.%d.%d", n/250, n%250+1))
+			}
+		}
+		oscar.do("POST", "/api/login", good("oscar")).want(t, 200, "")
+		oscar.do("POST", "/api/app/signin/finish", obj{}).want(t, 200, "")
+		edith.do("POST", "/api/app/signin/finish", obj{}).want(t, 200, "")
+		late := begin("192.0.2.3")
+		late.do("POST", "/api/login", good("oscar")).want(t, 200, "")
+	})
+}
+
 // An organization that asks for its single sign-on closes its spaces to an app that did
 // not prove it, and nothing else.
 func TestAnAppAndAnOrganizationsRules(t *testing.T) {
@@ -335,6 +423,25 @@ func TestAnAppAndAnOrganizationsRules(t *testing.T) {
 		if h := p.headOf(f.spaceB, 0); h["state"] != "disabled" {
 			t.Fatalf("%v", h)
 		}
+		lists := func(want ...string) {
+			t.Helper()
+			a.clock.Advance(time.Minute)
+			p.renew(t)
+			got := []string{}
+			for _, c := range p.ask("GET", "/api/app/copies", nil).want(t, 200, "").body["copies"].([]any) {
+				got = append(got, c.(obj)["id"].(string))
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("listed %v, want %v", got, want)
+			}
+		}
+		// An organization that is closed to the app lists nothing, a space that is disabled neither.
+		lists(home, f.spaceC)
+		a.exec(t, `UPDATE spaces SET disabled = 1 WHERE id = ?`, f.spaceB)
+		lists(home, f.spaceC)
+		a.exec(t, `UPDATE spaces SET disabled = 0 WHERE id = ?`, f.spaceB)
 		p.send("GET", "/api/app/spaces/"+f.spaceB+"/changes", "", nil).want(t, 403, "tenant_sso_required")
 		p.keep(f.spaceB).want(t, 403, "tenant_sso_required")
 		p.ask("POST", "/api/app/spaces/"+f.spaceB+"/files", obj{"paths": []string{"2026/12/a.png"}}).want(t, 403, "tenant_sso_required")
@@ -342,11 +449,39 @@ func TestAnAppAndAnOrganizationsRules(t *testing.T) {
 		if h := p.headOf(f.spaceC, 0); h["state"] != "ok" {
 			t.Fatalf("%v", h)
 		}
+		// Terms that changed close it until they are agreed to.
+		f.admC.do("PUT", "/api/admin/tenants/"+f.tenC+"/settings/legal.version", obj{"value": "c1"}).want(t, 200, "")
+		lists(home)
+		if h := p.headOf(f.spaceC, 0); h["state"] != "disabled" || h["tip"] != nil {
+			t.Fatalf("%v", h)
+		}
+		for _, r := range []devAnswer{p.keep(f.spaceC), p.ask("GET", "/api/app/copies/"+f.spaceC, nil), p.send("GET", "/api/app/spaces/"+f.spaceC+"/changes", "", nil)} {
+			if r.want(t, 403, "terms_required"); r.body["layer"] != f.tenC || r.body["version"] != "c1" {
+				t.Fatalf("%s", r.raw)
+			}
+		}
+		p.keep(home).want(t, 200, "")
+		for _, c := range []*client{f.admC, f.signIn(t, "duo")} {
+			agree(c, f.tenC, "c1").want(t, 200, "")
+		}
+		lists(home, f.spaceC)
+		if h := p.headOf(f.spaceC, 0); h["state"] != "ok" {
+			t.Fatalf("%v", h)
+		}
+		// An organization that lets no app in, or none of the platform.
+		for key, v := range map[string][2]any{"apps.access": {"refuse", "allow"}, "apps.platforms": {[]string{"desktop"}, []string{"*"}}} {
+			path := "/api/admin/tenants/" + f.tenC + "/settings/" + key
+			f.admC.do("PUT", path, obj{"value": v[0]}).want(t, 200, "")
+			lists(home)
+			f.admC.do("PUT", path, obj{"value": v[1]}).want(t, 200, "")
+			lists(home, f.spaceC)
+		}
 		// Out of one organization's idle time, and in the other's.
 		f.admC.do("PUT", "/api/admin/tenants/"+f.tenC+"/settings/apps.idleDays", obj{"value": 2}).want(t, 200, "")
 		a.clock.Advance(3 * 24 * time.Hour)
 		p.renew(t)
 		p.keep(f.spaceC).want(t, 403, "session_expired_for_tenant")
+		lists(home)
 		p.keep(home).want(t, 200, "")
 	})
 }

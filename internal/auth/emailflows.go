@@ -1108,22 +1108,24 @@ func (s *Service) ResetCheck(ctx context.Context, token, ip string) (username st
 
 // ResetPassword sets a new password with a reset link, ends every session of
 // the account and forgives the failures counted against its name. It starts
-// no session: the person signs in, so the rules of sign-in apply.
-func (s *Service) ResetPassword(ctx context.Context, token, password, ip string) error {
+// no session: the person signs in, so the rules of sign-in apply. The apps on
+// the person's devices are signed out with it, as whoever knew the old password
+// may have one; the caller tells the authorization server of those (AppsEnded).
+func (s *Service) ResetPassword(ctx context.Context, token, password, ip string) (ended []store.AppDevice, err error) {
 	if err := s.gateToken(ctx, ip); err != nil {
-		return err
+		return nil, err
 	}
 	t, u, err := s.findReset(ctx, token)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := CheckPassword(password); err != nil {
 		s.refundIP(ip)
-		return err
+		return nil, err
 	}
 	hash, err := s.hasher.hash(ctx, password)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	verifies := t.Kind == store.TokenWelcomeMail && t.Email != "" && t.Email == u.Email
 	err = s.st.Tx(ctx, func(q store.Q) error {
@@ -1144,10 +1146,13 @@ func (s *Service) ResetPassword(ctx context.Context, token, password, ip string)
 		if err := store.DeleteResetTokens(ctx, q, u.ID); err != nil {
 			return err
 		}
+		if ended, err = store.EndAppDevices(ctx, q, u.ID, nil, "self", store.AppSignedOut, s.now()); err != nil {
+			return err
+		}
 		return store.DeleteUserSessions(ctx, q, u.ID, "", store.EndPassword, s.now())
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s.refundIP(ip)
 	s.evictUser(u.ID, "")
@@ -1162,7 +1167,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, password, ip string)
 		by = "welcome"
 	}
 	s.Audit(AuditEvent{Kind: "password_reset", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"by": by}})
-	return nil
+	return ended, nil
 }
 
 // AdminPasswordReset sends a reset link to a person's verified address.
