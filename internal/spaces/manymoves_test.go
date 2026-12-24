@@ -470,13 +470,18 @@ func (e *resumeEnv) emptyCap() *atTarget {
 	return tgt
 }
 
-// pass moves the clock on by d in small steps, only while no job runs.
+// pass moves the clock on by d in small steps, only while no job runs and none is due: on a busy machine
+// a job can take longer to be picked up than the quiet that is waited for.
 func (e *resumeEnv) pass(d time.Duration, all []*store.Job) {
 	e.t.Helper()
 	settle := func() {
+		until := time.Now().Add(10 * time.Second)
 		for quiet := 0; quiet < 15; quiet++ {
 			for _, j := range all {
-				if got, err := store.GetJob(ctx, e.st.Q(), store.AllTenants(), j.ID); err != nil || got.State == store.JobRunning {
+				got, err := store.GetJob(ctx, e.st.Q(), store.AllTenants(), j.ID)
+				due := err == nil && got.State == store.JobQueued && time.Now().Before(until) &&
+					!got.NotBefore.After(e.clk.Now()) && storageMoveKind{e.m}.NotBefore(got).IsZero()
+				if err != nil || got.State == store.JobRunning || due {
 					quiet = 0
 				}
 			}
