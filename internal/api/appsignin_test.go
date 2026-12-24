@@ -322,6 +322,24 @@ func TestWhatEndsAnApp(t *testing.T) {
 	})
 }
 
+// A sign-in that still needs an agreement says to which terms, so that the page can ask.
+func TestASignInOfAnAppSaysWhichTermsItNeeds(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		newTeam(t, a)
+		root.putSetting("legal.version", "v2").want(t, 200, "")
+		c := a.beginApp(t, phoneApp())
+		c.do("POST", "/api/login", good("victor")).want(t, 200, "")
+		r := c.do("POST", "/api/app/signin/finish", obj{}).want(t, 409, "signin_unfinished")
+		if r.body["needs"] != "terms" || r.body["layer"] != "site" || r.body["version"] != "v2" || r.body["termsUrl"] == nil || r.body["privacyUrl"] == nil {
+			t.Fatalf("%s", r.raw)
+		}
+		c.do("POST", "/api/account/terms", obj{"layer": "site", "version": "v2"}).want(t, 200, "")
+		appOf(t, a, c.do("POST", "/api/app/signin/finish", obj{}).want(t, 200, ""))
+	})
+}
+
 // An account that an administrator deletes takes the apps with it, and brings none of
 // them back: a phone that was lost stays out after a restore.
 func TestADeletedAccountEndsItsAppsForGood(t *testing.T) {

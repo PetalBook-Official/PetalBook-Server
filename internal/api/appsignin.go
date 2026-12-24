@@ -306,12 +306,24 @@ type appSignedIn struct {
 	oauth.AppTokens
 }
 
-// unfinished says what a sign-in still needs: password, passkey or terms.
-func unfinished(w http.ResponseWriter, needs string) {
+// unfinished says what a sign-in still needs: password, passkey or terms, and for terms
+// which ones, as terms_required does: no other route tells the session of a sign-in.
+func unfinished(w http.ResponseWriter, needs string, terms *auth.TermsLayer) {
+	type due struct {
+		Layer      string `json:"layer"`
+		TermsURL   string `json:"termsUrl"`
+		PrivacyURL string `json:"privacyUrl"`
+		Version    string `json:"version"`
+	}
+	var d *due
+	if terms != nil {
+		d = &due{Layer: terms.Layer, TermsURL: terms.TermsURL, PrivacyURL: terms.PrivacyURL, Version: terms.Version}
+	}
 	writeJSON(w, http.StatusConflict, struct {
 		errorBody
 		Needs string `json:"needs"`
-	}{errorBody{Error: "signin_unfinished", Message: "Finish signing in first."}, needs})
+		*due
+	}{errorBody{Error: "signin_unfinished", Message: "Finish signing in first."}, needs, d})
 }
 
 // appSignInFinish is POST /api/app/signin/finish. It is a public route so that a repeat
@@ -365,7 +377,7 @@ func (s *server) appSignInFinish(c *call) {
 		if c.p.HeldBy == auth.HoldPassword {
 			needs = "password"
 		}
-		unfinished(c.w, needs)
+		unfinished(c.w, needs, nil)
 		return
 	}
 	ctx := c.r.Context()
@@ -375,7 +387,7 @@ func (s *server) appSignInFinish(c *call) {
 		return
 	}
 	if due != nil {
-		unfinished(c.w, "terms")
+		unfinished(c.w, "terms", due)
 		return
 	}
 	if s.auth.AppRefused(ctx, "", a.platform) {
