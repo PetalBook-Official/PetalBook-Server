@@ -448,16 +448,18 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 	var assetWarn []string
 	switch {
 	case src.Item != "":
-		assetWarn = m.recycledAssets(ctx, spaceID, assetsURL)
+		assetWarn, missing = m.recycledAssets(ctx, spaceID, assetsURL)
 	case assetsURL != "":
 		assetWarn = m.zipAssets(ctx, zw, retry, spaceID, folder)
+		missing = len(assetWarn)
 	case m.bucketActive(ctx, spaceID) != nil:
 		assetWarn = m.zipBucketAssets(ctx, zw, retry, spaceID, folder)
+		missing = len(assetWarn)
 	}
 	for _, w := range assetWarn {
 		warnings = append(warnings, name+": "+w)
 	}
-	return warnings, len(assetWarn), m.writeSmall(zw, folder, drafts, remoteURL, assetsURL, assetWarn)
+	return warnings, missing, m.writeSmall(zw, folder, drafts, remoteURL, assetsURL, assetWarn)
 }
 
 // bundleTemp makes the file a space's history is bundled into for an export job,

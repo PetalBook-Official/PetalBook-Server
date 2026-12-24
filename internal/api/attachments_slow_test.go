@@ -212,6 +212,23 @@ func TestAnExportSaysWhatItCouldNotInclude(t *testing.T) {
 	})
 }
 
+// Attachments outside the server are not in the export of a space in the
+// recycle bin, and it says which those of a bucket are.
+func TestTheExportOfARecycledSpaceSaysWhatItLacks(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, bucketOpts(), func(t *testing.T, a *acc) {
+		f := slowBucket(t, a)
+		item := f.root.do("DELETE", "/api/admin/spaces/"+f.sid, nil).want(t, 200, "").body["id"].(string)
+		id := jobOfExport(f.root.do("POST", "/api/admin/exports", map[string]any{"items": []string{item}}).want(t, 202, ""))
+		row := waitExport(t, f.root, id)
+		files := unzipped(t, []byte(f.root.do("GET", "/api/admin/exports/"+id+"/download", nil).want(t, 200, "").raw))
+		list, _ := fileNamed(files, "/NOT-INCLUDED.txt")
+		if row["missing"] != 2.0 || len(row["warnings"].([]any)) != 2 || !strings.Contains(list, f.film) || !strings.Contains(list, f.pict) {
+			t.Fatalf("%v; the list is %q", row, list)
+		}
+	})
+}
+
 // With a cache that keeps nothing a small export is downloaded directly all the
 // same, and one that is too large says so.
 func TestADirectExportWithoutACache(t *testing.T) {

@@ -85,20 +85,21 @@ func (m *Manager) zipWanted(ctx context.Context, zw *zip.Writer, retry *space.Re
 }
 
 // recycledAssets says which attachments the archive of a recycled space lacks:
-// those kept outside the space's files are not fetched for it.
-func (m *Manager) recycledAssets(ctx context.Context, spaceID, assetsURL string) []string {
+// those kept outside the space's files are not fetched for it. missing is how many,
+// 0 when that is not known (a repository's).
+func (m *Manager) recycledAssets(ctx context.Context, spaceID, assetsURL string) (lines []string, missing int) {
 	if assetsURL != "" {
-		return []string{"the attachments in the attachment repository are not in the export of a space in the recycle bin: they are in the repository named in REMOTE.txt"}
+		return []string{"the attachments in the attachment repository are not in the export of a space in the recycle bin: they are in the repository named in REMOTE.txt"}, 0
 	}
 	objs, err := store.BucketObjects(ctx, m.opt.Store.Q(), spaceID)
 	if err != nil {
-		return []string{"the attachments in the bucket could not be listed"}
+		return []string{"the attachments in the bucket could not be listed"}, 0
 	}
 	var out []string
 	for _, o := range objs {
 		out = append(out, "assets/"+o.Path+": it is in the attachment bucket, and is not in the export of a space in the recycle bin")
 	}
-	return out
+	return out, len(out)
 }
 
 // exportResult is what the job of an export that is done keeps: the file, and
