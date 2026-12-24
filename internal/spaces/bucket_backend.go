@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"io/fs"
 	"os"
 	"path"
 	"sort"
@@ -26,6 +25,7 @@ import (
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetbucket"
+	"petalbook.app/server/internal/assetcache"
 	"petalbook.app/server/internal/assetrepo"
 	"petalbook.app/server/internal/store"
 )
@@ -191,10 +191,6 @@ func (b bucketBackend) Open(ctx context.Context, rel string) (*os.File, space.As
 	}
 	f, fi, err := cache.Open(b.id, o.BlobID)
 	if err != nil {
-		// Fetched and trimmed away at once: the budget is smaller than the file.
-		if errors.Is(err, fs.ErrNotExist) {
-			err = fmt.Errorf("%w (%v)", assetrepo.ErrOverBudget, err)
-		}
 		return nil, info, &space.UnavailableError{Msg: "The attachment could not be kept in the cache.", Err: err}
 	}
 	info.Size = fi.Size()
@@ -264,6 +260,9 @@ func (b bucketBackend) fetch(o store.BucketObject) error {
 	defer body.Close()
 	cache := b.m.AssetCache()
 	if _, err := cache.Put(b.id, o.BlobID, newBlobChecker(body, o.Bytes, o.BlobID)); err != nil {
+		if errors.Is(err, assetcache.ErrNoRoom) {
+			return assetrepo.NoRoom(err)
+		}
 		var ae *assetbucket.Error
 		if errors.As(err, &ae) || errors.Is(err, errBlobMismatch) {
 			return &space.UnavailableError{Msg: "The bucket's object is not what was written (" + err.Error() + ").", Err: err}

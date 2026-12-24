@@ -156,7 +156,8 @@ func TestThePresetsSetTheBandsAndTheDaysAndWhatIsSetByHandOverridesThem(t *testi
 		adv := func() StorageAdvanced { return f.m.Storage().Advanced }
 		if a := adv(); a.Preset != "balanced" || a.Bands.Elevated != 70 || a.Bands.High != 85 || a.Bands.Critical != 95 || a.EvictDays != 30 || a.EvictDaysElevated != 14 ||
 			a.ArchiveDays != 180 || a.ArchiveDaysHigh != 90 || a.Hysteresis != 10 || a.ProtectHours != 24 || a.MinArchiveBytes != 1<<20 || a.Mode != "auto" ||
-			!a.Prefetch.Enabled || a.Prefetch.Concurrency != 2 || a.Prefetch.ActiveDays != nil || a.ReserveBytes != nil || a.AttachmentCacheBytes != nil {
+			!a.Prefetch.Enabled || a.Prefetch.Concurrency != 2 || a.Prefetch.ActiveDays != nil || a.ReserveBytes != nil || a.AttachmentCacheBytes != nil ||
+			a.AttachmentCacheMode != "small" || a.AttachmentCacheMaxFileBytes != 5<<20 || a.AttachmentCacheDays != 7 {
 			t.Fatalf("balanced defaults: %+v", a)
 		}
 		must := func(key string, v any) {
@@ -253,8 +254,17 @@ func TestTheSettingsOfThePressureAreCheckedAgainstTheirRanges(t *testing.T) {
 		good(settings.StorageAdvHysteresis, int64(30))
 		bad(settings.StorageAdvReserveBytes, int64(-1))
 		good(settings.StorageAdvReserveBytes, int64(0))
-		bad(settings.StorageAdvAttachmentCacheBytes, int64(64<<20-1))
-		good(settings.StorageAdvAttachmentCacheBytes, int64(64<<20))
+		bad(settings.StorageAdvAttachmentCacheBytes, int64(16<<20-1))
+		good(settings.StorageAdvAttachmentCacheBytes, int64(16<<20))
+		for _, v := range []any{"small", "all", "none"} {
+			good(settings.StorageAdvAttachmentCacheMode, v)
+		}
+		bad(settings.StorageAdvAttachmentCacheMode, "some")
+		good(settings.StorageAdvAttachmentCacheMax, int64(0))
+		bad(settings.StorageAdvAttachmentCacheMax, int64(-1))
+		good(settings.StorageAdvAttachmentCacheDays, int64(365))
+		bad(settings.StorageAdvAttachmentCacheDays, int64(0))
+		bad(settings.StorageAdvAttachmentCacheDays, int64(366))
 		bad(settings.StorageAdvEvictDays, int64(0))
 		bad(settings.StorageAdvEvictDays, int64(366))
 		bad(settings.StorageAdvEvictDaysElevated, int64(0))
@@ -642,6 +652,9 @@ func TestARoundShrinksTheAttachmentCacheToItsCapAndHalfOfItWhenElevated(t *testi
 		// A disk of 1 MiB: a budget of 800 KiB-ish and a cache cap of about 80 KB.
 		f, d := pressured(t, st, 0)
 		d.set(1<<20, 1<<20)
+		if err := putSetting(f.m, settings.StorageAdvAttachmentCacheMode, "all"); err != nil {
+			t.Fatal(err)
+		}
 		in, h := f.space("A")
 		h.Release()
 		c := f.m.AssetCache()

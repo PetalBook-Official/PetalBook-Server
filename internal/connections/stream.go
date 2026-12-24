@@ -66,7 +66,8 @@ func send(hc *http.Client, r StreamRequest) (*streamAnswer, error) {
 	}
 	timer := time.AfterFunc(wait, func() { cancel(errHeaderTime) })
 	resp, err := cl.Do(req)
-	timer.Stop()
+	// The text of an error is part of the answer waited for.
+	defer timer.Stop()
 	if err == nil && ctx.Err() != nil {
 		resp.Body.Close()
 		err = ctx.Err()
@@ -85,6 +86,10 @@ func send(hc *http.Client, r StreamRequest) (*streamAnswer, error) {
 		err := statusFailure(r.Provider, resp, now)
 		a.close()
 		return nil, err
+	}
+	if !timer.Stop() {
+		a.close()
+		return nil, hostError(r.Provider, CodeUnavailable, http.StatusServiceUnavailable, errHeaderTime)
 	}
 	return a, nil
 }
@@ -108,7 +113,11 @@ func OpenStream(hc *http.Client, r StreamRequest) (*Contents, error) {
 		a.close()
 		return nil, err
 	}
-	return &Contents{Body: body, Size: size, Rate: rateOf(a.resp.Header, a.now)}, nil
+	var skip int64
+	if a.resp.StatusCode == http.StatusOK {
+		skip = r.From
+	}
+	return &Contents{Body: body, Size: size, Skip: skip, Rate: rateOf(a.resp.Header, a.now)}, nil
 }
 
 // HeadStream makes a request that has no body to read and gives its headers.

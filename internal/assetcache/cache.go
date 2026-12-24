@@ -8,7 +8,8 @@
 // recently go first. A file's modification time is its last read (changed at
 // most once an hour), so the order survives a restart without a database; the
 // total is kept in memory and is exact, because the server writes every file
-// in the cache itself.
+// in the cache itself: room is made before a file takes its place, so the cache
+// is never over its budget. What it does not keep is in hold.go.
 package assetcache
 
 import (
@@ -23,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +47,7 @@ const CheckWorkers = 2
 
 // Cache is safe for concurrent use.
 type Cache struct {
+	o      Options
 	dir    string
 	budget func() int64
 	// Pinned says that a space keeps all its files: they are never removed and
@@ -62,6 +63,12 @@ type Cache struct {
 	// yet (keyed by path); a file in it is read before it is served.
 	unchecked map[string]*check
 	done      chan struct{} // closed when the check that follows Open is over
+
+	// The temporary files (hold.go), by path; what is being written, and the
+	// room asked for it; the files written a moment ago.
+	held              map[string]heldFile
+	writing, promised int64
+	fresh             map[string]time.Time
 }
 
 // check is one file's pending check: done is closed when it has been made.
@@ -78,6 +85,11 @@ type Options struct {
 	Budget func() int64
 	Pinned func(space string) bool
 	Now    func() time.Time
+	// Rule is what is kept, read at each use; nil: every file that fits.
+	Rule func() Rule
+	// Room says whether the disk has room for a file that will have file bytes,
+	// more being what all the files being written still need; nil: always.
+	Room func(file, more int64) bool
 	// Verify says whether the file at p has the content id id and size bytes;
 	// nil reads it and hashes it as Git does. It is a hook for tests.
 	Verify func(p, id string, size int64) bool
@@ -98,13 +110,17 @@ func Open(o Options) (*Cache, error) {
 	if err := os.MkdirAll(o.Dir, 0o755); err != nil {
 		return nil, err
 	}
-	c := &Cache{dir: o.Dir, budget: o.Budget, pinned: o.Pinned, now: o.Now, verify: o.Verify,
+	c := &Cache{o: o, held: map[string]heldFile{}, fresh: map[string]time.Time{}, dir: o.Dir, budget: o.Budget, pinned: o.Pinned, now: o.Now, verify: o.Verify,
 		space: map[string]int64{}, unchecked: map[string]*check{}, done: make(chan struct{})}
 	if c.now == nil {
 		c.now = time.Now
 	}
 	if c.verify == nil {
 		c.verify = matches
+	}
+	// Temporary files are nobody's after a start.
+	if err := os.RemoveAll(filepath.Join(o.Dir, heldDir)); err != nil {
+		return nil, err
 	}
 	spaces, err := os.ReadDir(o.Dir)
 	if err != nil {
@@ -224,10 +240,10 @@ func matches(p, id string, size int64) bool {
 func (c *Cache) path(space, id string) string { return filepath.Join(c.dir, space, id) }
 
 func okSpace(space string) bool {
-	return space != "" && !strings.ContainsAny(space, `/\`) && space != "." && space != ".."
+	return space != "" && !strings.ContainsAny(space, `/\`) && space[0] != '.'
 }
 
-// Open opens the cached file for reading. fs.ErrNotExist when it is not there.
+// Open opens the cached or temporary file for reading. fs.ErrNotExist when it is not there.
 // A read moves the file to the front of the queue (at most once an hour).
 func (c *Cache) Open(space, id string) (*os.File, fs.FileInfo, error) {
 	if !okSpace(space) || !ValidID(id) {
@@ -236,9 +252,15 @@ func (c *Cache) Open(space, id string) (*os.File, fs.FileInfo, error) {
 	p := c.path(space, id)
 	c.ensure(p) // a file not checked yet is, before it is served
 	f, err := os.Open(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return c.openHeld(space, id)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
+	c.mu.Lock()
+	delete(c.fresh, p)
+	c.mu.Unlock()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
 		f.Close()
@@ -260,8 +282,11 @@ func (c *Cache) Has(space, id string) bool {
 	}
 	p := c.path(space, id)
 	c.ensure(p)
-	fi, err := os.Lstat(p)
-	return err == nil && fi.Mode().IsRegular()
+	if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+		return true
+	}
+	_, ok := c.heldSize(space, id)
+	return ok
 }
 
 // Size is the size of the cached file, without counting as a read and without
@@ -272,56 +297,9 @@ func (c *Cache) Size(space, id string) (int64, bool) {
 	}
 	fi, err := os.Lstat(c.path(space, id))
 	if err != nil || !fi.Mode().IsRegular() {
-		return 0, false
+		return c.heldSize(space, id)
 	}
 	return fi.Size(), true
-}
-
-// Put stores what r reads as the file id of the space: written beside its
-// place and renamed into it, so a reader sees all of it or none. It returns the
-// size. A file that is there already is replaced by the same bytes.
-func (c *Cache) Put(space, id string, r io.Reader) (int64, error) {
-	if !okSpace(space) || !ValidID(id) {
-		return 0, fmt.Errorf("not a cache entry: %q %q", space, id)
-	}
-	dir := filepath.Join(c.dir, space)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return 0, err
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-")
-	if err != nil {
-		return 0, err
-	}
-	n, err := io.Copy(tmp, r)
-	if err == nil {
-		// On the disk before it has its name: a crash never leaves a file
-		// under a content id that is not all there.
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-		return 0, err
-	}
-	p := c.path(space, id)
-	c.mu.Lock()
-	var old int64
-	if fi, err := os.Lstat(p); err == nil {
-		old = fi.Size()
-	}
-	if err := os.Rename(tmp.Name(), p); err != nil {
-		c.mu.Unlock()
-		os.Remove(tmp.Name())
-		return 0, err
-	}
-	delete(c.unchecked, p) // the server wrote it: nothing to check
-	c.space[space] += n - old
-	c.total += n - old
-	c.mu.Unlock()
-	c.Trim()
-	return n, nil
 }
 
 // counted is what counts against the budget: the files of the spaces that are
@@ -390,8 +368,14 @@ func (c *Cache) DropSpace(space string) error {
 	if err := os.RemoveAll(filepath.Join(c.dir, space)); err != nil {
 		return err
 	}
+	c.dropHeld(space)
 	c.total -= c.space[space]
 	delete(c.space, space)
+	for p := range c.fresh {
+		if filepath.Dir(p) == filepath.Join(c.dir, space) {
+			delete(c.fresh, p)
+		}
+	}
 	for p := range c.unchecked {
 		if filepath.Dir(p) == filepath.Join(c.dir, space) {
 			delete(c.unchecked, p)
@@ -422,34 +406,11 @@ func (c *Cache) Trim() {
 		return
 	}
 	defer c.mu.Unlock()
-	var all []entry
-	for sp := range c.space {
-		if c.pinned != nil && c.pinned(sp) {
-			continue
-		}
-		files, err := os.ReadDir(filepath.Join(c.dir, sp))
-		if err != nil {
-			continue
-		}
-		for _, f := range files {
-			if !ValidID(f.Name()) {
-				continue
-			}
-			if fi, err := f.Info(); err == nil && fi.Mode().IsRegular() {
-				all = append(all, entry{sp, f.Name(), fi.Size(), fi.ModTime()})
-			}
-		}
-	}
-	sort.Slice(all, func(i, j int) bool { return all[i].mtime.Before(all[j].mtime) })
 	target := int64(float64(limit) * trimTo)
-	for _, e := range all {
+	for _, e := range c.entries() {
 		if c.counted() <= target {
 			break
 		}
-		if err := os.Remove(c.path(e.space, e.id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		c.space[e.space] -= e.size
-		c.total -= e.size
+		c.remove(e)
 	}
 }

@@ -61,6 +61,9 @@ type RateState struct {
 type Contents struct {
 	Body io.ReadCloser
 	Size int64 // of the whole file; -1 when the host did not say
+	// Skip is how much of the file the host sends before the part: From when it
+	// does not honour ranges, else 0. Body reads past it.
+	Skip int64
 	Rate RateState
 }
 

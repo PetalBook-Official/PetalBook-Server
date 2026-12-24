@@ -26,6 +26,7 @@ import (
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetcache"
+	"petalbook.app/server/internal/assetpass"
 	"petalbook.app/server/internal/assetrepo"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/store"
@@ -50,7 +51,9 @@ func assetsConflict(format string, a ...any) error {
 type assetState struct {
 	once  sync.Once
 	cache *assetcache.Cache
-	err   error
+	// passer passes what the cache does not keep through (assets_pass.go).
+	passer *assetpass.Passer
+	err    error
 
 	mu        sync.Mutex
 	repos     map[string]*assetrepo.Repo
@@ -84,6 +87,8 @@ func (m *Manager) AssetCache() *assetcache.Cache {
 		c, err := assetcache.Open(assetcache.Options{
 			Dir:    filepath.Join(m.opt.DataDir, "assetcache"),
 			Budget: m.attachmentCap,
+			Rule:   m.attachmentRule,
+			Room:   m.attachmentRoom,
 			Pinned: func(id string) bool {
 				m.as.mu.Lock()
 				defer m.as.mu.Unlock()
@@ -97,6 +102,7 @@ func (m *Manager) AssetCache() *assetcache.Cache {
 			return
 		}
 		m.as.cache = c
+		m.as.passer = assetpass.New(m.closedCtx(), assetpass.Options{Cache: c, Now: m.opt.Now, Logger: m.log})
 		if ids, err := store.PinnedSpaceIDs(context.Background(), m.opt.Store.Q()); err == nil {
 			for _, id := range ids {
 				m.as.pinned[id] = true
