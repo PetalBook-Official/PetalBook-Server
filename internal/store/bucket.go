@@ -133,6 +133,17 @@ func PlaceSpaceBucket(ctx context.Context, q Q, spaceID string, now time.Time) e
 	return err
 }
 
+// UnplaceSpaceBucket takes back a placement nothing was written under: before
+// is the space's row as it was, nil for none.
+func UnplaceSpaceBucket(ctx context.Context, q Q, spaceID string, before *SpaceBucket) error {
+	if before == nil {
+		_, err := q.Exec(ctx, `DELETE FROM space_buckets WHERE space_id = ?`, spaceID)
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE space_buckets SET used = ? WHERE space_id = ?`, before.Used, spaceID)
+	return err
+}
+
 // GetSpaceBucket returns the space's row, or ErrNotFound.
 func GetSpaceBucket(ctx context.Context, q Q, spaceID string) (*SpaceBucket, error) {
 	var b SpaceBucket

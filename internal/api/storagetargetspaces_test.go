@@ -96,7 +96,9 @@ func TestTheEmptyRepositoryOfAFailedCreationIsUsedAgain(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
-		a.fake.AppPerms = map[string]string{"repository_creation": "write", "contents": "write", "metadata": "read"}
+		a.fake.Set(func() {
+			a.fake.AppPerms = map[string]string{"repository_creation": "write", "contents": "write", "metadata": "read"}
+		})
 		noAssets := func(owner, name string) int {
 			if strings.HasSuffix(name, "-assets") {
 				return 500
@@ -108,9 +110,9 @@ func TestTheEmptyRepositoryOfAFailedCreationIsUsedAgain(t *testing.T) {
 		}
 		// The attachment repository is refused: the space's own, empty and made
 		// in this request, is kept and listed; nothing is deleted.
-		a.fake.FailCreate = noAssets
+		a.fake.Set(func() { a.fake.FailCreate = noAssets })
 		mkAtTarget(f.memB, "Alpha").want(t, 502, "")
-		a.fake.FailCreate = nil
+		a.fake.Set(func() { a.fake.FailCreate = nil })
 		repo := a.fake.RepoByName("acme-gh/alpha")
 		if repo == nil {
 			t.Fatal("the repository was deleted")
@@ -131,10 +133,10 @@ func TestTheEmptyRepositoryOfAFailedCreationIsUsedAgain(t *testing.T) {
 			t.Fatalf("leftovers %v", left())
 		}
 		// A left repository that has a commit by now is not used.
-		a.fake.FailCreate = noAssets
+		a.fake.Set(func() { a.fake.FailCreate = noAssets })
 		a.clock.Advance(time.Hour)
 		mkAtTarget(f.memB, "Beta").want(t, 502, "")
-		a.fake.FailCreate = nil
+		a.fake.Set(func() { a.fake.FailCreate = nil })
 		bare := a.fake.BareDir("acme-gh/beta")
 		rg(t, bare, "fetch", "-q", a.fake.BareDir("acme-gh/alpha"), "main:main")
 		a.clock.Advance(time.Hour)
@@ -151,12 +153,14 @@ func TestTheEmptyRepositoryOfAFailedCreationIsUsedAgain(t *testing.T) {
 			t.Fatal("the taken name was not worked around")
 		}
 		// Both names taken: 502 storage_target_error, and neither is touched.
-		a.fake.FailCreate = func(owner, name string) int {
-			if strings.HasPrefix(name, "delta") {
-				return 422
+		a.fake.Set(func() {
+			a.fake.FailCreate = func(owner, name string) int {
+				if strings.HasPrefix(name, "delta") {
+					return 422
+				}
+				return 0
 			}
-			return 0
-		}
+		})
 		a.clock.Advance(time.Hour)
 		mkAtTarget(f.memB, "Delta").want(t, 502, "storage_target_error")
 		if a.fake.RepoByName("acme-gh/delta") == nil {
@@ -181,8 +185,9 @@ func TestTheCreationCapOfATenantsTargetIsASettingWithABurst(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
-		// 20 repositories an hour, a burst of 5: a space with its attachment
-		// repository takes two, so two spaces fit and the third waits.
+		// 5 repositories an hour, all at once if need be: a space with its
+		// attachment repository takes two, so two spaces fit and the third waits.
+		f.root.do("PUT", "/api/admin/settings/storage.target.createsPerHour", map[string]any{"value": 5}).want(t, 200, "")
 		mkAtTarget(f.memB, "BurstA").want(t, 201, "")
 		mkAtTarget(f.memB, "BurstB").want(t, 201, "")
 		r := mkAtTarget(f.memB, "BurstC").want(t, 429, "rate_limited")
@@ -192,8 +197,8 @@ func TestTheCreationCapOfATenantsTargetIsASettingWithABurst(t *testing.T) {
 		if a.fake.RepoByName("acme-gh/burstc") != nil {
 			t.Fatal("a repository was made for a refused request")
 		}
-		// 20 an hour is one in three minutes.
-		a.clock.Advance(3*time.Minute + time.Second)
+		// 5 an hour is one in twelve minutes.
+		a.clock.Advance(12*time.Minute + time.Second)
 		mkAtTarget(f.memB, "BurstC").want(t, 201, "")
 		// The setting is the site's, and a rule for the tenant replaces it.
 		f.root.do("PUT", "/api/admin/settings/storage.target.createsPerHour", map[string]any{"value": 1}).want(t, 200, "")

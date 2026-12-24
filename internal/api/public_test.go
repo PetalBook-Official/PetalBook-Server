@@ -409,6 +409,21 @@ func TestSlugsCollideInTheOrderPagesWereMadePublicAndOldOnesRedirect(t *testing.
 	})
 }
 
+// closeSpace closes a space that nobody uses. What held it last (the request whose answer is already here, a page
+// being rendered) may let go of it a moment later: until then it is in use, which is no fault.
+func closeSpace(t *testing.T, a *acc, id string) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		err := a.mgr.CloseSpace(context.Background(), id)
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, spaces.ErrBusy) || time.Now().After(end) {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestReadersOpenNoSpace(t *testing.T) {
 	t.Parallel()
 	opens := map[string]int{}
@@ -425,15 +440,11 @@ func TestReadersOpenNoSpace(t *testing.T) {
 		tm.owner.do("PUT", "/api/spaces/"+tm.sid+"/pages/"+id, map[string]any{"meta": map[string]any{"title": "Welcome"}, "body": "![x](" + up + ")", "baseRev": tm.owner.do("GET", "/api/spaces/"+tm.sid+"/pages/"+id, nil).body["rev"]}).want(t, 200, "")
 		publishPage(t, a, tm.owner, tm.sid, id, "")
 		// Close the space: nobody is using it.
-		if err := a.mgr.CloseSpace(context.Background(), tm.sid); err != nil {
-			t.Fatal(err)
-		}
+		closeSpace(t, a, tm.sid)
 		// Closing commits what was waiting, and that commit has its pages rendered, which opens the space
 		// again: let that end, and close it once more, so that what follows is the readers' alone.
 		a.h.WaitPublic()
-		if err := a.mgr.CloseSpace(context.Background(), tm.sid); err != nil {
-			t.Fatal(err)
-		}
+		closeSpace(t, a, tm.sid)
 		open0 := a.mgr.OpenCount()
 		<-mu
 		before := opens[tm.sid]

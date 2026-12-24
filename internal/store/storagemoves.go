@@ -39,7 +39,9 @@ type StorageMove struct {
 
 // StorageMoveFilter says which spaces of a tenant are not where new ones go.
 type StorageMoveFilter struct {
-	Tenant string
+	// Personal lists people's own spaces too.
+	Personal bool
+	Tenant   string
 	// Mode and Target are the effective ones: a space whose mode is another,
 	// or whose mode is "tenant" and whose target is another than Target when
 	// Mode is "tenant", is listed.
@@ -57,8 +59,8 @@ type StorageMoveFilter struct {
 // target, id) within the tenant. It is one query over that index, which gives
 // the rows in the order asked and the next page from the cursor (the last row's
 // mode, target and id); nothing is sorted, and nothing outside the index's
-// ranges is read. A personal space is never listed: it is made on the server and
-// is nobody's organisation's to move. The next page's cursor is returned ("" at
+// ranges is read. A personal space is listed only when the filter asks: it is
+// nobody's organisation's to move. The next page's cursor is returned ("" at
 // the end); one this list did not give is ErrBadCursor.
 func ListStorageMoves(ctx context.Context, q Q, f StorageMoveFilter) ([]StorageMove, string, error) {
 	limit := f.Limit
@@ -73,7 +75,10 @@ func ListStorageMoves(ctx context.Context, q Q, f StorageMoveFilter) ([]StorageM
 		}
 		copy(cur[:], parts)
 	}
-	where := []string{"tenant_id = ?", "personal_of IS NULL", "(storage_mode, storage_target, id) > (?, ?, ?)"}
+	where := []string{"tenant_id = ?", "(storage_mode, storage_target, id) > (?, ?, ?)"}
+	if !f.Personal {
+		where = append(where, "personal_of IS NULL")
+	}
 	args := []any{f.Tenant, cur[0], cur[1], cur[2]}
 	// Every comparison is an equality or a range of the index's columns, so the
 	// index is read at the places that match and nowhere else: "<>" would read

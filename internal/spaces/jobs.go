@@ -1,6 +1,8 @@
 package spaces
 
 import (
+	"context"
+
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/store"
 )
@@ -19,15 +21,21 @@ func (m *Manager) UseJobs(r *jobs.Runner) {
 	m.jobs = r
 	m.jobsMu.Unlock()
 	m.registerKinds(r)
+	// A move held back by the creation cap goes by the cap as it is: a change
+	// is looked at at once.
+	if m.initStorage(context.Background()); m.st.set != nil {
+		m.st.set.OnInvalidate(func(string) { r.Wake() })
+	}
 }
 
 func (m *Manager) registerKinds(r *jobs.Runner) {
 	if m.single == nil {
 		m.AssetCache()
-		r.Register(MoveKind, moveKind{m})               // the moves of attachments (assets_move.go)
-		r.Register(StorageMoveKind, storageMoveKind{m}) // the moves between storage modes (storagemove.go)
-		r.Register(RebuildKind, rebuildKind{m})         // the rebuild from the site's storage organisation (siterebuild.go)
-		r.Register(WelcomeKind, welcomeKind{m})         // the copy of the welcome pages into a new personal space (welcome.go)
+		r.Register(MoveKind, moveKind{m})                  // the moves of attachments (assets_move.go)
+		r.Register(StorageMoveKind, storageMoveKind{m})    // the moves between storage modes (storagemove.go)
+		r.Register(RebuildKind, rebuildKind{m})            // the rebuild from the site's storage organisation (siterebuild.go)
+		r.Register(WelcomeKind, welcomeKind{m})            // the copy of the welcome pages into a new personal space (welcome.go)
+		r.Register(store.JobRemoteConnect, connectKind{m}) // the connections of spaces to repositories (connectjob.go)
 	}
 	r.Register(AutoCleanKind, autoCleanKind{m}) // the daily cleanup of attachments no page refers to (autoclean.go)
 	r.Register(store.JobExport, exportKind{m})

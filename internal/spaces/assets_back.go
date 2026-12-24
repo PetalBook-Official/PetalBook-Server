@@ -80,7 +80,7 @@ func (m *Manager) backingNow(id string) bool {
 // false (and nothing is done) when there is nothing to move: the space has
 // moved them back already, or nothing has gone to the repository and it holds
 // no files.
-func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName string) (v *AssetsView, started bool, err error) {
+func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName string, opts ...MoveOption) (v *AssetsView, started bool, err error) {
 	if m.single != nil {
 		return nil, false, ErrNotFound
 	}
@@ -90,13 +90,14 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 	}
 	id := h.Info.ID
 	if sb := m.bucketActive(ctx, id); sb != nil {
-		return m.startMoveBackBucket(ctx, h, sb, byID, byName)
+		return m.startMoveBackBucket(ctx, h, sb, byID, byName, opts...)
 	}
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, false, err
 	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
 		if sb, _ := m.bucketPlacement(ctx, id); sb != nil {
@@ -144,6 +145,10 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 			bytes += info.Size
 		}
 	}
+	params, err := m.assetMoveParamsOf(ctx, MoveBack, "", opts...)
+	if err != nil {
+		return nil, false, err
+	}
 	jobID := store.NewJobID(m.opt.Now())
 	if err := store.SetAssetsMoveJob(ctx, m.opt.Store.Q(), id, jobID); err != nil {
 		return nil, false, err
@@ -151,7 +156,7 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 	// Uploads go on to the attachment repository, but nothing may be taken
 	// away, moved or cleaned up meanwhile.
 	m.setBacking(id, MoveCopying)
-	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: assetMoveParamsOf(MoveBack),
+	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: params,
 		MadeBy: byID, MadeByName: byName, Total: int64(repo.Count()), BytesTotal: bytes})
 	if err != nil {
 		m.clearBacking(id)
@@ -196,7 +201,7 @@ func (c *backCopier) plan(ctx context.Context) (todo []string, have, haveBytes i
 	for rel, id := range c.repo.Files() {
 		if f, ok := at[rel]; ok {
 			if f.ID != id {
-				return nil, 0, 0, fmt.Errorf("the space has a different file at %s", rel)
+				return nil, 0, 0, said(codeAttachmentsDiffer, nil, "The space has a different file at %s.", rel)
 			}
 			have++
 			haveBytes += f.Size
@@ -274,7 +279,7 @@ func (m *Manager) doMoveBack(ctx context.Context, id string, j *store.Job, p *jo
 		return err
 	}
 	if repo == nil {
-		return errors.New("the space has no attachment repository any more")
+		return said(codeSpaceChanged, nil, "The space has no attachment repository any more.")
 	}
 	if row.MovedBack() {
 		return nil // recorded already: an answer that was lost
@@ -335,6 +340,9 @@ func (m *Manager) doMoveBack(ctx context.Context, id string, j *store.Job, p *jo
 	if err := svcHook("copied-all"); err != nil {
 		return err
 	}
+	if err := m.stillMayMove(ctx, j); err != nil {
+		return err
+	}
 	m.setPhase(id, MoveSwitching)
 	if err := svcHook("switching"); err != nil {
 		return err
@@ -363,7 +371,7 @@ func (m *Manager) doMoveBack(ctx context.Context, id string, j *store.Job, p *jo
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("the switch landed but could not be recorded: %w", err)
+		return said("", err, "The switch landed but could not be recorded.")
 	}
 	m.noteConnected(id, false)
 	if cache := m.AssetCache(); cache != nil {

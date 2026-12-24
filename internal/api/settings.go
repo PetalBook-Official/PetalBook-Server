@@ -595,6 +595,12 @@ func (s *server) mySettings(c *call) {
 			out = append(out, item{Key: d.Key, Effective: e0(eff[d.Key].Value)})
 			continue
 		}
+		if d.Key == settings.StorageRemotesScope || d.Key == settings.StorageMoveCooldownHours {
+			// The site's alone, told so that the web app can word a move: whether a repository of one's
+			// own is asked for, and how long a moved space waits.
+			out = append(out, item{Key: d.Key, Effective: eff[d.Key].Value})
+			continue
+		}
 		if !d.Has(settings.Space) && !d.Has(settings.Person) || strings.HasPrefix(d.Key, "quota.") {
 			continue // the quotas' person layer is an administrator's override, not the person's own
 		}
