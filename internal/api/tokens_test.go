@@ -385,6 +385,9 @@ func TestWhichRoutesATokenMayUse(t *testing.T) {
 		outside := map[string]bool{"GET /api/meta": true, "GET /api/session": true, "GET /api/spaces": true, "GET /api/search": true}
 		var allowed, refused int
 		for _, rt := range api.Routes() {
+			if rt.Device && rt.Method == "GET" {
+				continue // its answer is no JSON; device_test.go reads it with a token
+			}
 			path := routePath(rt, tm.sid)
 			got := b.do(rt.Method, path, "{}", typeFor(rt)...)
 			scope := got.code == 403 && got.body["error"] == "token_scope"
@@ -392,7 +395,7 @@ func TestWhichRoutesATokenMayUse(t *testing.T) {
 			switch {
 			case rt.Space && !rt.OrSelf && (rt.Perm == perm.Read || rt.Perm == perm.Write):
 				tokenRoute = !strings.HasSuffix(rt.Pattern, "/todo") && !strings.HasSuffix(rt.Pattern, "/draft") && !strings.HasSuffix(rt.Pattern, "/commit") && !strings.HasSuffix(rt.Pattern, "/pin") && !strings.HasSuffix(rt.Pattern, "/added") && !strings.HasSuffix(rt.Pattern, "/sharing") && !(rt.Method == "POST" && strings.HasSuffix(rt.Pattern, "/exports"))
-			case outside[rt.Method+" "+rt.Pattern]:
+			case outside[rt.Method+" "+rt.Pattern], rt.Device:
 				tokenRoute = true
 			}
 			if tokenRoute == scope {

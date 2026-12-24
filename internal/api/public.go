@@ -122,7 +122,8 @@ func (s *server) touchPublic(c *call, rt route) {
 	}
 	// What deletes pages revokes the public ones among them before the call answers.
 	switch rt.method + " " + rt.pattern {
-	case "DELETE /api/spaces/{space}/pages/{id}", "POST /api/spaces/{space}/pages/batch", "DELETE /api/spaces/{space}/folders":
+	case "DELETE /api/spaces/{space}/pages/{id}", "POST /api/spaces/{space}/pages/batch", "DELETE /api/spaces/{space}/folders",
+		"POST /api/app/spaces/{space}/apply":
 		s.pub.Reconcile(c.r.Context(), c.sp.Info.ID)
 		return
 	}

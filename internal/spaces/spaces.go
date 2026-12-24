@@ -397,6 +397,7 @@ type Manager struct {
 	// their organisation by id (guarded by mu; nil until first needed). See
 	// sharing.go.
 	openMu  sync.Mutex
+	staged  stagedBlobs // see stagedblobs.go
 	orgOpen map[string]openSpace
 	// onMembers is told of MembershipChanged (see OnMembershipChanged).
 	onMembers func(userIDs ...string)

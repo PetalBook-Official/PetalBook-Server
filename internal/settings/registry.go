@@ -206,6 +206,10 @@ const (
 	// their organisation's administrators or the site's (item 7). On unless an
 	// organisation, or the site for it, turns it off; what was sent stays readable.
 	FeatureFeedback = "features.feedback"
+	// FeatureOffline is whether devices may take in what changed in an
+	// organisation's spaces, to keep copies of them. Off, what they wrote before
+	// is still accepted (POST /api/app/spaces/{space}/apply).
+	FeatureOffline = "features.offline"
 	// FeedbackPublicURL is the address of the project's public discussion site,
 	// which the feedback dialog offers for ideas and votes ("" for none).
 	FeedbackPublicURL = "feedback.publicUrl"
@@ -535,6 +539,7 @@ func baseDefinitions() []*Def {
 		{Key: FeatureMCP, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}, Outward: true},
 		{Key: FeatureSCIM, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: FeatureFeedback, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
+		{Key: FeatureOffline, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeedbackPublicURL, Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS,
 			ServerWide: "the project's discussion site is the server's"},
 		{Key: ModerationRespondHours, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(72), Min: 1, Max: 720, Lower: Lower{Mode: Allow}},

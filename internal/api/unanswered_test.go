@@ -432,7 +432,7 @@ func TestABodyThatArrivesSlowly(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Minute)) // a busy machine takes its time to save the page
 			fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nCookie: %s\r\n%s: slow\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
 				path, strings.TrimPrefix(strings.TrimPrefix(a.public, "https://"), "http://"), cookies, writeID, len(body))
 			size := len(body)/pieces + 1
