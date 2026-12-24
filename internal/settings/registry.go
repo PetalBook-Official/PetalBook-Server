@@ -337,6 +337,9 @@ const (
 	StorageAdvHysteresis           = "hysteresis"
 	StorageAdvReserveBytes         = "reserveBytes"
 	StorageAdvAttachmentCacheBytes = "attachmentCacheBytes"
+	StorageAdvAttachmentCacheMode  = "attachmentCacheMode"
+	StorageAdvAttachmentCacheMax   = "attachmentCacheMaxFileBytes"
+	StorageAdvAttachmentCacheDays  = "attachmentCacheDays"
 	StorageAdvEvictDays            = "evictDays"
 	StorageAdvEvictDaysElevated    = "evictDaysElevated"
 	StorageAdvArchiveDays          = "archiveDays"
@@ -468,10 +471,10 @@ func baseDefinitions() []*Def {
 		// the tenant's comes between the space's and the site's. Validated by
 		// the daily text's code (see Service.Bind, Check).
 		{Key: DailyDefault, Kind: Doc, Layers: []Layer{Site, Tenant}, Default: nil, Lower: Lower{Mode: Allow}},
-		// The size of one file (3.5). The default and the site's lower rule are the
-		// site's --max-upload, which the server sets (SetFileCeiling).
+		// The size of one file (3.5). The server's --max-upload is the default
+		// (SetDefault); a layer below may only be lower until the site says else.
 		{Key: FilesMaxBytes, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(10 << 20), Min: 1, Max: 256 << 20,
-			Lower: Lower{Mode: Restrict, Max: i64(10 << 20)}, Strict: StrictLower},
+			Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		// Attachments are separate by default. The space layer is the owner's
 		// request when the space is made, read by AssetsRule, not a stored
 		// setting. A site administrator may also lock the value for one tenant.

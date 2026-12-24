@@ -94,6 +94,8 @@ func NewManager(ctx context.Context, opt ManagerOptions) (*Manager, error) {
 		hc = forge.NewHTTPClient(opt.Unsafe)
 	}
 	opt.PublicURL = strings.TrimRight(opt.PublicURL, "/")
+	// The first provider's files are read through the same guarded client.
+	opt.First.c.GuardStreams(hc)
 	m := &Manager{opt: opt, log: opt.Logger, hc: hc, provs: map[string]*Service{}}
 	if err := m.Reload(ctx); err != nil {
 		return nil, err

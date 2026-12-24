@@ -222,7 +222,12 @@ func (c *backCopier) fetch(ctx context.Context, todo []string) (sources []space.
 		return nil, 0, err
 	}
 	take := min(max(c.group, 1), len(todo))
-	got, err := c.repo.FetchTo(ctx, todo[:take], c.scratch)
+	wctx, retry := c.m.wanted(ctx)
+	var got []assetrepo.Fetched
+	err = retry.Do(wctx, func(ctx context.Context) (err error) {
+		got, err = c.repo.FetchTo(ctx, todo[:take], c.scratch)
+		return err
+	})
 	if err != nil {
 		return nil, 0, err
 	}

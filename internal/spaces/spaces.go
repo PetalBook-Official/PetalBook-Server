@@ -319,6 +319,10 @@ type Options struct {
 	// PushRetry are the waits between the tries of the first push of a space
 	// made with a new repository (default 1 s, 3 s, 7 s: four tries in 15 s).
 	PushRetry []time.Duration
+	// AttachmentRetry are the waits between the tries for an attachment that an
+	// export or a move needs and cannot be had (default 5 s, 20 s, 60 s: four
+	// tries); each try may take as long as the file needs.
+	AttachmentRetry []time.Duration
 	// PushDeadline bounds the first push of such a space, tries, waits and
 	// each push itself together (default 15 s).
 	PushDeadline time.Duration

@@ -39,6 +39,7 @@ type exportResp struct {
 	State    string             `json:"state"`
 	Error    string             `json:"error,omitempty"`
 	Warnings []string           `json:"warnings"`
+	Missing  int                `json:"missing"`
 	Bytes    int64              `json:"bytes"`
 	Created  string             `json:"created"`
 	Expires  string             `json:"expires"`
@@ -223,11 +224,16 @@ func exportOf(j *store.Job, open map[string]bool, view *exportView) exportResp {
 	case exportReady:
 		out.Bytes = j.BytesDone
 		// What a finished export could not include is listed, not hidden.
-		for _, l := range splitLines(store.ExportResultOf(j).Warnings) {
-			out.Warnings = append(out.Warnings, l)
-		}
+		out.Warnings, out.Missing = exportLacks(j)
 	}
 	return out
+}
+
+// exportLacks is what a finished export could not include: a line each (of many,
+// the first), and how many attachments.
+func exportLacks(j *store.Job) (lines []string, missing int) {
+	res := store.ExportResultOf(j)
+	return append([]string{}, splitLines(res.Warnings)...), res.Missing
 }
 
 func (s *server) adminCreateExport(c *call) {
