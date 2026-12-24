@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"petalbook.app/server/internal/connections/conntest"
 )
 
 // Keys are the access and secret keys of the fake (the access key is checked in
@@ -42,6 +44,7 @@ type Server struct {
 	ignore  bool // do not check Content-MD5
 	badTag  bool // answer a wrong ETag for a PUT
 	slowGet chan struct{}
+	files   *conntest.Files // serves the GETs once FailGets was called
 }
 
 // New starts a fake bucket named Bucket.
@@ -168,6 +171,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		b, ok := s.Object(key)
 		if !ok {
 			xmlError(w, http.StatusNotFound, "NoSuchKey", "no such key")
+			return
+		}
+		if r.Method == http.MethodGet && s.serveRange(w, r, b) {
 			return
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(b)))
