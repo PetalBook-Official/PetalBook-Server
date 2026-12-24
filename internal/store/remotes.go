@@ -226,12 +226,17 @@ func PutRemote(ctx context.Context, q Q, r Remote) error {
 			return err
 		}
 		// A space that follows the repository (in either role) answers every
-		// reminder of it, at the provider it is on.
+		// reminder of it, at any provider on the host it is on.
 		prov := r.Provider
 		if prov == "" {
 			prov = ProviderGitHub
 		}
-		_, err = q.Exec(ctx, `DELETE FROM repo_leftovers WHERE provider_id = ? AND repo_id = ?`, prov, strconv.FormatInt(r.RepoID, 10))
+		same, err := sameHostProviders(ctx, q, prov)
+		if err != nil {
+			return err
+		}
+		in, ids := inList(same)
+		_, err = q.Exec(ctx, `DELETE FROM repo_leftovers WHERE repo_id = ? AND provider_id IN `+in, append([]any{strconv.FormatInt(r.RepoID, 10)}, ids...)...)
 		return err
 	}
 	if r.Role == RoleContent {

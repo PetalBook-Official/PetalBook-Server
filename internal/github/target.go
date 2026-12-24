@@ -34,6 +34,11 @@ const (
 // GitHub adds it (the new space then waits for it).
 const WarnSelectedRepositories = "repository_selection_selected"
 
+// WarnNoAdministration warns that the site's installation may not delete
+// repositories: what a purged space had is emptied, and an administrator deletes
+// it on GitHub.
+const WarnNoAdministration = "administration_missing"
+
 // TargetChange is what happened to a tenant's target without a person's
 // request: GitHub suspended, uninstalled or changed its installation, or the
 // organisation installed the App again.
@@ -109,7 +114,7 @@ func (s *Service) reasonErr(reason, format string, a ...any) *connections.Error 
 // VerifyTarget checks that an installation can be a tenant's storage target,
 // in this order: it is one of the tenant's own, on an organisation (else 400
 // with a reason), and, asking GitHub, it is not suspended, it was granted
-// administration and contents write, and a token that makes repositories can
+// "Repository creation" (or administration) and contents write, and a token that makes repositories can
 // be had for it. A failure of the last two is a result (Error), not an error;
 // an error is a refusal of the request, a share of outgoing requests that is
 // spent (429) or GitHub that cannot be reached. Each check spends one request
@@ -278,8 +283,8 @@ func (s *Service) verifyInstalled(ctx context.Context, st *appState, tenant stri
 	case live.Account.Type != "" && live.Account.Type != "Organization":
 		res.Error = store.TargetNotOrganization
 		return res, nil
-	case !hasPermission(live.Permissions, "administration", "write"):
-		res.Error = store.TargetMissingPrefix + "administration"
+	case !hasPermission(live.Permissions, repoCreation, "write"):
+		res.Error = store.TargetMissingPrefix + repoCreation
 		return res, nil
 	case !hasPermission(live.Permissions, "contents", "write"):
 		res.Error = store.TargetMissingPrefix + "contents"
@@ -288,12 +293,14 @@ func (s *Service) verifyInstalled(ctx context.Context, st *appState, tenant stri
 	if live.RepositorySelection == "selected" {
 		res.Warnings = append(res.Warnings, WarnSelectedRepositories)
 	}
-	// What makes a repository: one request's token with administration write
-	// and no repository named.
-	if _, err := st.app.Token(ctx, githubapp.TokenSpec{Installation: id, Perms: map[string]string{"administration": "write"}, Once: true}); err != nil {
+	if tenant == store.DefaultTenantID && !hasPermission(live.Permissions, "administration", "write") {
+		res.Warnings = append(res.Warnings, WarnNoAdministration) // only the site's target is the default tenant's
+	}
+	// What makes a repository: one request's token that creates them.
+	if _, err := creationToken(ctx, st, id, nil); err != nil {
 		switch {
 		case githubapp.IsPermissionRefusal(err):
-			res.Error = store.TargetMissingPrefix + "administration"
+			res.Error = store.TargetMissingPrefix + repoCreation
 			return res, nil
 		case githubapp.IsStatus(err, http.StatusNotFound) && !limited(err):
 			res.Error = store.TargetNotInstalled
@@ -422,6 +429,10 @@ func (s *Service) siteTargetEvent(ctx context.Context, action string, id int64) 
 				s.targetChanged(ctx, t, "github")
 			}
 		case "unsuspend", "new_permissions_accepted":
+			// What waits for an administrator to delete it may be the server's now.
+			if err := store.WakeWaitingRepos(ctx, q, t.ID, now); err != nil {
+				return err
+			}
 			if t.State == store.TargetOK {
 				continue
 			}

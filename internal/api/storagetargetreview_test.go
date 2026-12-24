@@ -1,18 +1,20 @@
 package api_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
 
 // A push that landed makes the repository the tenant's to keep: when the next
-// step fails the server deletes the empty attachment repository it made and
-// lists the one with a commit.
+// step fails the server deletes neither it nor the empty attachment repository:
+// both are listed.
 func TestARepositoryWithACommitIsNotDeletedWhenALaterStepFails(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
+		a.fake.AppPerms = creationOnly()
 		// The attachment repository refuses its first look, after the space's own received the history.
 		a.fake.RejectRepo = func(full string) bool {
 			return strings.HasSuffix(full, "gone-assets.git") || strings.HasSuffix(full, "gone-assets")
@@ -21,12 +23,12 @@ func TestARepositoryWithACommitIsNotDeletedWhenALaterStepFails(t *testing.T) {
 		if a.fake.RepoByName("acme-gh/gone") == nil {
 			t.Fatal("a repository that got a push was deleted")
 		}
-		if a.fake.RepoByName("acme-gh/gone-assets") != nil {
-			t.Fatal("the empty attachment repository was kept")
+		if a.fake.RepoByName("acme-gh/gone-assets") == nil {
+			t.Fatal("the empty attachment repository was deleted")
 		}
 		g := targetOf(t, f.admB.do("GET", tpath(f.tenB), nil).want(t, 200, ""))
 		lo := g["leftovers"].([]any)
-		if len(lo) != 1 || lo[0].(map[string]any)["fullName"] != "acme-gh/gone" || g["spaces"] != float64(0) {
+		if len(lo) != 2 || !strings.Contains(fmt.Sprint(lo), "acme-gh/gone-assets") || g["spaces"] != float64(0) {
 			t.Fatalf("%v", g)
 		}
 	})

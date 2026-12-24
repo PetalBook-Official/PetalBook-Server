@@ -4,8 +4,7 @@ package spaces
 // site's storage organisation"): mode "site". A space made there, or moved
 // there, has its repository (and its attachment repository) in the one GitHub
 // organisation the site's administrators set as the storage target of the site,
-// named after its owner and itself, private, described and given the topic
-// petalbook. This file is the making of such a space and the checks of moving
+// named after its owner and itself, private and described. This file is the making of such a space and the checks of moving
 // one in; sitedelete.go is what the server does with the repositories when the
 // space goes (it manages that organisation, unlike a tenant's), and
 // siterebuild.go the rebuilding of spaces from the organisation.
@@ -70,7 +69,7 @@ func (m *Manager) siteAtTarget(ctx context.Context, t *store.StorageTarget, tena
 // createAtSite makes a space of the tenant together with its repositories in
 // the site's organisation: the order and the guarantees are createAtTarget's (the
 // space is never visible unless every step worked, and a repository the request
-// made and a failure left empty is deleted again).
+// made and a failure left is listed, to be used again).
 func (m *Manager) createAtSite(ctx context.Context, userID, tenantID, name, inbox string) (Info, error) {
 	t, err := m.siteTarget(ctx)
 	if err != nil {

@@ -108,12 +108,13 @@ type exportState struct {
 	// capSettings reads the limits from the site's settings (SetExportCapSettings).
 	capSettings func(ctx context.Context, tenant string) ExportCapSettings
 	policy      func(ctx context.Context, tenant string, canManage bool) (bool, error)
+	// adminCheck is asked for an administration's export (SetAdminExportCheck).
+	adminCheck func(ctx context.Context, j *store.Job, src AdminExportSource) (bool, error)
 }
 
 // exportKind runs the export jobs, all in the lowest-priority lane of the server
-// (jobs.ExportLow): a failure ends the job failed. A restart queues a person's
-// export of a space again (what it wrote is removed) and does not take up the
-// administration's copy (what it wrote is removed too).
+// (jobs.ExportLow): a failure ends the job failed. A restart queues an export that
+// ran again, a person's and the administration's alike (what it wrote is removed).
 type exportKind struct{ m *Manager }
 
 func (exportKind) Class() jobs.Class { return jobs.ExportLow }
@@ -130,13 +131,13 @@ func (k exportKind) Recover(_ context.Context, j *store.Job) jobs.Outcome {
 	// A crash between the rename and the write of the end leaves a whole zip
 	// that no job that is done names: it goes with the half one.
 	k.m.removeExportFiles(j)
-	// A person's export is made again, but not for ever: one that took the process
+	// An export is made again, but not for ever: one that took the process
 	// down (or was killed for its memory) three times is not tried a fourth.
 	// A queued one has written nothing, whoever asked for it.
 	if j.State == store.JobQueued {
 		return jobs.Resume
 	}
-	if (store.ExportParamsOf(j).Format != "" || j.Subject == store.ExportSubjectAccount) && j.Attempt < maxExportAttempts {
+	if j.Attempt < maxExportAttempts {
 		return jobs.Resume
 	}
 	return jobs.Fail
@@ -330,7 +331,7 @@ func (m *Manager) writeExport(ctx context.Context, j *store.Job, zw *zip.Writer,
 		if err := m.mayStillExport(ctx, j, src); err != nil {
 			return warnings, err
 		}
-		w, err := m.exportSource(ctx, zw, src, params.History, used)
+		w, err := m.exportSource(ctx, zw, j.ID, src, params.History, used)
 		warnings = append(warnings, w...)
 		if err != nil {
 			return warnings, err
@@ -354,7 +355,7 @@ func folderFor(name, id string, used map[string]bool) string {
 	return dir
 }
 
-func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, src store.ExportSource, history bool, used map[string]bool) (warnings []string, err error) {
+func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, job string, src store.ExportSource, history bool, used map[string]bool) (warnings []string, err error) {
 	q := m.opt.Store.Q()
 	var (
 		name, spaceID string
@@ -428,10 +429,11 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, src store.Ex
 		}
 	}
 	if history {
-		tmp, err := m.bundleTemp()
+		tmp, err := m.bundleTemp(job)
 		if err != nil {
 			return warnings, fmt.Errorf("%s: the history could not be bundled: %w", name, err)
 		}
+		defer os.Remove(tmp) // also when it could not be made whole
 		if err := repo.Bundle(ctx, tmp); err != nil {
 			return warnings, fmt.Errorf("%s: the history could not be bundled: %w", name, err)
 		}
@@ -453,11 +455,11 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, src store.Ex
 	return warnings, m.writeSmall(zw, folder, drafts, remoteURL, assetsURL, assetWarn)
 }
 
-// bundleTemp makes the file a space's history is bundled into, with a name
-// nobody else has: it is created here (os.CreateTemp), so two exports at the
+// bundleTemp makes the file a space's history is bundled into for an export job,
+// with a name nobody else has and that says whose it is (removeExportFiles): it is created here (os.CreateTemp), so two exports at the
 // same moment never write the same file. The caller removes it.
-func (m *Manager) bundleTemp() (string, error) {
-	f, err := os.CreateTemp(m.exportsDir(), "bundle-*.tmp")
+func (m *Manager) bundleTemp(job string) (string, error) {
+	f, err := os.CreateTemp(m.exportsDir(), job+".bundle-*.tmp")
 	if err != nil {
 		return "", err
 	}
@@ -636,7 +638,8 @@ func (m *Manager) DeleteExportFile(j *store.Job) {
 	m.removeExportFiles(j)
 }
 
-// removeExportFiles removes <id>.zip and <id>.zip.tmp of an export job.
+// removeExportFiles removes <id>.zip and <id>.zip.tmp of an export job, and the
+// bundles of a history a crash left.
 func (m *Manager) removeExportFiles(j *store.Job) {
 	if j.ID == "" || filepath.Base(j.ID) != j.ID || j.ID == "." || j.ID == ".." {
 		return // ids are the server's; never a path
@@ -644,6 +647,10 @@ func (m *Manager) removeExportFiles(j *store.Job) {
 	final := filepath.Join(m.exportsDir(), j.ID+".zip")
 	os.Remove(final)
 	os.Remove(final + ".tmp")
+	bundles, _ := filepath.Glob(filepath.Join(m.exportsDir(), j.ID+".bundle-*.tmp"))
+	for _, p := range bundles {
+		os.Remove(p)
+	}
 }
 
 // ExpireExports deletes the exports whose days are over: their files and rows.

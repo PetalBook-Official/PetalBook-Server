@@ -17,7 +17,7 @@ func TestBundleTempFilesAreNeverShared(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for range 2000 {
-		p, err := m.bundleTemp()
+		p, err := m.bundleTemp("EX")
 		if err != nil {
 			t.Fatal(err)
 		}

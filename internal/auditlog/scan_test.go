@@ -107,7 +107,7 @@ func scanKinds(t *testing.T, root string) map[string]string {
 					}
 				case *ast.CallExpr:
 					switch callName(n.Fun) {
-					case "auditRow", "by", "activity":
+					case "auditRow", "by", "activity", "auditSiteRepo":
 						i := 1
 						if callName(n.Fun) == "by" {
 							i = 0

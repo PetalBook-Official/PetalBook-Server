@@ -59,14 +59,15 @@ type PagesBackend interface {
 	PushToken(ctx context.Context, spaceID string, live bool, inst store.InstallOwner, users []string, owner, name string) (string, error)
 	// HasInstallation says whether the App has an installation on owner/name that belongs to io.
 	HasInstallation(ctx context.Context, inst store.InstallOwner, owner, name string) bool
-	// SealCredential seals a copy of a person's connection for a removal made after their account is gone;
-	// SealedPushToken is the token such a copy gives (and the copy sealed again, when it had to be renewed).
-	SealCredential(ctx context.Context, userID string) (string, error)
-	SealedPushToken(ctx context.Context, userID, sealed, owner, name string) (token, resealed string, err error)
-	// DeferRevoke keeps the person's grant alive at GitHub when their account goes, for a sealed
-	// copy to use; RevokeSealed ends it once the copy goes.
-	DeferRevoke(userID string)
-	RevokeSealed(ctx context.Context, userID, sealed string)
+	// SealCredential keeps a sealed copy of a person's connection on the targets, for a removal made
+	// after their account is gone; SealedPushToken is the token the copy on a target gives. EndSealed
+	// takes the copy off a target (with forget, the target goes too), and ends the grant at GitHub with the last.
+	SealCredential(ctx context.Context, userID string, targets []store.PagesCopy) error
+	SealedPushToken(ctx context.Context, repo, branch string) (string, error)
+	EndSealed(ctx context.Context, repo, branch string, forget bool) error
+	// WipeSealed takes the copy off a target when its time is over; unless last, it may stay for the
+	// next sweep where its grant cannot be ended now.
+	WipeSealed(ctx context.Context, repo, branch string, last bool) error
 }
 
 // ErrNoTarget: the space has no GitHub Pages target on.
@@ -349,6 +350,21 @@ func (s *Service) sweepOrphans(ctx context.Context) {
 		s.mu.Unlock()
 	}()
 	q := s.opt.Store.Q()
+	// A sealed copy is for a removal soon after the account went: it is wiped after thirty days, whatever
+	// became of the removal, and also where a space holds the target again (three days more, at most, while
+	// GitHub cannot be asked to end its grant).
+	if s.opt.Pages != nil {
+		old, err := store.OldPagesCopies(ctx, q, s.opt.Now().Add(-sealedFor))
+		if err != nil {
+			s.log.Warn("could not look for old copies of connections", "error", err)
+		}
+		for _, c := range old {
+			last := !c.Sealed.After(s.opt.Now().Add(-sealedFor - sealedMore))
+			if err := s.opt.Pages.WipeSealed(ctx, c.Repo, c.Branch, last); err != nil {
+				s.log.Warn("could not wipe a sealed copy of a connection", "repo", c.Repo, "error", err)
+			}
+		}
+	}
 	list, err := store.OrphanPagesTargets(ctx, q)
 	if err != nil {
 		s.log.Warn("could not look for GitHub Pages targets no space holds", "error", err)
@@ -356,34 +372,23 @@ func (s *Service) sweepOrphans(ctx context.Context) {
 	}
 	now := s.opt.Now().UnixMilli()
 	for _, t := range list {
-		// A sealed copy is for a removal soon after the account went: it is wiped after thirty days, whatever became of the removal.
-		if t.Sealed != "" && time.Duration(now-t.SealedAt)*time.Millisecond >= sealedFor {
-			s.dropSealed(ctx, t.Sealed)
-			t.Sealed, t.SealedAt = "", 0
-			if err := store.PutPagesTarget(ctx, q, t); err != nil {
-				s.log.Warn("could not wipe a sealed copy of a connection", "repo", t.Repo, "error", err)
-			}
-		}
 		if t.NextAt > now {
 			continue
 		}
 		inst := store.InstallOwner{TenantID: t.InstallTenant, UserID: t.InstallUser}
 		err := s.removeFiles(ctx, t.Repo, t.Branch, t.SpaceID, false, inst, t.Users, func() {
 			// The target and the sealed copy go together; the grant the copy held ends.
-			if cur, gerr := store.GetPagesTarget(ctx, q, t.Repo, t.Branch); gerr == nil {
-				s.dropSealed(ctx, cur.Sealed)
+			forget := func() error { return store.DeletePagesTarget(ctx, q, t.Repo, t.Branch) }
+			if s.opt.Pages != nil {
+				forget = func() error { return s.opt.Pages.EndSealed(ctx, t.Repo, t.Branch, true) }
 			}
-			if err := store.DeletePagesTarget(ctx, q, t.Repo, t.Branch); err != nil {
+			if err := forget(); err != nil {
 				s.log.Warn("could not forget a GitHub Pages target", "repo", t.Repo, "error", err)
 			}
 			s.forgetPushed(ctx, t.SpaceID, t.Repo, t.Branch)
 		})
 		if err == nil || errors.Is(err, errTargetHeld) {
 			continue
-		}
-		// removeFiles may have renewed and kept the sealed copy: read the row as it is now.
-		if cur, gerr := store.GetPagesTarget(ctx, q, t.Repo, t.Branch); gerr == nil {
-			t.Sealed, t.SealedAt = cur.Sealed, cur.SealedAt
 		}
 		code, msg, wait := failure(err)
 		t.Attempts++
@@ -410,19 +415,11 @@ func (s *Service) sweepOrphans(ctx context.Context) {
 	}
 }
 
-// dropSealed ends at GitHub the grant a sealed copy held, as the copy goes.
-func (s *Service) dropSealed(ctx context.Context, sealedCopy string) {
-	if sealedCopy == "" || s.opt.Pages == nil {
-		return
-	}
-	if uid, copy, ok := strings.Cut(sealedCopy, ":"); ok {
-		s.opt.Pages.RevokeSealed(ctx, uid, copy)
-	}
-}
-
 const (
 	// sealedFor is how long a sealed copy of a deleted person's connection is kept.
 	sealedFor = 30 * 24 * time.Hour
+	// sealedMore is how much longer it may wait for GitHub to end its grant.
+	sealedMore = 3 * 24 * time.Hour
 	// adminAfter is how long a removal may fail before the site's administrators are told.
 	adminAfter = 7 * 24 * time.Hour
 )
@@ -446,7 +443,7 @@ func (s *Service) toldSiteAdmins(ctx context.Context, t store.PagesTarget, msg s
 	}
 }
 
-// SealCredentialsOf is called before a person's account goes: for each target
+// SealCredentialsOf is called right before a person's connections are removed with their account: for each target
 // whose only credential is that person's own connection (no installation of the
 // App that is the space's, no one else who could push), a sealed copy of the
 // connection is kept on the target, for the removal of its files after the
@@ -462,6 +459,7 @@ func (s *Service) SealCredentialsOf(ctx context.Context, userID string) {
 		s.log.Warn("could not look for the GitHub Pages targets of a person", "user", userID, "error", err)
 		return
 	}
+	var alone []store.PagesCopy
 	for _, t := range list {
 		owner, name, _ := strings.Cut(t.Repo, "/")
 		others := false
@@ -473,18 +471,14 @@ func (s *Service) SealCredentialsOf(ctx context.Context, userID string) {
 		if others || s.opt.Pages.HasInstallation(ctx, store.InstallOwner{TenantID: t.InstallTenant, UserID: t.InstallUser}, owner, name) {
 			continue
 		}
-		copy, err := s.opt.Pages.SealCredential(ctx, userID)
-		if err != nil {
-			s.log.Warn("could not seal a copy of a connection for a removal", "user", userID, "repo", t.Repo, "error", err)
-			continue
-		}
-		t.Sealed, t.SealedAt = userID+":"+copy, s.opt.Now().UnixMilli()
-		if err := store.PutPagesTarget(ctx, q, t); err != nil {
-			s.log.Warn("could not keep a sealed copy of a connection", "repo", t.Repo, "error", err)
-			continue
-		}
-		// The grant is not revoked with the account while the copy waits for its removal.
-		s.opt.Pages.DeferRevoke(userID)
+		alone = append(alone, store.PagesCopy{Repo: t.Repo, Branch: t.Branch})
+	}
+	if len(alone) == 0 {
+		return
+	}
+	// The grant is not revoked with the account while a copy waits for its removal.
+	if err := s.opt.Pages.SealCredential(ctx, userID, alone); err != nil {
+		s.log.Warn("could not keep a sealed copy of a connection for a removal", "user", userID, "targets", len(alone), "error", err)
 	}
 }
 
@@ -711,9 +705,6 @@ func (s *Service) pushOnce(id string, force, due bool) {
 	inst := s.installOwnerOf(ctx, id, g.User)
 	// Who the target is for is kept before anything is pushed: a removal needs it whatever becomes of the space.
 	tg := store.PagesTarget{Repo: g.Repo, Branch: g.Branch, SpaceID: id, Tenant: site.Tenant, Users: users, InstallTenant: inst.TenantID, InstallUser: inst.UserID}
-	if old, err := store.GetPagesTarget(ctx, q, g.Repo, g.Branch); err == nil {
-		tg.Sealed, tg.SealedAt = old.Sealed, old.SealedAt
-	}
 	tg.Name = s.spaceName(ctx, id)
 	tg.Owners, _ = store.ActiveOwners(ctx, q, id)
 	if err := store.PutPagesTarget(ctx, q, tg); err != nil {
@@ -1451,18 +1442,16 @@ func (s *Service) pagesClient(ctx context.Context, id string, live bool, inst st
 	owner, name, _ := strings.Cut(repo, "/")
 	tok, err := s.opt.Pages.PushToken(ctx, id, live, inst, users, owner, name)
 	if err != nil && tg != nil && tg.Sealed != "" {
-		if uid, copy, ok := strings.Cut(tg.Sealed, ":"); ok {
-			t2, resealed, serr := s.opt.Pages.SealedPushToken(ctx, uid, copy, owner, name)
-			if resealed != "" {
-				// The renewed pair replaces the copy: the old refresh token is dead.
-				tg.Sealed = uid + ":" + resealed
-				_ = store.PutPagesTarget(ctx, s.opt.Store.Q(), *tg)
-			}
-			if serr == nil {
-				tok, err = t2, nil
-			} else {
-				s.log.Warn("the sealed copy of a connection could not be used", "repo", repo, "error", serr, "cause", errors.Unwrap(serr))
-			}
+		t2, serr := s.opt.Pages.SealedPushToken(ctx, tg.Repo, tg.Branch)
+		var ce *gitstore.CredentialError
+		switch {
+		case serr == nil:
+			tok, err = t2, nil
+		case errors.As(serr, &ce) && ce.Offline:
+			err = serr // it may work at the next try: that is what the removal waits for
+			fallthrough
+		default:
+			s.log.Warn("the sealed copy of a connection could not be used", "repo", repo, "error", serr)
 		}
 	}
 	if err != nil {

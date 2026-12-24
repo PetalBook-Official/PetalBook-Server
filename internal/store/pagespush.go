@@ -176,11 +176,13 @@ func GetPagesTarget(ctx context.Context, q Q, repo, branch string) (PagesTarget,
 }
 
 // PutPagesTarget stores a target's record (the state of a removal included).
+// The sealed copy of a target that is there already stays as it is: only the
+// functions for copies (pagescopies.go) change it.
 func PutPagesTarget(ctx context.Context, q Q, t PagesTarget) error {
 	_, err := q.Exec(ctx, `INSERT INTO pages_targets(`+pagesTargetCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (repo, branch) DO UPDATE SET space_id = excluded.space_id, name = excluded.name, tenant = excluded.tenant, users = excluded.users,
 		owners = excluded.owners, attempts = excluded.attempts, next_at = excluded.next_at, err_msg = excluded.err_msg, told = excluded.told,
-		install_tenant = excluded.install_tenant, install_user = excluded.install_user, sealed = excluded.sealed, sealed_at = excluded.sealed_at,
+		install_tenant = excluded.install_tenant, install_user = excluded.install_user,
 		failing_since = excluded.failing_since, admin_told = excluded.admin_told`,
 		strings.ToLower(t.Repo), t.Branch, t.SpaceID, t.Name, t.Tenant, join(t.Users), join(t.Owners), t.Attempts, t.NextAt, t.ErrMsg, t.Told, t.InstallTenant, t.InstallUser, t.Sealed, t.SealedAt, t.FailingSince, t.AdminTold)
 	return err

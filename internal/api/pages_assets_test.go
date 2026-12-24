@@ -230,6 +230,13 @@ func TestAReadThatFailsDuringThePushDoesNotStopIt(t *testing.T) {
 			}
 			return nil
 		}
+		// Tried again at once, it would be pushing at nearly every look.
+		o.PagesBackoff = func(int) time.Duration {
+			if fail.Load() {
+				return time.Hour
+			}
+			return 5 * time.Millisecond
+		}
 	})
 	eachAccounts(t, opts, func(t *testing.T, a *acc) {
 		fail.Store(false)

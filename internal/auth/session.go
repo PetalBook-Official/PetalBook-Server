@@ -19,7 +19,13 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	if token == "" || len(token) > 256 {
 		return nil, errf(Unauthenticated, "Sign in to continue.")
 	}
-	id := hashToken(token)
+	return s.authenticateID(ctx, hashToken(token))
+}
+
+// authenticateID is Authenticate by the session's id, for an attempt that kept
+// the id of the session that began it and is finished by a request without the
+// session's cookie (a SAML answer).
+func (s *Service) authenticateID(ctx context.Context, id string) (*Principal, error) {
 	now := s.now()
 	ttl := s.cfg.CacheTTL
 

@@ -15,3 +15,7 @@ func SetClaimLostHook(t *Tokens, f func()) { t.claimLostHook = f }
 func SetRenewContext(t *Tokens, f func(context.Context) (context.Context, context.CancelFunc)) {
 	t.renewCtx = f
 }
+
+// SetJoinHook makes f run when a caller finds a renewal in flight, before it
+// waits for it. Set it before use.
+func SetJoinHook(t *Tokens, f func()) { t.joinHook = f }

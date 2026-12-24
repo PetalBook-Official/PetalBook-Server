@@ -276,16 +276,6 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 	if len(plan.NeedsHeir) > 0 {
 		return nil, &heirRequiredError{Spaces: plan.NeedsHeir}
 	}
-	// Where the only way to take their spaces' files off GitHub is their own connection, a sealed copy of it
-	// is kept before the account's rows go (it is used by the removal alone, and wiped after).
-	if s.pub != nil {
-		s.pub.SealCredentialsOf(ctx, id)
-	}
-	// Where the only way to take their spaces' files off GitHub is their own connection, a sealed copy of it
-	// is kept before the account's rows go (it is used by the removal alone, and wiped after).
-	if s.pub != nil {
-		s.pub.SealCredentialsOf(ctx, id)
-	}
 	// What the person was before the first attempt (a deletion asked again after
 	// a failure finds them disabled by it) is recorded before anything is done.
 	pending, began, err := store.BeginUserDeletion(ctx, s.opt.Store.Q(), id, target.Disabled)
@@ -365,6 +355,11 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 	}
 	// 4. what the person held to open the server is revoked (not restored later),
 	// and last the row is marked, in one transaction with the item.
+	// Where the only way to take their spaces' files off GitHub is their own connection, a sealed copy of it
+	// is kept right before it goes, as it is then (the removal alone uses it, and it is wiped after).
+	if s.pub != nil {
+		s.pub.SealCredentialsOf(ctx, id)
+	}
 	if err := s.revokeUserAccess(ctx, id); err != nil {
 		return nil, err // the deletion goes on from here when it is asked for again
 	}

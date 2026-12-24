@@ -209,9 +209,27 @@ func (p *Provider) RefreshTokens(ctx context.Context, refresh string) (*connecti
 			p.m.log.Warn("the host refused to renew a token", "provider", p.id, "reason", oe.Code)
 			return nil, p.notConfigured()
 		}
-		return nil, p.wrap(err)
+		return nil, p.renewalFailed(err)
 	}
 	return &connections.Pair{Access: tok.Access, Refresh: tok.Refresh, AccessExpires: tok.AccessExpires, RefreshExpires: tok.RefreshExpires}, nil
+}
+
+// renewalFailed is the error of a renewal the host did not make. Whatever
+// status it was answered with, the answer is about the renewal and not about
+// what the token was wanted for, so it is no *StatusError to a caller that
+// reads those.
+func (p *Provider) renewalFailed(err error) error {
+	out := p.wrap(err)
+	if !errors.As(out, new(*StatusError)) {
+		return out
+	}
+	he := &connections.Error{Provider: p.id, Code: connections.CodeUnavailable, Status: http.StatusServiceUnavailable, Msg: p.name() + " cannot be reached right now."}
+	var wrapped *connections.Error
+	if errors.As(out, &wrapped) {
+		*he = *wrapped
+	}
+	he.Err = errors.New(err.Error())
+	return he
 }
 
 // Attempts is how many authorisations are in progress (tests).

@@ -827,6 +827,9 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 	if owners == 0 {
 		return out, ErrOwnerRequired
 	}
+	if err := rejoinTargets(ctx, q, item.SpaceID, now); err != nil {
+		return out, err
+	}
 	// The remote came back as a row of its own (or did not): what follows it is
 	// settled, and the tenant's row says so; the first owner's row gets the space
 	// with it (settleOwner).
