@@ -97,6 +97,31 @@ mount a host directory on `/data`, pass `--user` with a user that can write it.
 The binaries and image of a release are built when a `v*` tag is pushed
 (`.github/workflows/release.yml`).
 
+**Interface updates for the apps.** Only the server the apps are built for needs
+this; without it `/app/ui/` answers that nothing is offered. The files are made
+and signed on another machine with Core's `scripts/interface` ([its
+steps](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/CONTRIBUTING.md#updates-of-the-apps-interface));
+the private key and the record never come to the server.
+
+```bash
+./petalbook serve --data ~/petalbook-data --public-url https://notes.example.com \
+  --interface-dir /srv/petalbook-interfaces --interface-key <public key> --interface-reserve-key <reserve public key>
+```
+
+The folder holds `ios.list` and `ios/<version>.zip` (`android` and `desktop` the
+same way) and may be read-only for the server. Upload the archives first and the
+list last, each under another name and then renamed. The server checks the
+folder at start and then every 15 seconds, without a restart: the signature,
+that the list is not older than the last good one it saw, and the size and hash
+of every archive in it. A list that is wrong, cut or older is not offered; the
+log says why (`interface updates are not offered`), and the list before stays
+while the server runs and its archives are there. After a restart only the list
+in the folder counts. A newer list whose archives are missing ends the offer
+until they are there; the older list is not offered again, even if it is put
+back. To withdraw an interface, sign a new list without it; to stop at once,
+delete `ios.list`. An interface that apps already use is replaced only by a
+higher one.
+
 **One process per data directory.** `serve` holds a lock on the data directory
 (in single-user mode, the space's `.git` folder) while it runs. A second process
 waits up to `--lock-wait` (default 60 seconds) and then exits with a message; the

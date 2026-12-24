@@ -140,9 +140,9 @@ jobs:
 
   # All the Go tests under the race detector. The tests need no web build:
   # internal/webdist/dist holds only a placeholder. The tests that read Core's
-  # files read them in the module cache. In three groups: api, spaces, and
-  # every other package (so a new one is never missed). api is the longest;
-  # spaces, the shortest, also runs the contract tests.
+  # files read them in the module cache. In groups: spaces, every other package
+  # (so a new one is never missed), and api, the longest, in three parts
+  # (scripts/api-group.sh). spaces also runs the contract tests.
   go:
     name: go (${{ matrix.group }})
     needs: changes
@@ -154,7 +154,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [api, spaces, rest]
+        group: [api-1, api-2, api-3, spaces, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,7 +189,10 @@ jobs:
         run: |
           set -euo pipefail
           case "$GROUP" in
-            api) pkgs=./internal/api/... ;;
+            api-*)
+              GOTEST_ARGS="$(bash scripts/api-group.sh "$GROUP")"
+              export GOTEST_ARGS
+              pkgs=./internal/api/... ;;
             spaces) pkgs=./internal/spaces/... ;;
             rest) pkgs="$(go list ./cmd/... ./internal/... | grep -vE '/internal/(api|spaces)(/|$)' | tr '\n' ' ')" ;;
             *) echo "unknown group $GROUP" >&2; exit 1 ;;
@@ -219,9 +222,8 @@ jobs:
   # On a runner the database is a service container instead of the throwaway
   # cluster scripts/test-postgres.sh makes locally; the script uses the one in
   # PETALBOOK_TEST_POSTGRES when that is set, so this is still make test-postgres.
-  # In the same three groups as the go job, each with a server of its own: under
-  # the race detector the API package alone keeps a two-core runner busy for
-  # most of ten minutes, and nothing else should wait behind it.
+  # In the same groups as the go job, each with a server of its own: under the
+  # race detector the API package alone keeps a runner busy for twenty minutes.
   # The same service container also serves make contract-postgres (the contract
   # tests against an accounts-mode server on PostgreSQL), which makes a database
   # of its own in it. (make contract, the same tests on SQLite, runs in the go
@@ -236,7 +238,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [api, spaces, rest]
+        group: [api-1, api-2, api-3, spaces, rest]
     # Above scripts/test-postgres.sh's own 20 minutes for go test plus the
     # contract run, so a slow test ends with go test's report, not a cancel.
     timeout-minutes: 30
