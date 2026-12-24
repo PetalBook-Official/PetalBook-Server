@@ -562,12 +562,18 @@ func (r *moveRun) toServer(ctx context.Context) error {
 		if repo == nil {
 			return moveConflict("its attachment repository could not be opened")
 		}
+		if c := m.AssetCache(); c != nil {
+			// They stay here until the move is over: they are read again when no
+			// other remote can change, which must not wait for the network.
+			defer c.KeepAll(id)()
+		}
 		if _, _, err := repo.Refresh(ctx, true); err != nil {
 			return err
 		}
 		var extra int64
+		wctx, retry := m.wanted(ctx)
 		for rel := range repo.Files() {
-			f, info, err := repo.Open(ctx, rel)
+			f, info, err := openWanted(wctx, retry, rel, repo.Open)
 			if err != nil {
 				return fmt.Errorf("the attachment %s could not be fetched: %w", rel, err)
 			}
@@ -719,12 +725,13 @@ func (m *Manager) bringBack(ctx context.Context, id string, sp *space.Space, rep
 		rels = append(rels, rel)
 	}
 	sort.Strings(rels)
+	wctx, retry := m.wanted(ctx)
 	for _, rel := range rels {
 		pageID, name, ok := strings.Cut(rel, "/")
 		if !ok || strings.Contains(name, "/") {
 			return fmt.Errorf("the attachment %s is not at a path the space can have", rel)
 		}
-		f, _, err := repo.Open(ctx, rel)
+		f, _, err := openWanted(wctx, retry, rel, repo.Open)
 		if err != nil {
 			return fmt.Errorf("the attachment %s could not be fetched: %w", rel, err)
 		}
@@ -1311,13 +1318,14 @@ func (m *Manager) copyAssets(ctx context.Context, src, dst *assetrepo.Repo) erro
 	}
 	sort.Strings(todo)
 	svc := m.serviceIdentity()
+	wctx, retry := m.wanted(ctx)
 	for len(todo) > 0 {
 		var chunk []assetrepo.File
 		var files []*os.File
 		var n int64
 		i := 0
 		for ; i < len(todo); i++ {
-			f, info, err := src.Open(ctx, todo[i])
+			f, info, err := openWanted(wctx, retry, todo[i], src.Open)
 			if err != nil {
 				for _, f := range files {
 					f.Close()

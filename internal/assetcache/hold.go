@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -73,7 +74,7 @@ func (c *Cache) Small(size int64) bool {
 
 // Keeps reports whether the cache keeps a file of size bytes of the space.
 func (c *Cache) Keeps(space string, size int64) bool {
-	if c.pinned != nil && c.pinned(space) {
+	if c.pinned(space) {
 		return true
 	}
 	if b := c.Budget(); b > 0 && size > b {
@@ -87,6 +88,37 @@ func (c *Cache) Keeps(space string, size int64) bool {
 	}
 	return true
 }
+
+// KeepAll makes the space keep every file that is fetched, as a pinned space
+// does, whatever the rule and the budget say, until the function it returns is
+// called: for work that reads all the files more than once and must not fetch
+// them again (a move to the server). What the rule does not keep goes at the
+// next Sweep after that.
+func (c *Cache) KeepAll(space string) (end func()) {
+	c.kmu.Lock()
+	c.kept[space]++
+	c.kmu.Unlock()
+	return sync.OnceFunc(func() {
+		c.kmu.Lock()
+		if c.kept[space]--; c.kept[space] <= 0 {
+			delete(c.kept, space)
+		}
+		c.kmu.Unlock()
+		c.mu.Lock()
+		c.swept = time.Time{}
+		c.mu.Unlock()
+		c.Trim()
+	})
+}
+
+func (c *Cache) isKept(space string) bool {
+	c.kmu.Lock()
+	defer c.kmu.Unlock()
+	return c.kept[space] > 0
+}
+
+// spaceOf is the space of the temporary file at p.
+func spaceOf(p string) string { return filepath.Base(filepath.Dir(p)) }
 
 // Hold is a file on its way to the disk.
 type Hold struct {
@@ -143,7 +175,7 @@ func (h *Hold) room(n int64) error {
 func (c *Cache) giveWay() bool {
 	now, old := c.now(), ""
 	for p, h := range c.held {
-		if !h.read && now.Sub(h.last) < freshFor {
+		if !h.read && now.Sub(h.last) < freshFor || c.isKept(spaceOf(p)) {
 			continue
 		}
 		if old == "" || h.last.Before(c.held[old].last) {
@@ -322,7 +354,7 @@ func (c *Cache) dropHeld(space string) {
 // Callers hold c.mu.
 func (c *Cache) makeRoom(space, id string, need int64) bool {
 	limit := c.Budget()
-	if limit <= 0 || c.pinned != nil && c.pinned(space) || c.counted()+need <= limit {
+	if limit <= 0 || c.pinned(space) || c.counted()+need <= limit {
 		return true
 	}
 	now := c.now()
@@ -362,7 +394,7 @@ func (c *Cache) entries() []entry { return c.entriesOf(c.unpinned()) }
 func (c *Cache) unpinned() []string {
 	var out []string
 	for sp := range c.space {
-		if c.pinned == nil || !c.pinned(sp) {
+		if !c.pinned(sp) {
 			out = append(out, sp)
 		}
 	}
@@ -414,7 +446,7 @@ func (c *Cache) Sweep() {
 	rule, budget, now := c.rule(), c.Budget(), c.now()
 	c.mu.Lock()
 	for p, h := range c.held {
-		if now.Sub(h.last) >= HeldFor {
+		if now.Sub(h.last) >= HeldFor && !c.isKept(spaceOf(p)) {
 			os.Remove(p)
 			delete(c.held, p)
 		}

@@ -113,6 +113,9 @@ type entry struct {
 type Repo struct {
 	o    Options
 	meta *gitstore.Repo
+	// slow is meta for the fetches of a Patient caller: they end when the
+	// remote goes silent, not after NetTimeout.
+	slow *gitstore.Repo
 	log  *slog.Logger
 	ctx  context.Context
 	stop context.CancelFunc
@@ -172,7 +175,9 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	meta := gitstore.New(gitstore.Options{Dir: o.Dir, Runner: o.Runner, Cred: o.Cred, NetTimeout: o.NetTimeout, AllowUnsafe: o.AllowUnsafe})
+	gopt := gitstore.Options{Dir: o.Dir, Runner: o.Runner, Cred: o.Cred, NetTimeout: o.NetTimeout, AllowUnsafe: o.AllowUnsafe}
+	meta := gitstore.New(gopt)
+	gopt.StallTimeout = stallTimeout
 	if o.ClearStaleLocks {
 		// The meta repository's own Git directory (isOwnRepo), before
 		// anything here takes a lock.
@@ -217,7 +222,7 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 			return nil, err
 		}
 	}
-	r := &Repo{o: o, meta: meta, log: o.Logger, table: map[string]entry{}, flights: map[string]*flight{}, slots: make(chan struct{}, fetchesPerSpace), alone: make(chan struct{}, 1), st: o.Status}
+	r := &Repo{o: o, meta: meta, slow: gitstore.New(gopt), log: o.Logger, table: map[string]entry{}, flights: map[string]*flight{}, slots: make(chan struct{}, fetchesPerSpace), alone: make(chan struct{}, 1), st: o.Status}
 	if r.st.State == "" {
 		r.st.State = space.RemoteOK
 	}
@@ -288,7 +293,11 @@ func (r *Repo) newScratch(ctx context.Context) (*gitstore.Repo, string, error) {
 	if err := os.MkdirAll(r.scratchDir(), 0o755); err != nil {
 		return nil, "", err
 	}
-	s, err := r.meta.Scratch(ctx, dir)
+	from := r.meta
+	if patient(ctx) {
+		from = r.slow
+	}
+	s, err := from.Scratch(ctx, dir)
 	if err != nil {
 		os.RemoveAll(dir)
 		return nil, "", err
@@ -595,6 +604,14 @@ func (r *Repo) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo,
 		info.Size = fi.Size()
 		return f, info, nil
 	}
+	if patient(ctx) {
+		f, fi, err := r.openAlone(ctx, e.id)
+		if err != nil {
+			return nil, info, err
+		}
+		info.Size = fi.Size()
+		return f, info, nil
+	}
 	shared, err := r.ensure(ctx, e.id, e.size)
 	if err != nil {
 		return nil, info, err
@@ -632,22 +649,30 @@ var errWaitOver = errors.New("assetrepo: the reader's wait is over")
 
 // openAlone fetches one file's contents on its own and opens them, one such
 // read of the space at a time, so that reads that push each other out of a
-// cache too small for them together are each served in turn.
+// cache too small for them together are each served in turn. A Patient caller,
+// whose fetch may take long, does not hold the readers up: it takes no turn.
 func (r *Repo) openAlone(caller context.Context, id string) (*os.File, fs.FileInfo, error) {
 	// The wait for its turn is part of the wait.
 	wait, waited := FetchWait(caller, batchLimit)
 	defer waited()
+	if at, ok := caller.Deadline(); ok {
+		// A little before the caller's own end, which would read as a remote
+		// that does not answer.
+		wait = min(wait, time.Until(at)-50*time.Millisecond)
+	}
 	ctx, cancel := context.WithTimeoutCause(caller, wait, errWaitOver)
 	defer cancel()
-	select {
-	case r.alone <- struct{}{}:
-	case <-ctx.Done():
-		if err := caller.Err(); err != nil {
-			return nil, nil, err
+	if !patient(caller) {
+		select {
+		case r.alone <- struct{}{}:
+		case <-ctx.Done():
+			if err := caller.Err(); err != nil {
+				return nil, nil, err
+			}
+			return nil, nil, &space.NotCachedError{Fetching: true}
 		}
-		return nil, nil, &space.NotCachedError{Fetching: true}
+		defer func() { <-r.alone }()
 	}
-	defer func() { <-r.alone }()
 	if f, fi, err := r.o.Cache.Open(r.o.Space, id); err == nil {
 		return f, fi, nil
 	}

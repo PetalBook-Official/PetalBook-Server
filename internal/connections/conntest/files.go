@@ -47,6 +47,11 @@ type FileFaults struct {
 	Header map[string]string
 	Body   string
 	ETag   string // the ETag sent instead of the content id
+	// Wait is how long every answer takes to begin.
+	Wait time.Duration
+	// Times, when set, is how many requests Status answers; the next ones are
+	// answered as if there were no fault.
+	Times int
 }
 
 // FileRequest is one request for contents.
@@ -124,7 +129,18 @@ func (f *Files) Intercept(w http.ResponseWriter, r *http.Request) bool {
 	if f.faults.Unauthorized > 0 {
 		f.faults.Unauthorized--
 	}
+	if f.faults.Times > 0 {
+		if f.faults.Times--; f.faults.Times == 0 {
+			f.faults.Status = 0
+		}
+	}
 	f.mu.Unlock()
+	if x.Wait > 0 {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(x.Wait):
+		}
+	}
 	switch {
 	case x.Unauthorized > 0:
 		w.WriteHeader(http.StatusUnauthorized)

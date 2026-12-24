@@ -29,6 +29,8 @@ type Limits struct {
 	Anonymous int // in all, for readers without an account, straight
 	Reader    int // that one person has open
 	Address   int // that one address has open, for readers without an account
+	// Reader and Address do not count who follows a shared read: that asks
+	// nothing of the host. The one who began it has it counted until it ends.
 }
 
 // DefaultLimits are the server's.
@@ -82,6 +84,7 @@ type Passer struct {
 	server  int
 	anon    int
 	spaces  map[string]int
+	files   map[string]int // files read straight, by Source.key
 	readers map[string]int
 	spools  map[string]*spool
 	making  map[string]int       // spools of each space
@@ -103,7 +106,7 @@ type Options struct {
 // New gives a Passer whose shared reads end with ctx.
 func New(ctx context.Context, o Options) *Passer {
 	p := &Passer{ctx: ctx, cache: o.Cache, limits: o.Limits, wait: o.Wait, linger: o.Linger, now: o.Now, log: o.Logger,
-		changed: make(chan struct{}), spaces: map[string]int{}, readers: map[string]int{}, spools: map[string]*spool{}, making: map[string]int{}, low: map[string]time.Time{}}
+		changed: make(chan struct{}), spaces: map[string]int{}, files: map[string]int{}, readers: map[string]int{}, spools: map[string]*spool{}, making: map[string]int{}, low: map[string]time.Time{}}
 	if p.limits == (Limits{}) {
 		p.limits = DefaultLimits
 	}
@@ -146,20 +149,25 @@ func (p *Passer) wake() {
 	p.changed = make(chan struct{})
 }
 
-// enter takes one of the reader's own places.
-func (p *Passer) enter(ctx context.Context, r reader) (func(), error) {
+// enter takes one of the reader's own places. When has, called with the lock,
+// answers true while it waits, no place is needed and leave is nil.
+func (p *Passer) enter(ctx context.Context, r reader, has func() bool) (leave func(), err error) {
 	most := p.limits.Reader
 	if r.anonymous && p.limits.Address > 0 {
 		most = p.limits.Address
 	}
-	err := p.until(ctx, func() bool {
+	needless := false
+	err = p.until(ctx, func() bool {
+		if needless = has(); needless {
+			return true
+		}
 		if r.key != "" && p.readers[r.key] >= most {
 			return false
 		}
 		p.readers[r.key]++
 		return true
 	})
-	if err != nil {
+	if err != nil || needless {
 		return nil, err
 	}
 	return sync.OnceFunc(func() {
@@ -196,11 +204,13 @@ func (p *Passer) until(ctx context.Context, try func() bool) error {
 
 // direct takes a place for a read that goes straight to the reader. Callers
 // hold the lock.
-func (p *Passer) direct(sp string, r reader) (func(), bool) {
+func (p *Passer) direct(src Source, r reader) (func(), bool) {
+	sp, key := src.Space, src.key()
 	if p.spaces[sp] >= p.limits.Space || p.server >= p.limits.Server || r.anonymous && p.anon >= p.limits.Anonymous {
 		return nil, false
 	}
 	p.spaces[sp]++
+	p.files[key]++
 	p.server++
 	if r.anonymous {
 		p.anon++
@@ -210,6 +220,9 @@ func (p *Passer) direct(sp string, r reader) (func(), bool) {
 		defer p.mu.Unlock()
 		if p.spaces[sp]--; p.spaces[sp] <= 0 {
 			delete(p.spaces, sp)
+		}
+		if p.files[key]--; p.files[key] <= 0 {
+			delete(p.files, key)
 		}
 		p.server--
 		if r.anonymous {
@@ -293,7 +306,7 @@ func (p *Passer) size(ctx context.Context, src *Source) error {
 		return nil
 	}
 	var done func()
-	if err := p.until(ctx, func() (ok bool) { done, ok = p.direct(src.Space, readerOf(ctx)); return ok }); err != nil {
+	if err := p.until(ctx, func() (ok bool) { done, ok = p.direct(*src, readerOf(ctx)); return ok }); err != nil {
 		return err
 	}
 	defer done()
@@ -327,22 +340,35 @@ func (p *Passer) Stat(ctx context.Context, src Source) (space.AssetInfo, error) 
 // Open is AssetPasser.OpenPart. A file that turns out to be one the cache keeps
 // is ErrNotPassed.
 func (p *Passer) Open(ctx context.Context, src Source, want space.AssetRange) (*space.AssetPart, error) {
-	leave, err := p.enter(ctx, readerOf(ctx))
+	var pl place
+	part, err := p.open(ctx, src, want, &pl)
 	if err != nil {
+		pl.give()
 		return nil, err
 	}
-	part, err := p.open(ctx, src, want)
-	if err != nil {
-		leave()
-		return nil, err
-	}
-	part.Body = &body{ReadCloser: part.Body, p: p, ctx: ctx, src: src, done: leave}
+	part.Body = &body{ReadCloser: part.Body, p: p, ctx: ctx, src: src, done: pl.give}
 	return part, nil
 }
 
-func (p *Passer) open(ctx context.Context, src Source, want space.AssetRange) (*space.AssetPart, error) {
+// place is one of a reader's own places, while it has one.
+type place struct{ leave func() }
+
+func (pl *place) give() {
+	if pl.leave != nil {
+		pl.leave()
+		pl.leave = nil
+	}
+}
+
+func (p *Passer) open(ctx context.Context, src Source, want space.AssetRange, pl *place) (*space.AssetPart, error) {
 	// A suffix, and a part past the end, need the size first.
 	if want.Kind == space.AssetSuffix {
+		if src.Size < 0 {
+			var err error
+			if pl.leave, err = p.enter(ctx, readerOf(ctx), func() bool { return false }); err != nil {
+				return nil, err
+			}
+		}
 		if err := p.size(ctx, &src); err != nil {
 			return nil, err
 		}
@@ -363,6 +389,7 @@ func (p *Passer) open(ctx context.Context, src Source, want space.AssetRange) (*
 			length = want.To - want.From + 1
 		}
 		if s := p.join(src, start); s != nil {
+			pl.give()
 			return s.part(ctx, start, length)
 		}
 		if p.isLow(src.Account) {
@@ -370,8 +397,17 @@ func (p *Passer) open(ctx context.Context, src Source, want space.AssetRange) (*
 		}
 		var done func()
 		var s *spool
+		if pl.leave == nil {
+			var err error
+			if pl.leave, err = p.enter(ctx, readerOf(ctx), func() bool { s = p.joinable(src, start); return s != nil }); err != nil {
+				return nil, err
+			}
+			if s != nil {
+				return s.part(ctx, start, length)
+			}
+		}
 		err := p.until(ctx, func() (ok bool) {
-			if done, ok = p.direct(src.Space, readerOf(ctx)); ok {
+			if done, ok = p.direct(src, readerOf(ctx)); ok {
 				return true
 			}
 			if s = p.spools[src.key()]; s != nil {
@@ -379,19 +415,20 @@ func (p *Passer) open(ctx context.Context, src Source, want space.AssetRange) (*
 				return true
 			}
 			// Full, but not with this file: one read for all who want it.
-			return src.Size >= 0 && p.maySpool(src.Space, readerOf(ctx))
+			return src.Size >= 0 && p.maySpool(src, readerOf(ctx))
 		})
 		if err != nil {
 			return nil, err
 		}
 		switch {
 		case s != nil:
+			pl.give()
 			if src.Size < 0 {
 				start, length, _ = want.Resolve(s.size)
 			}
 			return s.part(ctx, start, length)
 		case done == nil:
-			return p.share(ctx, src, start, length)
+			return p.share(ctx, src, start, length, pl)
 		}
 		part, skip, err := p.straight(ctx, &src, start, length, done)
 		switch {
@@ -411,7 +448,7 @@ func (p *Passer) open(ctx context.Context, src Source, want space.AssetRange) (*
 				return nil, space.ErrNotPassed
 			}
 			start, length, _ = want.Resolve(src.Size)
-			return p.share(ctx, src, start, length)
+			return p.share(ctx, src, start, length, pl)
 		}
 		return part, err
 	}

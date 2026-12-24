@@ -70,6 +70,10 @@ type Cache struct {
 	writing, promised int64
 	fresh             map[string]time.Time
 
+	// kept counts the KeepAll of each space.
+	kmu  sync.Mutex
+	kept map[string]int
+
 	// When Sweep last looked at every file, and for which rule and budget.
 	swept       time.Time
 	sweptFor    Rule
@@ -115,8 +119,9 @@ func Open(o Options) (*Cache, error) {
 	if err := os.MkdirAll(o.Dir, 0o755); err != nil {
 		return nil, err
 	}
-	c := &Cache{o: o, held: map[string]heldFile{}, fresh: map[string]time.Time{}, dir: o.Dir, budget: o.Budget, pinned: o.Pinned, now: o.Now, verify: o.Verify,
+	c := &Cache{o: o, held: map[string]heldFile{}, fresh: map[string]time.Time{}, dir: o.Dir, budget: o.Budget, kept: map[string]int{}, now: o.Now, verify: o.Verify,
 		space: map[string]int64{}, unchecked: map[string]*check{}, done: make(chan struct{})}
+	c.pinned = func(space string) bool { return c.isKept(space) || o.Pinned != nil && o.Pinned(space) }
 	if c.now == nil {
 		c.now = time.Now
 	}
@@ -311,11 +316,9 @@ func (c *Cache) Size(space, id string) (int64, bool) {
 // not pinned. Callers hold c.mu.
 func (c *Cache) counted() int64 {
 	n := c.total
-	if c.pinned != nil {
-		for sp, b := range c.space {
-			if c.pinned(sp) {
-				n -= b
-			}
+	for sp, b := range c.space {
+		if c.pinned(sp) {
+			n -= b
 		}
 	}
 	return n

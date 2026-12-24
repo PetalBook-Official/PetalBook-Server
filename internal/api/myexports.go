@@ -47,6 +47,7 @@ type myExportResp struct {
 	Expires  string        `json:"expires"`
 	Error    string        `json:"error"`
 	Warnings []string      `json:"warnings"`
+	Missing  int           `json:"missing"`
 }
 
 type myExportLimits struct {
@@ -87,6 +88,7 @@ func myExportOf(j *store.Job, open map[string]bool, now time.Time) myExportResp 
 		if !j.Expires.IsZero() && j.Expires.Before(now) {
 			out.State = exportExpired
 		}
+		out.Warnings, out.Missing = exportLacks(j)
 	case exportFailed:
 		out.Error = j.Error
 		if out.Error == "" {

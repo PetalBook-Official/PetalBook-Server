@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -301,5 +302,47 @@ func TestSweepLooksAtTheFilesSeldom(t *testing.T) {
 	c.Sweep()
 	if c.Has("S", old) {
 		t.Fatal("a changed rule waited")
+	}
+}
+
+// While KeepAll is on, nothing of the space goes, whatever the rule, the budget
+// and the time say; afterwards the rule holds again.
+func TestKeepAllKeepsEveryFileUntilItsEnd(t *testing.T) {
+	clk := &clock{t: time.Now()}
+	c, err := Open(Options{Dir: t.TempDir(), Now: clk.now, Budget: func() int64 { return 1000 }, Rule: func() Rule { return Rule{Mode: ModeNone} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(ch byte) string {
+		id, b := blob(ch, 900)
+		if _, err := c.Put("s", id, strings.NewReader(string(b))); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	before := put('a') // held already when the work starts
+	end := c.KeepAll("s")
+	other := c.KeepAll("s")
+	ids := []string{before, put('b'), put('c')}
+	clk.add(2 * HeldFor)
+	c.Sweep()
+	other()
+	c.Sweep()
+	for _, id := range ids {
+		if !c.Has("s", id) {
+			t.Fatalf("%s went", id[:4])
+		}
+	}
+	end()
+	end()
+	clk.add(2 * HeldFor)
+	c.Sweep()
+	for _, id := range ids {
+		if c.Has("s", id) {
+			t.Fatalf("%s stays", id[:4])
+		}
+	}
+	if c.Total() != 0 || c.HeldBytes() != 0 {
+		t.Fatalf("%d and %d bytes stay", c.Total(), c.HeldBytes())
 	}
 }

@@ -15,9 +15,7 @@ import (
 	"hash"
 	"io"
 	"os"
-	"path"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -250,7 +248,7 @@ func (b bucketBackend) fetch(o store.BucketObject) error {
 	if err != nil {
 		return &space.UnavailableError{Msg: "The attachment bucket is not set up.", Err: err}
 	}
-	body, err := client.Get(ctx, client.Key(b.id, o.Path), o.Bytes)
+	body, err := client.GetRange(ctx, client.Key(b.id, o.Path), o.Bytes, 0, -1, 0)
 	if err != nil {
 		if assetbucket.KindOf(err) == assetbucket.KindNotFound {
 			b.m.log.Error("an attachment the table has is not in the bucket", "space", b.id, "path", o.Path)
@@ -651,7 +649,7 @@ func (m *Manager) makeDelete(ctx context.Context, client *assetbucket.Client, d 
 // zipBucketAssets adds the files the space has in the bucket to an export,
 // fetching each that is not on the server. What cannot be had is listed, and the
 // export goes on with a note in the zip.
-func (m *Manager) zipBucketAssets(ctx context.Context, zw *zip.Writer, spaceID, folder string) (notIncluded []string) {
+func (m *Manager) zipBucketAssets(ctx context.Context, zw *zip.Writer, retry *space.Retry, spaceID, folder string) (notIncluded []string) {
 	bk, err := m.bucketBackendOf(ctx, spaceID)
 	if err != nil {
 		return []string{"the attachments in the bucket could not be listed: " + err.Error()}
@@ -662,27 +660,5 @@ func (m *Manager) zipBucketAssets(ctx context.Context, zw *zip.Writer, spaceID, 
 		rels = append(rels, rel)
 	}
 	sort.Strings(rels)
-	for _, rel := range rels {
-		if ctx.Err() != nil {
-			return append(notIncluded, "stopped before the attachment "+rel)
-		}
-		clean := path.Clean(rel)
-		if path.IsAbs(clean) || strings.HasPrefix(clean, "../") || clean == ".." {
-			continue
-		}
-		f, _, err := bk.Open(ctx, rel)
-		if err != nil {
-			notIncluded = append(notIncluded, "assets/"+rel+": "+err.Error())
-			continue
-		}
-		w, werr := zw.CreateHeader(&zip.FileHeader{Name: path.Join(folder, "assets", clean), Method: zip.Deflate})
-		if werr == nil {
-			_, werr = io.Copy(w, f)
-		}
-		f.Close()
-		if werr != nil {
-			notIncluded = append(notIncluded, "assets/"+rel+": "+werr.Error())
-		}
-	}
-	return notIncluded
+	return m.zipWanted(ctx, zw, retry, folder, rels, bk.Open)
 }

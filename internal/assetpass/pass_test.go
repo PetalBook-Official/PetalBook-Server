@@ -114,7 +114,7 @@ func (h *host) idle() {
 	h.t.Helper()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		h.p.mu.Lock()
-		quiet := h.p.server == 0 && h.p.anon == 0 && len(h.p.spaces)+len(h.p.readers)+len(h.p.spools)+len(h.p.making) == 0
+		quiet := h.p.server == 0 && h.p.anon == 0 && len(h.p.spaces)+len(h.p.files)+len(h.p.readers)+len(h.p.spools)+len(h.p.making) == 0
 		h.p.mu.Unlock()
 		if quiet && h.open.Load() == 0 {
 			return
@@ -390,6 +390,35 @@ func TestOneAddressLeavesRoomForOthers(t *testing.T) {
 	if err := open("2.2.2.2", "Z"); err != nil {
 		t.Fatalf("another visitor: %v", err)
 	}
+}
+
+// Slow visitors who take every place of the readers without an account do not
+// keep others from the same film: those share one read, which is not counted
+// against the address of those who only follow it.
+func TestSlowVisitorsDoNotHoldAFile(t *testing.T) {
+	h := newHost(t, 900<<10, Limits{})
+	h.p.wait = 200 * time.Millisecond
+	var held []*space.AssetPart
+	for i := 0; i < DefaultLimits.Anonymous; i++ {
+		src := h.src
+		src.Space = string(rune('S' + i/DefaultLimits.Space))
+		part, err := h.p.Open(WithReader(context.Background(), "slow"+string(rune('a'+i)), true), src, space.AssetRange{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, part)
+	}
+	for i := 0; i < 2*DefaultLimits.Address; i++ {
+		part, err := h.p.Open(WithReader(context.Background(), "1.1.1.1", true), h.src, space.AssetRange{})
+		if err != nil {
+			t.Fatalf("visitor %d of the same film: %v", i, err)
+		}
+		held = append(held, part)
+	}
+	for _, part := range held {
+		part.Body.Close()
+	}
+	h.idle()
 }
 
 // A size a host said once is no proof: another one later is asked again, and

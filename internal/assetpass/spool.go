@@ -40,15 +40,24 @@ func (s Source) key() string { return s.Space + "/" + s.ID }
 // spool instead of asking the host for its part.
 const followBehind = 8 << 20
 
-// maySpool reports whether another spool may begin. Callers hold the lock.
-func (p *Passer) maySpool(sp string, r reader) bool {
-	return p.making[sp] < p.limits.Spools && p.server < p.limits.Server && !(r.anonymous && p.anon >= p.limits.Anonymous)
+// maySpool reports whether another spool may begin, of the file src. Callers
+// hold the lock. When the places of the readers without an account are taken, a
+// file that is one of those being read may still be shared: slow readers of a
+// file never keep it from everybody else.
+func (p *Passer) maySpool(src Source, r reader) bool {
+	return p.making[src.Space] < p.limits.Spools && p.server < p.limits.Server &&
+		(!r.anonymous || p.anon < p.limits.Anonymous || p.files[src.key()] > 0)
 }
 
 // join gives the spool of the file when one is under way and near start.
 func (p *Passer) join(src Source, start int64) *spool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.joinable(src, start)
+}
+
+// joinable is join for callers that hold the lock.
+func (p *Passer) joinable(src Source, start int64) *spool {
 	s := p.spools[src.key()]
 	if s == nil {
 		return nil
@@ -63,8 +72,9 @@ func (p *Passer) join(src Source, start int64) *spool {
 	return s
 }
 
-// share reads the part from the file's spool, begun if there is none.
-func (p *Passer) share(ctx context.Context, src Source, start, length int64) (*space.AssetPart, error) {
+// share reads the part from the file's spool, begun if there is none: then the
+// reader's own place is the spool's until it ends, else it is given back.
+func (p *Passer) share(ctx context.Context, src Source, start, length int64, pl *place) (*space.AssetPart, error) {
 	var s *spool
 	r := readerOf(ctx)
 	err := p.until(ctx, func() bool {
@@ -72,7 +82,7 @@ func (p *Passer) share(ctx context.Context, src Source, start, length int64) (*s
 			s.refs++
 			return true
 		}
-		if !p.maySpool(src.Space, r) {
+		if !p.maySpool(src, r) {
 			return false
 		}
 		sctx, cancel := context.WithCancel(p.ctx)
@@ -83,12 +93,20 @@ func (p *Passer) share(ctx context.Context, src Source, start, length int64) (*s
 		if r.anonymous {
 			p.anon++
 		}
-		go s.run(sctx, src, r.anonymous)
+		leave := pl.leave
+		pl.leave = nil
+		go func() {
+			s.run(sctx, src, r.anonymous)
+			if leave != nil {
+				leave()
+			}
+		}()
 		return true
 	})
 	if err != nil {
 		return nil, err
 	}
+	pl.give()
 	return s.part(ctx, start, length)
 }
 

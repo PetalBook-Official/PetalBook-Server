@@ -37,11 +37,31 @@ func (c *Client) StreamClient() *http.Client {
 }
 
 // GuardStreams makes blob requests go through hc, the server's client with the
-// host policy, unless the Client was made with a client of its own.
+// host policy, unless the Client was made with a client of its own or reaches
+// the API through a proxy, which hc never uses.
 func (c *Client) GuardStreams(hc *http.Client) {
-	if c.ownHTTP && hc != nil {
+	if c.ownHTTP && !c.proxied && hc != nil {
 		c.stream.Store(hc)
 	}
+}
+
+// proxiedClient is the client for a server that reaches the API through a proxy
+// of its environment, as its other requests to GitHub do; nil when it does not.
+// The proxy connects, so there is no address to check here: the API base is the
+// one the server was started with, and no redirect is followed.
+func proxiedClient(api string, proxy func(*http.Request) (*url.URL, error)) *http.Client {
+	req, err := http.NewRequest(http.MethodGet, api, nil)
+	if err != nil {
+		return nil
+	}
+	if u, err := proxy(req); err != nil || u == nil {
+		return nil
+	}
+	hc := guardedClient(api)
+	t := hc.Transport.(*http.Transport)
+	t.Proxy = proxy
+	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	return hc
 }
 
 // guardedClient connects only to public addresses, or only to loopback when the
