@@ -23,7 +23,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"petalbook.app/server/internal/forge"
-	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -278,7 +277,7 @@ type BeginParams struct {
 	LoginHint string
 	// For the intent verify (3.7): a signed-in person proves themselves to an
 	// organisation through its single sign-on, without signing out. Session is
-	// the id of the session that asks, Tenant the organisation, Member whether
+	// the id of the session that asks (for link too), Tenant the organisation, Member whether
 	// the person has an active membership of it (the caller's cached subject).
 	Session, Tenant string
 	Member          bool
@@ -386,9 +385,10 @@ func SAMLCookieName(slug string) string { return samlCookieName(slug) }
 
 // LinkBegin starts linking the signed-in user to an account at a provider (by
 // the provider's id; a site provider's id is its slug). A tenant's provider
-// links only its own tenant's people (3.6 d3); a provider the person may not
+// links only its own tenant's people (3.6 d3); session is the id of the session
+// that asks, which must still live at the end. A provider the person may not
 // use is answered as one that is not there.
-func (s *Service) LinkBegin(ctx context.Context, providerID string, u *store.User, ret, ip string) (*BeginResult, error) {
+func (s *Service) LinkBegin(ctx context.Context, providerID string, u *store.User, session, ret, ip string) (*BeginResult, error) {
 	rt := s.provs.getID(providerID)
 	if rt == nil || !s.signInOn(ctx, rt) {
 		return nil, errf(NotFound, "Single sign-on is not configured.")
@@ -400,7 +400,7 @@ func (s *Service) LinkBegin(ctx context.Context, providerID string, u *store.Use
 		}
 		return nil, err
 	}
-	return s.SSOBegin(ctx, rt.row.Kind, rt.row.Slug, BeginParams{Intent: "link", Return: ret, User: u}, ip)
+	return s.SSOBegin(ctx, rt.row.Kind, rt.row.Slug, BeginParams{Intent: "link", Return: ret, User: u, Session: session}, ip)
 }
 
 // SSOBegin starts a sign-in with a provider.
@@ -444,7 +444,7 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 			return nil, errf(NotFound, "Single sign-on is not configured.")
 		}
 	case "link":
-		if p.User == nil {
+		if p.User == nil || p.Session == "" {
 			return nil, errf(Unauthenticated, "Sign in to link an account.")
 		}
 		// A link that only connects repositories (the GitHub row's) may be made
@@ -475,7 +475,10 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 	if p.User != nil {
 		e.userID = p.User.ID
 	}
-	if p.Intent == "verify" {
+	switch p.Intent {
+	case "link":
+		e.sessionID = p.Session
+	case "verify":
 		e.sessionID, e.tenant = p.Session, p.Tenant
 	}
 	unavailable := func(err error) error {
@@ -1085,7 +1088,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		user, err = s.ssoInvite(ctx, rt, c, e.token)
 		created = true
 	case "link":
-		err = s.ssoLink(ctx, rt, c, e.userID, sessionToken, ip)
+		err = s.ssoLink(ctx, rt, c, e, sessionToken, ip)
 	case "verify":
 		err = s.ssoVerify(ctx, rt, e, c, sessionToken, ip)
 	case "test":
@@ -1353,25 +1356,24 @@ func (s *Service) ssoInvite(ctx context.Context, rt *providerRT, c claimed, toke
 	return u, err
 }
 
-func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID, sessionToken, ip string) error {
+// ssoLink links the identity to the account that asked, and records its address
+// on the account (linkedemail.go).
+func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, e *pendingEntry, sessionToken, ip string) error {
 	// The browser must still be signed in as the user who asked. A SAML
 	// response comes in a post from the identity provider's site, where the
-	// session cookie (SameSite=Lax) is not sent: there the attempt, which only
-	// a signed-in user could start and which SAMLComplete has checked is tied
-	// to this browser by its host-only binding cookie, says who asked.
+	// session cookie (SameSite=Lax) is not sent: there the attempt, which
+	// SAMLComplete has checked is tied to this browser by its host-only binding
+	// cookie, says which session asked, and that session must still live (one
+	// that was ended, by a new password say, links nothing any more).
+	userID := e.userID
 	var p *Principal
 	var err error
 	if rt.row.Kind == KindSAML {
-		u, e := store.GetUser(ctx, s.st.Q(), store.AllTenants(), userID)
-		if e != nil || u.Disabled {
-			return ssoErr("expired")
-		}
-		access, e := s.SubjectOf(ctx, *u)
-		if e != nil {
-			return ssoErr("expired")
-		}
-		p = &Principal{User: *u, Access: access}
-	} else if p, err = s.Authenticate(ctx, sessionToken); err != nil || p.User.ID != userID || p.Restricted {
+		p, err = s.authenticateID(ctx, e.sessionID)
+	} else {
+		p, err = s.Authenticate(ctx, sessionToken)
+	}
+	if err != nil || p.User.ID != userID || p.Restricted {
 		return ssoErr("expired")
 	}
 	// A session that is for one organisation only (ssoautolink.go) does not link
@@ -1384,22 +1386,37 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 	if err := s.mayUse(ctx, rt, p.User); err != nil {
 		return err
 	}
+	addr, err := s.addressToLink(ctx, c)
+	if err != nil {
+		return err
+	}
 	if ident, err := store.FindLink(ctx, s.st.Q(), rt.row.ID, c.subject); err == nil {
 		if ident.UserID != userID {
 			return ssoErr("identity_in_use")
 		}
 		if ident.SignIn {
 			// A link the organisation's rule made becomes the person's own: they
-			// proved the account is theirs by linking the identity from it.
-			return store.ClearLinkScoped(ctx, s.st.Q(), ident.ID, userID)
+			// proved the account is theirs by linking the identity from it. One
+			// that is their own already changes nothing.
+			if scoped, err := store.LinkScoped(ctx, s.st.Q(), ident.ID); err != nil || !scoped {
+				return err
+			}
+			got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error { return store.ClearLinkScoped(ctx, q, ident.ID, userID) })
+			if err != nil || got.email == "" {
+				return err
+			}
+			s.noteLinked(ctx, s.addressLinked(ctx, p.User, got, rt.row.Slug, ip), got)
+			return nil
 		}
 		// The person's own account, connected for repositories: it signs them in
 		// now too, on the same link (no second link at the provider).
-		if err := store.EnableLinkSignin(ctx, s.st.Q(), ident.ID, userID, c.email, c.emailVerified, c.label(), s.now()); err != nil {
+		got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error {
+			return store.EnableLinkSignin(ctx, q, ident.ID, userID, c.email, c.emailVerified, c.label(), s.now())
+		})
+		if err != nil {
 			return err
 		}
-		s.Audit(AuditEvent{Kind: "identity_linked", User: userID, Username: p.User.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "user"}})
-		s.NoteAccount(ctx, p.User, mail.NoticeSignInLinked, "")
+		s.identityLinked(ctx, rt, p.User, got, ip)
 		return nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -1410,19 +1427,26 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	err = store.InsertLink(ctx, s.st.Q(), store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: userID, Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified,
-		SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now()})
+	got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error {
+		return store.InsertLink(ctx, q, store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: userID, Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified,
+			SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now()})
+	})
 	switch {
 	case errors.Is(err, store.ErrLinkSubjectTaken):
 		return ssoErr("identity_in_use")
 	case errors.Is(err, store.ErrLinkProviderTaken):
 		return ssoErr("already_linked")
+	case err != nil:
+		return err
 	}
-	if err == nil {
-		s.Audit(AuditEvent{Kind: "identity_linked", User: userID, Username: p.User.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "user"}})
-		s.NoteAccount(ctx, p.User, mail.NoticeSignInLinked, "")
-	}
-	return err
+	s.identityLinked(ctx, rt, p.User, got, ip)
+	return nil
+}
+
+// identityLinked audits a link a person made, and what it recorded, and tells them.
+func (s *Service) identityLinked(ctx context.Context, rt *providerRT, u store.User, got linkedAddress, ip string) {
+	s.Audit(AuditEvent{Kind: "identity_linked", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "user"}})
+	s.noteLinked(ctx, s.addressLinked(ctx, u, got, rt.row.Slug, ip), got)
 }
 
 // createFromClaims makes an account for an identity: the name from the name
