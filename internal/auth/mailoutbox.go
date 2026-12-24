@@ -88,7 +88,7 @@ func (s *Service) keepable(m mail.Message) bool {
 		for _, raw := range urlRE.FindAllString(text, -1) {
 			// A sign-in page of the site or of one of its organisations' hosts.
 			u, err := url.Parse(strings.TrimRight(raw, ".,;:)"))
-			if err != nil || !keepableLink(u) || u.RawQuery != "" || u.Fragment != "" || !s.servesHost(u) {
+			if err != nil || !keepableLink(u) || (u.RawQuery != "" && !isPageInvite(u)) || u.Fragment != "" || !s.servesHost(u) {
 				return false
 			}
 		}

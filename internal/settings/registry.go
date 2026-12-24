@@ -67,12 +67,19 @@ const (
 	PublishingGithubPages = "publishing.githubPages"
 
 	// SharingMaxOpen is the widest step a page may be opened to (for a space every
-	// value but members is the same), SharingMaxEdit the widest a space may be
-	// edited, and SharingSpaceDefault what a space of an organisation is open to
+	// value but members is the same), SharingMaxEdit who may be given
+	// more than reading (in a space and on a page), and SharingSpaceDefault what a space of an organisation is open to
 	// when it is made (Core's docs/api.md, "Sharing"). See sharing.go.
 	SharingMaxOpen      = "sharing.maxOpen"
 	SharingMaxEdit      = "sharing.maxEdit"
 	SharingSpaceDefault = "sharing.spaceDefault"
+	// SharingNewPeoplePerHour is how many new people and addresses one person may
+	// share pages with in an hour, SharingPeoplePerPage how many a page has at most,
+	// and PeopleShowEmails whether the people of an organisation see each other's
+	// addresses.
+	SharingNewPeoplePerHour = "sharing.newPeoplePerHour"
+	SharingPeoplePerPage    = "sharing.peoplePerPage"
+	PeopleShowEmails        = "people.showEmails"
 
 	SharingAnyone           = "anyone"
 	SharingSignedIn         = "signedIn"
@@ -457,8 +464,11 @@ func baseDefinitions() []*Def {
 		{Key: PublishingGithubPages, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		// Sharing: what a space may be open to (limits) and what a new space gets (Core's docs/api.md, "Sharing").
 		{Key: SharingMaxOpen, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingAnyone, Choices: []string{SharingAnyone, SharingSignedIn, SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
-		{Key: SharingMaxEdit, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingOrganization, Choices: []string{SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: SharingMaxEdit, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingSignedIn, Choices: []string{SharingSignedIn, SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
 		{Key: SharingSpaceDefault, Kind: Choice, Layers: []Layer{Site, Tenant, Space}, Default: SharingMembers, Choices: []string{SharingOrganizationEdit, SharingOrganizationRead, SharingMembers}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
+		{Key: SharingNewPeoplePerHour, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(50), Min: 1, Max: 1000, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: SharingPeoplePerPage, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(100), Min: 1, Max: 1000, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: PeopleShowEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: AttachmentsAutoCleanup, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: AttachmentsAutoCleanupDays, Kind: Limit, Layers: []Layer{Site, Tenant, Space}, Default: int64(30), Min: 7, Max: 365, Lower: Lower{Mode: Allow}},
 		// The default of the daily text: the shape of /api/admin/daily's default;

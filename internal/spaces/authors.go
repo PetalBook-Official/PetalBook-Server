@@ -90,15 +90,31 @@ func (m *Manager) userEntry(ctx context.Context, userID string) (cachedAuthor, e
 	return c, nil
 }
 
+// AsUser is the Reader of work that is done for a person with no session of
+// theirs at hand.
+func AsUser(userID string) Reader {
+	return func(string) (string, bool) { return userID, true }
+}
+
+// WritesSpace says whether a person may write in a space by what they are there.
+func (m *Manager) WritesSpace(ctx context.Context, userID, spaceID string) (bool, error) {
+	if m.single != nil {
+		return true, nil
+	}
+	ps, ok, err := m.permsOf(ctx, userID, spaceID)
+	return ok && ps.Has(perm.Write), err
+}
+
 // MayWrite reports whether the user may still write in the space: an enabled
 // person who holds the write permission there, as a member or by what the space
-// gives its organisation. An administrator is no exception: who is not a member
+// gives its organisation, or one whom the page itself lets edit it
+// (PageAccess). An administrator is no exception: who is not a member
 // manages a space and does not write in it. The drafts sweeper asks it before
 // it commits a draft for a person who may have been removed or made a viewer,
 // or to whom the space may have closed, since they typed it. It
 // costs the cached membership list and the author cache (one user read a
 // minute at most), no query per draft. A user who is gone may not.
-func (m *Manager) MayWrite(ctx context.Context, userID, spaceID string) (bool, error) {
+func (m *Manager) MayWrite(ctx context.Context, userID, spaceID, pageID string) (bool, error) {
 	if m.single != nil {
 		return true, nil // the one local user may do everything; Acquire knows which space exists
 	}
@@ -110,8 +126,17 @@ func (m *Manager) MayWrite(ctx context.Context, userID, spaceID string) (bool, e
 		return false, err
 	}
 	ps, ok, err := m.permsOf(ctx, userID, spaceID)
-	if err != nil || !ok || !ps.Has(perm.Write) {
+	if err != nil {
 		return false, err
+	}
+	if !ok || !ps.Has(perm.Write) {
+		g, err := m.PageAccess(ctx, AsUser(userID), "", spaceID, pageID)
+		if errors.Is(err, ErrNotFound) || err == nil && !g.Edit {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
 	}
 	// A space that is read only over a quota takes no commit of a draft (docs/api.md, "Read-only over a quota"):
 	// the draft is kept, and goes in once the space is not read only.

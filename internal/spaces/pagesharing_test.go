@@ -39,7 +39,7 @@ func (f *shareFx) openPage(id string, s settings.Step) (link, key string) {
 		f.t.Fatal(err)
 	}
 	defer h.Release()
-	if _, err := f.m.SetPageSharing(ctx, f.owner.ID, h, PageChange{Page: id, Want: s}); err != nil {
+	if _, err := f.m.SetPageSharing(ctx, f.owner.ID, h, PageChange{Page: id, Want: PageOpen{Step: s}}); err != nil {
 		f.t.Fatal(err)
 	}
 	sh, err := f.m.PageSharingOf(ctx, h, id, false, true)

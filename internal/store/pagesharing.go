@@ -32,6 +32,9 @@ type PageStanding struct {
 	Gone      bool // and it says that the page was found missing
 	Title     string
 	OpenTo    string
+	Edit      bool   // and that to edit it
+	Named     bool   // somebody was added to it by name
+	Invited   bool   // an address waits
 	LinkID    string // "" for none
 	KeyHash   string
 	Ends      int64 // ms; 0 for none
@@ -42,21 +45,23 @@ type PageStanding struct {
 func GetPageStanding(ctx context.Context, q Q, spaceID, pageID string) (PageStanding, error) {
 	var out PageStanding
 	var down int64
+	var role string
 	err := q.QueryRow(ctx, `SELECT s.tenant_id, s.personal_of IS NOT NULL, (SELECT COUNT(*) FROM publish_takedowns d WHERE d.space_id = s.id),
-			p.page_id IS NOT NULL, p.gone_at IS NOT NULL, COALESCE(p.title, ''), COALESCE(p.open_to, ''), COALESCE(l.id, ''), COALESCE(l.key_hash, ''), COALESCE(l.ends, 0)
+			p.page_id IS NOT NULL, p.gone_at IS NOT NULL, COALESCE(p.title, ''), COALESCE(p.open_to, ''), COALESCE(l.id, ''), COALESCE(l.key_hash, ''), COALESCE(l.ends, 0), COALESCE(p.open_role, ''),
+			EXISTS (SELECT 1 FROM page_shares n WHERE n.space_id = s.id AND n.page_id = ?), EXISTS (SELECT 1 FROM share_invites i WHERE i.space_id = s.id AND i.page_id = ?)
 		FROM spaces s
 		LEFT JOIN page_sharing p ON p.space_id = s.id AND p.page_id = ?
 		LEFT JOIN share_links l ON l.space_id = s.id AND l.page_id = ?
-		WHERE s.id = ?`, pageID, pageID, spaceID).Scan(&out.TenantID, &out.Personal, &down, &out.Kept, &out.Gone, &out.Title, &out.OpenTo, &out.LinkID, &out.KeyHash, &out.Ends)
-	out.TakenDown = down > 0
+		WHERE s.id = ?`, pageID, pageID, pageID, pageID, spaceID).Scan(&out.TenantID, &out.Personal, &down, &out.Kept, &out.Gone, &out.Title, &out.OpenTo, &out.LinkID, &out.KeyHash, &out.Ends, &role, &out.Named, &out.Invited)
+	out.TakenDown, out.Edit = down > 0, role == OrgRoleEditor
 	return out, mapNoRows(err)
 }
 
-// SetPageOpenTo stores a page's choice with its title.
-func SetPageOpenTo(ctx context.Context, q Q, spaceID, pageID, title, openTo string, now time.Time) error {
+// SetPageOpenTo stores a page's choice, to read or to edit it, with its title.
+func SetPageOpenTo(ctx context.Context, q Q, spaceID, pageID, title, openTo string, edit bool, now time.Time) error {
 	role := ""
 	if openTo != OpenToMembers {
-		role = OrgRoleViewer
+		role = pageRole(edit)
 	}
 	_, err := q.Exec(ctx, `INSERT INTO page_sharing(space_id, page_id, title, open_to, open_role, updated) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (space_id, page_id) DO UPDATE SET title = excluded.title, open_to = excluded.open_to, open_role = excluded.open_role, gone_at = NULL, updated = excluded.updated`,
@@ -112,25 +117,31 @@ func EndGonePage(ctx context.Context, q Q, spaceID, pageID string, before time.T
 		if _, err := q.Exec(ctx, `DELETE FROM share_links WHERE space_id = ? AND page_id = ? AND EXISTS (SELECT 1 FROM page_sharing p WHERE p.space_id = share_links.space_id AND p.page_id = share_links.page_id AND p.gone_at < ?)`, spaceID, pageID, ms(before)); err != nil {
 			return err
 		}
+		if _, err := q.Exec(ctx, `DELETE FROM share_invites WHERE space_id = ? AND page_id = ? AND EXISTS (SELECT 1 FROM page_sharing p WHERE p.space_id = share_invites.space_id AND p.page_id = share_invites.page_id AND p.gone_at < ?)`, spaceID, pageID, ms(before)); err != nil {
+			return err
+		}
 		_, err := q.Exec(ctx, `DELETE FROM page_sharing WHERE space_id = ? AND page_id = ? AND gone_at < ?`, spaceID, pageID, ms(before))
 		return err
 	})
 }
 
-// SharedAmong are those of the pages that are open to somebody or have a link.
+// SharedAmong are those of the pages that are open to somebody, have a link, or
+// were shared with somebody by name or address.
 func SharedAmong(ctx context.Context, q Q, spaceID string, pages []string) ([]string, error) {
 	var out []string
 	for chunk := range slices.Chunk(pages, 500) {
 		in := `(` + strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",") + `)`
-		args := make([]any, 0, 2*len(chunk)+2)
-		for range 2 {
+		args := make([]any, 0, 4*len(chunk)+4)
+		for range 4 {
 			args = append(args, spaceID)
 			for _, id := range chunk {
 				args = append(args, id)
 			}
 		}
 		l, err := stringColumn(ctx, q, `SELECT page_id FROM page_sharing WHERE space_id = ? AND page_id IN `+in+` AND open_to <> ''
-			UNION SELECT page_id FROM share_links WHERE space_id = ? AND page_id IN `+in, args...)
+			UNION SELECT page_id FROM share_links WHERE space_id = ? AND page_id IN `+in+`
+			UNION SELECT page_id FROM page_shares WHERE space_id = ? AND page_id IN `+in+`
+			UNION SELECT page_id FROM share_invites WHERE space_id = ? AND page_id IN `+in, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -140,28 +151,45 @@ func SharedAmong(ctx context.Context, q Q, spaceID string, pages []string) ([]st
 }
 
 // EndPageSharing makes a page one for the people of its space only and deletes
-// its link. Who is blocked stays so.
+// its link, the people added by name and the invitations. Who is blocked stays so.
 func EndPageSharing(ctx context.Context, q Q, spaceID, pageID string, now time.Time) error {
 	if _, err := q.Exec(ctx, `UPDATE page_sharing SET open_to = '', open_role = '', updated = ? WHERE space_id = ? AND page_id = ? AND open_to <> ''`, ms(now), spaceID, pageID); err != nil {
 		return err
 	}
+	for _, table := range []string{"page_shares", "share_invites"} {
+		if _, err := q.Exec(ctx, `DELETE FROM `+table+` WHERE space_id = ? AND page_id = ?`, spaceID, pageID); err != nil {
+			return err
+		}
+	}
 	return DeletePageLink(ctx, q, spaceID, pageID)
 }
 
-// clearSpaceSharing forgets all the sharing of a space's pages, blocks
-// included: the space is going to other people.
-func clearSpaceSharing(ctx context.Context, q Q, spaceID string) error {
+// clearSpaceSharing forgets the sharing of a space's pages, blocks included: the
+// space is going to other people, those of the organisation to. Whoever was added
+// to a page by name and is one of them stays.
+func clearSpaceSharing(ctx context.Context, q Q, spaceID, to string) error {
 	for _, stmt := range []string{
 		`DELETE FROM share_links WHERE space_id = ?`,
 		`DELETE FROM page_openers WHERE space_id = ?`,
-		`DELETE FROM page_sharing WHERE space_id = ?`,
+		`DELETE FROM share_invites WHERE space_id = ?`,
 	} {
 		if _, err := q.Exec(ctx, stmt, spaceID); err != nil {
 			return err
 		}
 	}
-	return nil
+	if _, err := q.Exec(ctx, `DELETE FROM page_shares WHERE space_id = ? AND NOT EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = ? AND m.user_id = page_shares.user_id)`, spaceID, to); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `UPDATE page_sharing SET open_to = '', open_role = '' WHERE space_id = ?`, spaceID); err != nil {
+		return err
+	}
+	_, err := q.Exec(ctx, `DELETE FROM page_sharing WHERE space_id = ? AND `+saysNothing, spaceID)
+	return err
 }
+
+// saysNothing is a row of page_sharing that nothing needs.
+const saysNothing = `open_to = '' AND NOT EXISTS (SELECT 1 FROM page_openers o WHERE o.space_id = page_sharing.space_id AND o.page_id = page_sharing.page_id)
+	AND NOT EXISTS (SELECT 1 FROM page_shares n WHERE n.space_id = page_sharing.space_id AND n.page_id = page_sharing.page_id)`
 
 // ShareLink is a row of share_links.
 type ShareLink struct {
@@ -323,10 +351,11 @@ func ListOpeners(ctx context.Context, q Q, spaceID, pageID, linkID string, at in
 	return out, rows.Err()
 }
 
-// OpenedPage is a page somebody opened by a link.
+// OpenedPage is a page somebody opened by a link, or was added to by name.
 type OpenedPage struct {
 	SpaceID, SpaceName, PageID, Title string
 	Opened                            int64
+	By                                string // the name of who added them
 }
 
 func openedPages(ctx context.Context, q Q, query string, args ...any) ([]OpenedPage, error) {
@@ -350,19 +379,6 @@ const openedFrom = ` FROM page_openers o JOIN page_sharing p ON p.space_id = o.s
 	JOIN share_links l ON l.id = o.link_id JOIN spaces s ON s.id = o.space_id
 	WHERE o.user_id = ? AND o.blocked = 0 AND p.gone_at IS NULL`
 
-// ListOpened are the pages the person opened by the link they still have, the
-// last opened first, after the place (at, space, page) of the last one listed
-// (0 for the start).
-func ListOpened(ctx context.Context, q Q, userID string, at int64, space, page string, limit int) ([]OpenedPage, error) {
-	where, args := ``, []any{userID}
-	if at != 0 {
-		where = ` AND (o.opened < ? OR o.opened = ? AND (o.space_id < ? OR o.space_id = ? AND o.page_id < ?))`
-		args = append(args, at, at, space, space, page)
-	}
-	return openedPages(ctx, q, `SELECT o.space_id, s.name, o.page_id, p.title, o.opened`+openedFrom+where+`
-		ORDER BY o.opened DESC, o.space_id DESC, o.page_id DESC LIMIT ?`, append(args, limit)...)
-}
-
 // OpenedInTenant are the pages of the organisation's spaces the person opened
 // by a link that is still theirs: how many, and the last ones opened.
 func OpenedInTenant(ctx context.Context, q Q, tenant, userID string, limit int) (int, []OpenedPage, error) {
@@ -383,13 +399,17 @@ func dropOpenedIn(ctx context.Context, q Q, tenant, userID string) error {
 }
 
 // SweepPageSharing deletes what nothing uses any more: the record of who opened
-// a link that is gone (not a block), and rows that say nothing.
-func SweepPageSharing(ctx context.Context, q Q) error {
+// a link that is gone (not a block), invitations that ended InviteEndedKeep ago,
+// and rows that say nothing.
+func SweepPageSharing(ctx context.Context, q Q, now time.Time) error {
 	return Atomically(ctx, q, func(q Q) error {
 		if _, err := q.Exec(ctx, `DELETE FROM page_openers WHERE blocked = 0 AND NOT EXISTS (SELECT 1 FROM share_links l WHERE l.id = page_openers.link_id)`); err != nil {
 			return err
 		}
-		_, err := q.Exec(ctx, `DELETE FROM page_sharing WHERE open_to = '' AND NOT EXISTS (SELECT 1 FROM page_openers o WHERE o.space_id = page_sharing.space_id AND o.page_id = page_sharing.page_id)`)
+		if _, err := q.Exec(ctx, `DELETE FROM share_invites WHERE expires < ?`, ms(now.Add(-InviteEndedKeep))); err != nil {
+			return err
+		}
+		_, err := q.Exec(ctx, `DELETE FROM page_sharing WHERE `+saysNothing)
 		return err
 	})
 }

@@ -55,6 +55,7 @@ const (
 	NotifyReportReceived         = userstate.NotifyReportReceived
 	NotifyReportClosed           = userstate.NotifyReportClosed
 	NotifyModerationNotice       = userstate.NotifyModerationNotice
+	NotifyPageShared             = userstate.NotifyPageShared
 )
 
 // NotifyKind is one entry of the registry.
@@ -102,6 +103,7 @@ var NotifyKinds = []NotifyKind{
 	{NotifyReportReceived, false, "a report being opened, to the administrators who handle it"},
 	{NotifyReportClosed, false, "a report being closed, to the people who sent it"},
 	{NotifyModerationNotice, false, "an action taken on a report, or its withdrawal, to whom it concerns"},
+	{NotifyPageShared, false, "somebody sharing a page with the person by name, or with an address they hold"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.

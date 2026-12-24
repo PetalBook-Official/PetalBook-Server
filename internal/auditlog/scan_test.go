@@ -115,6 +115,10 @@ func scanKinds(t *testing.T, root string) map[string]string {
 						if len(n.Args) > i {
 							add(n.Args[i], n.Pos())
 						}
+					case "auditOwn":
+						if len(n.Args) > 3 {
+							add(n.Args[3], n.Pos())
+						}
 					case "auditGroup", "auditPage", "auditPublished":
 						if len(n.Args) > 2 {
 							add(n.Args[2], n.Pos())

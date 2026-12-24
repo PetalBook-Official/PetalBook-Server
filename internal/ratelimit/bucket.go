@@ -29,6 +29,12 @@ func NewBucket(maxKeys, perMinute, burst int, now Clock) *Bucket {
 	return &Bucket{m: map[string]*entry{}, max: maxKeys, rate: float64(perMinute) / 60, burst: float64(burst), spill: newBudget(maxKeys), now: now}
 }
 
+// NewBudget is NewBucket for amounts over a longer time: n tokens a per, all of
+// them there at the start. A new key waits while the table is full.
+func NewBudget(maxKeys, n int, per time.Duration, now Clock) *Bucket {
+	return &Bucket{m: map[string]*entry{}, max: maxKeys, rate: float64(n) / per.Seconds(), burst: float64(n), full: Closed, spill: newBudget(maxKeys), now: now}
+}
+
 // OnFull sets what a new key gets when there is no room (see the package doc).
 func (b *Bucket) OnFull(f Full) *Bucket {
 	b.full = f
@@ -58,6 +64,26 @@ func (b *Bucket) TakeRate(key string, perMinute int) (time.Duration, bool) {
 	b.rate, b.burst = float64(perMinute)/60, float64(perMinute)
 	defer func() { b.rate, b.burst = rate, burst }()
 	return b.takeLocked(key, 1)
+}
+
+// TakeOf spends n tokens of a budget of limit a per, for a limit that is not the
+// same for every key (see TakeRate).
+func (b *Bucket) TakeOf(key string, n, limit int, per time.Duration) (time.Duration, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rate, burst := b.rate, b.burst
+	b.rate, b.burst = float64(max(limit, 1))/per.Seconds(), float64(max(limit, 1))
+	defer func() { b.rate, b.burst = rate, burst }()
+	return b.takeLocked(key, n)
+}
+
+// Give puts n tokens back that were taken for something that was not done.
+func (b *Bucket) Give(key string, n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e := b.m[key]; e != nil {
+		e.tokens = min(b.burst, e.tokens+float64(n))
+	}
 }
 
 func (b *Bucket) takeLocked(key string, n int) (time.Duration, bool) {

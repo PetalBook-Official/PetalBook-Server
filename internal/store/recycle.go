@@ -369,6 +369,8 @@ var recycledTables = []recycledTable{
 	{name: "page_sharing"},
 	{name: "share_links"},
 	{name: "page_openers", user: "user_id", outside: true},
+	{name: "page_shares", user: "user_id", outside: true},
+	{name: "share_invites"},
 }
 
 // RecycledTables names the tables a recycled space's rows are kept from (for
@@ -536,6 +538,8 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		`DELETE FROM space_autoclean WHERE space_id = ?`,
 		`DELETE FROM share_links WHERE space_id = ?`,
 		`DELETE FROM page_openers WHERE space_id = ?`,
+		`DELETE FROM page_shares WHERE space_id = ?`,
+		`DELETE FROM share_invites WHERE space_id = ?`,
 		`DELETE FROM page_sharing WHERE space_id = ?`,
 		`DELETE FROM public_redirects WHERE space_id = ?`,
 		`DELETE FROM public_pages WHERE space_id = ?`,

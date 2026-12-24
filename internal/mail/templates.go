@@ -78,13 +78,17 @@ const (
 	// organisation they are in (Vars.Org), changed and must be agreed to again
 	// (5.14). A notice with no link.
 	KindTermsChanged = "terms_changed"
+	// KindPageInvite tells an address that a page was shared with it (Vars.Name and
+	// Username of who did, Vars.Title, Vars.Email). Its link is the page's address,
+	// which opens nothing by itself.
+	KindPageInvite = "page_invite"
 )
 
 // Kinds is every kind of message, for the code that classifies them.
 var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
-	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindSignInCode, KindSignUpCode, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged}
+	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindSignInCode, KindSignUpCode, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged, KindPageInvite}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -93,6 +97,8 @@ type Vars struct {
 	Username string
 	Org      string // the name of the organisation a registration makes or joins
 	Email    string
+	Title    string // page_invite: the page's
+	Edit     bool   // page_invite: to edit it, not only to read
 	Link     string
 	Links    []Link // reset: one per account sharing the address
 	Provider string // "sign in with {provider}"
@@ -303,6 +309,18 @@ func en(kind string, v Vars) body {
 			of = "the terms of the organization " + v.Org + " on " + v.Site
 		}
 		return body{subject: "The terms changed on " + v.Site, paras: []string{fmt.Sprintf("%s changed. The next time you open %s you will be asked to read them and agree again before you go on. Nothing else is needed now.", capitalize(of), v.Site)}}
+	case KindPageInvite:
+		title, what := v.Title, "read"
+		if title == "" {
+			title = "Untitled"
+		}
+		if v.Edit {
+			what = "read and edit"
+		}
+		return body{subject: fmt.Sprintf("%s shared %q with you", v.Name, title), paras: []string{
+			fmt.Sprintf("%s shared the page %q on %s with you. You can %s it.", account(v), title, v.Site, what),
+			fmt.Sprintf("To open it, sign in with an account that has the address %s.", v.Email)}, link: v.Link, linkLabel: "Open the page",
+			foot: "If you were not expecting this, you can ignore this message."}
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
 	case KindEmailAdded:
@@ -405,6 +423,18 @@ func zh(kind string, v Vars) body {
 			of = v.Site + " 上组织「" + v.Org + "」的服务条款"
 		}
 		return body{subject: v.Site + " 的条款有变更", paras: []string{fmt.Sprintf("%s有变更。下次打开 %s 时，需要先阅读并重新同意才能继续使用。现在不需要做别的。", of, v.Site)}}
+	case KindPageInvite:
+		title, what := v.Title, "阅读"
+		if title == "" {
+			title = "无标题"
+		}
+		if v.Edit {
+			what = "阅读和编辑"
+		}
+		return body{subject: fmt.Sprintf("%s 与你共享了「%s」", v.Name, title), paras: []string{
+			fmt.Sprintf("%s 与你共享了 %s 上的页面「%s」，你可以%s。", account(v), v.Site, title, what),
+			fmt.Sprintf("打开页面需要登录持有邮箱地址 %s 的账号。", v.Email)}, link: v.Link, linkLabel: "打开页面",
+			foot: "如果你没有预期这封邮件，忽略即可。"}
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}
 	case KindEmailAdded:
