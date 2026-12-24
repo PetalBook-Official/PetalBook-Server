@@ -23,7 +23,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"petalbook.app/server/internal/forge"
-	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -1353,6 +1352,8 @@ func (s *Service) ssoInvite(ctx context.Context, rt *providerRT, c claimed, toke
 	return u, err
 }
 
+// ssoLink links the identity to the account that asked, and records its address
+// on the account (linkedemail.go).
 func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID, sessionToken, ip string) error {
 	// The browser must still be signed in as the user who asked. A SAML
 	// response comes in a post from the identity provider's site, where the
@@ -1384,22 +1385,37 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 	if err := s.mayUse(ctx, rt, p.User); err != nil {
 		return err
 	}
+	addr, err := s.addressToLink(ctx, c)
+	if err != nil {
+		return err
+	}
 	if ident, err := store.FindLink(ctx, s.st.Q(), rt.row.ID, c.subject); err == nil {
 		if ident.UserID != userID {
 			return ssoErr("identity_in_use")
 		}
 		if ident.SignIn {
 			// A link the organisation's rule made becomes the person's own: they
-			// proved the account is theirs by linking the identity from it.
-			return store.ClearLinkScoped(ctx, s.st.Q(), ident.ID, userID)
+			// proved the account is theirs by linking the identity from it. One
+			// that is their own already changes nothing.
+			if scoped, err := store.LinkScoped(ctx, s.st.Q(), ident.ID); err != nil || !scoped {
+				return err
+			}
+			got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error { return store.ClearLinkScoped(ctx, q, ident.ID, userID) })
+			if err != nil || got.email == "" {
+				return err
+			}
+			s.noteLinked(ctx, s.addressLinked(ctx, p.User, got, rt.row.Slug, ip), got)
+			return nil
 		}
 		// The person's own account, connected for repositories: it signs them in
 		// now too, on the same link (no second link at the provider).
-		if err := store.EnableLinkSignin(ctx, s.st.Q(), ident.ID, userID, c.email, c.emailVerified, c.label(), s.now()); err != nil {
+		got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error {
+			return store.EnableLinkSignin(ctx, q, ident.ID, userID, c.email, c.emailVerified, c.label(), s.now())
+		})
+		if err != nil {
 			return err
 		}
-		s.Audit(AuditEvent{Kind: "identity_linked", User: userID, Username: p.User.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "user"}})
-		s.NoteAccount(ctx, p.User, mail.NoticeSignInLinked, "")
+		s.identityLinked(ctx, rt, p.User, got, ip)
 		return nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -1410,19 +1426,26 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	err = store.InsertLink(ctx, s.st.Q(), store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: userID, Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified,
-		SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now()})
+	got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error {
+		return store.InsertLink(ctx, q, store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: userID, Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified,
+			SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now()})
+	})
 	switch {
 	case errors.Is(err, store.ErrLinkSubjectTaken):
 		return ssoErr("identity_in_use")
 	case errors.Is(err, store.ErrLinkProviderTaken):
 		return ssoErr("already_linked")
+	case err != nil:
+		return err
 	}
-	if err == nil {
-		s.Audit(AuditEvent{Kind: "identity_linked", User: userID, Username: p.User.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "user"}})
-		s.NoteAccount(ctx, p.User, mail.NoticeSignInLinked, "")
-	}
-	return err
+	s.identityLinked(ctx, rt, p.User, got, ip)
+	return nil
+}
+
+// identityLinked audits a link a person made, and what it recorded, and tells them.
+func (s *Service) identityLinked(ctx context.Context, rt *providerRT, u store.User, got linkedAddress, ip string) {
+	s.Audit(AuditEvent{Kind: "identity_linked", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "user"}})
+	s.noteLinked(ctx, s.addressLinked(ctx, u, got, rt.row.Slug, ip), got)
 }
 
 // createFromClaims makes an account for an identity: the name from the name
