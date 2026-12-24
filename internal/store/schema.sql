@@ -910,6 +910,54 @@ CREATE TABLE space_prefs (
 CREATE INDEX space_prefs_space ON space_prefs(space_id);
 CREATE INDEX space_prefs_added ON space_prefs(user_id) WHERE added_at IS NOT NULL;
 
+-- One page open to more than its space, and links (Core's docs/api.md, "Sharing one page, and links").
+-- open_to is the page's own choice ('' for the people of its space only) and open_role what it gives. A row also
+-- stays for a page that is open to nobody while somebody is blocked from its links. title is the last known one,
+-- for "Shared with me". gone_at is when the page was found missing; the daily sweep deletes the row 30 days later.
+CREATE TABLE page_sharing (
+  space_id  TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id   TEXT COLLATE "C" NOT NULL,
+  title     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  open_to   TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_to IN ('', 'organization', 'signedIn', 'anyone')),
+  open_role TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_role IN ('', 'viewer', 'editor')),
+  gone_at   BIGINT,
+  updated   BIGINT NOT NULL,
+  PRIMARY KEY (space_id, page_id),
+  CHECK ((open_to = '') = (open_role = ''))
+);
+CREATE INDEX page_sharing_gone ON page_sharing(gone_at) WHERE gone_at IS NOT NULL;
+
+-- The link of an item; page_id '' is reserved for a whole space. key_hash is the SHA-256 (hex) of the key and
+-- key_sealed the key itself sealed with the server's secret box, to show the link again. ends is NULL for a link
+-- without an end. used is when it was last opened, written at most once a day: it keeps the space on the server.
+CREATE TABLE share_links (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  key_hash   TEXT COLLATE "C" NOT NULL,
+  key_sealed TEXT COLLATE "C" NOT NULL,
+  ends       BIGINT,
+  used       BIGINT NOT NULL DEFAULT 0,
+  created    BIGINT NOT NULL,
+  created_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  UNIQUE (space_id, page_id)
+);
+
+-- Who with an account opened a page by a link. The row opens the page while link_id is the page's link; blocked
+-- keeps the person from every link of the page.
+CREATE TABLE page_openers (
+  space_id TEXT COLLATE "C" NOT NULL,
+  page_id  TEXT COLLATE "C" NOT NULL,
+  user_id  TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  link_id  TEXT COLLATE "C" NOT NULL,
+  opened   BIGINT NOT NULL,
+  blocked  BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (space_id, page_id, user_id),
+  FOREIGN KEY (space_id, page_id) REFERENCES page_sharing(space_id, page_id) ON DELETE CASCADE
+);
+CREATE INDEX page_openers_page ON page_openers(space_id, page_id, opened, user_id);
+CREATE INDEX page_openers_user ON page_openers(user_id, opened);
+
 -- The notification centre (3.10 part 4). A row is something that happened to one
 -- person: kind says what (see store/notifications.go for the registry), ref the
 -- thing it is about (a space id), payload the facts as JSON (the web app writes

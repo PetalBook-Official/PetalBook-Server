@@ -84,8 +84,24 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/spaces/{space}/remote/job":        {"403 no_permission", "403 no_permission", "ok", "ok"},
 	"POST /api/spaces/{space}/remote/job/retry": {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},
 	"PUT /api/spaces/{space}/sharing":           {"ok", "ok", "403 no_permission", "403 token_scope"},
-	"PUT /api/spaces/{space}/added":             {"403 no_permission", "403 no_permission", "ok", "403 token_scope"},
-	"DELETE /api/spaces/{space}/added":          {"404 not_found", "404 not_found", "ok", "403 token_scope"},
+	// One page's sharing and its link (pagesharing_test.go); an administrator who is not a member reaches the
+	// handler, which lets them only narrow it.
+	"GET /api/spaces/{space}/pages/{id}/sharing":                   {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/spaces/{space}/pages/{id}/sharing":                   {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"PATCH /api/spaces/{space}/pages/{id}/sharing/link":            {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"POST /api/spaces/{space}/pages/{id}/sharing/link/renew":       {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"GET /api/spaces/{space}/pages/{id}/sharing/opened":            {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"PUT /api/spaces/{space}/pages/{id}/sharing/blocked/{user}":    {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"DELETE /api/spaces/{space}/pages/{id}/sharing/blocked/{user}": {"ok", "ok", "403 no_permission", "403 token_scope"},
+	// A page read by its sharing: decided by the handler, for everybody (TestEveryRouteForAPersonWithALink).
+	"POST /api/links/{link}/open":                  {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/shared":                              {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/shared/{space}/{id}":                 {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/shared/{space}/{id}/state":           {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/shared/{space}/{id}/files/{path...}": {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/shared/{space}/{id}/me":           {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/spaces/{space}/added":                {"403 no_permission", "403 no_permission", "ok", "403 token_scope"},
+	"DELETE /api/spaces/{space}/added":             {"404 not_found", "404 not_found", "ok", "403 token_scope"},
 	// Traffic of public sites: whoever may list the spaces (traffic_test.go).
 	"GET /api/admin/publishing/traffic":         {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"GET /api/admin/publishing/traffic/{space}": {"ok", "ok", "403 forbidden", "403 token_scope"},

@@ -26,6 +26,8 @@ var scopeAllowlist = map[string]string{
 	"ListOpenSpaces":  "the open spaces of every organisation, kept by the manager, which answers each person only for the organisations they stand in",
 	"ListOrgSpaces":   "the open spaces of the one organisation named in its filter, which the caller stands in",
 	"SetSpaceOrgRole": "a space already opened by the caller, by id",
+	"GetPageStanding": "one page of one space by id; the answer carries the space's tenant, which the manager compares with the person's",
+	"ListOpeners":     "the people who opened one page by its link, for those who manage the page's space, which the caller has opened",
 	"SpaceOrgRole":    "one space by id; the answer carries its tenant, which the manager compares with the person's",
 	// --- reports: the handler's scope is ReportViewer (who handles, and which organisation) ---
 	"AnyPublicSpace": "whether any space of the server is served publicly, for the site's administrators: one row, no content",

@@ -801,6 +801,7 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM email_tokens WHERE user_id = ?`,
 		`DELETE FROM favorites WHERE user_id = ?`,
 		`DELETE FROM space_prefs WHERE user_id = ?`,
+		`DELETE FROM page_openers WHERE user_id = ?`,
 		`DELETE FROM notifications WHERE user_id = ?`,
 		`DELETE FROM notification_seen WHERE user_id = ?`,
 		`DELETE FROM drafts WHERE user_id = ?`,

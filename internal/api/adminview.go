@@ -216,9 +216,10 @@ func (s *server) spaceTenant(c *call) string {
 // adminMeta are the routes an administrator who is not a member and has no view
 // may use to read: the names of a space's people, which managing them needs.
 var adminMetaRoutes = map[string]bool{
-	"GET /api/spaces/{space}/members":           true,
-	"GET /api/spaces/{space}/members/effective": true,
-	"GET /api/spaces/{space}/sharing":           true,
+	"GET /api/spaces/{space}/members":            true,
+	"GET /api/spaces/{space}/members/effective":  true,
+	"GET /api/spaces/{space}/sharing":            true,
+	"GET /api/spaces/{space}/pages/{id}/sharing": true,
 }
 
 // adminSpaceFor finds a space an administrator may view or export: in their

@@ -388,6 +388,8 @@ func calledFrom(suffix string) bool {
 // organisation needs, signing out, reading the session, and starting a sign-in
 // or a verification. Every other one answers 403 session_scoped, a new one too.
 var scopedAllowed = map[string]bool{
+	// A page by its link: the session is nobody's outside its organisation (TestASessionOfOneOrganisationIsAGuestElsewhere).
+	"POST /api/links/{link}/open": true, "GET /api/shared/{space}/{id}": true, "GET /api/shared/{space}/{id}/state": true, "GET /api/shared/{space}/{id}/files/{path...}": true,
 	// What is read in the organisation is reported from there.
 	"POST /api/reports": true,
 

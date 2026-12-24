@@ -163,6 +163,15 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if _, err := q.Exec(ctx, `INSERT INTO space_prefs(user_id, space_id, pinned_at, visited_at) VALUES (?, ?, ?, NULL)`, editor, info.ID, f.clock().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SetPageOpenTo(ctx, q, info.ID, pg.ID, "Hello", store.OpenToAnyone, f.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertShareLink(ctx, q, store.ShareLink{ID: pg.ID, SpaceID: info.ID, PageID: pg.ID, KeyHash: "hash", KeySealed: "sealed", CreatedBy: editor}, f.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.NoteOpener(ctx, q, info.ID, pg.ID, editor, pg.ID, f.clock()); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
 	if _, err := store.PutDraft(ctx, q, store.Draft{SpaceID: info.ID, PageID: pg.ID, UserID: editor, BaseRev: pg.Rev, Meta: `{"title":"Hello"}`, Body: "unsaved words", Created: f.clock(), Updated: f.clock(), Due: f.clock().Add(time.Hour)}, "", time.Minute, time.Hour); err != nil {
 		t.Fatal(err)
 	}
