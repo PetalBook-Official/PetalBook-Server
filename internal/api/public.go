@@ -55,6 +55,9 @@ func (s *server) clientAddr(r *http.Request) string {
 	return r.RemoteAddr
 }
 
+// ClientAddr is the address a request is from, for the handlers beside the API.
+func (h *Handler) ClientAddr(r *http.Request) string { return h.s.clientAddr(r) }
+
 // ServesPublic says whether r is a request for a public page (on the app's host
 // under /p/, or on the host of --publish-url): the web app does not answer it.
 func (h *Handler) ServesPublic(r *http.Request) bool {
