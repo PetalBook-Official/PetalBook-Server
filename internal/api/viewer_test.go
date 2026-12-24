@@ -60,7 +60,7 @@ func TestAViewerReadsASharedSpaceAndEveryWriteIsRefused(t *testing.T) {
 		// Every route of a space gives them what a viewer gets.
 		n := 0
 		for _, rt := range api.Routes() {
-			if !rt.Space {
+			if !rt.Space || rt.Device { // no session reaches a device's: device_test.go
 				continue
 			}
 			n++

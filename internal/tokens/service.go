@@ -43,6 +43,9 @@ type Error struct {
 	// Tenant and Start say, for a refusal of the organisation's sign-in rule (tenant_sso_required), which
 	// organisation and where its single sign-on starts.
 	Tenant, Start string
+	// Shut is who the token is, for one that would hold if its organisation were not
+	// disabled; nil for every other refusal.
+	Shut *auth.Principal
 }
 
 func (e *Error) Error() string { return e.Msg }
@@ -173,8 +176,13 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 	}
 	// A token acts in the tenant it is bound to: its features and its being
 	// disabled are that tenant's, not the account's.
-	if u.Disabled || s.st != nil && s.st.TenantDisabled(e.tenant) { // a disabled tenant shuts what acts in it
-		return nil, refuse(http.StatusUnauthorized, "token_owner_disabled", "The account this token belongs to is disabled.")
+	off := s.st != nil && s.st.TenantDisabled(e.tenant)
+	if u.Disabled || off { // a disabled tenant shuts what acts in it
+		no := refuse(http.StatusUnauthorized, "token_owner_disabled", "The account this token belongs to is disabled.")
+		if !u.Disabled {
+			no.Shut = &auth.Principal{User: *u, Grant: e.grant}
+		}
+		return nil, no
 	}
 	if on, err := s.TokensOn(ctx, e.tenant); err != nil {
 		return nil, err

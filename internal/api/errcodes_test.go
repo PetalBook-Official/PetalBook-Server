@@ -97,7 +97,7 @@ func errorCodesInSource(t *testing.T, roots []string) []string {
 					}
 					// The helpers that answer with a status and a code: where the code is.
 					// (WriteError and ErrorBody are localapi's spellings of writeError and errorBody.)
-					idx := map[string]int{"writeError": 2, "WriteError": 2, "coded": 1, "refuse": 1, "errf": 1, "Errorf": 2, "connError": 3, "err": 1}[name]
+					idx := map[string]int{"writeError": 2, "WriteError": 2, "coded": 1, "refuse": 1, "refuseFile": 2, "errf": 1, "Errorf": 2, "connError": 3, "err": 1}[name]
 					if idx == 0 || len(x.Args) <= idx {
 						break
 					}
@@ -150,7 +150,7 @@ func errorCodesInSource(t *testing.T, roots []string) []string {
 								found[s] = true
 							}
 						case "Error":
-							if tn == "errorBody" || tn == "ErrorBody" || tn == "localapi.ErrorBody" || tn == "refusal" {
+							if tn == "errorBody" || tn == "ErrorBody" || tn == "localapi.ErrorBody" || tn == "refusal" || tn == "deviceRefusal" {
 								if s, ok := str(kv.Value); ok {
 									found[s] = true
 								}

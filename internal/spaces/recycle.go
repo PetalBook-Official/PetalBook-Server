@@ -1141,6 +1141,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	if err := m.SweepDrop(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up the drop area", "error", err)
 	}
+	if err := m.SweepStagedBlobs(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up what devices staged", "error", err)
+	}
 	if err := m.SweepTodos(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up the to-dos", "error", err)
 	}
