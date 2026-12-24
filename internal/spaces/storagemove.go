@@ -1327,6 +1327,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	if err := r.beforeSwitch(ctx, gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe}).Head(ctx)); err != nil {
 		return err
 	}
+	defer m.unsettle(id)()
 	if err := m.connectRetry(ctx, sp, *ro); err != nil {
 		return said("", err, "The history could not be pushed to the new repository.")
 	}

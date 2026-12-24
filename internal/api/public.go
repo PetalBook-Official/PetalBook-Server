@@ -120,7 +120,7 @@ func (s *server) touchPublic(c *call, rt route) {
 			s.log.Error("could not end the sharing of deleted pages", "space", c.sp.Info.ID, "error", err)
 		}
 	}
-	if s.pub == nil || c.sp == nil || rt.method == http.MethodGet || rt.method == http.MethodHead {
+	if s.pub == nil || c.sp == nil || rt.method == http.MethodGet || rt.method == http.MethodHead || rt.pattern == "/api/app/spaces/{space}/files" { // a read, for its body a POST
 		return
 	}
 	// What deletes pages revokes the public ones among them before the call answers.

@@ -204,7 +204,7 @@ func PutOfflineCopy(ctx context.Context, q Q, c OfflineCopy, now time.Time) (add
 			return false, err
 		case asked != 0:
 			return false, ErrCopyRemoved
-		case tenant == c.TenantID && (personal != 0) == c.Personal && kind == c.Kind && cred == c.Credential && name == c.DeviceName && lost == "" && now.Sub(fromMS(seen)) < seenEvery:
+		case tenant == c.TenantID && (personal != 0) == c.Personal && kind == c.Kind && cred == c.Credential && name == c.DeviceName && lost == "" && now.Sub(fromMS(seen)) < OfflineSeenEvery:
 			return false, nil
 		}
 		res, err := q.Exec(ctx, `UPDATE offline_copies SET tenant_id = ?, personal = ?, credential_kind = ?, credential = ?, device_name = ?, seen = ?, lost = '', lost_at = 0
@@ -220,7 +220,8 @@ func PutOfflineCopy(ctx context.Context, q Q, c OfflineCopy, now time.Time) (add
 	return false, ErrCopyRemoved
 }
 
-const seenEvery = 24 * time.Hour
+// OfflineSeenEvery is how often it is written down that a device was heard of.
+const OfflineSeenEvery = 24 * time.Hour
 
 // DropOfflineCopy says that a device keeps a copy no more, and gives the row that
 // went (nil when there was none). One whose removal was asked for stays, and is
@@ -294,14 +295,15 @@ func OfflineCopyRemoved(ctx context.Context, q Q, user, space, kind, credential 
 type OfflineReport struct {
 	SpaceID, Install string
 	Unsent           int64
+	// Reached: the person has access to the space, so that it is not lost.
+	Reached bool
 }
 
-// ReportOffline writes what devices reported of a person's copies, of spaces they
-// have access to (so that nothing is lost of them).
+// ReportOffline writes what devices reported of a person's copies.
 func ReportOffline(ctx context.Context, q Q, user string, reports []OfflineReport, now time.Time) error {
 	for _, r := range reports {
-		if _, err := q.Exec(ctx, `UPDATE offline_copies SET unsent = ?, unsent_at = ?, seen = ?, lost = '', lost_at = 0 WHERE user_id = ? AND space_id = ? AND install = ?`,
-			r.Unsent, ms(now), ms(now), user, r.SpaceID, r.Install); err != nil {
+		if _, err := q.Exec(ctx, `UPDATE offline_copies SET unsent = ?, unsent_at = ?, seen = ?, lost = CASE WHEN ? = 1 THEN '' ELSE lost END WHERE user_id = ? AND space_id = ? AND install = ?`,
+			r.Unsent, ms(now), ms(now), b2i(r.Reached), user, r.SpaceID, r.Install); err != nil {
 			return err
 		}
 	}
@@ -313,6 +315,48 @@ func OfflineFetched(ctx context.Context, q Q, user, space, kind, credential stri
 	_, err := q.Exec(ctx, `UPDATE offline_copies SET last_fetch = ? WHERE user_id = ? AND space_id = ? AND credential_kind = ? AND credential = ? AND last_fetch < ?`,
 		ms(now), user, space, kind, credential, ms(now))
 	return err
+}
+
+// CountOfflineCopies counts a person's copies on all devices.
+func CountOfflineCopies(ctx context.Context, q Q, user string) (n int, err error) {
+	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM offline_copies WHERE user_id = ?`, user).Scan(&n)
+	return n, err
+}
+
+// CopySize is what a copy of a space takes: its text and its attachments, and the
+// rest of what the server keeps of it.
+type CopySize struct{ Text, Attachments, History int64 }
+
+// CopySizes are the measured sizes of the spaces, by id; one that was never measured
+// is not in it.
+func CopySizes(ctx context.Context, q Q, ids []string) (map[string]CopySize, error) {
+	out := map[string]CopySize{}
+	for len(ids) > 0 {
+		n := min(len(ids), sizesChunk)
+		rows, err := q.Query(ctx, `SELECT s.id, s.usage_bytes, s.usage_assets, s.asset_size, COALESCE(s.size_bytes, 0) FROM spaces s JOIN space_measure m ON m.space_id = s.id AND m.measured_at IS NOT NULL
+			WHERE s.id IN (`+placeholders(n)+`)`, withStrings(nil, ids[:n])...)
+		if err != nil {
+			return nil, err
+		}
+		ids = ids[n:]
+		for rows.Next() {
+			var id string
+			var usage, assets, size, disk int64
+			if err := rows.Scan(&id, &usage, &assets, &size, &disk); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			z := CopySize{Text: max(0, usage-assets), Attachments: max(assets, size)}
+			z.History = max(0, disk-z.Text-z.Attachments)
+			out[id] = z
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // OfflineFilter selects copies for ListOfflineCopies.

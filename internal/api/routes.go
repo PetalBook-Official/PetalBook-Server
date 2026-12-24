@@ -55,6 +55,8 @@ type access struct {
 	// device: the route takes a credential from the Authorization header and nothing
 	// else (forDevices, device.go).
 	device bool
+	// ended: it takes a credential of the server's that has ended or is refused as well (alsoEnded, copies.go).
+	ended bool
 	// body: the body is read before the space is opened (bodyFirst, device.go).
 	body bool
 }
@@ -785,11 +787,15 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 			p, err := s.tokenPrincipal(r, secret)
-			if err != nil && s.deviceOfDisabled(w, r, rt, err) {
-				return
+			if rt.access.ended {
+				// What a credential the server knows may ask also when it has ended: it is no request of its person's.
+				if c.p = knownCredential(p, err); c.p != nil {
+					rt.h(s, c)
+					return
+				}
 			}
 			if err != nil {
-				s.fail(w, err)
+				s.failCredential(w, r, rt, err)
 				return
 			}
 			if p.Grant != nil && !p.Grant.Write && tokenChanges(r) {

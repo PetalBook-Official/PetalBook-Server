@@ -390,6 +390,8 @@ type opening struct {
 type ownerKey struct{ tenant, user string }
 
 type Manager struct {
+	unsettled unsettled // the spaces that are changing what they follow (tips.go)
+
 	// commitHook is told the paths of the commits of every space (SetOnCommit).
 	commitHook atomic.Pointer[func(spaceID string, paths []string)]
 	opt        Options

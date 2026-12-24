@@ -297,6 +297,7 @@ type server struct {
 	hookPool, appPool chan struct{}
 	// device is what the routes of devices with offline copies keep in memory (device.go).
 	device *deviceState
+	copies *copyLimits // what the routes about copies keep in memory (copies.go)
 	// credGate holds each API token and OAuth grant to limits.credentialPerMinute (limits.go).
 	credGate *ratelimit.Bucket
 	// Background work (the bulk jobs) is started with goBg: it runs with bgCtx,
@@ -519,6 +520,7 @@ func New(opt Options) *Handler {
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.pingGate = ratelimit.NewBucket(maxGateKeys, pingPerMinute, pingPerMinute, now).OnFull(ratelimit.Overflow)
 	s.device = newDeviceState(now)
+	s.copies = newCopyLimits(now)
 	s.sharedPages = newSharedPages(opt, now)
 	if !s.single && opt.Spaces != nil && opt.Drafts != nil {
 		opt.Drafts.SetGuard(s.guardDraft)

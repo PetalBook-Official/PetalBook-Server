@@ -208,6 +208,11 @@ var registered = []Kind{
 	{Name: "space_member_removed", Category: Admin},
 	{Name: "token_created", Category: Admin},
 	{Name: "token_revoked", Category: Admin},
+	// The copies of spaces that devices keep: kept, gone (on the device's word), and what an administrator asked for.
+	{Name: "offline_copy_added", Category: Admin},
+	{Name: "offline_copy_removed", Category: Admin},
+	{Name: "offline_copy_removal_requested", Sensitive: true, Category: Admin},
+	{Name: "offline_copy_allowed", Category: Admin},
 	{Name: "grant_created", Category: Admin},
 	{Name: "grant_revoked", Category: Admin},
 	{Name: "quota_exceeded", Category: Admin},

@@ -78,6 +78,7 @@ var highRisk = map[string]string{
 	"POST /api/invites":                                                      "the invitation makes an administrator, of the organisation or of the site",
 	"POST /api/admin/members/batch":                                          "a row invites an administrator",
 	"PATCH /api/admin/tenants/{tenant}/members/{id}":                         "the member becomes an active administrator",
+	"POST /api/admin/offline-copies/remove":                                  "what a device has not sent yet is lost with the copy",
 	"POST /api/admin/bulk":                                                   "the confirmed action's single twin asks (bulkTwins)",
 	"POST /api/admin/announcements/{id}/send":                                "always",
 }

@@ -111,6 +111,10 @@ func (s *server) tokenPrincipal(r *http.Request, secret string) (*auth.Principal
 		return nil, err
 	}
 	if err := s.gateGrant(r.Context(), p); err != nil {
+		var te *tokens.Error
+		if errors.As(err, &te) {
+			te.Of, te.Copies = p, store.CopiesKeep // the token holds again with the proof
+		}
 		return nil, err
 	}
 	if s.single {
@@ -129,15 +133,11 @@ func (s *server) failToken(w http.ResponseWriter, e *tokens.Error) {
 		secs := int((e.RetryAfter + time.Second - 1) / time.Second)
 		w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
 	}
-	if e.Feature != "" {
-		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: sentence.End(e.Msg), Feature: e.Feature})
-		return
-	}
-	if e.Tenant != "" {
-		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: sentence.End(e.Msg), Tenant: e.Tenant, Start: e.Start})
-		return
-	}
-	writeError(w, e.Status, e.Code, e.Msg)
+	writeJSON(w, e.Status, tokenErrorBody(e))
+}
+
+func tokenErrorBody(e *tokens.Error) errorBody {
+	return errorBody{Error: e.Code, Message: sentence.End(e.Msg), Feature: e.Feature, Tenant: e.Tenant, Start: e.Start}
 }
 
 // visibleSpaces are the spaces the caller sees: their own list, or for a token

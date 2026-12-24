@@ -46,9 +46,24 @@ type Error struct {
 	// Shut is who the token is, for one that would hold if its organisation were not
 	// disabled; nil for every other refusal.
 	Shut *auth.Principal
+	// Of is whose token was refused, and which: set for every token the server issued,
+	// nil for one it does not know. Only the ids of its person are there. Copies is then
+	// what becomes of the offline copies made with it (store.CopiesKeep and the others);
+	// a refusal that ends nothing keeps them.
+	Of     *auth.Principal
+	Copies string
 }
 
 func (e *Error) Error() string { return e.Msg }
+
+// known is a refusal of a token the server issued.
+func (e *entry) known(err *Error, copies string) *Error {
+	if copies == "" {
+		copies = store.CopiesKeep
+	}
+	err.Of, err.Copies = &auth.Principal{User: store.User{ID: e.userID}, Grant: e.grant}, copies
+	return err
+}
 
 func refuse(status int, code, msg string) *Error { return &Error{Status: status, Code: code, Msg: msg} }
 
@@ -105,6 +120,8 @@ type entry struct {
 	grant     *auth.Grant
 	expires   time.Time // zero: never
 	revoked   bool
+	reason    string // why it ended
+	copies    string // what its end says of the copies made with it
 	loaded    time.Time
 	persisted time.Time // the last_used the database has
 }
@@ -159,17 +176,16 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 	case e == nil:
 		s.limiter.Fail(ip)
 		return nil, refuse(http.StatusUnauthorized, "token_invalid", "This is not a token this server issued.")
-	case e.revoked:
-		s.limiter.Fail(ip)
-		return nil, refuse(http.StatusUnauthorized, "token_revoked", "This token was revoked.")
-	case !e.expires.IsZero() && !now.Before(e.expires):
-		s.limiter.Fail(ip)
-		return nil, refuse(http.StatusUnauthorized, "token_expired", "This token has expired.")
+	// A token that ended is no failure of the address it comes from: a device that
+	// goes on asking would shut out everybody behind the same one.
+	case e.revoked && e.reason != store.CredExpired:
+		return nil, e.known(refuse(http.StatusUnauthorized, "token_revoked", "This token was revoked."), e.copies)
+	case e.revoked, !e.expires.IsZero() && !now.Before(e.expires):
+		return nil, e.known(refuse(http.StatusUnauthorized, "token_expired", "This token has expired."), e.copies)
 	}
 	u, err := s.cfg.Users.CachedUser(ctx, e.userID)
-	if errors.Is(err, store.ErrNotFound) {
-		s.limiter.Fail(ip)
-		return nil, refuse(http.StatusUnauthorized, "token_invalid", "This is not a token this server issued.")
+	if errors.Is(err, store.ErrNotFound) { // deleted, and may be restored
+		return nil, e.known(refuse(http.StatusUnauthorized, "token_owner_disabled", "The account this token belongs to is disabled."), store.CopiesKeep)
 	}
 	if err != nil {
 		return nil, err
@@ -178,7 +194,7 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 	// disabled are that tenant's, not the account's.
 	off := s.st != nil && s.st.TenantDisabled(e.tenant)
 	if u.Disabled || off { // a disabled tenant shuts what acts in it
-		no := refuse(http.StatusUnauthorized, "token_owner_disabled", "The account this token belongs to is disabled.")
+		no := e.known(refuse(http.StatusUnauthorized, "token_owner_disabled", "The account this token belongs to is disabled."), store.CopiesKeep)
 		if !u.Disabled {
 			no.Shut = &auth.Principal{User: *u, Grant: e.grant}
 		}
@@ -187,9 +203,9 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 	if on, err := s.TokensOn(ctx, e.tenant); err != nil {
 		return nil, err
 	} else if !on {
-		e := refuse(http.StatusForbidden, "feature_off", "The API tokens feature is turned off for this organization.")
-		e.Feature = settings.FeatureTokens
-		return nil, e
+		off := e.known(refuse(http.StatusForbidden, "feature_off", "The API tokens feature is turned off for this organization."), store.CopiesKeep)
+		off.Feature = settings.FeatureTokens
+		return nil, off
 	}
 	s.touch(ctx, e.key, now)
 	if s.st != nil {
@@ -225,6 +241,14 @@ func (s *Service) lookup(ctx context.Context, key [32]byte, now time.Time) (*ent
 
 	row, err := store.GetAPITokenByHash(ctx, s.st.Q(), hexOf(key))
 	if errors.Is(err, store.ErrNotFound) {
+		end, err := store.GetCredentialEnd(ctx, s.st.Q(), hexOf(key))
+		if err == nil {
+			return &entry{key: key, id: end.Credential, userID: end.UserID, tenant: end.TenantID, grant: auth.NewGrant("token", end.Credential, "", false, nil).BoundTo(end.TenantID),
+				revoked: true, reason: end.Reason, copies: end.Copies}, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
 		s.mu.Lock()
 		if len(s.neg) >= maxNegative {
 			for k := range s.neg {
@@ -244,7 +268,7 @@ func (s *Service) lookup(ctx context.Context, key [32]byte, now time.Time) (*ent
 		ids[i] = sp.ID
 	}
 	e := &entry{key: key, id: row.ID, userID: row.UserID, tenant: row.TenantID, grant: auth.NewGrant("token", row.ID, row.Name, row.Access == Write, ids).BoundTo(row.TenantID).Proved(row.Proof),
-		expires: row.Expires, revoked: !row.Revoked.IsZero(), loaded: now, persisted: row.LastUsed}
+		expires: row.Expires, revoked: !row.Revoked.IsZero(), reason: row.EndReason, copies: row.EndCopies, loaded: now, persisted: row.LastUsed}
 	s.mu.Lock()
 	if s.gen == gen { // nothing was revoked while we read
 		if len(s.byKey) >= maxCached {
@@ -408,7 +432,7 @@ func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
 	s.mu.Lock()
 	s.gen++
 	if e := s.byID[id]; e != nil {
-		e.revoked = true
+		s.dropLocked(e) // read again, with what its end says
 	}
 	s.mu.Unlock()
 	return true, nil
@@ -493,7 +517,7 @@ func (s *Service) Ended(ids []string) {
 	s.gen++
 	for _, id := range ids {
 		if e := s.byID[id]; e != nil {
-			e.revoked = true
+			s.dropLocked(e)
 		}
 	}
 	s.mu.Unlock()

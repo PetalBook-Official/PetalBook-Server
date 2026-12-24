@@ -1,0 +1,411 @@
+package api_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"petalbook.app/server/internal/store"
+)
+
+const phoneID, otherPhone = "install-0001", "install-0002"
+
+func (d *device) ask(method, path string, in any) devAnswer {
+	d.t.Helper()
+	if in == nil {
+		return d.send(method, path, "", nil)
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return d.send(method, path, "application/json", bytes.NewReader(b))
+}
+
+func (d *device) keep(sid string) devAnswer {
+	d.t.Helper()
+	return d.ask("PUT", "/api/app/copies/"+sid, obj{"install": phoneID, "deviceName": "A phone"})
+}
+
+// head is what heads says of one space.
+func (d *device) headOf(sid string, unsent int) obj {
+	d.t.Helper()
+	d.a.clock.Advance(time.Minute)
+	l := d.ask("POST", "/api/app/copies/heads", obj{"spaces": []obj{{"id": sid, "unsent": unsent}}}).want(d.t, 200, "").body["spaces"].([]any)
+	if len(l) != 1 || l[0].(obj)["id"] != sid {
+		d.t.Fatalf("%v", l)
+	}
+	return l[0].(obj)
+}
+
+func wantHead(t *testing.T, h obj, state string, reason any) {
+	t.Helper()
+	if h["state"] != state || h["reason"] != reason {
+		t.Fatalf("want %s %v, got %v", state, reason, h)
+	}
+}
+
+// untar gives the names and the bytes, in the order they came.
+func untar(t *testing.T, raw []byte) (names []string, data map[string]string) {
+	t.Helper()
+	data = map[string]string{}
+	for in := tar.NewReader(bytes.NewReader(raw)); ; {
+		h, err := in.Next()
+		if errors.Is(err, io.EOF) {
+			return names, data
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(in)
+		if err != nil || h.Typeflag != tar.TypeReg {
+			t.Fatalf("%s: %v, type %c", h.Name, err, h.Typeflag)
+		}
+		names, data[h.Name] = append(names, h.Name), string(b)
+	}
+}
+
+// What a device is told before it keeps a space, and while it does.
+func TestADeviceKeepsACopy(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setup("root", pw)
+		tm := newTeam(t, a)
+		newPage(t, tm.owner, tm.sid, "One")
+		a.flush(tm.sid)
+		d := newDevice(t, a, tm.editor, "write", tm.sid)
+		reader := &device{t: t, a: a, url: d.url}
+		_, reader.tok = mkToken(t, tm.editor, "read", nil, tm.sid)
+
+		l := d.ask("GET", "/api/app/copies", nil).want(t, 200, "").body["copies"].([]any)
+		if len(l) != 1 { // the token names one space: not the person's own
+			t.Fatalf("%v", l)
+		}
+		c := l[0].(obj)
+		if c["id"] != tm.sid || c["state"] != "ok" || c["role"] != "editor" || c["branch"] == "" || c["personal"] != false || c["attachments"] == nil || c["sizes"] != nil {
+			t.Errorf("%v", c)
+		}
+		if p := c["permissions"].(obj); p["read"] != true || p["write"] != true {
+			t.Errorf("%v", p)
+		}
+		a.exec(t, `UPDATE spaces SET usage_bytes = 700, usage_assets = 500, size_bytes = 1000 WHERE id = ?`, tm.sid)
+		a.exec(t, `INSERT INTO space_measure(space_id, tenant_id, size_at, measured_at) SELECT id, tenant_id, 1, 1 FROM spaces WHERE id = ? ON CONFLICT (space_id) DO UPDATE SET measured_at = 1`, tm.sid)
+		one := d.ask("GET", "/api/app/copies/"+tm.sid, nil).want(t, 200, "").body
+		if z := one["sizes"].(obj); z["text"] != 200.0 || z["attachments"] != 500.0 || z["history"] != 300.0 {
+			t.Errorf("%v", z)
+		}
+		if one := reader.ask("GET", "/api/app/copies/"+tm.sid, nil).want(t, 200, "").body; one["state"] != "readonly" || one["permissions"].(obj)["write"] != false {
+			t.Errorf("%v", one)
+		}
+		reader.keep(tm.sid).want(t, 403, "token_scope")
+
+		d.keep(tm.sid).want(t, 200, "")
+		d.keep(tm.sid).want(t, 200, "")
+		a.auth.FlushAudit(context.Background())
+		if n := a.countRows(t, `SELECT COUNT(*) FROM audit_log WHERE kind = 'offline_copy_added'`); n != 1 {
+			t.Errorf("%d rows of the log", n)
+		}
+		for _, in := range []obj{{}, {"install": "x"}, {"install": "../../../etc"}, {"install": strings.Repeat("a", 65)}} {
+			d.ask("PUT", "/api/app/copies/"+tm.sid, in).want(t, 400, "invalid")
+		}
+		// The tip is that of the changes, before and after one.
+		h := d.headOf(tm.sid, 0)
+		wantHead(t, h, "ok", nil)
+		if tip := d.changes(tm.sid, "").start["tip"]; h["tip"] != tip || tip == nil {
+			t.Fatalf("heads %v, changes %v", h["tip"], tip)
+		}
+		d.apply(tm.sid, "chg-1", newFile("AAAAAAAAA1", "A.md", "a")).want(t, 200, "")
+		if h := d.headOf(tm.sid, 3); h["tip"] != a.tip(tm.sid) {
+			t.Fatalf("heads %v, the space %v", h["tip"], a.tip(tm.sid))
+		}
+		if rows, err := store.OfflineCopiesOf(context.Background(), a.st.Q(), tm.editorID); err != nil || len(rows) != 1 || rows[0].Unsent != 3 || rows[0].LastFetch.IsZero() || rows[0].DeviceName != "A phone" {
+			t.Fatalf("%+v %v", rows, err)
+		}
+		for range 2 {
+			d.ask("DELETE", "/api/app/copies/"+tm.sid, obj{"install": phoneID}).want(t, 200, "")
+		}
+		a.auth.FlushAudit(context.Background())
+		if n := a.countRows(t, `SELECT COUNT(*) FROM audit_log WHERE kind = 'offline_copy_removed'`); n != 1 {
+			t.Errorf("%d rows of the log", n)
+		}
+	})
+}
+
+// What becomes of a copy whose space the person does not reach any more: that they
+// are out of it is said only when the server knows it, for the device deletes the copy.
+func TestACopyOfASpaceOutOfReach(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		member := "/api/admin/tenants/" + f.tenB + "/members/" + f.userB
+		share := func(name string) string {
+			sid := f.admB.do("POST", "/api/spaces", obj{"name": name}).want(t, 201, "").body["id"].(string)
+			f.admB.do("POST", spacePath(sid)+"/members", obj{"username": "mem-b", "role": "editor"}).want(t, 201, "")
+			return sid
+		}
+		left, deleted := share("Left"), share("Deleted")
+		_, secret := mkToken(t, f.memB, "write", nil, f.spaceB, left, deleted)
+		d := &device{t: t, a: a, url: a.listen(), tok: secret}
+		for _, sid := range []string{f.spaceB, left, deleted} {
+			d.keep(sid).want(t, 200, "")
+		}
+		// A space of somebody else is as one that is not there.
+		for _, sid := range []string{f.spaceA, "01JD3K8Q7Z"} {
+			d.keep(sid).want(t, 404, "not_found")
+			d.ask("GET", "/api/app/copies/"+sid, nil).want(t, 404, "not_found")
+			wantHead(t, d.headOf(sid, 0), "gone", nil)
+		}
+		// Off the space, which is there.
+		f.admB.do("DELETE", spacePath(left)+"/members/"+f.userB, nil).want(t, 204, "")
+		wantHead(t, d.headOf(left, 2), "unshared", "space")
+		d.keep(left).want(t, 404, "not_found")
+		f.root.do("DELETE", "/api/admin/spaces/"+deleted, obj{"reason": "tidy up"}).want(t, 200, "")
+		wantHead(t, d.headOf(deleted, 0), "gone", nil)
+		// Suspended: disabled, and nothing is lost.
+		f.root.do("PATCH", member, obj{"state": "suspended"}).want(t, 200, "")
+		wantHead(t, d.headOf(f.spaceB, 0), "disabled", nil)
+		d.keep(f.spaceB).want(t, 403, "space_disabled")
+		d.ask("GET", "/api/app/copies/"+f.spaceB, nil).want(t, 403, "space_disabled")
+		f.root.do("PATCH", member, obj{"state": "active"}).want(t, 200, "")
+		wantHead(t, d.headOf(f.spaceB, 0), "ok", nil)
+		// Out of the organization: its token ends, and what it kept goes.
+		f.admB.do("DELETE", member, nil).want(t, 204, "")
+		r := d.ask("POST", "/api/app/copies/heads", obj{"spaces": []obj{}}).want(t, 401, "token_revoked")
+		if r.body["copies"] != "release" || r.head.Get("WWW-Authenticate") == "" {
+			t.Errorf("%s", r.raw)
+		}
+		if r := d.ask("GET", "/api/session", nil).want(t, 401, "token_revoked"); r.body["copies"] != "release" {
+			t.Errorf("%s", r.raw)
+		}
+	})
+}
+
+// The refusal of a credential that ended says what becomes of the copies; that of one
+// the server does not know says nothing.
+func TestTheEndOfADevicesCredential(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		tm := newTeam(t, a)
+		tok, secret := mkToken(t, tm.editor, "write", nil, tm.sid)
+		d := &device{t: t, a: a, url: a.listen(), tok: secret}
+		unknown := &device{t: t, a: a, url: d.url, tok: "pbk_" + strings.Repeat("q", 43)}
+		d.keep(tm.sid).want(t, 200, "")
+		says := func(code int, word, copies string, remove ...any) {
+			t.Helper()
+			for _, path := range []string{"/api/app/copies", "/api/app/spaces/" + tm.sid + "/changes", "/api/session"} {
+				a.clock.Advance(time.Minute)
+				r := d.ask("GET", path, nil).want(t, code, word)
+				got, _ := r.body["remove"].([]any)
+				if r.body["copies"] != copies || !slices.Equal(got, remove) {
+					t.Fatalf("%s: %s", path, r.raw)
+				}
+			}
+		}
+		if r := unknown.ask("GET", "/api/app/copies", nil).want(t, 401, "token_invalid"); r.body["copies"] != nil {
+			t.Errorf("%s", r.raw)
+		}
+		unknown.ask("POST", "/api/app/copies/removed", obj{"install": phoneID, "all": true}).want(t, 401, "token_invalid")
+
+		root.do("PATCH", "/api/users/"+tm.editorID, obj{"disabled": true}).want(t, 200, "")
+		says(401, "token_owner_disabled", "keep")
+		root.do("PATCH", "/api/users/"+tm.editorID, obj{"disabled": false}).want(t, 200, "")
+		root.putSetting("features.tokens", false).want(t, 200, "")
+		says(403, "feature_off", "keep")
+		root.putSetting("features.tokens", true).want(t, 200, "")
+		root.reverify(t)
+		root.do("DELETE", "/api/admin/tokens/"+tok, nil).want(t, 204, "")
+		says(401, "token_revoked", "keep")
+
+		// A removal asked for reaches it all the same, and what it confirms ends the asking.
+		root.reverify(t)
+		root.do("POST", "/api/admin/offline-copies/remove", obj{"user": tm.editorID, "install": phoneID, "spaces": []string{tm.sid}}).want(t, 200, "")
+		says(401, "token_revoked", "keep", tm.sid)
+		d.ask("POST", "/api/app/copies/removed", obj{"install": otherPhone, "all": true}).want(t, 200, "")
+		says(401, "token_revoked", "keep", tm.sid)
+		d.ask("POST", "/api/app/copies/removed", obj{"install": phoneID, "spaces": []string{tm.sid}}).want(t, 200, "")
+		says(401, "token_revoked", "keep")
+		d.ask("DELETE", "/api/app/copies/"+tm.sid, obj{"install": phoneID}).want(t, 401, "token_revoked") // and nothing else
+	})
+}
+
+// An administrator has a copy removed: every route that gives its content says so, the
+// person is told, and the device says when it is done.
+func TestARemovalReachesADevice(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		tm := newTeam(t, a)
+		a.flush(tm.sid)
+		d := newDevice(t, a, tm.editor, "write", tm.sid)
+		d.keep(tm.sid).want(t, 200, "")
+		what := obj{"user": tm.editorID, "install": phoneID, "spaces": []string{tm.sid, "01JD3K8Q7Z"}}
+		tm.editor.do("POST", "/api/admin/offline-copies/remove", what).want(t, 403, "forbidden")
+		tm.editor.do("GET", "/api/admin/offline-copies", nil).want(t, 403, "forbidden")
+		a.clock.Advance(11 * time.Minute)
+		root.do("POST", "/api/admin/offline-copies/remove", what).want(t, 403, "reverify_required")
+		for _, c := range []*client{root, tm.owner, tm.editor} {
+			c.reverify(t)
+		}
+		if l := root.do("POST", "/api/admin/offline-copies/remove", what).want(t, 200, "").body["spaces"].([]any); len(l) != 1 || l[0] != tm.sid {
+			t.Fatalf("%v", l)
+		}
+		state := func() string {
+			t.Helper()
+			l := root.do("GET", "/api/admin/offline-copies?user="+tm.editorID, nil).want(t, 200, "").body["items"].([]any)
+			if len(l) != 1 {
+				t.Fatalf("%v", l)
+			}
+			return l[0].(obj)["state"].(string)
+		}
+		if s := state(); s != "removal_asked" {
+			t.Error(s)
+		}
+		if !strings.Contains(tm.editor.do("GET", "/api/notifications", nil).want(t, 200, "").raw, "offline_copy_removal") {
+			t.Error("the person was not told")
+		}
+		wantHead(t, d.headOf(tm.sid, 0), "remove", nil)
+		// Also with another credential on the same installation, and when they are out of the space.
+		_, second := mkToken(t, tm.editor, "write", nil, tm.sid)
+		(&device{t: t, a: a, url: d.url, tok: second}).keep(tm.sid).want(t, 403, "copy_removed")
+		tm.owner.do("DELETE", spacePath(tm.sid)+"/members/"+tm.editorID, nil).want(t, 204, "")
+		d.keep(tm.sid).want(t, 403, "copy_removed")
+		d.send("GET", "/api/app/spaces/"+tm.sid+"/changes", "", nil).want(t, 403, "copy_removed")
+		d.apply(tm.sid, "chg-1", newFile("AAAAAAAAA1", "A.md", "a")).want(t, 403, "copy_removed")
+		d.ask("POST", "/api/app/spaces/"+tm.sid+"/files", obj{"paths": []string{"a.png"}}).want(t, 403, "copy_removed")
+		tm.owner.do("POST", spacePath(tm.sid)+"/members", obj{"username": "edith", "role": "editor"}).want(t, 201, "")
+
+		d.ask("POST", "/api/app/copies/removed", obj{"install": phoneID}).want(t, 400, "invalid")
+		d.ask("POST", "/api/app/copies/removed", obj{"install": phoneID, "all": true}).want(t, 200, "")
+		if s := state(); s != "removed" {
+			t.Error(s)
+		}
+		d.keep(tm.sid).want(t, 403, "copy_removed") // until it is allowed again
+		root.do("POST", "/api/admin/offline-copies/allow", what).want(t, 200, "")
+		d.keep(tm.sid).want(t, 200, "")
+		wantHead(t, d.headOf(tm.sid, 0), "ok", nil)
+	})
+}
+
+// The list of an organization has the copies of its own spaces, page by page.
+func TestTheOfflineCopiesOfAnOrganization(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		for sid, c := range map[string]*client{f.spaceA: f.memA, f.spaceB: f.memB} {
+			d := newDevice(t, a, c, "write", sid)
+			d.keep(sid).want(t, 200, "")
+			d.ask("PUT", "/api/app/copies/"+sid, obj{"install": otherPhone}).want(t, 200, "")
+		}
+		own := f.memB.personalSpace()
+		was := f.memB.headers["X-PetalBook-Tenant"]
+		f.memB.headers["X-PetalBook-Tenant"] = store.DefaultTenantID
+		newDevice(t, a, f.memB, "write", own).keep(own).want(t, 200, "")
+		f.memB.headers["X-PetalBook-Tenant"] = was
+		var got []string
+		for cur := ""; ; {
+			b := f.admB.do("GET", "/api/admin/offline-copies?limit=1&cursor="+cur, nil).want(t, 200, "").body
+			for _, it := range b["items"].([]any) {
+				got = append(got, fmt.Sprint(it.(obj)["space"].(obj)["id"], " ", it.(obj)["install"]))
+			}
+			if cur = b["next"].(string); cur == "" {
+				break
+			}
+		}
+		if want := []string{f.spaceB + " " + phoneID, f.spaceB + " " + otherPhone}; !slices.Equal(got, want) {
+			t.Fatalf("%v", got)
+		}
+		// Another organization's copies cannot be named.
+		if l := f.admB.do("POST", "/api/admin/offline-copies/remove", obj{"user": f.userA, "install": phoneID, "spaces": []string{f.spaceA}}).want(t, 200, "").body["spaces"].([]any); len(l) != 0 {
+			t.Fatalf("%v", l)
+		}
+		if rows, _ := store.OfflineCopiesOf(context.Background(), a.st.Q(), f.userA); !rows[0].RemovalAsked.IsZero() || !rows[1].RemovalAsked.IsZero() {
+			t.Fatalf("%+v", rows)
+		}
+	})
+}
+
+// A phone registers all it keeps at every start, and asks for all of it at once.
+func TestTheLimitsOfCopies(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		tm := newTeam(t, a)
+		d := newDevice(t, a, tm.editor, "write", tm.sid)
+		for range 300 {
+			d.keep(tm.sid).want(t, 200, "")
+		}
+		if r := d.keep(tm.sid).want(t, 429, "rate_limited"); r.head.Get("Retry-After") == "" {
+			t.Error("it does not say when")
+		}
+		many := make([]obj, 101)
+		for i := range many {
+			many[i] = obj{"id": fmt.Sprintf("SPACE%05d", i)}
+		}
+		d.ask("POST", "/api/app/copies/heads", obj{"spaces": many}).want(t, 400, "invalid")
+		if l := d.ask("POST", "/api/app/copies/heads", obj{"spaces": many[:100]}).want(t, 200, "").body["spaces"].([]any); len(l) != 100 {
+			t.Error(len(l))
+		}
+		for range 5 {
+			d.ask("POST", "/api/app/copies/heads", obj{"spaces": []obj{}}).want(t, 200, "")
+		}
+		d.ask("POST", "/api/app/copies/heads", obj{"spaces": []obj{}}).want(t, 429, "rate_limited")
+		// Off: nothing new is kept, and what is there stays.
+		root.putSetting("features.offline", false).want(t, 200, "")
+		a.clock.Advance(time.Minute)
+		d.keep(tm.sid).want(t, 403, "feature_off")
+		wantHead(t, d.headOf(tm.sid, 0), "off", nil)
+		d.ask("DELETE", "/api/app/copies/"+tm.sid, obj{"install": phoneID}).want(t, 200, "")
+	})
+}
+
+// Attachments come as a tar, by the paths they have below assets/.
+func TestADeviceFetchesAttachments(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setup("root", pw)
+		tm := newTeam(t, a)
+		d := newDevice(t, a, tm.editor, "write", tm.sid)
+		sp, release, err := a.mgr.Acquire(context.Background(), tm.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := sp.Root()
+		release()
+		big := strings.Repeat("b", 20<<20)
+		for name, data := range map[string]string{"assets/2026/12/one.png": "one", "assets/2026/12/two.png": "two", "assets/2026/12/b1.bin": big, "assets/2026/12/b2.bin": big, "Page.md": "text"} {
+			at := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, at, data)
+		}
+		path := "/api/app/spaces/" + tm.sid + "/files"
+		r := d.ask("POST", path, obj{"paths": []string{"2026/12/two.png", "../Page.md", "2026/12/none.png", "", "/etc/passwd", "2026/12/two.png", "2026/12/one.png"}}).want(t, 200, "")
+		names, data := untar(t, r.raw)
+		if r.head.Get("Content-Type") != "application/x-tar" || !slices.Equal(names, []string{"2026/12/two.png", "2026/12/one.png"}) || data["2026/12/one.png"] != "one" {
+			t.Fatalf("%v %v", r.head, names)
+		}
+		// What does not fit on is left for the next time.
+		names, _ = untar(t, d.ask("POST", path, obj{"paths": []string{"2026/12/b1.bin", "2026/12/b2.bin", "2026/12/one.png"}}).want(t, 200, "").raw)
+		if !slices.Equal(names, []string{"2026/12/b1.bin"}) {
+			t.Fatalf("%v", names)
+		}
+		if names, _ = untar(t, d.ask("POST", path, obj{"paths": []string{"2026/12/none.png"}}).want(t, 200, "").raw); len(names) != 0 {
+			t.Fatalf("%v", names)
+		}
+		d.ask("POST", path, obj{"paths": []string{}}).want(t, 400, "invalid")
+		d.ask("POST", path, obj{"paths": make([]string, 101)}).want(t, 400, "invalid")
+		d.ask("POST", "/api/app/spaces/01JD3K8Q7Z/files", obj{"paths": []string{"a"}}).want(t, 404, "not_found")
+	})
+}

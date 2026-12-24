@@ -327,6 +327,43 @@ func RemoteStates(ctx context.Context, q Q) (map[string]string, error) {
 	return out, rows.Err()
 }
 
+// RemoteTips gives, of the spaces that follow a remote, the last commit the remote is
+// known to have ("" for one that was not reached yet).
+func RemoteTips(ctx context.Context, q Q, ids []string) (map[string]string, error) {
+	return remoteColumn(ctx, q, "last_good", ids)
+}
+
+// RemoteBranches gives, of the spaces that follow a remote, the branch.
+func RemoteBranches(ctx context.Context, q Q, ids []string) (map[string]string, error) {
+	return remoteColumn(ctx, q, "branch", ids)
+}
+
+func remoteColumn(ctx context.Context, q Q, column string, ids []string) (map[string]string, error) {
+	out := map[string]string{}
+	for len(ids) > 0 {
+		n := min(len(ids), sizesChunk)
+		rows, err := q.Query(ctx, `SELECT space_id, `+column+` FROM remotes WHERE role = 'content' AND url <> '' AND space_id IN (`+placeholders(n)+`)`, withStrings(nil, ids[:n])...)
+		if err != nil {
+			return nil, err
+		}
+		ids = ids[n:]
+		for rows.Next() {
+			var id, v string
+			if err := rows.Scan(&id, &v); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = v
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // MarkAssetsUsed records that an attachment has gone to the space's attachment
 // repository: it cannot be removed from the space any more.
 func MarkAssetsUsed(ctx context.Context, q Q, spaceID string) error {

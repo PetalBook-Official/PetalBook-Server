@@ -830,6 +830,7 @@ func (m *Manager) firstKey(ctx context.Context, id string, row *store.Remote, bo
 // uploaded ahead. The caller holds the space's remote lock.
 func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttempt, uploaded string) (*RemoteView, error) {
 	id, row, old := h.Info.ID, a.row, a.old
+	defer m.unsettle(id)()
 	restoreHosts, dropOldHosts := func() {}, func() {}
 	kh := m.knownHosts(id)
 	moved := old == nil || old.URL != row.URL
@@ -968,6 +969,7 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	if err := h.Space.MakeFull(ctx); err != nil {
 		return err
 	}
+	defer m.unsettle(id)()
 	if err := m.disconnectClone(id, h.Space); err != nil {
 		return err
 	}
