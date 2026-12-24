@@ -284,3 +284,38 @@ func TestAnInvitationThatIsNotWanted(t *testing.T) {
 		}
 	})
 }
+
+// Inviting an address again with another access is a change like any other: it is in the audit log.
+func TestAnotherAccessOfAnInvitationIsAudited(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		f.add(f.mem, "read", byMail("x@example.test")).want(t, 200, "")
+		f.add(f.mem, "read", byMail("x@example.test")).want(t, 200, "")
+		f.add(f.mem, "edit", byMail("x@example.test")).want(t, 200, "")
+		l := auditKinds(t, f.root, "page_invited")
+		if raw := fmt.Sprint(l); len(l) != 2 || strings.Count(raw, "access:read") != 1 || strings.Count(raw, "access:edit") != 1 || strings.Contains(raw, "x@example.test") {
+			t.Fatalf("%v", l)
+		}
+	})
+}
+
+// Who is on the page already gets the access of the invitation they accept.
+func TestAnInvitationChangesTheAccessOfSomebodyOnThePage(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		verifiedUser(t, a, "vera", "vera@example.test")
+		vera := a.newClient("")
+		vera.do("POST", "/api/login", map[string]any{"identifier": "vera", "password": pw}).want(t, 200, "")
+		f.add(f.mem, "read", byName("vera")).want(t, 200, "")
+		f.add(f.mem, "edit", byMail("vera@example.test")).want(t, 200, "")
+		if accessOf(t, vera, f.shared("")) != "read" {
+			t.Fatal("an invitation gives something before it is accepted")
+		}
+		vera.do("POST", f.shared("/accept"), nil).want(t, 204, "")
+		if accessOf(t, vera, f.shared("")) != "edit" {
+			t.Fatal("still reads")
+		}
+	})
+}

@@ -1,7 +1,9 @@
 package api_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"testing"
@@ -327,5 +329,146 @@ func TestPeopleFromOutsideStopBeforeAQuota(t *testing.T) {
 		nina.do("POST", f.shared("/assets?name=big.bin"), big, "Content-Type", "application/octet-stream").want(t, 507, "quota_exceeded")
 		m := f.mem.do("GET", f.path("/pages/"+f.id), nil).want(t, 200, "")
 		f.mem.do("PUT", f.path("/pages/"+f.id), map[string]any{"baseRev": m.body["rev"], "meta": m.body["meta"], "body": big}).want(t, 200, "")
+	})
+}
+
+// A body that two readers take differently is refused by the first: what is saved is what was checked.
+func TestAReaderOfTheSpaceSavesNothingUnchecked(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		f.mem.do("POST", f.path("/members"), map[string]any{"username": "mate", "role": "viewer"}).want(t, 201, "")
+		f.mem.do("PUT", f.sharing(f.id), editGeneral("organization")).want(t, 200, "")
+		p := f.path("/pages/" + f.id)
+		was := f.mate.do("GET", p, nil).want(t, 200, "")
+		raw, err := json.Marshal(map[string]any{"baseRev": was.body["rev"], "body": "x", "meta": map[string]any{"title": "Taken over", "salary": "1", "publish": true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.mate.do("PUT", p, string(raw)).want(t, 403, "no_permission")
+		for _, tail := range []string{"}", "]", " }", "{}", "x"} {
+			for _, at := range []string{p, p + "/draft"} {
+				f.mate.do("PUT", at, string(raw)+tail).want(t, 400, "invalid")
+			}
+		}
+		f.mate.do("PUT", p, `{"baseRev":"x","body":"y"}`).want(t, 400, "invalid")
+		if now := f.mem.do("GET", p, nil).want(t, 200, ""); now.body["rev"] != was.body["rev"] {
+			t.Fatalf("%s", now.raw)
+		}
+	})
+}
+
+// What an editor cut from the page and saved goes back in: an undo, or a paste further down.
+func TestAnEditorPutsBackWhatTheyCut(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		nina := f.editors(t)
+		was := f.onDisk(t)
+		r := f.otto.do("GET", f.shared(""), nil).want(t, 200, "")
+		body := r.body["body"].(string)
+		s := f.otto.do("PUT", f.shared(""), edited(r, "all cut")).want(t, 200, "")
+		// By way of a draft the server writes itself, too.
+		f.otto.do("PUT", f.shared("/draft"), edited(s, "cut again")).want(t, 200, "")
+		a.clock.Advance(time.Hour)
+		a.drafts.Sweep(ctxBG)
+		if got := f.onDisk(t); got != "cut again" {
+			t.Fatalf("%q", got)
+		}
+		s = f.otto.do("GET", f.shared(""), nil).want(t, 200, "")
+		d := f.otto.do("PUT", f.shared("/draft"), edited(s, body+"\nMore.\n")).want(t, 200, "")
+		f.wantNoSecrets(t, "a draft", d.raw)
+		s = f.otto.do("POST", f.shared("/commit"), map[string]any{"version": d.body["version"]}).want(t, 200, "")
+		f.wantNoSecrets(t, "a page put back", s.raw)
+		got := f.onDisk(t)
+		for _, want := range []string{"Whom we let go.md", "[all](", "[app](/s/" + f.sid + "/p/" + f.sibling + ")", f.used, "More."} {
+			if !strings.Contains(got, want) && !strings.Contains(got, strings.ReplaceAll(want, " ", "%20")) {
+				t.Fatalf("no %s in\n%s\nit was\n%s", want, got, was)
+			}
+		}
+		if strings.Contains(got, "hidden:") {
+			t.Fatalf("%s", got)
+		}
+		// Only what this person was given of this page.
+		f.write(t, f.id, "nothing", map[string]any{"title": "Plan", "salary": "90000", "tags": []string{"confidential"}})
+		s = nina.do("GET", f.shared(""), nil).want(t, 200, "")
+		nina.do("PUT", f.shared(""), edited(s, body)).want(t, 409, "share_reference")
+	})
+}
+
+// midway is a body of which the second half waits for something to happen.
+type midway struct {
+	halves [2]string
+	then   func()
+	n      int
+}
+
+func (m *midway) Read(p []byte) (int, error) {
+	for m.n < 2 {
+		if m.halves[m.n] != "" {
+			n := copy(p, m.halves[m.n])
+			m.halves[m.n] = m.halves[m.n][n:]
+			return n, nil
+		}
+		if m.n++; m.n == 1 {
+			m.then()
+		}
+	}
+	return 0, io.EOF
+}
+
+// A right that ends while the text or the file still arrives is not used by it.
+func TestARightThatEndsWhileTheBodyArrives(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		nina := f.editors(t)
+		f.mem.do("PUT", f.sharing(f.id), pageGeneral("signedIn")).want(t, 200, "") // who edits does by name
+		f.mem.do("POST", f.path("/members"), map[string]any{"username": "mate", "role": "viewer"}).want(t, 201, "")
+		id, mate := mustUserID(t, a, "nina"), mustUserID(t, a, "mate")
+		was, inSpace := f.onDisk(t), f.path("/pages/"+f.id)
+		for _, c := range []struct {
+			who          *client
+			user, method string
+			path         string
+			code         int
+			word         string
+		}{
+			{nina, id, "PUT", f.shared(""), 404, "not_found"},
+			{nina, id, "PUT", f.shared("/draft"), 404, "not_found"},
+			{nina, id, "POST", f.shared("/assets?name=late.png"), 404, "not_found"},
+			{f.mate, mate, "PUT", inSpace, 403, "no_permission"},
+			{f.mate, mate, "PUT", inSpace + "/draft", 403, "no_permission"},
+			{f.mate, mate, "POST", inSpace + "/assets?name=late.png", 403, "no_permission"},
+		} {
+			name := "nina"
+			if c.who == f.mate {
+				name = "mate"
+			}
+			f.add(f.mem, "edit", byName(name)).want(t, 200, "")
+			get := f.shared("")
+			if c.who == f.mate {
+				get = inSpace
+			}
+			r := c.who.do("GET", get, nil).want(t, 200, "")
+			m := edited(r, "Late.")
+			if c.who == f.mate {
+				m["meta"] = r.body["meta"]
+			}
+			raw, _ := json.Marshal(m)
+			kind := "application/json"
+			if c.method == "POST" {
+				raw, kind = []byte("late bytes of a file"), "application/octet-stream"
+			}
+			body := &midway{halves: [2]string{string(raw[:10]), string(raw[10:])}, then: func() {
+				f.mem.do("DELETE", f.sharing(f.id)+"/people/"+c.user, nil).want(t, 200, "")
+			}}
+			if r := c.who.do(c.method, c.path, body, "Content-Type", kind); r.code != c.code || r.body["error"] != c.word {
+				t.Errorf("%s %s: %d %s", c.method, c.path, r.code, r.raw)
+			}
+		}
+		if f.onDisk(t) != was {
+			t.Fatal("the late text was written")
+		}
 	})
 }

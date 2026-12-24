@@ -61,8 +61,11 @@ func (h serverHost) FileLimit(c *localapi.Call) int64 { return h.s.fileLimit(cal
 
 func (h serverHost) Room(c *localapi.Call, extra int64) error {
 	sc := callOf(c)
-	if g := sc.pageEdit; g != nil {
-		if err := h.s.mayAdd(sc.r.Context(), *g, sc.user().ID, sc.sp.Info.ID, sc.r.PathValue("id"), extra, true); err != nil {
+	if sc.pageEdit != nil {
+		if err := h.s.askPageEdit(sc); err != nil {
+			return err
+		}
+		if err := h.s.mayAdd(sc.r.Context(), *sc.pageEdit, sc.user().ID, sc.sp.Info.ID, sc.r.PathValue("id"), extra, true); err != nil {
 			return err
 		}
 	}

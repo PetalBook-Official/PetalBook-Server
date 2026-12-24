@@ -179,11 +179,11 @@ func (m *Manager) FindForPage(ctx context.Context, viewer string, h *Handle, que
 type PageAdd struct{ ID, Username, Email, Key string }
 
 // PageAdded is what an addition did. New are the people who were not on the page,
-// and Changed those who got another access; Invited are the addresses, Fresh
-// those of them that did not wait already.
+// and Changed those who got another access; Fresh are the invitations of addresses
+// that did not wait already, and Reinvited those that give another access now.
 type PageAdded struct {
-	New, Changed   []PageAddedPerson
-	Invited, Fresh []store.ShareInvite
+	New, Changed     []PageAddedPerson
+	Fresh, Reinvited []store.ShareInvite
 }
 
 // PageAddedPerson is one of them.
@@ -344,13 +344,14 @@ func (m *Manager) AddPagePeople(ctx context.Context, actorID string, h *Handle, 
 			}
 		}
 		for _, a := range mails {
-			row, fresh, err := store.PutPageInvite(ctx, q, store.ShareInvite{ID: page.NewID(m.opt.Now()), SpaceID: k.space, PageID: k.page, Email: a.Email, EmailKey: a.Key, Edit: edit, By: actorID}, m.opt.Now())
+			row, fresh, changed, err := store.PutPageInvite(ctx, q, store.ShareInvite{ID: page.NewID(m.opt.Now()), SpaceID: k.space, PageID: k.page, Email: a.Email, EmailKey: a.Key, Edit: edit, By: actorID}, m.opt.Now())
 			if err != nil {
 				return err
 			}
-			out.Invited = append(out.Invited, row)
 			if fresh {
 				out.Fresh = append(out.Fresh, row)
+			} else if changed {
+				out.Reinvited = append(out.Reinvited, row)
 			}
 		}
 		if len(out.New)+len(out.Fresh) == 0 {
@@ -411,9 +412,12 @@ func (m *Manager) SetPagePerson(ctx context.Context, h *Handle, pageID, userID s
 			return ErrSharingRestricted
 		}
 		did = true
-		return store.PutPageShare(ctx, q, k.space, k.page, userID, edit, "", m.opt.Now())
+		return store.SetPageShareRole(ctx, q, k.space, k.page, userID, edit)
 	})
 	m.forgetPerson(k, userID)
+	if errors.Is(err, store.ErrNotFound) {
+		err = ErrUserNotFound // taken off meanwhile
+	}
 	return changed, did && err == nil, err
 }
 
@@ -447,33 +451,43 @@ func (m *Manager) SetPageInvite(ctx context.Context, h *Handle, pageID, id strin
 	if err != nil {
 		return false, err
 	}
-	q := m.opt.Store.Q()
-	i, err := store.GetPageInvite(ctx, q, h.Info.ID, pageID, id)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return false, ErrNotFound
-	case err != nil:
-		return false, err
-	case i.Edit == edit:
-		return false, nil
-	case edit && h.Info.ViaAdmin:
-		return false, ErrTakeover
-	case edit && !rule.Edits(false):
-		return false, ErrSharingRestricted
+	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
+		did = false
+		if err := store.LockSpace(ctx, q, h.Info.ID); err != nil { // an acceptance is before it or after it
+			return err
+		}
+		i, err := store.GetPageInvite(ctx, q, h.Info.ID, pageID, id)
+		switch {
+		case err != nil:
+			return err
+		case i.Edit == edit:
+			return nil
+		case edit && h.Info.ViaAdmin:
+			return ErrTakeover
+		case edit && !rule.Edits(false):
+			return ErrSharingRestricted
+		}
+		did = true
+		return store.SetPageInviteRole(ctx, q, id, edit)
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		err = ErrNotFound
 	}
-	if err = store.SetPageInviteRole(ctx, q, id, edit); errors.Is(err, store.ErrNotFound) {
-		return false, ErrNotFound
-	}
-	return err == nil, err
+	return did && err == nil, err
 }
 
 // DropPageInvite takes an invitation back; did is false when it was gone.
 func (m *Manager) DropPageInvite(ctx context.Context, h *Handle, pageID, id string) (i store.ShareInvite, did bool, err error) {
-	q := m.opt.Store.Q()
-	i, err = store.GetPageInvite(ctx, q, h.Info.ID, pageID, id)
-	if err == nil {
-		err = store.DropPageInvite(ctx, q, h.Info.ID, pageID, id)
-	}
+	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
+		if err := store.LockSpace(ctx, q, h.Info.ID); err != nil { // an acceptance is before it or after it
+			return err
+		}
+		var err error
+		if i, err = store.GetPageInvite(ctx, q, h.Info.ID, pageID, id); err != nil {
+			return err
+		}
+		return store.DropPageInvite(ctx, q, h.Info.ID, pageID, id)
+	})
 	m.pages.dropPage(pageKey{h.Info.ID, pageID})
 	if errors.Is(err, store.ErrNotFound) {
 		return i, false, nil
@@ -562,6 +576,7 @@ func (m *Manager) AcceptPageInvite(ctx context.Context, userID, spaceID, pageID 
 		if err != nil {
 			return err
 		}
+		m.at("invite.read")
 		i = now
 		if err := store.TakeInvites(ctx, q, spaceID, pageID, userID); err != nil {
 			return err

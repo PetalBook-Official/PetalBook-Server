@@ -78,6 +78,13 @@ func PutPageShare(ctx context.Context, q Q, spaceID, pageID, userID string, edit
 	return err
 }
 
+// SetPageShareRole changes what a person of a page may do; ErrNotFound for one who
+// is not on it.
+func SetPageShareRole(ctx context.Context, q Q, spaceID, pageID, userID string, edit bool) error {
+	res, err := q.Exec(ctx, `UPDATE page_shares SET role = ? WHERE space_id = ? AND page_id = ? AND user_id = ?`, pageRole(edit), spaceID, pageID, userID)
+	return oneRow(res, err)
+}
+
 // DropPageShare takes a person off a page; ErrNotFound for one who is not on it.
 func DropPageShare(ctx context.Context, q Q, spaceID, pageID, userID string) error {
 	res, err := q.Exec(ctx, `DELETE FROM page_shares WHERE space_id = ? AND page_id = ? AND user_id = ?`, spaceID, pageID, userID)
@@ -199,26 +206,27 @@ func oneInvite(l []ShareInvite, err error) (ShareInvite, error) {
 
 // PutPageInvite invites an address: a new row, or the one there is for longer and
 // with another access. It answers the row as it is then; fresh is false for an
-// invitation that still waited.
-func PutPageInvite(ctx context.Context, q Q, i ShareInvite, now time.Time) (out ShareInvite, fresh bool, err error) {
+// invitation that still waited, and changed says that this one gives another access now.
+func PutPageInvite(ctx context.Context, q Q, i ShareInvite, now time.Time) (out ShareInvite, fresh, changed bool, err error) {
 	had, err := oneInvite(shareInvites(ctx, q, `WHERE i.space_id = ? AND i.page_id = ? AND i.email_key = ?`, i.SpaceID, i.PageID, i.EmailKey))
 	if err != nil && err != ErrNotFound {
-		return ShareInvite{}, false, err
+		return ShareInvite{}, false, false, err
 	}
 	i.Created, i.Expires = ms(now), ms(now.Add(InviteLifetime))
 	if err == nil && had.Expires > ms(now) {
 		_, err := q.Exec(ctx, `UPDATE share_invites SET role = ?, expires = ? WHERE id = ?`, pageRole(i.Edit), i.Expires, had.ID)
+		changed = had.Edit != i.Edit
 		had.Edit, had.Expires = i.Edit, i.Expires
-		return had, false, err
+		return had, false, changed, err
 	}
 	if err == nil {
 		if _, err := q.Exec(ctx, `DELETE FROM share_invites WHERE id = ?`, had.ID); err != nil {
-			return ShareInvite{}, false, err
+			return ShareInvite{}, false, false, err
 		}
 	}
 	_, err = q.Exec(ctx, `INSERT INTO share_invites(id, space_id, page_id, email, email_key, role, invited_by, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		i.ID, i.SpaceID, i.PageID, i.Email, i.EmailKey, pageRole(i.Edit), i.By, i.Created, i.Expires)
-	return i, true, err
+	return i, true, false, err
 }
 
 // SetPageInviteRole changes what an invitation gives.

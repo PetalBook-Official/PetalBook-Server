@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -233,7 +234,7 @@ func (s *server) addPagePeople(c *call) {
 	for _, p := range did.Changed {
 		s.auditPage(c, id, "page_person_changed", map[string]any{"user": p.ID, "from": accessWord(p.WasEdit), "access": accessWord(edit), "outside": p.Outside})
 	}
-	for _, i := range did.Fresh {
+	for _, i := range slices.Concat(did.Fresh, did.Reinvited) {
 		s.auditPage(c, id, "page_invited", map[string]any{"invitation": i.ID, "access": accessWord(edit)})
 	}
 	s.tellPagePeople(c, id, title, edit, did)
@@ -547,15 +548,23 @@ func (s *server) pageLetsEdit(c *call, rt route) bool {
 	if s.single || c.p.Grant != nil || c.viewAs != nil || !pageEditRoutes[rt.method+" "+rt.pattern] || !c.sp.Info.Perms.Has(perm.Read) || c.sp.Info.Viewing {
 		return false
 	}
-	g, err := s.spaces.PageAccess(c.r.Context(), s.readerOf(c), "", c.sp.Info.ID, c.r.PathValue("id"))
-	if err != nil {
-		if !errors.Is(err, spaces.ErrNotFound) {
-			s.log.Warn("could not ask what a page lets a person do", "space", c.sp.Info.ID, "error", err)
-		}
-		return false
+	err := s.askPageEdit(c)
+	if err != nil && !errors.Is(err, spaces.ErrForbidden) {
+		s.log.Warn("could not ask what a page lets a person do", "space", c.sp.Info.ID, "error", err)
 	}
-	if g.Edit {
+	return err == nil
+}
+
+// askPageEdit keeps in c.pageEdit why the page lets the caller edit it in its
+// space; spaces.ErrForbidden when it does not. It is asked again once a body has
+// arrived, which can take long.
+func (s *server) askPageEdit(c *call) error {
+	g, err := s.spaces.PageAccess(c.r.Context(), s.readerOf(c), "", c.sp.Info.ID, c.r.PathValue("id"))
+	if errors.Is(err, spaces.ErrNotFound) || err == nil && !g.Edit {
+		return spaces.ErrForbidden
+	}
+	if err == nil {
 		c.pageEdit = &g
 	}
-	return g.Edit
+	return err
 }

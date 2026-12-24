@@ -175,7 +175,7 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if err := store.PutPageShare(ctx, q, info.ID, pg.ID, editor, true, owner, f.clock()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.PutPageInvite(ctx, q, store.ShareInvite{ID: "INV" + info.ID, SpaceID: info.ID, PageID: pg.ID, Email: "sam@example.test", EmailKey: "sam@example.test"}, f.clock()); err != nil {
+	if _, _, _, err := store.PutPageInvite(ctx, q, store.ShareInvite{ID: "INV" + info.ID, SpaceID: info.ID, PageID: pg.ID, Email: "sam@example.test", EmailKey: "sam@example.test"}, f.clock()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.PutDraft(ctx, q, store.Draft{SpaceID: info.ID, PageID: pg.ID, UserID: editor, BaseRev: pg.Rev, Meta: `{"title":"Hello"}`, Body: "unsaved words", Created: f.clock(), Updated: f.clock(), Due: f.clock().Add(time.Hour)}, "", time.Minute, time.Hour); err != nil {

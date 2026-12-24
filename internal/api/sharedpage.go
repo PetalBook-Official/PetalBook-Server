@@ -82,6 +82,7 @@ type sharedPages struct {
 	newPeople          *ratelimit.Bucket
 	budget             *linkBudget
 	uploads            sharedUploads
+	given              givenTargets
 	passKey, codeKey   []byte
 
 	mu      sync.Mutex
@@ -477,6 +478,7 @@ func (s *server) sharedTextOf(c *call, g spaces.PageGrounds, sp *space.Space, p 
 		out.Space = &sharedSpaceRef{spaceID, sp.Name()}
 	}
 	if access == "edit" {
+		s.sharedPages.given.add(editorKey(c.user().ID, spaceID, p.ID), t.shown.Given())
 		out.EditTitle, out.StoreAfter = &g.Title, sharedStoreAfter
 		if g.Budget {
 			out.StoreAfter = linkStoreAfter
@@ -490,6 +492,7 @@ type sharedText struct {
 	open        []string
 	files       map[string]string
 	hider       export.Hider
+	shown       export.Shown
 }
 
 // sharedText is the text of a page with nothing in it that names the rest of the
@@ -500,8 +503,8 @@ func (s *server) sharedText(ctx context.Context, c *call, sp *space.Space, p *sp
 	if err != nil {
 		return sharedText{}, err
 	}
-	out := sharedText{open: open, hider: h}
-	out.body, out.files = h.Targets(p.Body, p.Folder)
+	out := sharedText{open: open, hider: h, shown: h.Show(p.Body, p.Folder)}
+	out.body, out.files = out.shown.Body, out.shown.Files
 	if rel := publish.CoverRel(p.Meta); rel != "" {
 		if publish.ServableAsset(rel) {
 			out.cover = h.FileLink(rel)

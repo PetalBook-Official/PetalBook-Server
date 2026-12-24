@@ -2,8 +2,8 @@ package api
 
 import (
 	"bytes"
+	"container/list"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -208,24 +208,32 @@ func pageEditing(h func(*server, *call)) func(*server, *call) {
 			localapi.BodyFailed(c.w, err)
 			return
 		}
-		c.r.Body = io.NopCloser(bytes.NewReader(raw))
+		// Read here as the handler reads it, and only what could be read goes on to it.
+		again := func() { c.r.Body = io.NopCloser(bytes.NewReader(raw)) }
+		again()
 		var req struct {
 			BaseRev string     `json:"baseRev"`
 			Meta    *page.Meta `json:"meta"`
-			Body    string     `json:"body"`
+			Body    *string    `json:"body"`
 		}
-		if json.Unmarshal(raw, &req) != nil || req.Meta == nil {
-			h(s, c) // which says what is wrong with it
+		if !s.readJSON(c.w, c.r, &req, false) {
 			return
 		}
+		if req.Meta == nil || req.Body == nil {
+			writeError(c.w, http.StatusBadRequest, "invalid", "A save needs both meta and body; send the page's current values for the part that did not change.")
+			return
+		}
+		again()
 		id := c.r.PathValue("id")
-		err = checkHeader(c.sp.Space, *c.pageEdit, id, req.BaseRev, *req.Meta)
+		if err = s.askPageEdit(c); err == nil {
+			err = checkHeader(c.sp.Space, *c.pageEdit, id, req.BaseRev, *req.Meta)
+		}
 		if err == nil {
 			draft, change := 0, 1
 			if strings.HasSuffix(c.r.URL.Path, "/draft") {
 				draft, change = 1, 0
 			}
-			err = s.spendEdit(c.r.Context(), *c.pageEdit, c.user().ID, c.sp.Info.ID, id, draft, change, int64(len(req.Body)), false)
+			err = s.spendEdit(c.r.Context(), *c.pageEdit, c.user().ID, c.sp.Info.ID, id, draft, change, int64(len(*req.Body)), false)
 		}
 		if err != nil {
 			s.fail(c.w, err)
@@ -267,6 +275,71 @@ func (u *sharedUploads) has(key, rel string) bool {
 	return u.m[key][rel]
 }
 
+// maxGiven and maxGivenEach are the bytes kept of what stands behind the texts people
+// were given to edit, in all and for one person's page.
+const (
+	maxGiven     = 32 << 20
+	maxGivenEach = 4 << 20
+)
+
+// givenTargets is what the texts of a page hid that an editor was given: they may put
+// back what they cut, also when it was saved without it since. Whoever comes back
+// last is kept longest; a restart forgets it.
+type givenTargets struct {
+	mu   sync.Mutex
+	m    map[string]*list.Element // user/space/page
+	lru  *list.List               // of *givenEntry
+	size int
+}
+
+type givenEntry struct {
+	key string
+	g   export.Given
+}
+
+func (t *givenTargets) add(key string, g export.Given) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m == nil {
+		t.m, t.lru = map[string]*list.Element{}, list.New()
+	}
+	if el := t.m[key]; el != nil {
+		had := el.Value.(*givenEntry).g
+		if all := had.With(g); all.Size() <= maxGivenEach {
+			g = all
+		}
+		t.remove(el)
+	}
+	if g.Size() == 0 || g.Size() > maxGivenEach {
+		return
+	}
+	t.m[key] = t.lru.PushFront(&givenEntry{key, g})
+	for t.size += givenCost + g.Size(); t.size > maxGiven; {
+		t.remove(t.lru.Back())
+	}
+}
+
+const givenCost = 200 // of an entry itself
+
+func (t *givenTargets) remove(el *list.Element) {
+	e := el.Value.(*givenEntry)
+	t.lru.Remove(el)
+	delete(t.m, e.key)
+	t.size -= givenCost + e.g.Size()
+}
+
+func (t *givenTargets) of(key string) export.Given {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if el := t.m[key]; el != nil {
+		t.lru.MoveToFront(el)
+		return el.Value.(*givenEntry).g
+	}
+	return export.Given{}
+}
+
+func editorKey(user, spaceID, id string) string { return user + "/" + spaceID + "/" + id }
+
 // --- the routes ----------------------------------------------------------------------
 
 // sharedEdit is a page opened for somebody it lets edit.
@@ -280,7 +353,20 @@ type sharedEdit struct {
 	release     func()
 }
 
-func (e *sharedEdit) key() string { return e.user + "/" + e.spaceID + "/" + e.id }
+func (e *sharedEdit) key() string { return editorKey(e.user, e.spaceID, e.id) }
+
+// stillEdits asks again whether the page lets them edit it: before a write whose body
+// took its time to arrive.
+func (s *server) stillEdits(c *call, e *sharedEdit) error {
+	g, err := s.spaces.PageAccess(c.r.Context(), s.readerOf(c), "", e.spaceID, e.id)
+	if err == nil && !g.Edit {
+		err = spaces.ErrForbidden
+	}
+	if err == nil {
+		e.g = g
+	}
+	return err
+}
 
 // editShared opens the page of the request for a change; it answers the refusal
 // and returns nil otherwise.
@@ -329,6 +415,10 @@ func (s *server) typedShared(c *call, e *sharedEdit) (req sharedTyped, meta page
 		writeError(c.w, http.StatusBadRequest, "invalid", "A save needs body and baseRev, the rev of the page it started from.")
 		return req, nil, "", false
 	}
+	if err := s.stillEdits(c, e); err != nil {
+		s.failShared(c, err)
+		return req, nil, "", false
+	}
 	meta, base, known := e.sp.TextAt(e.id, req.BaseRev)
 	if !known {
 		meta, base = e.p.Meta, e.p.Body
@@ -359,7 +449,7 @@ func (s *server) typedShared(c *call, e *sharedEdit) (req sharedTyped, meta page
 	if d != nil {
 		others = append(others, d.Body)
 	}
-	body, err = h.Back(export.Typed{Body: *req.Body, Folder: e.p.Folder, Base: base, Others: others,
+	body, err = h.Back(export.Typed{Body: *req.Body, Folder: e.p.Folder, Base: base, Others: others, Given: s.sharedPages.given.of(e.key()),
 		Uploads: func(rel string) bool { return s.sharedPages.uploads.has(e.key(), rel) }})
 	if err != nil {
 		s.failShared(c, err)
@@ -493,6 +583,9 @@ func (s *server) postSharedAsset(c *call) {
 	_ = rc.SetReadDeadline(time.Now().Add(sharedUploadTimeout))
 	_ = rc.SetWriteDeadline(time.Now().Add(sharedUploadTimeout + time.Minute))
 	a, err := e.sp.PutAssetFrom(e.by, e.id, name, http.MaxBytesReader(c.w, c.r.Body, limit), limit, func(size int64) error {
+		if err := s.stillEdits(c, e); err != nil {
+			return err
+		}
 		return s.mayAdd(ctx, e.g, e.user, e.spaceID, e.id, size, true)
 	})
 	if err != nil {
@@ -581,8 +674,9 @@ func (s *server) sharedDraft(c *call, sp *space.Space, p *space.Page, spaceID st
 	if err != nil {
 		return nil, err
 	}
-	body, _ := h.Targets(d.Body, p.Folder)
-	return &sharedDraftResp{d.Version, d.BaseRev, d.Meta.Title(), body, rfc3339(d.Updated), d.Stale, d.Merged, d.TextRev}, nil
+	shown := h.Show(d.Body, p.Folder)
+	s.sharedPages.given.add(editorKey(c.user().ID, spaceID, p.ID), shown.Given())
+	return &sharedDraftResp{d.Version, d.BaseRev, d.Meta.Title(), shown.Body, rfc3339(d.Updated), d.Stale, d.Merged, d.TextRev}, nil
 }
 
 // ownFile is a file that only the caller's own text of the page uses: one they

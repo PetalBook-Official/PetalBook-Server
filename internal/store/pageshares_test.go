@@ -81,12 +81,12 @@ func TestPageInviteRows(t *testing.T) {
 		}
 		must(store.KeepPage(ctx, q, "S1", "P1", "Plan", t0))
 		sam := store.ShareInvite{ID: "I1", SpaceID: "S1", PageID: "P1", Email: "Sam@Example.test", EmailKey: "sam@example.test", By: "A"}
-		if _, fresh, err := store.PutPageInvite(ctx, q, sam, t0); err != nil || !fresh {
+		if _, fresh, changed, err := store.PutPageInvite(ctx, q, sam, t0); err != nil || !fresh || changed {
 			t.Fatal(fresh, err)
 		}
 		again := sam
 		again.ID, again.Edit = "I2", true
-		if got, fresh, err := store.PutPageInvite(ctx, q, again, t0.Add(time.Hour)); err != nil || fresh || got.ID != "I1" || !got.Edit {
+		if got, fresh, changed, err := store.PutPageInvite(ctx, q, again, t0.Add(time.Hour)); err != nil || fresh || !changed || got.ID != "I1" || !got.Edit {
 			t.Fatalf("%+v %v %v", got, fresh, err)
 		}
 		if n, err := store.CountPagePeople(ctx, q, "S1", "P1", t0); err != nil || n != 1 {

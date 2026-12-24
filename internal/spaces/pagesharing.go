@@ -28,7 +28,7 @@ import (
 // query on a miss, also for a page nobody shared) and, for a person, the link
 // they opened it by. The settings' limit, a takedown, a disabled space and the
 // end of the link are applied each time, never written. Whatever changes a row
-// calls dropPages or dropOpener after its commit; pageCache.gen keeps an answer
+// calls dropSpace, dropPage or dropUser after its commit; pageCache.gen keeps an answer
 // read before such a change from being stored after it.
 
 const (
@@ -59,14 +59,18 @@ type pageKey struct{ space, page string }
 type pageEntry struct {
 	key pageKey
 	st  store.PageStanding
+	at  uint64 // a number no other entry has
 }
 
 // opener is what a person has of a page themselves: the link they opened it by,
-// and whether it is shared with them by name.
+// and whether it is shared with them by name. It holds as long as the page's
+// standing it was read beside is the one that is kept (at): whatever drops that
+// drops it too, for everybody.
 type opener struct {
 	link        string
 	blocked     bool
 	named, edit bool
+	at          uint64
 }
 
 type openerSet struct {
@@ -78,6 +82,7 @@ type openerSet struct {
 type pageCache struct {
 	mu       sync.Mutex
 	gen      uint64
+	entries  uint64                              // how many were made
 	pages    map[string]map[string]*list.Element // space, page
 	pageLRU  *list.List                          // of *pageEntry
 	users    map[string]*list.Element
@@ -108,7 +113,8 @@ func (c *pageCache) putPage(k pageKey, st store.PageStanding, gen uint64) {
 	if c.pages[k.space] == nil {
 		c.pages[k.space] = map[string]*list.Element{}
 	}
-	c.pages[k.space][k.page] = c.pageLRU.PushFront(&pageEntry{k, st})
+	c.entries++
+	c.pages[k.space][k.page] = c.pageLRU.PushFront(&pageEntry{k, st, c.entries})
 	for c.pageLRU.Len() > maxPageStandings {
 		c.removePage(c.pageLRU.Back())
 	}
@@ -149,15 +155,18 @@ func (c *pageCache) opener(user string, k pageKey) (o opener, gen uint64, ok boo
 		c.userLRU.MoveToFront(el)
 		o, ok = el.Value.(*openerSet).pages[k]
 	}
-	return o, c.gen, ok
+	of := c.pages[k.space][k.page]
+	return o, c.gen, ok && of != nil && of.Value.(*pageEntry).at == o.at
 }
 
 func (c *pageCache) putOpener(user string, k pageKey, o opener, gen uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.gen != gen {
+	of := c.pages[k.space][k.page]
+	if c.gen != gen || of == nil {
 		return
 	}
+	o.at = of.Value.(*pageEntry).at
 	el := c.users[user]
 	if el == nil {
 		el = c.userLRU.PushFront(&openerSet{user, map[pageKey]opener{}})
@@ -890,6 +899,9 @@ func (m *Manager) PagesGone(ctx context.Context, spaceID string, sp *space.Space
 	}
 	defer m.PageSharingChanged(spaceID)
 	return m.opt.Store.Tx(ctx, func(q store.Q) error {
+		if err := store.LockSpace(ctx, q, spaceID); err != nil {
+			return err
+		}
 		for _, id := range gone {
 			if err := store.EndPageSharing(ctx, q, spaceID, id, m.opt.Now()); err != nil {
 				return err
