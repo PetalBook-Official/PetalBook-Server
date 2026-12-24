@@ -117,6 +117,30 @@ unused. See docs/api.md, "More than one email address".
     failed commit never leaves a link open.
   - `members` chooses `members` and `organization`; a link step needs `manage`.
     An administrator who is not a member may only take access away.
+- **People on one page, and editing with an account** (sharing, third part; the
+  contract is "People added by name", "Editing a page that is shared" and
+  "Editing in the space" in Core's docs/api.md): a page may have people of its
+  own, who read or edit it (`page_shares`), and addresses that were invited
+  (`share_invites`); its organisation and its link may give editing too.
+  - An invitation gives nothing. The right is made for the account that accepts
+    it and holds the address, verified; an address that is not a colleague's
+    shown one is always invited, so the answer never says whether it has an
+    account.
+  - The same function decides (`spaces.PageAccess`), at each request, for
+    somebody from outside and for a member who only reads the space. The routes
+    a page can open to the latter are a list of four (`pageEditRoutes`).
+  - A draft of such a person is asked about again right before it is written, by
+    a commit or by the sweeper: a right that was withdrawn is not used once more
+    by text that was typed earlier.
+  - Somebody from outside the organisation who edits by a link only has a budget
+    of changes and bytes, on the page, over all pages and in the space. It is
+    kept in memory, as the other limits of requests are. People of the
+    organisation and people added by name have none, but nobody from outside can
+    use the last tenth of a quota. The title can be changed only by people who
+    were added by name.
+  - A target that was hidden from the editor comes back as its code and is put
+    back before the text is saved. A code the page does not have, or a file that
+    is neither the page's nor an upload to it, is refused, and nothing is stored.
 - **Groups**: from the group claims of OIDC/SAML (with a mapping), or created
   manually in the app.
 - **What a sign-in reads beyond the ID token** (5.10, decided 2026-12-10): the

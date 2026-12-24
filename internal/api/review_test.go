@@ -128,7 +128,7 @@ func TestUserChangesReachTheWriteCheckAtOnce(t *testing.T) {
 		admin := a.setup("kazuha", pw)
 		tm := newTeam(t, a)
 		may := func() bool {
-			ok, err := a.mgr.MayWrite(context.Background(), tm.editorID, tm.sid)
+			ok, err := a.mgr.MayWrite(context.Background(), tm.editorID, tm.sid, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -149,7 +149,7 @@ func TestUserChangesReachTheWriteCheckAtOnce(t *testing.T) {
 		oscar := mustUserID(t, a, "oscar")
 		for _, role := range []string{"member", "admin"} {
 			admin.do("PATCH", "/api/users/"+oscar, map[string]any{"role": role}).want(t, 200, "")
-			if ok, err := a.mgr.MayWrite(context.Background(), oscar, tm.sid); ok || err != nil {
+			if ok, err := a.mgr.MayWrite(context.Background(), oscar, tm.sid, ""); ok || err != nil {
 				t.Fatalf("an outsider with the role %s may write (%v)", role, err)
 			}
 		}

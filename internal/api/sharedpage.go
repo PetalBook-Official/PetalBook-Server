@@ -58,6 +58,11 @@ var guestRoutes = map[string]bool{
 	"GET /api/shared/{space}/{id}":                 true,
 	"GET /api/shared/{space}/{id}/state":           true,
 	"GET /api/shared/{space}/{id}/files/{path...}": true,
+	"PUT /api/shared/{space}/{id}":                 true,
+	"PUT /api/shared/{space}/{id}/draft":           true,
+	"DELETE /api/shared/{space}/{id}/draft":        true,
+	"POST /api/shared/{space}/{id}/commit":         true,
+	"POST /api/shared/{space}/{id}/assets":         true,
 }
 
 func ofSharedPages(pattern string) bool {
@@ -74,6 +79,9 @@ func sharedHeaders(h http.Header) {
 
 type sharedPages struct {
 	openGate, readGate *ratelimit.Bucket
+	newPeople          *ratelimit.Bucket
+	budget             *linkBudget
+	uploads            sharedUploads
 	passKey, codeKey   []byte
 
 	mu      sync.Mutex
@@ -83,9 +91,10 @@ type sharedPages struct {
 
 func newSharedPages(opt Options, now func() time.Time) *sharedPages {
 	return &sharedPages{
-		openGate: ratelimit.NewBucket(maxGateKeys, linkOpensPerMinute, linkOpensPerMinute, now).OnFull(ratelimit.Overflow),
-		readGate: ratelimit.NewBucket(maxGateKeys, sharedPerMinute, sharedPerMinute, now).OnFull(ratelimit.Overflow),
-		passKey:  keyFor(opt, "pass of a shared page"), codeKey: keyFor(opt, "targets in a shared page"),
+		openGate:  ratelimit.NewBucket(maxGateKeys, linkOpensPerMinute, linkOpensPerMinute, now).OnFull(ratelimit.Overflow),
+		readGate:  ratelimit.NewBucket(maxGateKeys, sharedPerMinute, sharedPerMinute, now).OnFull(ratelimit.Overflow),
+		newPeople: ratelimit.NewBudget(maxGateKeys, 1, time.Hour, now), budget: newLinkBudget(now),
+		passKey: keyFor(opt, "pass of a shared page"), codeKey: keyFor(opt, "targets in a shared page"),
 		sending: map[string]int{}, files: map[string]map[string]string{},
 	}
 }
@@ -251,13 +260,22 @@ func (s *server) openPageLink(c *call) {
 	if l.Guest {
 		http.SetCookie(c.w, s.guestPass(l))
 	}
+	access := "read"
+	if !l.Guest {
+		g, err := s.spaces.PageAccess(c.r.Context(), s.readerOf(c), "", l.SpaceID, l.PageID)
+		if err != nil {
+			s.failShared(c, err)
+			return
+		}
+		access = accessWord(g.Edit || g.Write)
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Kind   string `json:"kind"`
 		Space  string `json:"space"`
 		Page   string `json:"page"`
 		Access string `json:"access"`
 		Guest  bool   `json:"guest"`
-	}{"page", l.SpaceID, l.PageID, "read", l.Guest})
+	}{"page", l.SpaceID, l.PageID, access, l.Guest})
 }
 
 // A pass is what a browser without an account keeps of a link it opened: the
@@ -317,7 +335,7 @@ func (s *server) sharedGrounds(c *call) (g spaces.PageGrounds, ok bool) {
 		}{"/s/" + spaceID + "/p/" + id})
 		return g, false
 	}
-	if !g.Link && !g.Guest && !s.enter(c, g.Tenant) {
+	if g.NeedsProof() && !s.enter(c, g.Tenant) {
 		return g, false
 	}
 	return g, true
@@ -334,6 +352,14 @@ type sharedPageResp struct {
 	Access    string          `json:"access"`
 	Guest     bool            `json:"guest"`
 	OpenLinks []string        `json:"openLinks"`
+	// Of somebody who may edit it (sharededit.go).
+	ReadOnly   string                  `json:"readOnly,omitempty"`
+	EditTitle  *bool                   `json:"editTitle,omitempty"`
+	StoreAfter int                     `json:"storeAfter,omitempty"`
+	Draft      *sharedDraftResp        `json:"draft,omitempty"`
+	Committed  *localapi.CommittedResp `json:"committed,omitempty"`
+	TextRev    string                  `json:"textRev,omitempty"`
+	Merged     bool                    `json:"merged,omitempty"`
 }
 
 type sharedSpaceRef struct {
@@ -342,6 +368,9 @@ type sharedSpaceRef struct {
 }
 
 func (s *server) getSharedPage(c *call) {
+	if s.answerInvited(c) {
+		return
+	}
 	g, ok := s.sharedGrounds(c)
 	if !ok {
 		return
@@ -353,36 +382,151 @@ func (s *server) getSharedPage(c *call) {
 		return
 	}
 	defer release()
-	t, err := s.sharedText(ctx, c, sp, p, spaceID)
+	out, err := s.sharedPageOf(c, g, sp, p, spaceID)
 	if err != nil {
 		s.failShared(c, err)
 		return
 	}
-	out := sharedPageResp{ID: id, Title: p.Meta.Title(), Body: t.body, Cover: t.cover, Updated: p.Updated.UTC().Format(time.RFC3339), Rev: p.Rev,
-		Access: "read", Guest: !g.Link && !(g.Org && g.Entered), OpenLinks: t.open}
-	if g.Org && g.Entered {
+	writeJSON(c.w, http.StatusOK, out)
+}
+
+// answerInvited answers for a person whom nothing but an invitation leads to the
+// page: with the invitation alone.
+func (s *server) answerInvited(c *call) bool {
+	if !fullSession(c) {
+		return false
+	}
+	ctx, spaceID, id := c.r.Context(), c.r.PathValue("space"), c.r.PathValue("id")
+	if _, err := s.spaces.PageAccess(ctx, s.readerOf(c), s.passOf(c, spaceID, id), spaceID, id); !errors.Is(err, spaces.ErrNotFound) {
+		return false
+	}
+	i, err := s.spaces.InviteToPage(ctx, c.p.User.ID, spaceID, id)
+	if errors.Is(err, spaces.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		s.fail(c.w, err)
+		return true
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Invited invitedResp `json:"invited"`
+	}{invitedOf(i)})
+	return true
+}
+
+// accessNow is what the page lets the caller do now, and why it is less than they
+// were given: "text" for a page that cannot be given whole, "quota" while it
+// takes nothing of theirs. h is nil when it is to be made here.
+func (s *server) accessNow(c *call, g spaces.PageGrounds, h *export.Hider, p *space.Page, sp *space.Space, spaceID string) (access, why string, err error) {
+	if !g.Edit {
+		return "read", "", nil
+	}
+	if h == nil {
+		made, _, err := s.hiderOf(c.r.Context(), nil, sp, p, spaceID)
+		if err != nil {
+			return "", "", err
+		}
+		h = &made
+	}
+	if !h.Whole(p.Body, p.Folder) {
+		return "read", "text", nil
+	}
+	if g.Outside {
+		err = s.spaces.CheckOutsideRoom(c.r.Context(), spaceID, g.Tenant, 1, false)
+	} else if ro := s.spaces.ReadOnlyOf(spaceID, g.Tenant); ro != nil {
+		err = spaces.ReadOnlyError(ro)
+	}
+	var qe *spaces.QuotaError
+	if errors.As(err, &qe) {
+		return "read", "quota", nil
+	}
+	return "edit", "", err
+}
+
+// sharedPageOf is the page as the caller has it, with their draft when they may
+// edit it.
+func (s *server) sharedPageOf(c *call, g spaces.PageGrounds, sp *space.Space, p *space.Page, spaceID string) (sharedPageResp, error) {
+	out, err := s.sharedTextOf(c, g, sp, p, spaceID)
+	if err != nil || out.Access != "edit" {
+		return out, err
+	}
+	d, err := s.drafts.Get(c.r.Context(), sp, spaceID, p.ID, c.user().ID, p.Rev)
+	if err != nil {
+		return out, err
+	}
+	if d == nil {
+		out.Committed = localapi.ToCommittedResp(s.drafts.Committed(spaceID, p.ID, c.user().ID))
+		return out, nil
+	}
+	out.Draft, err = s.sharedDraft(c, sp, p, spaceID, d)
+	return out, err
+}
+
+func (s *server) sharedTextOf(c *call, g spaces.PageGrounds, sp *space.Space, p *space.Page, spaceID string) (sharedPageResp, error) {
+	t, err := s.sharedText(c.r.Context(), c, sp, p, spaceID)
+	if err != nil {
+		return sharedPageResp{}, err
+	}
+	access, why, err := s.accessNow(c, g, &t.hider, p, sp, spaceID)
+	if err != nil {
+		return sharedPageResp{}, err
+	}
+	out := sharedPageResp{ID: p.ID, Title: p.Meta.Title(), Body: t.body, Cover: t.cover, Updated: p.Updated.UTC().Format(time.RFC3339), Rev: p.Rev,
+		Access: access, ReadOnly: why, Guest: !g.Link && !g.Named && !(g.Org && g.Entered), OpenLinks: t.open}
+	if !g.Outside && g.Entered && !out.Guest {
 		out.Space = &sharedSpaceRef{spaceID, sp.Name()}
 	}
-	writeJSON(c.w, http.StatusOK, out)
+	if access == "edit" {
+		out.EditTitle, out.StoreAfter = &g.Title, sharedStoreAfter
+		if g.Budget {
+			out.StoreAfter = linkStoreAfter
+		}
+	}
+	return out, nil
 }
 
 type sharedText struct {
 	body, cover string
 	open        []string
 	files       map[string]string
+	hider       export.Hider
 }
 
 // sharedText is the text of a page with nothing in it that names the rest of the
 // space (export.Hider), and the files it uses by the addresses it gives them. c is
 // nil when only the files are asked for.
 func (s *server) sharedText(ctx context.Context, c *call, sp *space.Space, p *space.Page, spaceID string) (sharedText, error) {
-	out := sharedText{open: []string{}}
+	h, open, err := s.hiderOf(ctx, c, sp, p, spaceID)
+	if err != nil {
+		return sharedText{}, err
+	}
+	out := sharedText{open: open, hider: h}
+	out.body, out.files = h.Targets(p.Body, p.Folder)
+	if rel := publish.CoverRel(p.Meta); rel != "" {
+		if publish.ServableAsset(rel) {
+			out.cover = h.FileLink(rel)
+			out.files[h.FileAddress(rel)] = rel
+		}
+	} else if u := strings.TrimSpace(p.Meta.Cover()); strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://") {
+		if h.Inside(u) {
+			u = ""
+		}
+		out.cover = u
+	}
+	s.sharedPages.keepFiles(spaceID+"/"+p.ID+"/"+p.Rev, out.files)
+	return out, nil
+}
+
+// hiderOf hides what a page's text names of its space, for the caller (nil: for
+// nobody in particular); open are the pages it links to that they can open.
+func (s *server) hiderOf(ctx context.Context, c *call, sp *space.Space, p *space.Page, spaceID string) (h export.Hider, open []string, err error) {
+	open = []string{}
 	opens := map[string]bool{}
 	targets := map[string]string{} // the path a link has: the page it leads to
 	if c != nil && c.p != nil {
 		links, err := sp.Links(p.ID)
 		if err != nil {
-			return out, err
+			return h, nil, err
 		}
 		who := s.readerOf(c)
 		for _, l := range links {
@@ -396,14 +540,14 @@ func (s *server) sharedText(ctx context.Context, c *call, sp *space.Space, p *sp
 			}
 			g, err := s.spaces.PageAccess(ctx, who, "", spaceID, t)
 			if err != nil && !errors.Is(err, spaces.ErrNotFound) {
-				return out, err
+				return h, nil, err
 			}
-			if opens[t] = g.Link || g.Org && g.Entered; opens[t] {
-				out.open = append(out.open, t)
+			if opens[t] = !g.Space && (!g.NeedsProof() || g.Entered); opens[t] {
+				open = append(open, t)
 			}
 		}
 	}
-	h := export.Hider{
+	h = export.Hider{
 		Page: func(at, _ string) string {
 			if t := targets[at]; opens[t] {
 				return t
@@ -425,20 +569,7 @@ func (s *server) sharedText(ctx context.Context, c *call, sp *space.Space, p *sp
 			return hex.EncodeToString(m.Sum(nil)[:8])
 		},
 	}
-	out.body, out.files = h.Targets(p.Body, p.Folder)
-	if rel := publish.CoverRel(p.Meta); rel != "" {
-		if publish.ServableAsset(rel) {
-			out.cover = h.FileLink(rel)
-			out.files[h.FileAddress(rel)] = rel
-		}
-	} else if u := strings.TrimSpace(p.Meta.Cover()); strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://") {
-		if h.Inside(u) {
-			u = ""
-		}
-		out.cover = u
-	}
-	s.sharedPages.keepFiles(spaceID+"/"+p.ID+"/"+p.Rev, out.files)
-	return out, nil
+	return h, open, nil
 }
 
 // hostOfApp says whether a host is one the app is reached on: that of
@@ -465,17 +596,23 @@ func (s *server) getSharedPageState(c *call) {
 	if !ok {
 		return
 	}
-	_, p, release, err := s.spaces.SharedPage(c.r.Context(), g, c.r.PathValue("space"), c.r.PathValue("id"))
+	spaceID := c.r.PathValue("space")
+	sp, p, release, err := s.spaces.SharedPage(c.r.Context(), g, spaceID, c.r.PathValue("id"))
 	if err != nil {
 		s.failShared(c, err)
 		return
 	}
+	access, _, err := s.accessNow(c, g, nil, p, sp, spaceID)
 	release()
+	if err != nil {
+		s.failShared(c, err)
+		return
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Rev       string `json:"rev"`
 		Access    string `json:"access"`
 		PollAfter int    `json:"pollAfter"`
-	}{p.Rev, "read", sharedPollSeconds})
+	}{p.Rev, access, sharedPollSeconds})
 }
 
 // getSharedFile sends a file the page's text or cover uses; any other path is
@@ -510,6 +647,12 @@ func (s *server) getSharedFile(c *call) {
 		files = t.files
 	}
 	rel := files[c.r.PathValue("path")]
+	if rel == "" {
+		if rel, err = s.ownFile(c, g, sp, p, spaceID, c.r.PathValue("path")); err != nil {
+			s.failShared(c, err)
+			return
+		}
+	}
 	if rel == "" || !publish.ServableAsset(rel) {
 		noSuchShared(c.w)
 		return
@@ -528,6 +671,7 @@ type sharedItemResp struct {
 	Title  string `json:"title"`
 	At     string `json:"at"`
 	Access string `json:"access"`
+	By     string `json:"by"`
 }
 
 func (s *server) listShared(c *call) {
@@ -536,7 +680,7 @@ func (s *server) listShared(c *call) {
 		return
 	}
 	ctx := c.r.Context()
-	rows, err := store.ListOpened(ctx, s.opt.Store.Q(), c.user().ID, at, after[0], after[1], sharedListSize+1)
+	rows, err := store.ListSharedWith(ctx, s.opt.Store.Q(), c.user().ID, at, after[0], after[1], sharedListSize+1)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -551,25 +695,41 @@ func (s *server) listShared(c *call) {
 	who := s.readerOf(c)
 	for _, r := range rows {
 		g, err := s.spaces.PageAccess(ctx, who, "", r.SpaceID, r.PageID)
-		if errors.Is(err, spaces.ErrNotFound) || err == nil && !g.Link && !g.Entered { // its title waits for the organisation's proof
+		if errors.Is(err, spaces.ErrNotFound) || err == nil && g.NeedsProof() && !g.Entered { // its title waits for the organisation's proof
 			continue
 		}
 		if err != nil {
 			s.fail(c.w, err)
 			return
 		}
-		items = append(items, sharedItemResp{"page", r.SpaceID, r.PageID, r.Title, rfc3339(time.UnixMilli(r.Opened)), "read"})
+		items = append(items, sharedItemResp{"page", r.SpaceID, r.PageID, r.Title, rfc3339(time.UnixMilli(r.Opened)), accessWord(g.Edit || g.Write), r.By})
 	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Items []sharedItemResp `json:"items"`
-		Next  string           `json:"next"`
-	}{items, next})
+	out := struct {
+		Items   []sharedItemResp  `json:"items"`
+		Next    string            `json:"next"`
+		Invited []invitedItemResp `json:"invited,omitzero"`
+	}{Items: items, Next: next}
+	if at == 0 {
+		if out.Invited, err = s.waitingInvites(c); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
+	writeJSON(c.w, http.StatusOK, out)
 }
 
 func (s *server) leaveSharedPage(c *call) {
-	if err := s.spaces.LeavePage(c.r.Context(), c.user().ID, c.r.PathValue("space"), c.r.PathValue("id")); err != nil {
+	spaceID, id, ok := s.sharedIDs(c)
+	if !ok {
+		return
+	}
+	gone, err := s.spaces.LeavePage(c.r.Context(), c.user().ID, spaceID, id)
+	if err != nil {
 		s.failShared(c, err)
 		return
+	}
+	if gone.ID != "" {
+		s.auditOwn(c, spaceID, id, "page_person_removed", map[string]any{"user": gone.ID, "access": accessWord(gone.WasEdit), "outside": gone.Outside})
 	}
 	c.w.WriteHeader(http.StatusNoContent)
 }

@@ -30,22 +30,31 @@ const (
 	maxLinkYears   = 10
 )
 
-const badPageGeneral = `General access to a page is {"who": "members", "access": ""}, or {"who": "organization", "signedIn" or "anyone", "access": "read"}.`
+const badPageGeneral = `General access to a page is {"who": "members", "access": ""}, {"who": "organization" or "signedIn", "access": "read" or "edit"}, or {"who": "anyone", "access": "read"}.`
 
-func generalOfStep(s settings.Step) generalAccess {
-	if s == settings.StepMembers {
-		return generalAccess{Who: whoMembers}
+func accessWord(edit bool) string {
+	if edit {
+		return "edit"
 	}
-	return generalAccess{s.String(), "read"}
+	return "read"
 }
 
-func stepOfGeneral(g generalAccess) (settings.Step, bool) {
+func generalOfPage(o spaces.PageOpen) generalAccess {
+	if o.Step == settings.StepMembers {
+		return generalAccess{Who: whoMembers}
+	}
+	return generalAccess{o.Step.String(), accessWord(o.Edit)}
+}
+
+func pageOfGeneral(g generalAccess) (spaces.PageOpen, bool) {
 	for s := settings.StepMembers; s <= settings.StepAnyone; s++ {
-		if g == generalOfStep(s) {
-			return s, true
+		for _, edit := range []bool{false, true} {
+			if o := (spaces.PageOpen{Step: s, Edit: edit}); g == generalOfPage(o) && (!edit || s == settings.StepOrganization || s == settings.StepSignedIn) {
+				return o, true
+			}
 		}
 	}
-	return 0, false
+	return spaces.PageOpen{}, false
 }
 
 type pageLinkResp struct {
@@ -80,6 +89,9 @@ type pageSharingResp struct {
 	TakenDown    bool               `json:"takenDown"`
 	Link         *pageLinkResp      `json:"link"`
 	Site         pageSiteResp       `json:"site"`
+	People       []pagePersonResp   `json:"people"`
+	Invited      []pageInviteResp   `json:"invited"`
+	Adding       pageAddingResp     `json:"adding"`
 	Space        pageSharingSpace   `json:"space"`
 	Can          pageSharingCan     `json:"can"`
 	NarrowOnly   bool               `json:"narrowOnly"`
@@ -117,11 +129,18 @@ func (s *server) pageSharingOf(c *call, id string) (pageSharingResp, error) {
 	if err != nil {
 		return pageSharingResp{}, err
 	}
-	out.General, out.InEffect, out.TakenDown = generalOfStep(sh.Stored), generalOfStep(sh.InEffect), sh.TakenDown
+	out.General, out.InEffect, out.TakenDown = generalOfPage(sh.Stored), generalOfPage(sh.InEffect), sh.TakenDown
 	out.Choices = []generalChoice{}
 	for _, st := range sh.Choices {
-		g := generalOfStep(st)
+		g := generalOfPage(st)
+		if n := len(out.Choices); n > 0 && out.Choices[n-1].Who == g.Who {
+			out.Choices[n-1].Access = append(out.Choices[n-1].Access, g.Access)
+			continue
+		}
 		out.Choices = append(out.Choices, generalChoice{g.Who, []string{g.Access}})
+	}
+	if err := s.pagePeopleOf(c, id, sh, &out); err != nil {
+		return pageSharingResp{}, err
 	}
 	if r := sh.Reason; r != nil {
 		out.Reason = &sharingReasonResp{r.Key, r.By, r.Mode, r.Note}
@@ -198,13 +217,13 @@ func (s *server) putPageSharing(c *call) {
 		invalid(badPageGeneral)
 		return
 	}
-	want, ok := stepOfGeneral(generalAccess{*req.Who, *req.Access})
+	want, ok := pageOfGeneral(generalAccess{*req.Who, *req.Access})
 	if !ok {
 		invalid(badPageGeneral)
 		return
 	}
 	on := req.Site != nil && *req.Site
-	if on && want != settings.StepAnyone {
+	if on && want.Step != settings.StepAnyone {
 		invalid(`A page on the public site is open to anyone: "site": true needs "who": "anyone".`)
 		return
 	}
@@ -235,7 +254,7 @@ func (s *server) putPageSharing(c *call) {
 // the access as it is, site nil the public site. again puts the page on the site,
 // or takes it off, also when it is so already.
 type pageSharingChange struct {
-	want  *settings.Step
+	want  *spaces.PageOpen
 	site  *bool
 	slug  *string
 	again bool
@@ -273,7 +292,7 @@ func (s *server) changePageSharing(c *call, id string, ch pageSharingChange) boo
 	switch {
 	case ch.site != nil && *ch.site:
 		pc.SiteOn = ch.again || !site.On || ch.slug != nil && *ch.slug != site.Slug
-	case ch.site != nil || *ch.want != settings.StepAnyone:
+	case ch.site != nil || ch.want.Step != settings.StepAnyone:
 		pc.SiteOff = ch.again || site.On
 		if named, _ := space.Public(p.Meta); named && c.sp.Info.Perms.Has(perm.Manage) {
 			pc.SiteOff = true // the space's site is off: the page would be there when it is turned on
@@ -396,7 +415,7 @@ func (s *server) auditPublished(c *call, id, kind, slug string) {
 
 func (s *server) auditPageSharing(c *call, id string, ch spaces.PageChanged, site bool) {
 	if ch.Wrote {
-		s.auditPage(c, id, "page_sharing_changed", map[string]any{"from": generalOfStep(ch.From), "to": generalOfStep(ch.To), "site": site})
+		s.auditPage(c, id, "page_sharing_changed", map[string]any{"from": generalOfPage(ch.From), "to": generalOfPage(ch.To), "site": site})
 	}
 	if ch.Made != "" {
 		s.auditPage(c, id, "link_created", map[string]any{"link": ch.Made})

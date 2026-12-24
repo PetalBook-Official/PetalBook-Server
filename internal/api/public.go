@@ -17,6 +17,7 @@ import (
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/settings"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -189,7 +190,7 @@ func (s *server) putPagePublish(c *call) {
 	}
 	ch := pageSharingChange{site: req.Publish, slug: slug, again: true}
 	if *req.Publish {
-		anyone := settings.StepAnyone
+		anyone := spaces.PageOpen{Step: settings.StepAnyone}
 		ch.want = &anyone
 	}
 	if !s.changePageSharing(c, id, ch) {

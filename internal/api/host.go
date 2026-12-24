@@ -61,6 +61,11 @@ func (h serverHost) FileLimit(c *localapi.Call) int64 { return h.s.fileLimit(cal
 
 func (h serverHost) Room(c *localapi.Call, extra int64) error {
 	sc := callOf(c)
+	if g := sc.pageEdit; g != nil {
+		if err := h.s.mayAdd(sc.r.Context(), *g, sc.user().ID, sc.sp.Info.ID, sc.r.PathValue("id"), extra, true); err != nil {
+			return err
+		}
+	}
 	if err := h.s.spaces.CheckRoom(sc.r.Context(), sc.sp, extra); err != nil {
 		return err
 	}
@@ -89,6 +94,22 @@ func (h serverHost) Opened(c *localapi.Call, what localapi.Read) {
 	case localapi.DownloadFile:
 		h.s.activity(sc, "file_downloaded", "path", what.Subject)
 	}
+}
+
+// PageAccess is what the page lets a reader of the space do.
+func (h serverHost) PageAccess(c *localapi.Call, id string) (*localapi.PageAccess, error) {
+	sc := callOf(c)
+	if h.s.single || sc.viewAs != nil || sc.sp.Info.Perms.Has(perm.Write) {
+		return nil, nil
+	}
+	g, err := h.s.spaces.PageAccess(sc.r.Context(), h.s.readerOf(sc), "", sc.sp.Info.ID, id)
+	if errors.Is(err, spaces.ErrNotFound) || err == nil && !g.Edit {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &localapi.PageAccess{Access: "edit", EditTitle: g.Title}, nil
 }
 
 // DailyOwn says whether the caller's tenant lets spaces have a daily source of
