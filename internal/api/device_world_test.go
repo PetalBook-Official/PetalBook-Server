@@ -63,6 +63,8 @@ type devWorld struct {
 	alive  map[string]bool
 	phones []*worldPhone
 	log    []string
+
+	settling bool
 }
 
 type worldPhone struct {
@@ -292,7 +294,7 @@ func (w *devWorld) send(p *worldPhone, lost bool) {
 	if on.raw != "" {
 		w.same(on, r)
 	}
-	if w.rnd.Intn(3) == 0 {
+	if !w.settling && w.rnd.Intn(3) == 0 {
 		w.writes(p) // while the answer is on its way
 	}
 	on.raw = string(r.raw)
@@ -496,6 +498,7 @@ func (w *devWorld) play() {
 }
 
 func (w *devWorld) settle() {
+	w.settling = true // nobody writes any more
 	for range 4 {
 		for _, p := range w.phones {
 			w.send(p, false)
@@ -512,6 +515,11 @@ func (w *devWorld) settle() {
 				w.fail("phone%d has not sent %s", p.n, id)
 			}
 			got[c.path] = c.text
+		}
+		for at, text := range want {
+			if have, ok := got[at]; ok && have != text {
+				w.note("phone%d has at %s:\n%s\nthe server:\n%s", p.n, at, have, text)
+			}
 		}
 		if !maps.Equal(got, want) {
 			w.fail("phone%d has %v,\nthe server %v", p.n, slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
