@@ -716,12 +716,11 @@ func (a *applying) apply() {
 		a.failApply(err)
 		return
 	}
-	if !res.Repeated {
-		if res.Written > 0 || len(a.put) > 0 {
-			a.s.countEdit(a.c.sp.Info.TenantID)
-		}
-		a.dropDrafts(res.Files)
+	if !res.Repeated && (res.Written > 0 || len(a.put) > 0) {
+		a.s.countEdit(a.c.sp.Info.TenantID)
 	}
+	// Of a repeated change too: the server may have stopped before it came to this.
+	a.dropDrafts(res.Files)
 	out := appliedResp{Commit: res.Commit, Written: res.Written, Conflicts: []conflictResp{}, Files: make([]appliedFile, 0, len(a.in.Files))}
 	for _, x := range res.Conflicts {
 		out.Conflicts = append(out.Conflicts, conflictResp{Kind: string(x.Kind), Page: x.ID, Path: x.Path, CopyPage: x.CopyID, CopyPath: x.CopyPath})

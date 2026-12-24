@@ -372,8 +372,8 @@ func (w *devWorld) takeIn(p *worldPhone) {
 	}
 	for id, c := range p.pages {
 		named := all || was[id]
-		if f := l.files[c.from]; f != nil && f["deleted"] == true && f["page"] == id {
-			named = true
+		if f := l.files[c.from]; f != nil && (f["deleted"] == true || f["page"] != id) {
+			named = true // it is gone, or another page has its path
 		}
 		switch {
 		case here[id] || !named:
