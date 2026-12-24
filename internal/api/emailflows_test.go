@@ -72,6 +72,7 @@ func TestVerificationIsLimitedToThreeAnHourAndAskingAgainReplacesTheLink(t *test
 		c.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
 		for i := 0; i < 3; i++ {
 			c.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
+			srv.Wait(i + 1) // messages go out side by side: the third asked for is to be the third here
 		}
 		r := c.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 429, "rate_limited")
 		if r.resp.Header.Get("Retry-After") == "" {
