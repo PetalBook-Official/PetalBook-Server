@@ -421,7 +421,7 @@ func sameRemote(a, b *store.Remote) bool {
 // Gitea), or the finding that the App covers it (GitHub). A credential that
 // may not make hooks is recorded (the space polls and says why, and the refusal
 // is tried again after a day); a forge that could not be reached is tried again
-// in ten minutes. held says the caller holds remoteMu (connecting); otherwise
+// in ten minutes. held says the caller holds the space's remote lock (connecting); otherwise
 // the remote is read again under it before anything is stored, so a hook made
 // while the remote was replaced or removed does not survive that.
 func (m *Manager) ensureHook(ctx context.Context, r *store.Remote, held bool) {
@@ -484,8 +484,9 @@ func (m *Manager) ensureHook(ctx context.Context, r *store.Remote, held bool) {
 	// over the forge's answers (a test delivery that hangs holds up nothing).
 	stored, err := func() (bool, error) {
 		if !held {
-			m.remoteMu.Lock()
-			defer m.remoteMu.Unlock()
+			lk := m.remoteLock(r.SpaceID)
+			lk.Lock()
+			defer lk.Unlock()
 			cur, err := store.GetRemote(ctx, q, r.SpaceID, store.RoleContent)
 			if err != nil || !cur.Connected() || !sameRemote(cur, r) {
 				return false, nil

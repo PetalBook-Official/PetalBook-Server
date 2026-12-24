@@ -43,6 +43,7 @@ type assetFixture struct {
 
 func newAssetFixture(t *testing.T, st *store.Store, mod ...func(*Options)) *assetFixture {
 	t.Helper()
+	noCooldown(t, st)
 	f := remoteManager(t, st, mod...)
 	remote := filterBare(t)
 	seedRemote(t, remote, 1)

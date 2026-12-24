@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -37,6 +38,19 @@ type jobResp struct {
 	// Result is what the rebuild from the site's storage organisation made: the
 	// spaces it made again, so they can be handed over.
 	Result json.RawMessage `json:"result,omitempty"`
+	// Step is where a job that names its steps is, Started when its last run
+	// began, NotBefore when a waiting job goes on.
+	Step      string `json:"step,omitempty"`
+	Started   string `json:"started,omitempty"`
+	NotBefore string `json:"notBefore,omitempty"`
+	// Code says why a connection or a move of a space failed, and Retryable
+	// that a connection may be tried again.
+	Code      string `json:"code,omitempty"`
+	Retryable bool   `json:"retryable,omitempty"`
+	// Address and Branch are the repository a connection is for, told to those
+	// who manage the space's remote.
+	Address string `json:"address,omitempty"`
+	Branch  string `json:"branch,omitempty"`
 }
 
 func jobOf(j *store.Job) jobResp {
@@ -51,6 +65,22 @@ func jobOf(j *store.Job) jobResp {
 	}
 	if j.Kind == store.JobSiteRebuild && len(j.Result) > 0 {
 		out.Result = j.Result
+	}
+	out.Step = j.Step
+	if !j.Started.IsZero() {
+		out.Started = rfc3339(j.Started)
+	}
+	if j.State == store.JobQueued && !j.NotBefore.IsZero() {
+		out.NotBefore = rfc3339(j.NotBefore)
+	}
+	if j.State == store.JobFailed && len(f) > 0 {
+		switch j.Kind {
+		case store.JobRemoteConnect:
+			out.Code = f[len(f)-1].Code
+			out.Retryable = spaces.ConnectRetryable(out.Code)
+		case store.JobStorageMove, spaces.MoveKind:
+			out.Code = f[len(f)-1].Code
+		}
 	}
 	if !j.Expires.IsZero() {
 		e := rfc3339(j.Expires)
@@ -71,7 +101,7 @@ func (c *call) jobOf(j *store.Job) jobResp {
 		}
 		if j.State == store.JobQueued || j.State == store.JobRunning {
 			// While it is made, when it started and last moved are the site's too.
-			out.Updated = out.Created
+			out.Updated, out.Started = out.Created, ""
 		}
 	}
 	return out
@@ -92,12 +122,14 @@ func jobKeyOf(kind string) authz.Key {
 		return authz.SiteStorageManage
 	case store.JobTenantMerge:
 		return authz.SiteTenantsManage
+	case store.JobRemoteConnect:
+		return authz.TenantSpacesManage
 	}
 	return authz.TenantBulkRun
 }
 
 // jobKinds are the kinds a person may follow, in a list.
-var jobKinds = []string{bulkKindName, store.JobExport, store.JobRecycleMove, store.JobRecycleRestore, store.JobRecyclePurge, store.JobAuditPurge, store.JobStorageMove, store.JobSiteRebuild, store.JobTenantMove, store.JobTenantMerge}
+var jobKinds = []string{bulkKindName, store.JobExport, store.JobRecycleMove, store.JobRecycleRestore, store.JobRecyclePurge, store.JobAuditPurge, store.JobStorageMove, store.JobSiteRebuild, store.JobTenantMove, store.JobTenantMerge, store.JobRemoteConnect}
 
 func (s *server) adminGetJob(c *call) {
 	j, err := s.jobs.Get(c.r.Context(), c.reach(), c.r.PathValue("id"))
@@ -148,7 +180,7 @@ func (s *server) adminListJobs(c *call) {
 			known = known || kk == k
 		}
 		if !known {
-			writeError(c.w, http.StatusBadRequest, "invalid", "Kind is bulk, export, recycle.move, recycle.restore, recycle.purge, audit.purge, storage.move, storage.rebuild, tenant.move or tenant.merge.")
+			writeError(c.w, http.StatusBadRequest, "invalid", "Kind is bulk, export, recycle.move, recycle.restore, recycle.purge, audit.purge, storage.move, storage.rebuild, tenant.move, tenant.merge or remote.connect.")
 			return
 		}
 		kinds = []string{k}

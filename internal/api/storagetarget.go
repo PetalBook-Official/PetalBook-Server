@@ -367,7 +367,11 @@ func (s *server) tenantPutStorageTarget(c *call) {
 			if err != nil {
 				return err
 			}
-			if counts[cur.ID] == 0 {
+			moving, err := store.TargetMoveHolds(ctx, q, cur.ID)
+			if err != nil {
+				return err
+			}
+			if counts[cur.ID]+moving == 0 {
 				err = store.DeleteStorageTarget(ctx, q, cur.ID)
 			} else {
 				cur.InUse, cur.Updated = false, now
@@ -458,7 +462,11 @@ func (s *server) tenantDeleteStorageTarget(c *call) {
 		if err != nil {
 			return err
 		}
-		if spaces = counts[cur.ID]; spaces > 0 {
+		moving, err := store.TargetMoveHolds(ctx, q, cur.ID)
+		if err != nil {
+			return err
+		}
+		if spaces = counts[cur.ID] + moving; spaces > 0 {
 			return errTargetInUse
 		}
 		gone = *cur
