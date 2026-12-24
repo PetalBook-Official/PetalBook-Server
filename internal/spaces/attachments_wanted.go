@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path"
@@ -12,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"petalbook.app/core/engine/export"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetrepo"
 	"petalbook.app/server/internal/store"
@@ -52,24 +52,33 @@ func openWanted(ctx context.Context, retry *space.Retry, rel string, open openAs
 }
 
 // zipWanted adds the attachments at rels to an archive, under assets/ of folder.
-// What cannot be had is in the answer, a line each, and the archive goes on.
-func (m *Manager) zipWanted(ctx context.Context, zw *zip.Writer, retry *space.Retry, folder string, rels []string, open openAsset) (notIncluded []string) {
+// What cannot be had is in the answer, one each, and the archive goes on; code is
+// that of one that open (the bucket's or the repository's) cannot provide.
+func (m *Manager) zipWanted(ctx context.Context, zw *zip.Writer, retry *space.Retry, folder string, rels []string, open openAsset, code string) (notIncluded []export.Lack) {
 	ctx, own := m.wanted(ctx)
 	if retry == nil {
 		retry = own
 	}
+	lack := func(code, rel string, err error) {
+		if err != nil {
+			m.log.Warn("an export could not include an attachment", "path", "assets/"+rel, "error", err)
+		}
+		notIncluded = append(notIncluded, export.Lack{Code: code, Path: "assets/" + rel})
+	}
 	for _, rel := range rels {
 		if ctx.Err() != nil {
-			return append(notIncluded, "stopped before the attachment "+rel)
+			// The export ends here, and no code says so of one file.
+			lack("", rel, nil)
+			return notIncluded
 		}
 		clean := path.Clean(rel)
 		if path.IsAbs(clean) || strings.HasPrefix(clean, "../") || clean == ".." {
-			notIncluded = append(notIncluded, "assets/"+rel+": its name cannot be used in an archive")
+			lack(export.LackName, rel, nil)
 			continue
 		}
 		f, _, err := openWanted(ctx, retry, rel, open)
 		if err != nil {
-			notIncluded = append(notIncluded, "assets/"+rel+": "+err.Error())
+			lack(code, rel, err)
 			continue
 		}
 		w, werr := zw.CreateHeader(&zip.FileHeader{Name: path.Join(folder, "assets", clean), Method: zip.Deflate})
@@ -78,7 +87,7 @@ func (m *Manager) zipWanted(ctx context.Context, zw *zip.Writer, retry *space.Re
 		}
 		f.Close()
 		if werr != nil {
-			notIncluded = append(notIncluded, "assets/"+rel+": "+werr.Error())
+			lack(export.LackUnreadable, rel, werr)
 		}
 	}
 	return notIncluded
@@ -87,38 +96,65 @@ func (m *Manager) zipWanted(ctx context.Context, zw *zip.Writer, retry *space.Re
 // recycledAssets says which attachments the archive of a recycled space lacks:
 // those kept outside the space's files are not fetched for it. missing is how many,
 // 0 when that is not known (a repository's).
-func (m *Manager) recycledAssets(ctx context.Context, spaceID, assetsURL string) (lines []string, missing int) {
+func (m *Manager) recycledAssets(ctx context.Context, spaceID, assetsURL string) (lacks []export.Lack, missing int) {
 	if assetsURL != "" {
-		return []string{"the attachments in the attachment repository are not in the export of a space in the recycle bin: they are in the repository named in REMOTE.txt"}, 0
+		return []export.Lack{{Code: export.LackRecycledRepository}}, 0
 	}
 	objs, err := store.BucketObjects(ctx, m.opt.Store.Q(), spaceID)
 	if err != nil {
-		return []string{"the attachments in the bucket could not be listed"}, 0
+		m.log.Warn("an export could not list the attachments in the bucket", "space", spaceID, "error", err)
+		return []export.Lack{{Code: export.LackBucketList}}, 0
 	}
-	var out []string
 	for _, o := range objs {
-		out = append(out, "assets/"+o.Path+": it is in the attachment bucket, and is not in the export of a space in the recycle bin")
+		lacks = append(lacks, export.Lack{Code: export.LackRecycledBucket, Path: "assets/" + o.Path})
 	}
-	return out, len(out)
+	return lacks, len(lacks)
+}
+
+// linesOf are the lacks in English, a line each.
+func linesOf(lacks []export.Lack) []string {
+	lines := make([]string, len(lacks))
+	for i, l := range lacks {
+		lines[i] = l.Line()
+	}
+	return lines
+}
+
+// printable is s with no control characters: a file in a repository may have any name.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// printableLacks are the lacks with no control characters in their names.
+func printableLacks(lacks []export.Lack) []export.Lack {
+	out := make([]export.Lack, len(lacks))
+	for i, l := range lacks {
+		l.Space, l.Path = printable(l.Space), printable(l.Path)
+		out[i] = l
+	}
+	return out
 }
 
 // exportResult is what the job of an export that is done keeps: the file, and
-// what it lacks (missing attachments, of which warnings has a line each).
-func exportResult(id string, warnings []string, missing int) store.ExportResult {
-	n := len(warnings)
-	if n > maxWarnings {
-		warnings = append(warnings[:maxWarnings:maxWarnings], fmt.Sprintf("and %d more: NOT-INCLUDED.txt in the archive lists them all", n-maxWarnings))
+// what it lacks: warnings has a line and lacks one for each, in the same order,
+// and missing is how many attachments that is.
+func exportResult(id string, warnings []string, lacks []export.Lack, missing int) store.ExportResult {
+	lacks = printableLacks(lacks)
+	if n := len(warnings); n > maxWarnings {
+		more := export.Lack{Code: export.LackMore, Count: n - maxWarnings}
+		warnings = append(warnings[:maxWarnings:maxWarnings], more.Line())
+		lacks = append(lacks[:maxWarnings:maxWarnings], more)
 	}
 	lines := make([]string, len(warnings))
 	for i, w := range warnings {
-		lines[i] = strings.Map(func(r rune) rune { // a file in a repository may have any name
-			if unicode.IsControl(r) {
-				return ' '
-			}
-			return r
-		}, w)
+		lines[i] = printable(w)
 	}
-	return store.ExportResult{Path: path.Join("exports", id+".zip"), Warnings: strings.Join(lines, "\n"), Missing: missing}
+	return store.ExportResult{Path: path.Join("exports", id+".zip"), Warnings: strings.Join(lines, "\n"), Lacks: lacks, Missing: missing}
 }
 
 // exportAssetsReady brings the table of the space's attachment repository up to

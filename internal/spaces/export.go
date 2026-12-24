@@ -236,6 +236,7 @@ func (m *Manager) StartExport(ctx context.Context, req ExportRequest) (*store.Jo
 // priority, resting as it writes (lowprio).
 func (m *Manager) runExport(ctx context.Context, j *store.Job, p *jobs.Progress) (err error) {
 	lowprio.Run(func() { err = m.runArchive(ctx, j, p) })
+	keepFailure(ctx, p, err)
 	if errors.Is(err, ErrExportDenied) {
 		return errors.New(exportMessage(err))
 	}
@@ -272,7 +273,7 @@ func (m *Manager) runArchive(ctx context.Context, j *store.Job, p *jobs.Progress
 		p.Step(n, cw.n-sent)
 		sent = cw.n
 	}
-	warnings, missing, err := m.writeExport(ctx, j, zip.NewWriter(cw), cw, params, step, pace)
+	lacks, missing, err := m.writeExport(ctx, j, zip.NewWriter(cw), cw, params, step, pace)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -288,7 +289,7 @@ func (m *Manager) runArchive(ctx context.Context, j *store.Job, p *jobs.Progress
 		return err
 	}
 	step(0)
-	res, _ := json.Marshal(exportResult(j.ID, warnings, missing))
+	res, _ := json.Marshal(exportResult(j.ID, linesOf(lacks), lacks, missing))
 	p.SetResult(res)
 	return nil
 }
@@ -323,24 +324,24 @@ type exportedDraft struct {
 	Updated  time.Time       `json:"updated"`
 }
 
-func (m *Manager) writeExport(ctx context.Context, j *store.Job, zw *zip.Writer, cw *countWriter, params store.ExportParams, step func(n int64), pace *lowprio.Pacer) (warnings []string, missing int, err error) {
+func (m *Manager) writeExport(ctx context.Context, j *store.Job, zw *zip.Writer, cw *countWriter, params store.ExportParams, step func(n int64), pace *lowprio.Pacer) (lacks []export.Lack, missing int, err error) {
 	used := map[string]bool{}
 	_, retry := m.wanted(ctx) // one for all the spaces: what is lost on files that do not come adds up
 	for _, src := range params.Spaces {
 		if err := pace.Wait(ctx); err != nil {
-			return warnings, missing, err
+			return lacks, missing, err
 		}
 		if err := m.mayStillExport(ctx, j, src); err != nil {
-			return warnings, missing, err
+			return lacks, missing, err
 		}
-		w, n, err := m.exportSource(ctx, zw, retry, j.ID, src, params.History, used)
-		warnings, missing = append(warnings, w...), missing+n
+		l, n, err := m.exportSource(ctx, zw, retry, j.ID, src, params.History, used)
+		lacks, missing = append(lacks, l...), missing+n
 		if err != nil {
-			return warnings, missing, err
+			return lacks, missing, err
 		}
 		step(1)
 	}
-	return warnings, missing, zw.Close()
+	return lacks, missing, zw.Close()
 }
 
 // folderFor is the folder of a space in the zip: its name and its id.
@@ -357,7 +358,7 @@ func folderFor(name, id string, used map[string]bool) string {
 	return dir
 }
 
-func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space.Retry, job string, src store.ExportSource, history bool, used map[string]bool) (warnings []string, missing int, err error) {
+func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space.Retry, job string, src store.ExportSource, history bool, used map[string]bool) (lacks []export.Lack, missing int, err error) {
 	q := m.opt.Store.Q()
 	var (
 		name, spaceID string
@@ -387,7 +388,8 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 			drafts = append(drafts, exportedDraft{Page: d.PageID, UserID: d.UserID, Username: d.Username, BaseRev: d.BaseRev, Meta: rawJSON(d.Meta), Body: d.Body, Held: d.Held, Updated: d.Updated})
 		}
 		if !pathExists(clone) {
-			return []string{name + ": the space was evicted when it was deleted, so there are no files to export"}, 0, m.writeSmall(zw, folderFor(name, spaceID, used), drafts, remoteURL, assetsURL, nil)
+			none := []export.Lack{{Code: export.LackNoFiles, Space: name}}
+			return none, 0, m.writeSmall(zw, folderFor(name, spaceID, used), drafts, remoteURL, assetsURL, none)
 		}
 	default:
 		sp, err := store.GetSpace(ctx, q, store.AllTenants(), src.Space)
@@ -427,39 +429,40 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 	repo := gitstore.New(gitstore.Options{Dir: clone})
 	if head := repo.Head(ctx); head != "" {
 		if err := m.zipArchive(ctx, zw, repo, head, folder); err != nil {
-			return warnings, missing, fmt.Errorf("%s: %w", name, err)
+			return lacks, missing, fmt.Errorf("%s: %w", name, err)
 		}
 	}
 	if history {
 		tmp, err := m.bundleTemp(job)
 		if err != nil {
-			return warnings, missing, fmt.Errorf("%s: the history could not be bundled: %w", name, err)
+			return lacks, missing, fmt.Errorf("%s: the history could not be bundled: %w", name, err)
 		}
 		defer os.Remove(tmp) // also when it could not be made whole
 		if err := repo.Bundle(ctx, tmp); err != nil {
-			return warnings, missing, fmt.Errorf("%s: the history could not be bundled: %w", name, err)
+			return lacks, missing, fmt.Errorf("%s: the history could not be bundled: %w", name, err)
 		}
 		err = m.zipFile(zw, path.Join(folder, "history.bundle"), tmp)
 		os.Remove(tmp)
 		if err != nil {
-			return warnings, missing, err
+			return lacks, missing, err
 		}
 	}
-	var assetWarn []string
+	var assets []export.Lack
 	switch {
 	case src.Item != "":
-		assetWarn, missing = m.recycledAssets(ctx, spaceID, assetsURL)
+		assets, missing = m.recycledAssets(ctx, spaceID, assetsURL)
 	case assetsURL != "":
-		assetWarn = m.zipAssets(ctx, zw, retry, spaceID, folder)
-		missing = len(assetWarn)
+		assets = m.zipAssets(ctx, zw, retry, spaceID, folder)
+		missing = len(assets)
 	case m.bucketActive(ctx, spaceID) != nil:
-		assetWarn = m.zipBucketAssets(ctx, zw, retry, spaceID, folder)
-		missing = len(assetWarn)
+		assets = m.zipBucketAssets(ctx, zw, retry, spaceID, folder)
+		missing = len(assets)
 	}
-	for _, w := range assetWarn {
-		warnings = append(warnings, name+": "+w)
+	for _, l := range assets {
+		l.Space = name
+		lacks = append(lacks, l)
 	}
-	return warnings, missing, m.writeSmall(zw, folder, drafts, remoteURL, assetsURL, assetWarn)
+	return lacks, missing, m.writeSmall(zw, folder, drafts, remoteURL, assetsURL, assets)
 }
 
 // bundleTemp makes the file a space's history is bundled into for an export job,
@@ -487,7 +490,7 @@ func rawJSON(s string) json.RawMessage {
 }
 
 // writeSmall writes the drafts, the addresses and what could not be included.
-func (m *Manager) writeSmall(zw *zip.Writer, folder string, drafts []exportedDraft, remoteURL, assetsURL string, notIncluded []string) error {
+func (m *Manager) writeSmall(zw *zip.Writer, folder string, drafts []exportedDraft, remoteURL, assetsURL string, notIncluded []export.Lack) error {
 	put := func(name string, data []byte) error {
 		w, err := zw.Create(path.Join(folder, name))
 		if err != nil {
@@ -520,7 +523,7 @@ func (m *Manager) writeSmall(zw *zip.Writer, folder string, drafts []exportedDra
 		return err
 	}
 	if len(notIncluded) > 0 {
-		return put(export.MissingFile, []byte("These attachments are not in the export:\n以下附件未包含在导出中：\n\n"+strings.Join(notIncluded, "\n")+"\n"))
+		return put(export.MissingFile, []byte(export.LackList(printableLacks(notIncluded))))
 	}
 	return nil
 }
@@ -587,11 +590,12 @@ func (m *Manager) zipFile(zw *zip.Writer, name, file string) error {
 // zipAssets adds the files of the space's attachment repository, fetching each
 // that is not on the server. What cannot be had is listed, and the export goes on
 // with a note in the zip, so that it is clear what it lacks.
-func (m *Manager) zipAssets(ctx context.Context, zw *zip.Writer, retry *space.Retry, spaceID, folder string) (notIncluded []string) {
+func (m *Manager) zipAssets(ctx context.Context, zw *zip.Writer, retry *space.Retry, spaceID, folder string) (notIncluded []export.Lack) {
 	repo, _, err := m.assetRepo(ctx, spaceID)
 	if err != nil || repo == nil {
 		if err != nil {
-			return []string{"the attachment repository could not be opened: " + err.Error()}
+			m.log.Warn("an export could not open the attachment repository", "space", spaceID, "error", err)
+			return []export.Lack{{Code: export.LackRepositoryList}}
 		}
 		return nil
 	}
@@ -600,7 +604,7 @@ func (m *Manager) zipAssets(ctx context.Context, zw *zip.Writer, retry *space.Re
 		// damaged clone, and the note below says what that leaves out.
 		repo.Refresh(ctx, true)
 		if !repo.Known() || m.assetsDamaged(spaceID) {
-			notIncluded = append(notIncluded, "attachments that are not listed here may be missing: they are not in this export, because the attachment repository cannot be read or is being made again; export again later")
+			notIncluded = append(notIncluded, export.Lack{Code: export.LackRepositoryList})
 		}
 	}
 	files := repo.Files()
@@ -609,7 +613,7 @@ func (m *Manager) zipAssets(ctx context.Context, zw *zip.Writer, retry *space.Re
 		rels = append(rels, rel)
 	}
 	sort.Strings(rels)
-	return append(notIncluded, m.zipWanted(ctx, zw, retry, folder, rels, repo.Open)...)
+	return append(notIncluded, m.zipWanted(ctx, zw, retry, folder, rels, repo.Open, export.LackRepository)...)
 }
 
 // DeleteExportFile removes the file of an export, whatever the job's state:

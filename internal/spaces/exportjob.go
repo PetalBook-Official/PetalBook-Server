@@ -251,30 +251,70 @@ func (m *Manager) checkExportCaps(ctx context.Context, req ExportRequest, used i
 	return nil
 }
 
-// exportMessage is what a failed export tells its person: a plain sentence, never a
-// path or a system's error (the real one is logged).
-func exportMessage(err error) string {
+// exportFailure is what a failed export tells its person: a code and a plain
+// sentence of the same error, never a path or a system's error (the real one is
+// logged).
+func exportFailure(err error) (code, message string) {
 	switch {
 	case errors.Is(err, ErrExportsFull):
-		return "The exports already take the room they may. Delete one, or try again later."
+		return export.FailedFull, "The exports already take the room they may. Delete one, or try again later."
 	case errors.Is(err, export.ErrEmpty):
-		return "There are no pages to export there."
+		return export.FailedNoPages, "There are no pages to export there."
 	case errors.Is(err, space.ErrNotFound), errors.Is(err, ErrNotFound):
-		return "The space or the folder is not there any more."
+		return export.FailedNotFound, "The space or the folder is not there any more."
 	case errors.Is(err, ErrExportDenied):
-		return "You can no longer export this space."
+		return export.FailedForbidden, "You can no longer export this space."
 	case errors.Is(err, ErrDisabled):
-		return "The space is switched off."
+		return export.FailedDisabled, "The space is switched off."
 	case errors.Is(err, context.Canceled):
-		return "The export was canceled."
+		return export.FailedCanceled, "The export was canceled."
 	}
-	return "The server could not make the export. Try again later."
+	return export.FailedOther, "The server could not make the export. Try again later."
+}
+
+// exportMessage is the sentence of exportFailure.
+func exportMessage(err error) string {
+	_, message := exportFailure(err)
+	return message
+}
+
+// keepFailure puts the code of why an export failed into its job's result. An
+// export whose context has ended was stopped, by a person or by the server, and
+// the state it ends in says so (ExportErrorCode).
+func keepFailure(ctx context.Context, p *jobs.Progress, err error) {
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	code, _ := exportFailure(err)
+	b, _ := json.Marshal(store.ExportResult{ErrorCode: code})
+	p.SetResult(b)
+}
+
+// ExportErrorCode is why an export job failed, "" for one that did not.
+func ExportErrorCode(j *store.Job) string {
+	switch j.State {
+	case store.JobQueued, store.JobRunning, store.JobDone:
+		return ""
+	case store.JobCancelled:
+		return export.FailedCanceled
+	case store.JobInterrupted:
+		return export.FailedInterrupted
+	}
+	if code := store.ExportResultOf(j).ErrorCode; code != "" {
+		return code
+	}
+	// Nothing was written but the state: a start gave up on one that a stop broke.
+	if j.Error == "" && len(j.Failed) == 0 {
+		return export.FailedInterrupted
+	}
+	return export.FailedOther
 }
 
 // runSpaceExport makes the export of one space, on a thread of its own at the
 // lowest priority.
 func (m *Manager) runSpaceExport(ctx context.Context, j *store.Job, p *jobs.Progress) (err error) {
 	lowprio.Run(func() { err = m.spaceExport(ctx, j, p) })
+	keepFailure(ctx, p, err)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		m.log.Warn("an export of a space failed", "export", j.ID, "error", err)
 		return errors.New(exportMessage(err))
@@ -352,8 +392,9 @@ func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progres
 		return err
 	}
 	p.Step(0, 0)
+	// A person's lines are only paths, and have no code.
 	missing := ex.Missing()
-	b, _ := json.Marshal(exportResult(j.ID, missing, len(missing)))
+	b, _ := json.Marshal(exportResult(j.ID, missing, make([]export.Lack, len(missing)), len(missing)))
 	p.SetResult(b)
 	return nil
 }
@@ -519,6 +560,7 @@ func (m *Manager) exportEnded(ctx context.Context, j *store.Job) {
 		ev = notify.ExportFailed
 		detail["error"] = j.Error
 		payload["error"] = j.Error
+		payload["errorCode"] = ExportErrorCode(j)
 	}
 	to := []string{j.MadeBy}
 	if admin && j.State == store.JobDone && missing == 0 {

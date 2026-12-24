@@ -46,8 +46,12 @@ type myExportResp struct {
 	Finished string        `json:"finished,omitempty"`
 	Expires  string        `json:"expires"`
 	Error    string        `json:"error"`
-	Warnings []string      `json:"warnings"`
-	Missing  int           `json:"missing"`
+	// ErrorCode and Lacks say Error and Warnings for a program (docs/api.md, "Why
+	// an export failed or lacks something").
+	ErrorCode string        `json:"errorCode"`
+	Warnings  []string      `json:"warnings"`
+	Lacks     []export.Lack `json:"lacks"`
+	Missing   int           `json:"missing"`
 }
 
 type myExportLimits struct {
@@ -75,7 +79,7 @@ func expiresOf(j *store.Job) string {
 
 func myExportOf(j *store.Job, open map[string]bool, now time.Time) myExportResp {
 	params := store.ExportParamsOf(j)
-	out := myExportResp{ID: j.ID, State: exportStateOf(j), Kind: "space", Folder: params.Folder, Format: params.Format, Created: rfc3339(j.Created), Expires: expiresOf(j), Warnings: []string{}}
+	out := myExportResp{ID: j.ID, State: exportStateOf(j), Kind: "space", Folder: params.Folder, Format: params.Format, Created: rfc3339(j.Created), Expires: expiresOf(j), ErrorCode: spaces.ExportErrorCode(j), Warnings: []string{}, Lacks: []export.Lack{}}
 	if j.Subject == store.ExportSubjectAccount {
 		out.Kind, out.Format = "account", "account"
 	} else if len(params.Spaces) > 0 {
@@ -88,7 +92,7 @@ func myExportOf(j *store.Job, open map[string]bool, now time.Time) myExportResp 
 		if !j.Expires.IsZero() && j.Expires.Before(now) {
 			out.State = exportExpired
 		}
-		out.Warnings, out.Missing = exportLacks(j)
+		out.Warnings, out.Lacks, out.Missing = exportLacks(j)
 	case exportFailed:
 		out.Error = j.Error
 		if out.Error == "" {

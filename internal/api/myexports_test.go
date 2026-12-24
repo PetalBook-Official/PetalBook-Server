@@ -412,8 +412,14 @@ func TestAnExportThatOutgrowsItsRoomFailsAndSaysSo(t *testing.T) {
 		f := newMyExFx(t, a)
 		id := jobIDOf(f.start(t, f.memA, "", "md").want(t, 202, ""))
 		row := waitMine(t, f.memA, id)
-		if row["state"] != "failed" || row["error"] == "" || strings.Contains(row["error"].(string), "/") {
+		if row["state"] != "failed" || row["error"] == "" || strings.Contains(row["error"].(string), "/") ||
+			row["errorCode"] != "exports_full" || len(anyList(row["lacks"])) != 0 || row["lacks"] == nil {
 			t.Fatalf("%v", row)
+		}
+		for _, it := range f.memA.do("GET", "/api/exports", nil).want(t, 200, "").body["items"].([]any) {
+			if got := it.(map[string]any); got["id"] == id && (got["errorCode"] != "exports_full" || got["lacks"] == nil) {
+				t.Fatalf("in the list: %v", got)
+			}
 		}
 		f.memA.do("GET", "/api/exports/"+id+"/download", nil).want(t, 404, "not_found")
 		for _, name := range []string{a.exportFileOf(id), a.exportFileOf(id) + ".tmp"} {
@@ -426,7 +432,8 @@ func TestAnExportThatOutgrowsItsRoomFailsAndSaysSo(t *testing.T) {
 			notes = f.memA.do("GET", "/api/notifications?kind=export_failed", nil).want(t, 200, "").body["items"].([]any)
 			return len(notes) == 1
 		})
-		if len(notes) != 1 || notes[0].(map[string]any)["ref"] != id || notes[0].(map[string]any)["payload"].(map[string]any)["error"] != row["error"] {
+		if len(notes) != 1 || notes[0].(map[string]any)["ref"] != id || notes[0].(map[string]any)["payload"].(map[string]any)["error"] != row["error"] ||
+			notes[0].(map[string]any)["payload"].(map[string]any)["errorCode"] != "exports_full" {
 			t.Fatalf("%v", notes)
 		}
 		a.auth.FlushAudit(context.Background())

@@ -162,6 +162,7 @@ func (m *Manager) checkAccountExportAsk(ctx context.Context, by string, now time
 // runAccountExport makes the account data, on a thread of its own at the lowest priority.
 func (m *Manager) runAccountExport(ctx context.Context, j *store.Job, p *jobs.Progress) (err error) {
 	lowprio.Run(func() { err = m.accountExport(ctx, j, p) })
+	keepFailure(ctx, p, err)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		m.log.Warn("an export of account data failed", "export", j.ID, "error", err)
 		return errors.New(exportMessage(err))
