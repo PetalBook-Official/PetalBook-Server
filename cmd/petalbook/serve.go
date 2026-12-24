@@ -28,6 +28,7 @@ import (
 	"petalbook.app/core/engine/index"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
+	"petalbook.app/server/internal/appui"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/avatar"
 	"petalbook.app/server/internal/connections"
@@ -56,6 +57,9 @@ type serveConfig struct {
 	publicURL string
 	// publishURL is --publish-url: the address that serves public pages alone.
 	publishURL string
+	// interfaceDir is --interface-dir, the folder of the interface updates for
+	// the apps; interfaceKey and interfaceReserve are the public keys of the lists.
+	interfaceDir, interfaceKey, interfaceReserve string
 	// tenantHostBase is --tenant-host-base: {slug}.<base> serves each organisation.
 	tenantHostBase                             string
 	trustedProxies                             []string
@@ -176,6 +180,9 @@ password, prefer PETALBOOK_DATABASE and note that the URL is never logged.`,
 	f.StringVar(&c.publicURL, "public-url", "", "accounts mode: the address people use, e.g. https://notes.example.com (decides whether cookies are Secure, and is accepted as the server's own origin; required for providers)")
 	f.StringVar(&c.publishURL, "publish-url", "", "accounts mode: serve public pages only on this host, e.g. https://pub.example.com (the app's host then sends /p/ there, and the app's cookies never go with a public page; needs --public-url)")
 	f.StringVar(&c.tenantHostBase, "tenant-host-base", "", "accounts mode: serve every organisation also at {slug}.<this host>, e.g. notes.example.com (a wildcard DNS name and certificate the operator provides; needs --public-url); an organisation's administrators may add hosts of their own, which a reverse proxy asks GET /api/tls/allowed?domain= about")
+	f.StringVar(&c.interfaceDir, "interface-dir", "", "accounts mode: the folder of the signed interface updates for the apps, <platform>.list and <platform>/<version>.zip as Core's scripts/interface makes them; served at /app/ui/ (without it no updates are offered; needs --interface-key)")
+	f.StringVar(&c.interfaceKey, "interface-key", "", "accounts mode: the public key in use for the lists in --interface-dir, 64 hex digits (never the private key: the server does not need it)")
+	f.StringVar(&c.interfaceReserve, "interface-reserve-key", "", "accounts mode: the public key in reserve for the lists in --interface-dir, 64 hex digits; once a list signed with it was offered, lists of --interface-key are refused")
 	f.StringSliceVar(&c.trustedProxies, "trusted-proxy", nil, "address or CIDR of a reverse proxy whose X-Forwarded-For is believed when limiting sign-in attempts (repeatable, or comma-separated)")
 	f.StringVar(&c.name, "name", space.DefaultName, "single-user mode: display name; used when the space is created, otherwise space.yml decides unless this is given")
 	f.StringVar(&c.stateDir, "state-dir", "", "single-user mode: where the index and state database are kept (default: <space>/.git/petalbook-state)")
@@ -225,6 +232,7 @@ type checked struct {
 	publishURL string
 	// tenantHostBase is --tenant-host-base, normalised (host[:port]); "" if none.
 	tenantHostBase string
+	interfaceKeys  appui.Keys
 	proxies        []netip.Prefix
 	accounts       bool
 }
@@ -302,7 +310,18 @@ func (c serveConfig) check() (*checked, error) {
 		if c.publicURL != "" || len(c.trustedProxies) > 0 || c.publishURL != "" || c.tenantHostBase != "" {
 			return nil, errors.New("--public-url, --publish-url, --tenant-host-base and --trusted-proxy are for accounts mode (--data)")
 		}
+		if c.interfaceDir != "" || c.interfaceKey != "" || c.interfaceReserve != "" {
+			return nil, errors.New("--interface-dir, --interface-key and --interface-reserve-key are for accounts mode (--data)")
+		}
 		return &out, nil
+	}
+	if (c.interfaceDir == "") != (c.interfaceKey == "") || c.interfaceDir == "" && c.interfaceReserve != "" {
+		return nil, errors.New("--interface-dir and --interface-key go together; --interface-reserve-key needs both")
+	}
+	if c.interfaceDir != "" {
+		if out.interfaceKeys, err = appui.ParseKeys(c.interfaceKey, c.interfaceReserve); err != nil {
+			return nil, fmt.Errorf("--interface-key and --interface-reserve-key: %w", err)
+		}
 	}
 	if c.publicURL != "" {
 		if out.publicURL, err = parsePublicURL(c.publicURL); err != nil {
@@ -606,6 +625,9 @@ func runServe(ctx context.Context, c serveConfig) error {
 		webOpts = append(webOpts, webui.WithCaptcha(func(r *http.Request) []string { return svc.CaptchaProviders(r.Context()) }))
 	}
 	webApp := webui.New(webFS(log), webOpts...)
+	// Before the server answers: the files fit the list, or nothing is offered.
+	interfaces := appui.New(appui.Options{Dir: c.interfaceDir, Keys: cfg.interfaceKeys, Store: st, ClientAddr: handler.ClientAddr, Log: log})
+	interfaces.Check(ctx)
 	// Requests still running when the shutdown's grace ends are cancelled,
 	// and the git commands they run (a clone, a push) with them. The cause tells them from those the client
 	// gave up (the log's lines).
@@ -614,7 +636,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	srv := &http.Server{
 		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		// /api/, /mcp and the endpoints of the authorization server are the API's.
-		Handler:           withPublicPages(handler, localapi.WithWebApp(handler, webApp, api.HandlesPath)),
+		Handler:           withPublicPages(handler, localapi.WithWebApp(interfaces, localapi.WithWebApp(handler, webApp, api.HandlesPath), appui.Handles)),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      5 * time.Minute, // a reindex of a large space is slow
@@ -663,6 +685,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		run(linkTokens.Run)
 		run(dom.Run)
 		run(hosts.Run)
+		run(interfaces.Run)
 		run(fgs.RunReload)
 		run(ghm.RunReload)
 		if mgr.PushEnabled() {

@@ -79,6 +79,24 @@ docker run -d --name petalbook -p 8080:8080 -v petalbook-data:/data \
 要把宿主机目录挂到 `/data`，用 `--user` 指定能写它的用户。发布版本的二进制和镜像由 `v*` 标签触发
 （`.github/workflows/release.yml`）。
 
+**给应用的界面更新。** 只有应用所连接的那台服务器需要设置；不设置时，`/app/ui/`
+会说明没有可提供的更新。文件在另一台机器上用 Core 的 `scripts/interface` 制作并签名
+（[步骤](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/CONTRIBUTING.zh-CN.md#应用界面的更新)）；
+私钥和发布记录都不放到服务器上。
+
+```bash
+./petalbook serve --data ~/petalbook-data --public-url https://notes.example.com \
+  --interface-dir /srv/petalbook-interfaces --interface-key <公钥> --interface-reserve-key <备用公钥>
+```
+
+文件夹里是 `ios.list` 和 `ios/<版本>.zip`（`android`、`desktop` 相同），服务器只需要读取权限。
+先上传安装包，最后上传清单，每个文件都先用别的名字上传，再改名。服务器在启动时检查这个文件夹，
+之后每 15 秒检查一次，不需要重启：签名是否正确、清单是否比上次提供的旧、每个安装包的大小和哈希值是否一致。
+错误、不完整或较旧的清单不会提供，日志会写明原因（`interface updates are not offered`）；
+在服务器运行期间，只要安装包还在，就继续提供之前的清单。重启之后只看文件夹里的清单。
+新清单的安装包不全时，停止提供，直到补全为止。要撤回一个界面，请签一份不含它的新清单；要立即停止，删除 `ios.list`。
+应用已经在使用的界面，只能由版本更高的界面替换。
+
 **一个数据目录只能有一个进程。** `serve` 在运行期间锁住数据目录
 （单用户模式下是空间的 `.git` 目录），第二个进程最多等 `--lock-wait`（默认 60 秒），然后带着提示退出；
 进程退出或崩溃时系统自动释放锁。滚动重启时，新进程会等旧进程停下，这几秒里请求得到 503，
