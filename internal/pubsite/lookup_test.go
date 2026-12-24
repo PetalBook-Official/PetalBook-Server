@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/settings"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -20,7 +21,13 @@ func TestALookupInFlightDoesNotRestoreAPreTakedownRow(t *testing.T) {
 		if err := store.PutPublish(ctx, st.Q(), "S1", "h", true); err != nil {
 			t.Fatal(err)
 		}
-		s := New(Options{Store: st, Settings: settings.Of(st), DataDir: t.TempDir()})
+		dir := t.TempDir()
+		m, err := spaces.NewAccounts(spaces.Options{Store: st, DataDir: dir, Committer: "Svc <svc@example.test>"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { m.Close() })
+		s := New(Options{Store: st, Settings: settings.Of(st), Spaces: m, DataDir: dir})
 		s.afterQuery = func() {
 			s.afterQuery = nil
 			if _, err := s.Takedown(ctx, "S1", "A", "why", ""); err != nil {

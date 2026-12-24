@@ -582,6 +582,12 @@ func (s *Service) ClearFlowCookie(base string) *http.Cookie {
 	return s.newCookie(s.cookieName(base), "", -1)
 }
 
+// PathCookie is a cookie for one path of the server only, which no other site's
+// page can make a browser send.
+func (s *Service) PathCookie(name, value, path string, ttl time.Duration) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value, Path: path, MaxAge: int(ttl / time.Second), HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteStrictMode}
+}
+
 // SessionCookie carries a new session token to the browser, for as long as
 // the session may last: the sessions.maxDays of its person's tenant (the
 // site's when the session cannot be found).

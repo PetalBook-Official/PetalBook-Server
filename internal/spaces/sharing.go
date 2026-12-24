@@ -100,16 +100,21 @@ func (m *Manager) sharingRule(ctx context.Context, tenant string) (settings.Shar
 	return settings.Of(m.opt.Store).SharingRule(ctx, tenant)
 }
 
-func (m *Manager) orgsOf(ctx context.Context, userID string) ([]orgStanding, error) {
+// orgsOf are the organisations a person stands in, and those they are suspended
+// in.
+func (m *Manager) orgsOf(ctx context.Context, userID string) (out []orgStanding, suspended []string, err error) {
 	rows, err := store.UserOrgs(ctx, m.opt.Store.Q(), userID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []orgStanding
 	for _, r := range rows {
+		if r.Suspended {
+			suspended = append(suspended, r.TenantID)
+			continue
+		}
 		out = append(out, orgStanding{tenant: r.TenantID, ceiling: authz.SpaceCeiling(r.Role)})
 	}
-	return out, nil
+	return out, suspended, nil
 }
 
 func (u *userCells) standing(tenant string) (orgStanding, bool) {
@@ -164,6 +169,7 @@ func (m *Manager) refreshOpen(ctx context.Context, spaceID string) {
 	if m.single != nil {
 		return
 	}
+	m.PageSharingChanged(spaceID)
 	ctx = context.WithoutCancel(ctx)
 	m.openMu.Lock()
 	defer m.openMu.Unlock()
