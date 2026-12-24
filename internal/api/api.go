@@ -541,7 +541,7 @@ func New(opt Options) *Handler {
 				Detail: map[string]any{"grant": g.ID, "client": g.ClientName, "scopes": g.Scopes, "spaces": g.Spaces}})
 		})
 		opt.OAuth.OnAppEnded(appEnded(opt.Auth))
-		opt.Auth.OnAppChanged(opt.OAuth.AppChanged)
+		opt.Auth.WatchApps(watchApps(opt.Auth, opt.OAuth))
 	}
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	if s.log == nil {

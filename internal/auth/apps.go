@@ -97,14 +97,38 @@ func sessionMethod(home store.Proof) string {
 	return "password"
 }
 
-// OnAppChanged sets what is called when what a device proved changed in the session of
-// its page: whoever keeps the device in memory reads it again.
-func (s *Service) OnAppChanged(f func(device string)) { s.onAppChanged.Store(&f) }
+// AppWatch is told of what this package does to devices, which whoever keeps them in
+// memory (internal/oauth) has to know.
+type AppWatch struct {
+	// Changed: what a device proved changed, or (device "") something of a person did.
+	Changed func(user, device string)
+	// Ended: the sign-ins of devices ended.
+	Ended func([]store.AppDevice)
+}
 
-func (s *Service) deviceChanged(device string) {
-	s.DropAppSessions(device)
-	if f := s.onAppChanged.Load(); f != nil {
-		(*f)(device)
+// WatchApps sets it.
+func (s *Service) WatchApps(w AppWatch) { s.appWatch.Store(&w) }
+
+func (s *Service) appChanged(user, device string) {
+	if device != "" {
+		s.DropAppSessions(device)
+	}
+	if w := s.appWatch.Load(); w != nil {
+		w.Changed(user, device)
+	}
+}
+
+func (s *Service) devicesEnded(l []store.AppDevice) {
+	if len(l) == 0 {
+		return
+	}
+	ids := make([]string, len(l))
+	for i, d := range l {
+		ids[i] = d.ID
+	}
+	s.DropAppSessions(ids...)
+	if w := s.appWatch.Load(); w != nil {
+		w.Ended(l)
 	}
 }
 
@@ -179,9 +203,9 @@ func (s *Service) proofAge(ctx context.Context, st *secState, p *Principal, tena
 	return max
 }
 
-// IdleAppProofs marks on what an app's sign-in proved the organizations whose idle time
-// has passed in gap, as idleProofs does for a session; nil when there is none.
-func (s *Service) IdleAppProofs(ctx context.Context, userID string, proofs map[string]store.Proof, gap time.Duration) (map[string]store.Proof, error) {
+// IdleAppProofs are the marks of the organizations whose idle time has passed in gap, as
+// idleProofs makes them on a session, by tenant; nil when there is none.
+func (s *Service) IdleAppProofs(ctx context.Context, userID string, gap time.Duration) (map[string]store.Proof, error) {
 	if gap <= minProofIdle {
 		return nil, nil
 	}
@@ -199,10 +223,7 @@ func (s *Service) IdleAppProofs(ctx context.Context, userID string, proofs map[s
 			continue
 		}
 		if out == nil {
-			out = make(map[string]store.Proof, len(proofs)+1)
-			for k, v := range proofs {
-				out[k] = v
-			}
+			out = map[string]store.Proof{}
 		}
 		out[t] = store.Proof{Method: store.ProofExpired, At: at, Seen: at, After: at}
 	}
@@ -225,7 +246,7 @@ func (s *Service) AppPrincipal(ctx context.Context, userID string, g *Grant, pro
 }
 
 // SignInProofs is what a finished sign-in hands to the app: what the sign-in itself
-// proved. What was verified for one organization in the session on the way, and an
+// proved, and the organization it is for if it is for one only. What was verified for one organization in the session on the way, and an
 // emergency entry, are not handed on.
 func SignInProofs(p *Principal) (map[string]store.Proof, error) {
 	home, ok := p.Proofs[store.DefaultTenantID]

@@ -343,7 +343,7 @@ func (s *server) appSignInFinish(c *call) {
 		return
 	}
 	d := &store.AppDevice{UserID: c.p.User.ID, Platform: a.platform, OS: a.os, Name: a.name, AppVersion: clientinfo.FromHeader(c.r.Header).Version, Proofs: proofs}
-	tok, again, err := s.oauth.SignInApp(ctx, d, a.was)
+	tok, again, err := s.oauth.SignInApp(ctx, d, a.was, a.session)
 	switch {
 	case errors.Is(err, store.ErrDeviceLimit):
 		writeError(c.w, http.StatusConflict, "device_limit", "You are signed in on too many devices, or added too many today. Sign out of one first.")
@@ -392,6 +392,18 @@ func appEnded(a *auth.Service) func(oauth.AppEnded) {
 		}
 		a.Audit(ev)
 	}
+}
+
+// watchApps keeps what is known of devices in memory right after what the accounts do to
+// them, and writes down the sign-ins that they ended.
+func watchApps(a *auth.Service, o *oauth.Service) auth.AppWatch {
+	return auth.AppWatch{Changed: o.AppChanged, Ended: func(l []store.AppDevice) {
+		o.AppsEnded(l)
+		for _, d := range l {
+			a.Audit(auth.AuditEvent{Kind: "device_signed_out", User: d.UserID, Tenant: store.DefaultTenantID,
+				Detail: map[string]any{"device": d.ID, "name": d.Name, "client": d.Platform, "by": "system"}})
+		}
+	}}
 }
 
 // endApps signs a person out of the apps on all their devices, as what ends their

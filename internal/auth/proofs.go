@@ -46,10 +46,10 @@ const (
 
 // ScopedTo is the one organisation a session is for ("" when it is for the
 // account: any other sign-in). Only a session made by that organisation's own
-// single sign-on through a link its domain rule made is scoped; a scoped
-// session is never made for a site administrator.
+// single sign-on through a link its domain rule made is scoped, and the sign-in of an
+// app that was finished from one; a scoped session is never made for a site administrator.
 func ScopedTo(p *Principal) string {
-	if p == nil || p.Grant != nil {
+	if p == nil || p.Grant != nil && p.Grant.Kind != GrantApp {
 		return ""
 	}
 	return p.Proofs[store.DefaultTenantID].Only
@@ -479,7 +479,7 @@ func (s *Service) changeProofsAsMember(ctx context.Context, id, tenant string, c
 	delete(s.sessions, id)
 	s.cmu.Unlock()
 	if device != "" {
-		s.deviceChanged(device)
+		s.appChanged("", device)
 	}
 	return err
 }

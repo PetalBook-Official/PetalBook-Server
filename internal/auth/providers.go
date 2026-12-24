@@ -1876,12 +1876,17 @@ func (s *Service) DeleteProvider(ctx context.Context, actorID, ip, id string, fo
 	var dropped []string
 	var left []store.DroppedPeople
 	var roles []roleChange
+	var apps []store.AppDevice
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		roles = nil
+		// The sign-ins of apps made through it end with it, as the sessions do below.
+		var err error
+		if apps, err = store.EndProviderDevices(ctx, q, id, s.now()); err != nil {
+			return err
+		}
 		// The administrator roles it gave go back first, while the person's
 		// rows say which provider gave them.
 		if cur.row.Owner != store.ProviderSite {
-			var err error
 			if roles, err = s.giveBackProviderRoles(ctx, q, cur.row.Owner, id); err != nil {
 				return err
 			}
@@ -1899,7 +1904,6 @@ func (s *Service) DeleteProvider(ctx context.Context, actorID, ip, id string, fo
 				return err
 			}
 		}
-		var err error
 		dropped, left, err = s.cfg.Spaces.DropProvider(ctx, q, id)
 		return err
 	})
@@ -1910,6 +1914,7 @@ func (s *Service) DeleteProvider(ctx context.Context, actorID, ip, id string, fo
 		return err
 	}
 	s.forgetSessions()
+	s.devicesEnded(apps)
 	s.cfg.Spaces.MembershipChanged(dropped...)
 	s.auditLeft(ctx, actorID, ip, cur.row.Slug, "provider_deleted", left)
 	s.afterProviderRoles(cur.row.Slug, ip, roles)

@@ -52,7 +52,7 @@ func newAcctFx(t *testing.T, a *acc) *acctFx {
 	// The person's own: a passkey, a token, a linked account, a notification, sign-in rows, an address.
 	f.creds["passkeyKey"] = "PASSKEY-PUBLIC-KEY-OF-X"
 	f.creds["passkeyID"] = "PASSKEY-CRED-ID-OF-X"
-	if _, err := store.SignInAppDevice(ctx, a.st.Q(), &store.AppDevice{ID: "dev-x", UserID: f.userX, Platform: "ios", OS: "ios", Name: "Phone of X", Created: now, SignedIn: now, LastSeen: now, RefreshHash: "refresh-of-x"}, ""); err != nil {
+	if _, err := store.SignInAppDevice(ctx, a.st.Q(), &store.AppDevice{ID: "dev-x", UserID: f.userX, Platform: "ios", OS: "ios", Name: "Phone of X", Created: now, SignedIn: now, LastSeen: now, RefreshHash: "refresh-of-x"}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.PutOfflineCopy(ctx, a.st.Q(), store.OfflineCopy{UserID: f.userX, SpaceID: f.spaceA, Install: "install-0001", TenantID: f.tenA, Kind: "app", Credential: "dev-x", DeviceName: "Phone of X"}, now); err != nil {

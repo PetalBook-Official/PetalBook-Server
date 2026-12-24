@@ -209,8 +209,8 @@ type Service struct {
 	// not one held for a new password); nil: nobody is told.
 	onSignIn func(ctx context.Context, userID string)
 
-	// onAppChanged is told of a device whose proofs changed (OnAppChanged).
-	onAppChanged atomic.Pointer[func(device string)]
+	// appWatch is told of the devices of apps (WatchApps).
+	appWatch atomic.Pointer[AppWatch]
 
 	// adminMu serialises changes that must keep one enabled administrator.
 	adminMu sync.Mutex

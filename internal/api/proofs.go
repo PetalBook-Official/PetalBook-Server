@@ -76,7 +76,9 @@ var proofFree = map[string]bool{
 var scopedRoutes = map[string]bool{
 	// What is read in the organisation is reported from there.
 	"POST /api/reports": true,
-	"GET /api/meta":     true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
+	// An app that signs in with it, and the routes of its device (below).
+	"POST /api/app/signin": true, appFinishRoute: true,
+	"GET /api/meta": true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
 	// A session on the organisation's host agrees to its terms there.
 	"POST /api/account/terms": true,
 	"PUT /api/session/tenant": true, "GET /api/spaces": true, "GET /api/search": true,
@@ -95,13 +97,14 @@ var scopedRoutes = map[string]bool{
 // scopedRouteAllowed says whether a session that is for one organisation only
 // (auth.ScopedTo) may use a route at all. It is an allow-list: scopedRoutes,
 // the routes of a space (each entered by its space's organisation, which the
-// gate lets be that one only), and an organisation's administration (a tenant
+// gate lets be that one only), those of a device (which leave out and refuse what the
+// gate closes), and an organisation's administration (a tenant
 // key, acting in the organisation the gate lets in; never a write to an
 // account by its id). A route added later is refused until it is let in here.
 // What acts in an organisation is then the gate's (auth.GateOf).
 func scopedRouteAllowed(rt route) bool {
 	switch {
-	case scopedRoutes[rt.method+" "+rt.pattern], rt.access.kind == kindSpace:
+	case scopedRoutes[rt.method+" "+rt.pattern], rt.access.kind == kindSpace, rt.access.device:
 		return true
 	case rt.access.kind != kindKey:
 		return false

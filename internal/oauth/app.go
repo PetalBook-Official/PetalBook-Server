@@ -51,7 +51,7 @@ const (
 type Apps interface {
 	AppRefused(ctx context.Context, tenant, platform string) bool
 	AppLifetimes(ctx context.Context, tenant string) (idle, max time.Duration)
-	IdleAppProofs(ctx context.Context, userID string, proofs map[string]store.Proof, gap time.Duration) (map[string]store.Proof, error)
+	IdleAppProofs(ctx context.Context, userID string, gap time.Duration) (map[string]store.Proof, error)
 	AppPrincipal(ctx context.Context, userID string, g *auth.Grant, proofs map[string]store.Proof) (*auth.Principal, error)
 	// DropAppSessions forgets the cached sessions of the devices' pages.
 	DropAppSessions(devices ...string)
@@ -116,8 +116,9 @@ func (s *Service) appTokens(d *store.AppDevice, gen int64, secret string) (AppTo
 }
 
 // SignInApp stores the finished sign-in of an app (store.SignInAppDevice) and gives its
-// first tokens. d has who and what; its id and times are set here.
-func (s *Service) SignInApp(ctx context.Context, d *store.AppDevice, was string) (t AppTokens, again bool, err error) {
+// first tokens. d has who and what; its id and times are set here. session is the id of the
+// session it was made in.
+func (s *Service) SignInApp(ctx context.Context, d *store.AppDevice, was, session string) (t AppTokens, again bool, err error) {
 	id, err := randomToken(12)
 	if err != nil {
 		return t, false, err
@@ -131,7 +132,7 @@ func (s *Service) SignInApp(ctx context.Context, d *store.AppDevice, was string)
 	if was != "" {
 		defer s.refreshLocks.lock(was)()
 	}
-	if again, err = store.SignInAppDevice(ctx, s.st.Q(), d, was); err != nil {
+	if again, err = store.SignInAppDevice(ctx, s.st.Q(), d, was, session); err != nil {
 		return t, false, err
 	}
 	if again {
@@ -257,12 +258,21 @@ func (s *Service) forgetApps(ids ...string) {
 	s.cfg.Apps.DropAppSessions(ids...)
 }
 
-// AppChanged reads a device again at its next request: its proofs changed.
-func (s *Service) AppChanged(id string) {
+// AppChanged reads a device, or (id "") every device of a person, again at its next
+// request: what it proved may have changed.
+func (s *Service) AppChanged(user, id string) {
 	s.gmu.Lock()
+	defer s.gmu.Unlock()
 	s.gen++
-	delete(s.apps, id)
-	s.gmu.Unlock()
+	if id != "" {
+		delete(s.apps, id)
+		return
+	}
+	for k, e := range s.apps {
+		if e.UserID == user {
+			delete(s.apps, k)
+		}
+	}
 }
 
 // EndApps ends the sign-ins of a person's devices, or (ids nil) all of them, and gives
@@ -455,14 +465,13 @@ func (s *Service) refreshApp(w http.ResponseWriter, r *http.Request, platform st
 		tooOften(wait)
 		return
 	}
+	var gone map[string]store.Proof
 	if gap > appProofIdle {
-		marked, err := s.cfg.Apps.IdleAppProofs(ctx, d.UserID, d.Proofs, gap)
-		if err != nil {
+		if gone, err = s.cfg.Apps.IdleAppProofs(ctx, d.UserID, gap); err != nil {
 			s.fail(w, "reading the organizations of a person", err)
 			return
 		}
-		if marked != nil {
-			d.Proofs = marked
+		if gone != nil {
 			defer s.forgetApps(d.ID)
 		}
 	}
@@ -485,7 +494,7 @@ func (s *Service) refreshApp(w http.ResponseWriter, r *http.Request, platform st
 	if v := clientinfo.FromHeader(r.Header).Version; v != "" {
 		d.AppVersion = v
 	}
-	won, err := store.RotateAppRefresh(ctx, s.st.Q(), d, h, hashToken(sec))
+	won, err := store.RotateAppRefresh(ctx, s.st.Q(), d, h, hashToken(sec), gone)
 	if err != nil {
 		s.fail(w, "refreshing", err)
 		return

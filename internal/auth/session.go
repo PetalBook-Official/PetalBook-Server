@@ -445,7 +445,6 @@ func (s *Service) endSession(ctx context.Context, id, userID, reason string) {
 // change, disabling).
 func (s *Service) evictUser(userID, keep string) {
 	s.cmu.Lock()
-	defer s.cmu.Unlock()
 	s.gen++
 	delete(s.users, userID)
 	for id, cs := range s.sessions {
@@ -453,6 +452,8 @@ func (s *Service) evictUser(userID, keep string) {
 			delete(s.sessions, id)
 		}
 	}
+	s.cmu.Unlock()
+	s.appChanged(userID, "")
 }
 
 // Forget drops what the service remembers of a person (their sessions and the

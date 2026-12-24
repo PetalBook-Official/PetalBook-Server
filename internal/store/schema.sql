@@ -1114,6 +1114,8 @@ CREATE TABLE app_devices (
   created       BIGINT NOT NULL,
   signed_in     BIGINT NOT NULL,
   last_seen     BIGINT NOT NULL,
+  -- The provider the person signed in through, '' for none (no foreign key: its deletion ends the sign-in).
+  provider_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
   proofs        TEXT COLLATE "C" NOT NULL DEFAULT '{}',
   current_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
   refresh_hash  TEXT COLLATE "C" NOT NULL,
@@ -1129,6 +1131,7 @@ CREATE INDEX app_devices_user ON app_devices(user_id, ended, created);
 CREATE INDEX app_devices_seen ON app_devices(last_seen) WHERE ended = 0;
 CREATE INDEX app_devices_signed_in ON app_devices(signed_in) WHERE ended = 0;
 CREATE INDEX app_devices_ended ON app_devices(ended) WHERE ended > 0;
+CREATE INDEX app_devices_provider ON app_devices(provider_id) WHERE ended = 0 AND provider_id <> '';
 
 -- The copies of spaces that devices keep to read without a network: one row for a person, a space and an installation of an
 -- app (install, an id the app made). The space and its organization are no foreign keys: the row outlives both, and so tells
@@ -1545,6 +1548,16 @@ CREATE TABLE saml_sessions (
   session_index     TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 CREATE INDEX saml_sessions_name ON saml_sessions(provider_id, name_id);
+
+-- What a device signed in through a SAML provider keeps of it, as saml_sessions does for a session: a logout that the
+-- identity provider asks for finds the device by it. It goes when the sign-in of the device ends.
+CREATE TABLE app_device_saml (
+  device_id     TEXT COLLATE "C" PRIMARY KEY REFERENCES app_devices(id) ON DELETE CASCADE,
+  provider_id   TEXT COLLATE "C" NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+  name_id       TEXT COLLATE "C" NOT NULL,
+  session_index TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+CREATE INDEX app_device_saml_name ON app_device_saml(provider_id, name_id);
 
 -- A person's account at a provider: one per (provider, person), and one person
 -- per (provider, subject). subject is the OIDC sub, the SAML NameID, or the
