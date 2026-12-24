@@ -110,7 +110,7 @@ func (s *server) announcementsFor(c *call) ([]announce.Entry, error) {
 	}
 	p := announce.Person{ID: u.ID, Created: u.Created, Only: auth.ScopedTo(c.self), Members: map[string]announce.Membership{}}
 	for t, m := range c.self.Access.Members {
-		p.Members[t] = announce.Membership{Active: m.State == authz.MemberActive, Admin: m.Role == "admin", Joined: m.Joined}
+		p.Members[t] = announce.Membership{Active: m.State == authz.MemberActive, Admin: m.Administers(), Joined: m.Joined}
 	}
 	marks, err := s.auth.AnnouncementMarks(ctx, u.ID)
 	if err != nil {

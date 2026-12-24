@@ -40,6 +40,11 @@ type Member struct {
 	Joined time.Time
 }
 
+// Administers reports whether this is an active membership with the built-in
+// administrator role. It says who somebody is, for what is addressed to
+// administrators; what a caller may do is asked with Can.
+func (m Member) Administers() bool { return m.State == MemberActive && m.Role == "admin" }
+
 // Membership is a membership as SubjectOf takes it: the tenant, and the
 // person's role and standing there.
 type Membership struct {
