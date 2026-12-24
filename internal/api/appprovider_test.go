@@ -330,3 +330,50 @@ func TestSAMLInAnApp(t *testing.T) {
 		wantRefused(t, p.refreshWith(p.refresh), "device_signed_out", "keep")
 	})
 }
+
+// A provider is linked to the account from the page of an app, which is not enough alone:
+// the app begins the attempt, for the session that asked.
+func TestAnAppLinksAProvider(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, phoneOpts(t), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.identity(t, f.own, "adm-b", "sub-dana")
+		p := a.signInApp(t, "duo")
+		page := p.pageOf(t)
+		start := func() string {
+			r := page.do("POST", "/api/account/links/"+f.own+"/start", obj{"purpose": "signin"}).want(t, 200, "")
+			if r.body["url"] != nil || r.body["provider"] != "acme-sso" || len(r.resp.Cookies()) > 0 {
+				t.Fatal(r.raw)
+			}
+			return r.body["link"].(string)
+		}
+		begin := func(q *app, link string) result {
+			r := q.ask("POST", "/api/app/signin", obj{"client": "ios", "os": "ios", "link": link})
+			return result{code: r.code, body: r.body, raw: string(r.raw)}
+		}
+		used := start()
+		link := start()
+		begin(p, used).want(t, 409, "signin_expired")
+		begin(a.signInApp(t, "adm-b"), link).want(t, 409, "signin_expired")
+		b := begin(p, link).want(t, 200, "").body
+		begin(p, link).want(t, 409, "signin_expired")
+		c := a.newClient("")
+		c.headers[signinHeader], c.attempt = b["secret"].(string), b["attempt"].(string)
+		if q := appBack(t, "state-of-the-app-1", newSheet(t, a, c, "beta-sso").open().resp.Header.Get("Location")); q.Get("error") != "provider_unavailable" {
+			t.Fatal(q)
+		}
+		s := newSheet(t, a, c, "acme-sso")
+		if r := s.give(c, s.through(t, idp, "dana")); r.code != 409 || r.body["code"] != "identity_in_use" {
+			t.Fatalf("%d %s", r.code, r.raw)
+		}
+		s = newSheet(t, a, c, "acme-sso")
+		s.give(c, s.through(t, idp, "alice")).want(t, 204, "")
+		if n := a.countRows(t, "SELECT COUNT(*) FROM linked_accounts WHERE user_id = '"+f.duoID+"'"); n != 1 {
+			t.Fatalf("%d links", n)
+		}
+		// It asks for a session as fresh as anywhere.
+		a.clock.Advance(time.Hour)
+		page.do("POST", "/api/account/links/"+f.own+"/start", obj{"purpose": "signin"}).want(t, 403, "reverify_required")
+	})
+}

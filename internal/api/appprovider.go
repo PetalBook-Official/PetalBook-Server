@@ -104,6 +104,11 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 	begin := &auth.AppBegin{Flow: f, Platform: a.platform, Device: a.was}
 	p := auth.BeginParams{Intent: "login", LoginHint: q.Get("login_hint"), App: begin}
 	switch invite := q.Get("invite"); {
+	case a.link != nil:
+		if a.link.provider != q.Get("provider") {
+			return fail("provider_unavailable")
+		}
+		p.Intent, p.User, p.Session = "link", a.who, a.link.session
 	case a.tenant != "":
 		p.Intent, p.User, p.Tenant, p.Member = "verify", a.who, a.tenant, true // asked again with the answer
 	case a.who != nil:
@@ -185,9 +190,9 @@ func (s *server) appSignInCode(c *call) {
 
 // appAsksFor notes what a device that is signed in begins the attempt for: without an
 // organization, that its person signs in again. false when the request was answered.
-func (s *server) appAsksFor(c *call, a *appAttempt, tenant string) bool {
+func (s *server) appAsksFor(c *call, a *appAttempt, tenant, link string) bool {
 	if c.p == nil {
-		if tenant != "" {
+		if tenant != "" || link != "" {
 			writeError(c.w, http.StatusUnauthorized, "unauthenticated", "Sign in to continue.")
 			return false
 		}
@@ -199,6 +204,13 @@ func (s *server) appAsksFor(c *call, a *appAttempt, tenant string) bool {
 	}
 	u := c.user()
 	a.who, a.was = &u, c.p.Grant.ID
+	if link != "" {
+		if a.link = s.signIns.takeLink(a.was, link, s.now()); a.link == nil || a.link.user != u.ID || tenant != "" {
+			writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
+			return false
+		}
+		return true
+	}
 	if tenant == "" {
 		return true
 	}
@@ -209,4 +221,51 @@ func (s *server) appAsksFor(c *call, a *appAttempt, tenant string) bool {
 	}
 	a.tenant = id
 	return true
+}
+
+// appLink is a link to a provider that the page of an app asked for, in a session that is
+// fresh enough for it. The page gives its ticket to the app, which begins an attempt with it.
+type appLink struct {
+	ticket, user, session, provider string
+	expires                         time.Time
+}
+
+const appLinkTTL = 10 * time.Minute
+
+// putLink keeps a link of a device, in place of the one before.
+func (l *appAttempts) putLink(device string, k *appLink, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.links) >= maxSignIns {
+		for d, o := range l.links {
+			if now.After(o.expires) {
+				delete(l.links, d)
+			}
+		}
+	}
+	if len(l.links) < maxSignIns || l.links[device] != nil {
+		l.links[device] = k
+	}
+}
+
+func (l *appAttempts) takeLink(device, ticket string, now time.Time) *appLink {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	k := l.links[device]
+	if k == nil || now.After(k.expires) || subtle.ConstantTimeCompare([]byte(k.ticket), []byte(ticket)) != 1 {
+		return nil
+	}
+	delete(l.links, device)
+	return k
+}
+
+// linkInApp answers the start of a link in the page of an app: a ticket, and no address,
+// which the page could not open.
+func (s *server) linkInApp(c *call, provider string) {
+	k := &appLink{ticket: randomText(24), user: c.p.User.ID, session: c.p.SessionID, provider: provider, expires: s.now().Add(appLinkTTL)}
+	s.signIns.putLink(c.p.Device, k, s.now())
+	writeJSON(c.w, http.StatusOK, struct {
+		Link     string `json:"link"`
+		Provider string `json:"provider"`
+	}{k.ticket, provider})
 }

@@ -408,7 +408,7 @@ func (g Gate) Error() *Error {
 	case GateSSO:
 		return coded(403, "tenant_sso_required", "This organization asks you to sign in with its single sign-on to continue. Your personal space is not affected.")
 	case GateApp:
-		return coded(403, "app_refused", "This organization does not allow the PetalBook app on this device. Open it in your browser.")
+		return coded(403, "app_refused", "This organization does not allow the PetalBook app on this device. Ask its administrators.")
 	case GatePasskey:
 		return coded(403, "passkey_required", "This organization asks for a passkey to continue. Your personal space is not affected.")
 	case GateScoped:

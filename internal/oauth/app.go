@@ -232,7 +232,7 @@ func (s *Service) AuthenticateApp(ctx context.Context, raw, ip string) (*auth.Pr
 	case err != nil:
 		return nil, err
 	case s.cfg.Apps.AppRefused(ctx, "", e.Platform):
-		return nil, e.over(refuse(http.StatusForbidden, "app_refused", "This server does not allow the PetalBook app on this device. Open it in your browser."), store.CopiesKeep)
+		return nil, e.over(refuse(http.StatusForbidden, "app_refused", "This server does not allow the PetalBook app on this device. Ask its administrators."), store.CopiesKeep)
 	}
 	return p, nil
 }
@@ -405,7 +405,7 @@ var appRefusals = map[string]string{
 	store.AppAccountDeleted: "the account was deleted",
 	reasonDisabled:          "the account is not in use on this server",
 	reasonReplaced:          "the app has signed in again since",
-	reasonRefused:           "this server does not allow the app on this device; use a browser",
+	reasonRefused:           "this server does not allow the app on this device",
 }
 
 func (s *Service) refuseApp(w http.ResponseWriter, r *http.Request, d *store.AppDevice, reason, copies string) {

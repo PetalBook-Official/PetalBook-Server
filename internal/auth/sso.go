@@ -347,6 +347,7 @@ func (s *Service) KeepFormPost(slug, state, user string) {
 // attempt to it.
 type BeginResult struct {
 	URL    string
+	Slug   string
 	Cookie *http.Cookie
 	// Binding is set too for a SAML link: the host-only cookie that ties the
 	// attempt to the signed-in browser.
@@ -514,21 +515,21 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 			// is asked for); the post is turned back into the callback here.
 			u = withParam(u, "response_mode", "form_post")
 		}
-		return &BeginResult{URL: u, Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
+		return &BeginResult{Slug: rt.row.Slug, URL: u, Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
 	case KindGitHub:
 		if rt.secretErr != nil {
 			return nil, unavailable(rt.secretErr)
 		}
 		e.stateValue, e.verifier = randomToken(), oauth2.GenerateVerifier()
 		cfg := s.githubOAuth(rt, p.Intent == "test")
-		return &BeginResult{URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
+		return &BeginResult{Slug: rt.row.Slug, URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
 	case KindOAuth2:
 		if rt.secretErr != nil || rt.cfg.OAuth2 == nil {
 			return nil, unavailable(errors.New("the provider's client secret or settings are unreadable"))
 		}
 		e.stateValue, e.verifier = randomToken(), oauth2.GenerateVerifier()
 		cfg := s.oauth2Config(rt)
-		return &BeginResult{URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
+		return &BeginResult{Slug: rt.row.Slug, URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
 	case KindSAML:
 		prov, err := s.samlFor(rt)
 		if err != nil {
@@ -547,7 +548,7 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 			return nil, unavailable(err)
 		}
 		e.samlID = req.ID
-		out := &BeginResult{URL: req.RedirectURL, Cookie: s.samlAttemptCookie(p.App, rt.row.Slug, binding, int(pendingTTL/time.Second))}
+		out := &BeginResult{Slug: rt.row.Slug, URL: req.RedirectURL, Cookie: s.samlAttemptCookie(p.App, rt.row.Slug, binding, int(pendingTTL/time.Second))}
 		if e.intent == "link" || e.intent == "test" || e.intent == "verify" {
 			tie := randomToken()
 			e.linkBinding = hashToken(tie)

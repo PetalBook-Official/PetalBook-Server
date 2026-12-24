@@ -96,13 +96,14 @@ type appAttempt struct {
 	// link are unset), to prove the sign-in of an organization, or to link a provider.
 	who    *store.User
 	tenant string
+	link   *appLink
 	// flow is the last provider that was asked (appprovider.go).
 	flow *appFlow
 }
 
 // proves says whether the attempt is for something of a device that is signed in already,
 // so that no sign-in is made in it.
-func (a *appAttempt) proves() bool { return a.tenant != "" }
+func (a *appAttempt) proves() bool { return a.tenant != "" || a.link != nil }
 
 type appAttempts struct {
 	begins *ratelimit.Bucket
@@ -111,13 +112,14 @@ type appAttempts struct {
 	m      map[attemptKey]*appAttempt
 	of     map[string]int // how many of m each address has
 	byID   map[string]attemptKey
+	links  map[string]*appLink // by device, the last link its page asked for
 }
 
 type attemptKey = [sha256.Size]byte
 
 func newAppAttempts(now ratelimit.Clock) *appAttempts {
 	return &appAttempts{begins: ratelimit.NewBucket(maxGateKeys, signInsPerMinute, signInsPerMinute, now),
-		pages: ratelimit.NewBucket(maxGateKeys, pageSessionsPerMinute, pageSessionsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}, byID: map[string]attemptKey{}}
+		pages: ratelimit.NewBucket(maxGateKeys, pageSessionsPerMinute, pageSessionsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}, byID: map[string]attemptKey{}, links: map[string]*appLink{}}
 }
 
 // put keeps an attempt. Anybody may begin one, so where there are too many, of its address
@@ -234,7 +236,7 @@ var (
 )
 
 func (s *server) refuseApps(w http.ResponseWriter) {
-	writeError(w, http.StatusForbidden, "app_refused", "This server does not allow the PetalBook app on this device. Open it in your browser.")
+	writeError(w, http.StatusForbidden, "app_refused", "This server does not allow the PetalBook app on this device. Ask its administrators.")
 }
 
 // appSignIn is POST /api/app/signin.
@@ -254,6 +256,7 @@ func (s *server) appSignIn(c *call) {
 		DeviceName string `json:"deviceName"`
 		Device     string `json:"device"`
 		Tenant     string `json:"tenant"`
+		Link       string `json:"link"`
 	}
 	if !s.readJSONMax(c.w, c.r, &in, false, authBodyLimit) {
 		return
@@ -273,7 +276,7 @@ func (s *server) appSignIn(c *call) {
 	secret, id := signInPrefix+randomText(32), randomText(12)
 	now := s.now()
 	a := &appAttempt{platform: in.Client, os: in.OS, name: name, was: in.Device, addr: addr, expires: now.Add(auth.SignInLifetime), id: id}
-	if !s.appAsksFor(c, a, in.Tenant) {
+	if !s.appAsksFor(c, a, in.Tenant, in.Link) {
 		return
 	}
 	if !s.signIns.put(secret, a, now) {
