@@ -1325,6 +1325,14 @@ func IdentityOf(u store.User) Identity {
 	return Identity{Name: name, Email: u.ID + "+" + u.Username + "@" + identityDomain}
 }
 
+// AccountOf is the id of the account an author address of IdentityOf's form
+// names. Only a hint: see IdentityOf.
+func AccountOf(email string) (id string, ok bool) {
+	local, domain, _ := strings.Cut(email, "@")
+	id, _, ok = strings.Cut(local, "+")
+	return id, ok && id != "" && domain == identityDomain
+}
+
 // HoldsAddress says whether a name has something of the form x@y in it.
 func HoldsAddress(name string) bool { return addressForm.MatchString(name) }
 

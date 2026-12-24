@@ -53,6 +53,19 @@ func callOf(c *localapi.Call) *call { return c.Host.(*call) }
 
 func (h serverHost) Author(c *localapi.Call) space.Author { return h.s.author(callOf(c)) }
 
+// Account is the account an author address names, for whose changes a merge
+// brought in: one that is there, not in the recycle bin or purged.
+func (h serverHost) Account(c *localapi.Call, email string) (string, bool) {
+	id, ok := spaces.AccountOf(email)
+	if !ok || h.s.single {
+		return "", false
+	}
+	if _, err := store.GetUser(callOf(c).r.Context(), h.s.opt.Store.Q(), store.AllTenants(), id); err != nil {
+		return "", false
+	}
+	return id, true
+}
+
 func (h serverHost) FileLimit(c *localapi.Call) int64 { return h.s.fileLimit(callOf(c)) }
 
 func (h serverHost) Room(c *localapi.Call, extra int64) error {
