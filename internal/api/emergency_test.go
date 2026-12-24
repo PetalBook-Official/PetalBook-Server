@@ -419,7 +419,7 @@ func TestAnEmergencyProofReachesAdministrationOnly(t *testing.T) {
 		b := f.bIDs()
 		listed, refused := 0, 0
 		for _, rt := range api.Routes() {
-			if rt.Public || rt.ProofFree {
+			if rt.Public || rt.ProofFree || rt.Device { // no session reaches a device's: device_test.go
 				continue
 			}
 			entry := isolationRoutes[rt.Method+" "+rt.Pattern]

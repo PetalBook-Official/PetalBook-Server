@@ -470,7 +470,7 @@ func TestEveryDeletionEndsTheSharingOfItsPages(t *testing.T) {
 			f.openTo(t, id, "anyone")
 			return id
 		}
-		stays, one, two, deep := mk("", "Stays"), mk("", "One"), mk("", "Two"), mk("Old/Deep", "Deep")
+		stays, one, two, deep, far := mk("", "Stays"), mk("", "One"), mk("", "Two"), mk("Old/Deep", "Deep"), mk("", "Far")
 		links := func() int { return rowCount(t, a, `SELECT COUNT(*) FROM share_links`) }
 		for i, del := range []func(){
 			func() { f.mem.do("DELETE", f.path("/pages/"+one), nil).want(t, 204, "") },
@@ -478,8 +478,14 @@ func TestEveryDeletionEndsTheSharingOfItsPages(t *testing.T) {
 				f.mem.do("POST", f.path("/pages/batch"), map[string]any{"op": "delete", "ids": []string{two, f.sibling}}).want(t, 200, "")
 			},
 			func() { f.mem.do("DELETE", f.path("/folders?path=Old&recursive=true"), nil).want(t, 204, "") },
+			func() { // by a device with an offline copy
+				a.flush(f.sid)
+				d := newDevice(t, a, f.mem, "write", f.sid)
+				l := d.changes(f.sid, "")
+				d.apply(f.sid, "chg-1", obj{"page": far, "path": "Far.md", "deleted": true, "base": obj{"commit": l.start["tip"], "path": "Far.md", "blob": l.files["Far.md"]["blob"]}}).want(t, 200, "")
+			},
 		} {
-			if n := links(); n != 4-i {
+			if n := links(); n != 5-i {
 				t.Fatalf("%d links before deletion %d", n, i)
 			}
 			del()
