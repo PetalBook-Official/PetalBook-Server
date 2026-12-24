@@ -416,11 +416,14 @@ func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
 
 // Sweep removes tokens that ended more than KeepAfterEnd ago.
 func (s *Service) Sweep(ctx context.Context) {
-	n, err := store.DeleteOldAPITokens(ctx, s.st.Q(), s.now().Add(-KeepAfterEnd))
+	n, err := store.DeleteOldAPITokens(ctx, s.st.Q(), s.now().Add(-KeepAfterEnd), s.now())
 	if err != nil {
 		s.log.Warn("could not delete old tokens", "error", err)
 	} else if n > 0 {
 		s.log.Info("deleted old tokens", "count", n)
+	}
+	if err := store.SweepOffline(ctx, s.st.Q(), s.now()); err != nil {
+		s.log.Warn("could not delete old records of offline copies", "error", err)
 	}
 }
 

@@ -862,7 +862,7 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 				return ctx.Err()
 			}
 			err := st.Tx(ctx, func(tx store.Q) error {
-				if _, err := store.MergedMemberGone(ctx, tx, src, m.UserID, now); err != nil {
+				if _, err := store.MergedMemberGone(ctx, tx, src, dst, m.UserID, now); err != nil {
 					return err
 				}
 				return store.NotifyUser(ctx, tx, m.UserID, store.NotifyTenantMerged, dst, map[string]any{"from": s.tenantName(src), "to": s.tenantName(dst)}, now)

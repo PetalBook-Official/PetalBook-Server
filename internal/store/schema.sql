@@ -1058,7 +1058,11 @@ CREATE TABLE api_tokens (
   created   BIGINT NOT NULL,
   expires   BIGINT NOT NULL DEFAULT 0,
   last_used BIGINT NOT NULL DEFAULT 0,
-  revoked   BIGINT NOT NULL DEFAULT 0
+  revoked   BIGINT NOT NULL DEFAULT 0,
+  -- Why the token ended and what that says of the offline copies made with it: 'keep', 'release' or 'remove', '' while it
+  -- has not ended or has only expired. A later ending only raises the value.
+  end_reason TEXT COLLATE "C" NOT NULL DEFAULT '',
+  end_copies TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX api_tokens_hash ON api_tokens(hash);
 CREATE INDEX api_tokens_user ON api_tokens(user_id, created);
@@ -1072,6 +1076,54 @@ CREATE TABLE api_token_spaces (
   space_id TEXT COLLATE "C" NOT NULL,
   PRIMARY KEY (token_id, space_id)
 );
+
+-- What the refusal of a token says after its row is gone: written in the transaction that deletes the row. It names nobody
+-- once the account is gone. until is when the row may go (later while a removal is pending, or its person can be restored).
+CREATE TABLE credential_ends (
+  hash       TEXT COLLATE "C" PRIMARY KEY,
+  credential TEXT COLLATE "C" NOT NULL,
+  user_id    TEXT COLLATE "C" NOT NULL,
+  tenant_id  TEXT COLLATE "C" NOT NULL,
+  reason     TEXT COLLATE "C" NOT NULL,
+  copies     TEXT COLLATE "C" NOT NULL,
+  ended      BIGINT NOT NULL,
+  until      BIGINT NOT NULL
+);
+CREATE INDEX credential_ends_user ON credential_ends(user_id, tenant_id);
+CREATE INDEX credential_ends_until ON credential_ends(until);
+
+-- The copies of spaces that devices keep to read without a network: one row for a person, a space and an installation of an
+-- app (install, an id the app made). The space and its organization are no foreign keys: the row outlives both, and so tells
+-- a device that a space is no longer shared from one the server does not know. credential_kind ('token' or 'app') and
+-- credential are what the copy was last registered with. unsent is what the device last reported, seen when it was last
+-- heard of (to the day). A removal an administrator asked for (removal_asked, removal_by) holds until it is allowed again;
+-- removal_done is when the device said that the copy is gone. lost is 'membership' while the person is out of the
+-- organization by an ending of their membership, which is the one reason that lets a device delete the copy at once.
+CREATE TABLE offline_copies (
+  user_id         TEXT COLLATE "C" NOT NULL,
+  space_id        TEXT COLLATE "C" NOT NULL,
+  install         TEXT COLLATE "C" NOT NULL,
+  tenant_id       TEXT COLLATE "C" NOT NULL,
+  personal        BIGINT NOT NULL DEFAULT 0,
+  credential_kind TEXT COLLATE "C" NOT NULL,
+  credential      TEXT COLLATE "C" NOT NULL,
+  device_name     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created         BIGINT NOT NULL,
+  seen            BIGINT NOT NULL,
+  last_fetch      BIGINT NOT NULL DEFAULT 0,
+  unsent          BIGINT NOT NULL DEFAULT 0,
+  unsent_at       BIGINT NOT NULL DEFAULT 0,
+  removal_asked   BIGINT NOT NULL DEFAULT 0,
+  removal_by      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  removal_done    BIGINT NOT NULL DEFAULT 0,
+  lost            TEXT COLLATE "C" NOT NULL DEFAULT '',
+  lost_at         BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, space_id, install)
+);
+CREATE INDEX offline_copies_credential ON offline_copies(credential_kind, credential);
+CREATE INDEX offline_copies_tenant ON offline_copies(tenant_id, user_id);
+CREATE INDEX offline_copies_space ON offline_copies(space_id);
+CREATE INDEX offline_copies_seen ON offline_copies(seen);
 
 -- The authorization server for MCP clients (2.6): the signing key, the clients
 -- that registered themselves, and the grants (one approval of one client by

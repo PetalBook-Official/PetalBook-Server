@@ -793,6 +793,10 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		SELECT lower(email) FROM user_emails WHERE user_id = ? UNION SELECT lower(email) FROM users WHERE id = ? AND email <> '')`, userID, userID); err != nil {
 		return err
 	}
+	// Before their tokens go: what the refusal of each says from now on.
+	if err := purgeOffline(ctx, q, userID, now); err != nil {
+		return err
+	}
 	for _, stmt := range []string{
 		`DELETE FROM passwords WHERE user_id = ?`,
 		`DELETE FROM passkeys WHERE user_id = ?`,
@@ -852,7 +856,8 @@ func TombstoneName(id string) string { return "deleted-" + id }
 
 // SweepTombstones hard-deletes the rows of purged people that nothing refers to
 // any more: no audit row names them, they made no invite and used none, no
-// recycle item or job (an export is one) is theirs. It returns how many it deleted. The daily
+// recycle item or job (an export is one) is theirs, no device is still to remove
+// a copy of theirs. It returns how many it deleted. The daily
 // job runs it; the 90 days of the audit log are the usual last reference.
 func SweepTombstones(ctx context.Context, q Q, limit int) (int64, error) {
 	res, err := q.Exec(ctx, `DELETE FROM users WHERE id IN (
@@ -861,6 +866,7 @@ func SweepTombstones(ctx context.Context, q Q, limit int) (int64, error) {
 		AND NOT EXISTS (SELECT 1 FROM invites i WHERE i.created_by = u.id OR i.used_by = u.id)
 		AND NOT EXISTS (SELECT 1 FROM recycle_items r WHERE r.user_id = u.id OR r.deleted_by = u.id)
 		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.made_by = u.id)
+		AND NOT EXISTS (SELECT 1 FROM offline_copies o WHERE o.user_id = u.id)
 		AND NOT EXISTS (SELECT 1 FROM spaces s WHERE s.personal_of = u.id OR s.usage_user = u.id)
 		LIMIT ?)`, limit)
 	if err != nil {

@@ -158,7 +158,7 @@ func TestAPITokens(t *testing.T) {
 		})
 
 		t.Run("old ended tokens go, with their spaces", func(t *testing.T) {
-			n, err := store.DeleteOldAPITokens(ctx, st.Q(), now.Add(30*time.Minute)) // T3 revoked at +1m, E1 expires +1h
+			n, err := store.DeleteOldAPITokens(ctx, st.Q(), now.Add(30*time.Minute), now.Add(30*time.Minute)) // T3 revoked at +1m, E1 expires +1h
 			if err != nil || n != 1 {
 				t.Fatal(n, err)
 			}

@@ -680,6 +680,13 @@ func deleteTenantRows(ctx context.Context, q Q, id string) error {
 	if _, err := q.Exec(ctx, `DELETE FROM mail_outbox WHERE route = ? OR owner = ?`, id, id); err != nil {
 		return err
 	}
+	// Its tokens go with it: what the refusal of each says is kept.
+	if err := endTokens(ctx, q, time.Now(), CredTenantDeleted, CopiesRelease, `tenant_id = ? AND revoked = 0`, id); err != nil {
+		return err
+	}
+	if err := keepEnds(ctx, q, time.Now(), `tenant_id = ?`, id); err != nil {
+		return err
+	}
 	res, err := q.Exec(ctx, `DELETE FROM tenants WHERE id = ?`, id)
 	return oneRow(res, err)
 }
