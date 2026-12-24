@@ -4,7 +4,7 @@
 //
 // The files are made elsewhere, by Core's scripts/interface, and lie in a
 // folder the operator names. The server has the public keys only. It offers a
-// list once its signature holds, it is not older than the last one offered and
+// list once its signature holds, it is not older than the last good one seen and
 // every archive in it is there whole; what does not fit is said in the log and
 // nowhere else. Which interface an app takes is the app's choice, from the
 // signed list, so a server that was broken into cannot decide it.
@@ -199,19 +199,19 @@ func (o *Offers) say(platform string, on bool, l list, problem error) {
 // look reads a platform's list and says what is to be offered now. A file that
 // is no list, or an older one, leaves what was offered (before) as it is, as
 // long as its archives are there: it may be an upload that is under way. A
-// newer list whose archives do not fit ends the offer: the one before is then
-// an older list, and may offer just what the new one takes back.
+// newer list whose archives do not fit ends the offer and is remembered all the
+// same: the one before is then an older list, and may offer just what the new
+// one takes back.
 func (o *Offers) look(ctx context.Context, root *os.Root, platform string, before *offered, used map[string]hashed) (*offered, list, error) {
 	file, err := readList(root, platform+".list")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, list{}, nil // taken away on purpose
 	}
 	if err == nil && before != nil && bytes.Equal(file, before.file) {
-		if !o.keep(root, before, used) {
-			// Checked again from the start at the next look.
-			return nil, before.list, errors.New("an archive was changed or taken away")
+		if o.keep(root, before, used) {
+			return before, before.list, nil
 		}
-		return before, before.list, nil
+		before = nil // an archive was written again or is gone: checked anew
 	}
 	var l list
 	var signer ed25519.PublicKey
@@ -224,16 +224,23 @@ func (o *Offers) look(ctx context.Context, root *os.Root, platform string, befor
 		hash := sha256.Sum256(file)
 		sum = hex.EncodeToString(hash[:])
 		if had, err = o.mark(ctx, platform); err != nil {
-			// Without it an older list could not be told.
-			return before, l, fmt.Errorf("reading the last serial: %w", err)
+			err = fmt.Errorf("reading the last serial: %w", err) // without it an older list could not be told
+		} else {
+			err = had.allows(l, signer, sum, o.opt.Keys)
 		}
-		err = had.allows(l, signer, sum, o.opt.Keys)
 	}
 	if err != nil {
 		if before != nil && !o.keep(root, before, used) {
 			before = nil
 		}
 		return before, l, err
+	}
+	// Remembered before its archives are looked at, or not offered: from here on
+	// no older list is.
+	if now := (mark{Key: hex.EncodeToString(signer), Serial: l.Serial, SHA256: sum}); now != had {
+		if err := o.remember(ctx, platform, now); err != nil {
+			return nil, l, fmt.Errorf("writing down the serial: %w", err)
+		}
 	}
 	next := &offered{file: file, list: l, etag: `"` + sum[:32] + `"`, archives: map[string]archive{}}
 	for _, i := range l.Interfaces {
@@ -242,12 +249,6 @@ func (o *Offers) look(ctx context.Context, root *os.Root, platform string, befor
 			return nil, l, fmt.Errorf("the archive of %s: %w", i.Version, err)
 		}
 		next.archives[i.URL] = a
-	}
-	// Remembered first, or not offered.
-	if now := (mark{Key: hex.EncodeToString(signer), Serial: l.Serial, SHA256: sum}); now != had {
-		if err := o.remember(ctx, platform, now); err != nil {
-			return nil, l, fmt.Errorf("writing down the serial: %w", err)
-		}
 	}
 	return next, l, nil
 }
@@ -333,8 +334,9 @@ func same(a, b fs.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-// mark is what is remembered of the last list that was offered for a platform,
-// so that an older one is known after a restart too.
+// mark is what is remembered of the last list of a platform that was signed,
+// readable and not older, whether or not its archives were there, so that an
+// older one is known after a restart too.
 type mark struct {
 	Key    string `json:"key"`
 	Serial int64  `json:"serial"`
@@ -348,14 +350,14 @@ func (m mark) allows(l list, signer ed25519.PublicKey, sum string, keys Keys) er
 	switch m.Key {
 	case hex.EncodeToString(signer):
 		if l.Serial < m.Serial {
-			return fmt.Errorf("serial %d is older than %d, which was offered before", l.Serial, m.Serial)
+			return fmt.Errorf("serial %d is older than %d, which was here before", l.Serial, m.Serial)
 		}
 		if l.Serial == m.Serial && sum != m.SHA256 {
-			return fmt.Errorf("serial %d was offered before with another list", l.Serial)
+			return fmt.Errorf("serial %d was here before with another list", l.Serial)
 		}
 	case hex.EncodeToString(keys.Reserve): // the signer is the first
 		if keys.Reserve != nil {
-			return errors.New("it is signed with the first key, but a list of the reserve key was offered before")
+			return errors.New("it is signed with the first key, but a list of the reserve key was here before")
 		}
 	}
 	return nil

@@ -280,6 +280,10 @@ func TestAWrongListIsNotOffered(t *testing.T) {
 		"a hash in capitals":      sign(with("sha256", strings.ToUpper(entry(v2, nil)["sha256"].(string)))),
 		"an archive missing":      sign(listOf(5, entry(v1, open("1")), entry("20261205.000000", open("2")))),
 	} {
+		// Nothing seen yet: each is refused for its own fault, not for the serial of another.
+		if err := w.o.remember(t.Context(), "ios", mark{}); err != nil {
+			t.Fatal(err)
+		}
 		w.write("ios.list", data)
 		w.check()
 		if rec := w.get("/app/ui/ios.list"); rec.Code != 404 {
@@ -293,6 +297,9 @@ func TestAWrongListIsNotOffered(t *testing.T) {
 		}
 		w.log.Reset()
 		w.o.said = map[string]string{}
+	}
+	if err := w.o.remember(t.Context(), "ios", mark{}); err != nil {
+		t.Fatal(err)
 	}
 	w.write("ios.list", file)
 	w.check()
@@ -349,6 +356,68 @@ func TestAnOlderListIsNeverOffered(t *testing.T) {
 		w.restart()
 		w.offers(taken)
 	})
+}
+
+// A newer list counts from the moment its signature held, also when it could
+// not be offered: the one before may hold just what it withdrew.
+func TestAWithdrawalCountsBeforeItsArchivesAreThere(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		for _, restart := range []bool{false, true} {
+			w := newWorld(t, st)
+			if err := w.o.remember(t.Context(), "ios", mark{}); err != nil {
+				t.Fatal(err)
+			}
+			next := func() {
+				if restart {
+					w.restart()
+				} else {
+					w.check()
+				}
+			}
+			w.write("ios/"+v1+".zip", content(v1))
+			old := w.list(w.first, listOf(1, entry(v1, open("1"))))
+			w.check()
+			w.offers(old)
+			now := w.list(w.first, listOf(2, entry(v2, open("1"))))
+			w.check()
+			w.offers(nil)
+			w.write("ios.list", old)
+			next()
+			w.offers(nil)
+			if !strings.Contains(w.log.String(), "serial 1 is older than 2") {
+				t.Errorf("the log: %s", w.log)
+			}
+			w.write("ios.list", now)
+			w.write("ios/"+v2+".zip", content(v2))
+			next()
+			w.offers(now)
+
+			// The reserve key, too, takes over at once.
+			w.list(w.reserve, listOf(1, entry("20261205.000000", open("1"))))
+			w.check()
+			w.offers(nil)
+			w.write("ios.list", now)
+			next()
+			w.offers(nil)
+		}
+	})
+}
+
+// The folder copied again: the same bytes in other files stay on offer.
+func TestTheSameArchiveWrittenAgain(t *testing.T) {
+	t.Parallel()
+	w := sqlite(t)
+	w.write("ios/"+v1+".zip", content(v1))
+	file := w.list(w.first, listOf(1, entry(v1, open("1"))))
+	w.check()
+	w.offers(file)
+	w.write("ios/"+v1+".zip", content(v1))
+	w.check()
+	w.offers(file)
+	if rec := w.get("/app/ui/ios/" + v1 + ".zip"); rec.Code != 200 {
+		t.Errorf("its archive: %d", rec.Code)
+	}
 }
 
 // What changes in the folder while the server runs.
