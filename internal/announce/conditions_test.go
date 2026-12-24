@@ -78,6 +78,8 @@ func TestConditionsThatCannotBeReadAreMetByNobody(t *testing.T) {
 		`{"platforms":null}`, `{"platforms":{}}`, `{"platforms":[null]}`, `{"platforms":[{}]}`, `{"platforms":[{"platform":"beos"}]}`,
 		`{"platforms":[{"platform":"ios"},{"platform":"ios"}]}`, `{"platforms":[{"platform":"ios","below":null}]}`,
 		`{"platforms":[{"platform":"ios","below":"newest"}]}`, `{"platforms":[{"platform":"ios","below":"1.2+<b>"}]}`,
+		// A key given twice, which would drop the condition it was given first.
+		`{"role":"org_admin","role":""}`, `{"platforms":[{"platform":"ios","below":"1","below":""}]}`,
 		`{"platforms":[{"platform":"ios","above":"1"}]}`, `{"platforms":[{"platform":"web","below":"1.0"}]}`,
 	} {
 		c, err := ParseConditions([]byte(raw))

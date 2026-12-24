@@ -148,14 +148,23 @@ func (h serverHost) Announcements(lc *localapi.Call) (localapi.Announcements, er
 		out.Bars = append(out.Bars, localapi.AnnouncementBar{ID: e.Item.ID, Level: e.Item.Kind, Color: e.Item.Color, Title: e.Title, Lang: e.Lang, Until: rfc3339(e.Item.BarUntil), Test: e.Test != nil})
 	}
 	out.MarkRead = func(ids []string) error {
-		return h.s.markAnnouncements(c.r.Context(), c.user().ID, ids, false)
+		read := slices.DeleteFunc(slices.Clone(entries), func(e announce.Entry) bool { return !slices.Contains(ids, e.Item.ID) })
+		return h.s.markAnnouncements(c.r.Context(), c.user().ID, read, false)
 	}
 	return out, nil
 }
 
-func (s *server) markAnnouncements(ctx context.Context, userID string, ids []string, close bool) error {
-	// A draft its writer shows to themselves leaves no mark.
-	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return s.tryouts.Mark(userID, id, close) })
+func (s *server) markAnnouncements(ctx context.Context, userID string, entries []announce.Entry, close bool) error {
+	var ids []string
+	for _, e := range entries {
+		if e.Test != nil {
+			// A draft its writer shows to themselves leaves no mark, nor does
+			// one that is no longer shown.
+			s.tryouts.Mark(userID, e.Item.ID, close)
+		} else {
+			ids = append(ids, e.Item.ID)
+		}
+	}
 	if len(ids) == 0 {
 		return nil
 	}
@@ -217,7 +226,7 @@ func (s *server) readAnnouncement(c *call) {
 		return
 	}
 	if !e.Read && !peek {
-		if err := s.markAnnouncements(c.r.Context(), c.user().ID, []string{e.Item.ID}, false); err != nil {
+		if err := s.markAnnouncements(c.r.Context(), c.user().ID, []announce.Entry{e}, false); err != nil {
 			s.fail(c.w, err)
 			return
 		}
@@ -240,7 +249,7 @@ func (s *server) closeAnnouncement(c *call) {
 		return
 	}
 	if !e.Closed {
-		if err := s.markAnnouncements(c.r.Context(), c.user().ID, []string{e.Item.ID}, true); err != nil {
+		if err := s.markAnnouncements(c.r.Context(), c.user().ID, []announce.Entry{e}, true); err != nil {
 			s.fail(c.w, err)
 			return
 		}
@@ -607,13 +616,14 @@ func announcementCursor(now time.Time, p store.AnnouncementPlace) string {
 }
 
 func readAnnouncementCursor(v string) (now time.Time, p *store.AnnouncementPlace, ok bool) {
-	raw, err := base64.RawURLEncoding.DecodeString(v)
-	parts := strings.SplitN(string(raw), ":", 4)
-	if err != nil || len(parts) != 4 {
+	raw, ok := readCursor(v)
+	parts := strings.SplitN(raw, ":", 4)
+	if !ok || len(parts) != 4 {
 		return now, nil, false
 	}
 	var n [3]int64
 	for i := range n {
+		var err error
 		if n[i], err = strconv.ParseInt(parts[i], 10, 64); err != nil {
 			return now, nil, false
 		}
@@ -997,6 +1007,14 @@ func (s *server) adminShowAnnouncement(c *call) {
 	now := s.now()
 	t := announce.NewTryout(a, lang, now)
 	s.tryouts.Show(c.user().ID, t, now)
+	// Sent or deleted since it was read, it had no showing to end yet.
+	if a, ok = s.announcement(c, a.ID); !ok || a.State != store.AnnouncementDraft {
+		s.tryouts.Mark(c.user().ID, t.Item.ID, true)
+		if ok {
+			announcementState(c.w, a.State, "Only a draft can be shown.")
+		}
+		return
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		ID    string `json:"id"`
 		Until string `json:"until"`

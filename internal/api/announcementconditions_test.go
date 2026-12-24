@@ -2,9 +2,11 @@ package api_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -338,6 +340,79 @@ func TestShowingADraftToOneself(t *testing.T) {
 	})
 }
 
+// during does something once, in the middle of a request: before its first
+// statement that has these words.
+func during(a *acc, words string, do func()) {
+	var done atomic.Bool
+	a.st.ObserveQueries(func(q string) {
+		if strings.Contains(q, words) && done.CompareAndSwap(false, true) {
+			do()
+		}
+	})
+}
+
+// A showing that ends while a request marks it is not taken for an
+// announcement that was sent, and the marks of those are kept.
+func TestAShowingThatEndsWhileItIsMarkedLeavesNoMark(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		me := mustUserID(t, a, "root")
+		sent := publishAnnouncement(t, a, root, "general", "Sent")
+		show := "/api/admin/announcements/" + announceDraft(t, root, "warning", "Mine") + "/show-me"
+		root.do("POST", show, map[string]any{"rev": 1}).want(t, 200, "")
+		var again result
+		during(a, "UPDATE notifications", func() {
+			// The marks are read anew, with the showing in hand: then another takes its place.
+			a.auth.MarksChanged(me)
+			during(a, "FROM announcement_reads", func() { again = root.do("POST", show, map[string]any{"rev": 1}) })
+		})
+		got := root.do("POST", "/api/notifications/read-all", map[string]any{})
+		a.st.ObserveQueries(nil)
+		if again.code != 200 {
+			t.Fatalf("nothing took the place of the showing: %d %s", again.code, again.raw)
+		}
+		got.want(t, 200, "")
+		marks, err := store.AnnouncementMarks(context.Background(), a.st.Q(), me)
+		if _, ok := marks[sent]; err != nil || !ok || len(marks) != 1 {
+			t.Errorf("marks %v %v", marks, err)
+		}
+	})
+}
+
+// A draft that is sent or deleted while it is being shown is not left standing.
+func TestADraftThatGoesWhileItIsShownIsNotShown(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		const A = "/api/admin/announcements/"
+		for name, want := range map[string]int{"sent": 409, "deleted": 404} {
+			id := announceDraft(t, root, "warning", "Mine")
+			tok := confirmAnnouncement(t, root, id).want(t, 200, "").body["confirm"]
+			var gone result
+			// The last statement of the read of a draft.
+			during(a, "FROM announcement_targets", func() {
+				if name == "sent" {
+					gone = root.do("POST", A+id+"/send", map[string]any{"confirm": tok})
+				} else {
+					gone = root.do("DELETE", A+id, nil)
+				}
+			})
+			r := root.do("POST", A+id+"/show-me", map[string]any{"rev": 1})
+			a.st.ObserveQueries(nil)
+			if gone.code != 200 && gone.code != 204 {
+				t.Fatalf("%s: %d %s", name, gone.code, gone.raw)
+			}
+			if r.code != want {
+				t.Errorf("%s: %d %s", name, r.code, r.raw)
+			}
+			if got := root.do("GET", "/api/notifications/unread", nil).want(t, 200, ""); strings.Contains(got.raw, `"test"`) {
+				t.Errorf("%s: %s", name, got.raw)
+			}
+		}
+	})
+}
+
 // The list: those shown now, the drafts, the ended ones, over pages, while a
 // bar ends between two of them.
 func TestTheListOfAnnouncementsByWhatIsShown(t *testing.T) {
@@ -379,7 +454,9 @@ func TestTheListOfAnnouncementsByWhatIsShown(t *testing.T) {
 		check("state=withdrawn", all, taken)
 		check("q=number&state=draft", "draft:1 ended:1 showing:2", draft)
 		root.do("GET", A+"?state=gone", nil).want(t, 400, "invalid")
-		root.do("GET", A+"?cursor=MTox", nil).want(t, 400, "invalid")
+		for _, cur := range []string{"1:1", "1:0:1:x\x00y", "1:0:1:\xff\xfe"} {
+			root.do("GET", A+"?cursor="+base64.RawURLEncoding.EncodeToString([]byte(cur)), nil).want(t, 400, "invalid")
+		}
 
 		_, r := list("state=showing")
 		first, last := r.body["items"].([]any)[0].(map[string]any), r.body["items"].([]any)[1].(map[string]any)

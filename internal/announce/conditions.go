@@ -95,17 +95,29 @@ func ParseConditions(raw []byte) (*Conditions, error) {
 	return c, nil
 }
 
-// object is raw as a JSON object that has none but these keys. (Decoding into
-// a struct would take a null, and a key in another case, for "not set".)
+// object is raw as a JSON object that has none but these keys, each once at
+// most. (Decoding into a struct would take a null, and a key in another case,
+// for "not set", and the last of a key given twice.)
 func object(raw []byte, allowed ...string) (map[string]json.RawMessage, bool) {
-	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) != nil || m == nil {
+	if !json.Valid(raw) {
 		return nil, false
 	}
-	for k := range m {
-		if !slices.Contains(allowed, k) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return nil, false
+	}
+	m := map[string]json.RawMessage{}
+	for d.More() {
+		t, err := d.Token()
+		k, ok := t.(string)
+		if _, twice := m[k]; err != nil || !ok || twice || !slices.Contains(allowed, k) {
 			return nil, false
 		}
+		var v json.RawMessage
+		if d.Decode(&v) != nil {
+			return nil, false
+		}
+		m[k] = v
 	}
 	return m, true
 }

@@ -56,13 +56,13 @@ func (t Tryout) Entry() Entry {
 }
 
 // Mark records that the person read the one of this id or, with close, ends
-// it. It reports whether that was theirs.
-func (s *Tryouts) Mark(user, id string, close bool) bool {
+// it, if it is still shown to them.
+func (s *Tryouts) Mark(user, id string, close bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.by[user]
 	if !ok || t.Item.ID != id {
-		return false
+		return
 	}
 	if close {
 		delete(s.by, user)
@@ -70,7 +70,6 @@ func (s *Tryouts) Mark(user, id string, close bool) bool {
 		t.read = true
 		s.by[user] = t
 	}
-	return true
 }
 
 // End ends those of a draft, which was sent or deleted.
