@@ -91,6 +91,10 @@ var (
 	SpaceWrite         = Register("space.write", ScopeSpace, "", "Create, change, move and delete pages and folders")
 	SpaceMembersManage = Register("space.members.manage", ScopeSpace, "", "Add, change and remove the members of the space")
 	SpaceManage        = Register("space.manage", ScopeSpace, "", "Rename the space; its inbox, remote, sync, types and templates")
+
+	// What the site tells everyone (Core's docs/api.md, "Announcements"): the built-in site administrator's alone,
+	// for it reaches every account.
+	SiteAnnouncementsManage = BuiltInOnly(Register("site.announcements.manage", ScopeSite, "", "Write, send and withdraw the site's announcements to everyone; held by the built-in site administrator only"))
 )
 
 // SpaceKey is the key of a space permission.

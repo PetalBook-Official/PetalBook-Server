@@ -405,6 +405,7 @@ var scopedAllowed = map[string]bool{
 	"POST /api/auth/saml/{slug}/acs": true, "GET /api/auth/saml/{slug}/metadata": true,
 	"POST /api/auth/passkey/begin": true, "POST /api/auth/passkey/finish": true,
 	"POST /api/session/verify/passkey/begin": true, "POST /api/session/verify/passkey/finish": true,
+	"GET /api/announcements/{id}": true, "POST /api/announcements/{id}/close": true,
 }
 
 // scopedMayUse is whether a scoped session may use the route: the space routes

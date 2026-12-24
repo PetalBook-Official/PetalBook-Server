@@ -24,10 +24,11 @@ require (
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
+	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
 	modernc.org/sqlite v1.63.0
-	petalbook.app/core v0.0.0-20261224081937-98ca4c398f09
+	petalbook.app/core v0.0.0-20261224102409-25399426a316
 )
 
 require (
@@ -67,7 +68,6 @@ require (
 	github.com/yuin/goldmark v1.8.7 // indirect
 	go.yaml.in/yaml/v4 v4.0.0 // indirect
 	golang.org/x/image v0.48.0 // indirect
-	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
@@ -82,4 +82,4 @@ replace github.com/crewjam/saml => github.com/openctemio/saml v0.5.2-0.202611060
 // go-import meta yet, so the module is fetched by its GitHub path; Go accepts
 // it because its go.mod declares the required path. Change both lines
 // together, only with "make core-bump V=<version>".
-replace petalbook.app/core => github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261224081937-98ca4c398f09
+replace petalbook.app/core => github.com/PetalBook-Official/PetalBook-Core v0.0.0-20261224102409-25399426a316

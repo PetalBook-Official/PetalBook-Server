@@ -250,15 +250,17 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/shared/{space}/{id}/files/{path...}": {kind: isoExempt, reason: "as the page, and only a file it uses: pagesharing_test.go"},
 	"DELETE /api/shared/{space}/{id}/me":           {kind: isoExempt, reason: "the caller's own row: pagesharing_test.go"},
 	// The drop area: every route reads or writes the caller's own rows (user_id of the session), takes no person or organisation, and does not act in one.
-	"GET /api/drop":             {kind: isoExempt, reason: "lists the caller's own items only: drop_test.go"},
-	"POST /api/drop":            {kind: isoExempt, reason: "makes an item of the caller: drop_test.go"},
-	"POST /api/drop/files":      {kind: isoExempt, reason: "stores a file of the caller's: drop_test.go"},
-	"GET /api/drop/events":      {kind: isoExempt, reason: "a stream of the caller's own changes: drop_test.go"},
-	"PUT /api/drop/expiry":      {kind: isoExempt, reason: "the caller's own choice: drop_test.go"},
-	"PATCH /api/drop/{id}":      {kind: isoExempt, reason: "another person's id is not found: drop_test.go"},
-	"DELETE /api/drop/{id}":     {kind: isoExempt, reason: "another person's id is not found: drop_test.go"},
-	"GET /api/drop/{id}/file":   {kind: isoExempt, reason: "another person's id is not found: drop_test.go"},
-	"POST /api/drop/{id}/inbox": {kind: isoExempt, reason: "another person's id is not found; the page goes to the caller's own personal space: drop_test.go"},
+	"GET /api/drop":                {kind: isoExempt, reason: "lists the caller's own items only: drop_test.go"},
+	"POST /api/drop":               {kind: isoExempt, reason: "makes an item of the caller: drop_test.go"},
+	"PUT /api/app/blobs/{sha256}":  {kind: isoExempt, reason: "bytes of the caller's own, in a folder of the person: device_test.go"},
+	"HEAD /api/app/blobs/{sha256}": {kind: isoExempt, reason: "the caller's own bytes only: device_test.go"},
+	"POST /api/drop/files":         {kind: isoExempt, reason: "stores a file of the caller's: drop_test.go"},
+	"GET /api/drop/events":         {kind: isoExempt, reason: "a stream of the caller's own changes: drop_test.go"},
+	"PUT /api/drop/expiry":         {kind: isoExempt, reason: "the caller's own choice: drop_test.go"},
+	"PATCH /api/drop/{id}":         {kind: isoExempt, reason: "another person's id is not found: drop_test.go"},
+	"DELETE /api/drop/{id}":        {kind: isoExempt, reason: "another person's id is not found: drop_test.go"},
+	"GET /api/drop/{id}/file":      {kind: isoExempt, reason: "another person's id is not found: drop_test.go"},
+	"POST /api/drop/{id}/inbox":    {kind: isoExempt, reason: "another person's id is not found; the page goes to the caller's own personal space: drop_test.go"},
 	// An organisation's own address (5.14): the hosts are the request's tenant's; a host of another is not found (tenanthosts_test.go).
 	// In-app feedback (item 7): an organisation's items are read by its administrators in its own console only, and the site's by the site's.
 	// Reports: an organisation's are read in its own scope only, and the site's in the site's (reports_test.go).
@@ -678,6 +680,20 @@ var isolationRoutes = map[string]isoEntry{
 	"PUT /api/admin/tenants/{tenant}/secrets/{name}":    {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"tenant": f.tenB, "name": "mail.password"} }, body: func(f *tenFx, id string) any { return map[string]any{"value": "evil"} }},
 	"DELETE /api/admin/tenants/{tenant}/secrets/{name}": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"tenant": f.tenB, "name": "mail.password"} }},
 	"PUT /api/admin/tenants/{tenant}/settings/{key}":    {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"tenant": f.tenB, "key": "legal.termsUrl"} }, body: func(f *tenFx, id string) any { return map[string]any{"value": "https://evil.example"} }},
+	"GET /api/announcements/{id}":                       {kind: isoExempt, reason: "the site's, shown by who it applies to: announcements_test.go"},
+	"POST /api/announcements/{id}/close":                {kind: isoExempt, reason: "the site's, shown by who it applies to: announcements_test.go"},
+	"GET /api/admin/announcements":                      {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
+	"POST /api/admin/announcements":                     {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
+	"POST /api/admin/announcements/preview":             {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
+	"GET /api/admin/announcements/devices":              {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
+	"POST /api/admin/announcements/audience":            {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
+	"POST /api/admin/announcements/{id}/show-me":        {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
+	"GET /api/admin/announcements/{id}":                 {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
+	"PUT /api/admin/announcements/{id}":                 {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
+	"DELETE /api/admin/announcements/{id}":              {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
+	"POST /api/admin/announcements/{id}/send":           {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
+	"PATCH /api/admin/announcements/{id}/bar":           {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
+	"POST /api/admin/announcements/{id}/withdraw":       {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: announcements_test.go"},
 }
 
 func init() {

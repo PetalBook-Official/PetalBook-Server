@@ -114,7 +114,11 @@ CREATE TABLE users (
   -- The person's language (docs/api.md, "Languages"): a tag of the language
   -- registry, or '' while it is not known (an account an administrator made
   -- without one; the first sign-in fills it from the request).
-  lang              TEXT COLLATE "C" NOT NULL DEFAULT ''
+  lang              TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Product news by e-mail (announcements of kind general): NULL follows the
+  -- site's default, 0 off, 1 on; and when it was last chosen.
+  news_mail         BIGINT CHECK (news_mail IN (0, 1)),
+  news_mail_at      BIGINT
 );
 CREATE INDEX users_created ON users(created);
 -- The lists of people read this partial index, which holds only those who are
@@ -233,7 +237,7 @@ CREATE TABLE sessions (
   proofs         TEXT COLLATE "C" NOT NULL DEFAULT '{}',
   client         TEXT COLLATE "C" NOT NULL DEFAULT 'web',
   -- What the client said it is (the PetalBook-Client header; '' when not known) and, for a browser, its name
-  -- worked out from the User-Agent. For diagnosis and counts only: anybody can write it. client_day is the last
+  -- worked out from the User-Agent. For diagnosis and counts, never a permission: anybody can write it. client_day is the last
   -- UTC day ('YYYY-MM-DD') the session was counted in site_client_daily.
   platform       TEXT COLLATE "C" NOT NULL DEFAULT '',
   os             TEXT COLLATE "C" NOT NULL DEFAULT '',
@@ -2431,3 +2435,113 @@ CREATE TABLE report_copies (
   created   BIGINT NOT NULL,
   PRIMARY KEY (report_id, n)
 );
+
+-- Announcements (Core's docs/api.md, "Announcements"): one row however many people see it. A row for a person is
+-- written only when they read or close one (announcement_reads).
+CREATE TABLE announcements (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  -- '' is the site's; room for announcements of an organisation.
+  tenant_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  state      TEXT COLLATE "C" NOT NULL CHECK (state IN ('draft', 'scheduled', 'live', 'withdrawn', 'template')),
+  -- A template's name; '' otherwise.
+  name       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  name_key   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  kind       TEXT COLLATE "C" NOT NULL CHECK (kind IN ('general', 'warning', 'urgent')),
+  -- The level's color; blue or white for general.
+  color      TEXT COLLATE "C" NOT NULL CHECK (color IN ('blue', 'white', 'amber', 'red')),
+  audience   TEXT COLLATE "C" NOT NULL CHECK (audience IN ('all', 'tenants', 'people')),
+  -- Who of the audience it is for: JSON as the contract's "Conditions", checked by the server. What cannot be read,
+  -- '' too, is met by nobody.
+  conditions TEXT COLLATE "C" NOT NULL,
+  -- How many people and devices met them when it was sent; NULL before.
+  reach_people  BIGINT,
+  reach_devices BIGINT,
+  bar        BIGINT NOT NULL DEFAULT 0 CHECK (bar IN (0, 1)),
+  mail       BIGINT NOT NULL DEFAULT 0 CHECK (mail IN (0, 1)),
+  -- Becomes bar_until when it is sent.
+  bar_days   BIGINT NOT NULL DEFAULT 0,
+  -- The default language: its text must exist to be sent.
+  lang       TEXT COLLATE "C" NOT NULL,
+  -- The event it is about, and the IANA zone both times are written in.
+  starts     BIGINT,
+  ends       BIGINT,
+  zone       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Set while scheduled.
+  publish_at BIGINT,
+  published  BIGINT,
+  bar_until  BIGINT,
+  withdrawn  BIGINT,
+  -- Its place among the notifications: an id of theirs for the time it was sent.
+  notice_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Goes up with every change of a draft.
+  rev        BIGINT NOT NULL DEFAULT 1,
+  made_by    TEXT COLLATE "C" NOT NULL,
+  sent_by    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created    BIGINT NOT NULL,
+  updated    BIGINT NOT NULL
+);
+CREATE INDEX announcements_list ON announcements(tenant_id, state, updated DESC, id);
+CREATE INDEX announcements_live ON announcements(published) WHERE state = 'live';
+CREATE INDEX announcements_due ON announcements(publish_at) WHERE state = 'scheduled';
+CREATE UNIQUE INDEX announcements_template ON announcements(tenant_id, name_key) WHERE state = 'template';
+
+CREATE TABLE announcement_texts (
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  lang            TEXT COLLATE "C" NOT NULL,
+  title           TEXT COLLATE "C" NOT NULL,
+  body            TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (announcement_id, lang)
+);
+
+CREATE TABLE announcement_targets (
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  kind            TEXT COLLATE "C" NOT NULL CHECK (kind IN ('tenant', 'user')),
+  target_id       TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (announcement_id, kind, target_id)
+);
+CREATE INDEX announcement_targets_of ON announcement_targets(kind, target_id);
+
+-- Written when a person reads or closes one, never when it is sent.
+CREATE TABLE announcement_reads (
+  user_id         TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  read_at         BIGINT NOT NULL,
+  closed_at       BIGINT,
+  PRIMARY KEY (user_id, announcement_id)
+);
+CREATE INDEX announcement_reads_of ON announcement_reads(announcement_id);
+
+-- Where the e-mail of one announcement stands. One small row, rewritten per message.
+CREATE TABLE announcement_mail (
+  announcement_id TEXT COLLATE "C" PRIMARY KEY REFERENCES announcements(id) ON DELETE CASCADE,
+  state           TEXT COLLATE "C" NOT NULL CHECK (state IN ('sending', 'stopped', 'done')),
+  -- Why it waits: '', mail_off, mail_server.
+  reason          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- The last person dealt with, by id, and the one whose mail is being handed over.
+  cursor          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  inflight        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  total           BIGINT NOT NULL DEFAULT 0,
+  sent            BIGINT NOT NULL DEFAULT 0,
+  failed          BIGINT NOT NULL DEFAULT 0,
+  skipped         BIGINT NOT NULL DEFAULT 0,
+  started         BIGINT NOT NULL,
+  updated         BIGINT NOT NULL,
+  ended           BIGINT
+);
+
+CREATE TABLE announcement_failures (
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  user_id         TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- refused, busy, unknown.
+  reason          TEXT COLLATE "C" NOT NULL,
+  -- The mail server's answer, cut short, without the address.
+  detail          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  tries           BIGINT NOT NULL DEFAULT 1,
+  again_at        BIGINT,
+  at              BIGINT NOT NULL,
+  PRIMARY KEY (announcement_id, user_id)
+);
+CREATE INDEX announcement_failures_again ON announcement_failures(announcement_id, again_at) WHERE again_at IS NOT NULL;
+
+-- dialect: postgres
+ALTER TABLE announcement_mail SET (fillfactor = 85);

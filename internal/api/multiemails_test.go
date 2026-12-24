@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/mail/mailtest"
@@ -727,14 +728,35 @@ func TestAddingAndResendingAreHeldToTheMailCaps(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		_, c, srv := multiSetup(t, a)
+		// Each message is waited for: sent at the same time, they may arrive in
+		// another order, and only the link of the last one asked for is valid.
+		arrived := func(n int) {
+			t.Helper()
+			for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				got := 0
+				for _, m := range srv.Messages() {
+					if m.To == "cap@example.test" {
+						got++
+					}
+				}
+				if got >= n {
+					return
+				}
+				if time.Now().After(end) {
+					t.Fatalf("%d messages of %d", got, n)
+				}
+			}
+		}
 		c.do("POST", "/api/account/emails", map[string]any{"email": "cap@example.test"}).want(t, 202, "")
+		arrived(1)
 		c.do("POST", "/api/account/emails/verify", map[string]any{"email": "cap@example.test"}).want(t, 202, "")
+		arrived(2)
 		c.do("POST", "/api/account/emails/verify", map[string]any{"email": "cap@example.test"}).want(t, 202, "")
+		arrived(3)
 		r := c.do("POST", "/api/account/emails/verify", map[string]any{"email": "cap@example.test"}).want(t, 429, "rate_limited")
 		if r.resp.Header.Get("Retry-After") == "" {
 			t.Fatal("no Retry-After")
 		}
-		srv.Wait(4)
 		// The only valid link is the last one sent.
 		tok := lastTo(t, srv, "cap@example.test").Token(t)
 		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")

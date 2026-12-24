@@ -90,7 +90,7 @@ func TestMemberRoutesAreNotForOtherPeopleSpaces(t *testing.T) {
 
 		n := 0
 		for _, rt := range api.Routes() {
-			if !rt.Space {
+			if !rt.Space || rt.Device { // no session reaches a device's: device_test.go
 				continue
 			}
 			n++

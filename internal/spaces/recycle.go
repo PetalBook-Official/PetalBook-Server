@@ -1141,6 +1141,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	if err := m.SweepDrop(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up the drop area", "error", err)
 	}
+	if err := m.SweepStagedBlobs(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up what devices staged", "error", err)
+	}
 	if err := m.SweepTodos(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up the to-dos", "error", err)
 	}
@@ -1148,6 +1151,11 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 		m.log.Warn("could not trim the notifications", "error", err)
 	} else if n > 0 {
 		m.log.Info("deleted old notifications", "count", n)
+	}
+	if n, err := store.TrimAnnouncements(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up announcements", "error", err)
+	} else if n > 0 {
+		m.log.Info("deleted old announcements and marks of reading", "count", n)
 	}
 }
 

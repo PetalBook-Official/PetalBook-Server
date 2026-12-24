@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"testing"
+	"time"
 
 	"petalbook.app/server/internal/assetcache"
 )
@@ -14,6 +15,10 @@ import (
 // all, and all of them can be read, more than the cache holds as they are.
 func TestFiftyPicturesAndASmallCache(t *testing.T) {
 	const budget = 16 << 20
+	// Long enough that a busy machine starts all fifty reads within it.
+	old := batchWindow
+	batchWindow = 300 * time.Millisecond
+	t.Cleanup(func() { batchWindow = old })
 	for _, mode := range []string{assetcache.ModeSmall, assetcache.ModeNone} {
 		t.Run(mode, func(t *testing.T) {
 			cache, err := assetcache.Open(assetcache.Options{Dir: t.TempDir(), Budget: func() int64 { return budget },

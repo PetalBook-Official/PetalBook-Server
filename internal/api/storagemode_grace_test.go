@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"petalbook.app/server/internal/spaces"
+	"petalbook.app/server/internal/store"
 	"testing"
 	"time"
 
@@ -92,6 +93,12 @@ func TestARuleOlderThanTheGracePeriodDoesNotMakeSpacesOverdueAtStart(t *testing.
 		a.setSetting(t, "storage.remotes.graceDays", int64(10))
 		start := a.clock.Now()
 		a.clock.Advance(40 * day)
+		// Closing the handler leaves the manager of the spaces running, and any of
+		// its background work that reads the policy settles it at the old time. A
+		// server that is down does not: take back what it may have written.
+		if err := store.DeleteRecord(ctx, a.st.Q(), "storage"); err != nil {
+			t.Fatal(err)
+		}
 		a.restart(t)
 		admin.do("POST", "/api/login", map[string]any{"identifier": "kazuha", "password": pw}).want(t, 200, "") // the session is 40 days old
 		writeLocal(admin).want(t, 201, "")

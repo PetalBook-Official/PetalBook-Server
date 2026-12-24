@@ -849,7 +849,7 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 			if rt.ProofFree != free[key] {
 				t.Errorf("%s: open without the proof is %v here and %v in the server", key, free[key], rt.ProofFree)
 			}
-			if rt.Public {
+			if rt.Public || rt.Device { // no session reaches a device's: device_test.go
 				continue
 			}
 			if key == "DELETE /api/account/tenants/{tenant}" {

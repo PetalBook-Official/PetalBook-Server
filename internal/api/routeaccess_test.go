@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -66,6 +67,11 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// Of devices with offline copies: a token and no session (device_test.go).
+	"GET /api/app/spaces/{space}/changes": {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"POST /api/app/spaces/{space}/apply":  {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"PUT /api/app/blobs/{sha256}":         {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"HEAD /api/app/blobs/{sha256}":        {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
 	// A person's own sign-ins (clientinfo_test.go).
 	"GET /api/account/sessions":         {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/account/sessions":      {"ok", "ok", "ok", "403 token_scope"},
@@ -484,6 +490,21 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/account/emails/verify":    {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/account/emails/primary":   {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/account/emails/{email}": {"ok", "ok", "ok", "403 token_scope"},
+	// The site's announcements (announcements_test.go): everybody reads their own; the site's administrator writes them.
+	"GET /api/announcements/{id}":                 {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/announcements/{id}/close":          {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/admin/announcements":                {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements":               {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/preview":       {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/announcements/devices":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/audience":      {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/{id}/show-me":  {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/announcements/{id}":           {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/announcements/{id}":           {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/announcements/{id}":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/{id}/send":     {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PATCH /api/admin/announcements/{id}/bar":     {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/{id}/withdraw": {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 }
 
 type routeAccessFx struct {
@@ -538,7 +559,12 @@ func (f *routeAccessFx) decide(t *testing.T, c *client, rt api.RouteInfo) string
 		}
 		segs = append(segs, s)
 	}
-	req := httptest.NewRequest(rt.Method, strings.Join(segs, "/"), nil)
+	var sent io.Reader
+	if rt.Pattern == "/api/app/spaces/{space}/apply" { // its body is read before the space is opened
+		sent = strings.NewReader(`{"form":1,"change":"c","files":[]}`)
+	}
+	req := httptest.NewRequest(rt.Method, strings.Join(segs, "/"), sent)
+	req.Header.Set("Content-Type", "application/json")
 	req.Host = "notes.example.test"
 	req.RemoteAddr = c.ip + ":4321"
 	for k, v := range values {
