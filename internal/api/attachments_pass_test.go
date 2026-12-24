@@ -86,19 +86,25 @@ func TestLargeAttachmentsPassThroughFromAHost(t *testing.T) {
 			}
 		}
 
-		// A host in trouble: 503 with a time, nothing of what it said.
-		for name, x := range map[string]struct {
+		// A host in trouble: 503 with a time, nothing of what it said. The limit
+		// comes last: while it lasts the host is not asked.
+		for _, x := range []struct {
 			f     conntest.FileFaults
 			retry string
 		}{
-			"500": {conntest.FileFaults{Status: 500, Body: "host-secret-text"}, "30"},
-			"429": {conntest.FileFaults{Status: 429, Header: map[string]string{"Retry-After": "0"}, Body: "host-secret-text"}, "1"},
+			{conntest.FileFaults{Status: 500, Body: "host-secret-text"}, "30"},
+			{conntest.FileFaults{Status: 429, Header: map[string]string{"Retry-After": "600"}, Body: "host-secret-text"}, "600"},
 		} {
 			f.Files.Fail(x.f)
 			r := member.do("GET", path, nil).want(t, 503, "not_cached")
 			if r.resp.Header.Get("Retry-After") != x.retry || strings.Contains(r.raw, "host-secret-text") || strings.Contains(r.raw, f.URL) {
-				t.Fatalf("%s: %v %s", name, r.resp.Header, r.raw)
+				t.Fatalf("%d: %v %s", x.f.Status, r.resp.Header, r.raw)
 			}
+		}
+		// Git still has the file meanwhile.
+		n = asked()
+		if code, _, body := fileGet(member, path); code != 200 || body != want || asked() != n {
+			t.Fatalf("while the host limits: %d, %d bytes, asked %d times", code, len(body), asked()-n)
 		}
 	})
 }
