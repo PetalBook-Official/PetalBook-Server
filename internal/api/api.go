@@ -17,6 +17,7 @@ import (
 
 	"petalbook.app/core/client/drafts"
 	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/engine/export"
 	"petalbook.app/server/internal/announce"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
@@ -519,6 +520,9 @@ func New(opt Options) *Handler {
 	s.pingGate = ratelimit.NewBucket(maxGateKeys, pingPerMinute, pingPerMinute, now).OnFull(ratelimit.Overflow)
 	s.device = newDeviceState(now)
 	s.sharedPages = newSharedPages(opt, now)
+	if !s.single && opt.Spaces != nil && opt.Drafts != nil {
+		opt.Drafts.SetGuard(s.guardDraft)
+	}
 	s.identity = localapi.NewIdentity()
 	s.writes = localapi.NewWrites(localapi.WriteLimits{}, now)
 	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)
@@ -802,7 +806,13 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var rf *spaces.RestoreFailed
 	var efe *exportForbiddenError
 	var ale *spaces.AccountExportLimitError
+	var lle *linkLimitError
 	switch {
+	case errors.As(err, &lle):
+		w.Header().Set("Retry-After", retrySeconds(lle.wait))
+		writeError(w, http.StatusTooManyRequests, "link_limit", "This page takes no more changes from you for now; try again later.")
+	case errors.Is(err, export.ErrReference):
+		writeError(w, http.StatusConflict, "share_reference", "The text refers to something that is not in this page.")
 	case errors.As(err, &efe):
 		msg := "Your organization does not allow downloading exports from this space."
 		if efe.managersOnly {

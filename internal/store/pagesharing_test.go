@@ -21,7 +21,7 @@ func rowsOf(t *testing.T, st *store.Store, query string, args ...any) int {
 
 func sharePage(t *testing.T, st *store.Store, space, page, link string, now time.Time) {
 	t.Helper()
-	if err := store.SetPageOpenTo(ctx, st.Q(), space, page, "Title "+page, store.OpenToAnyone, now); err != nil {
+	if err := store.SetPageOpenTo(ctx, st.Q(), space, page, "Title "+page, store.OpenToAnyone, false, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.InsertShareLink(ctx, st.Q(), store.ShareLink{ID: link, SpaceID: space, PageID: page, KeyHash: "h" + link, KeySealed: "s" + link}, now); err != nil {
@@ -112,20 +112,20 @@ func TestPageSharingRows(t *testing.T) {
 		if err := store.DropOpener(ctx, q, "S1", "P1", "B"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatal("a block was forgotten")
 		}
-		if l, err := store.ListOpened(ctx, q, "B", 0, "", "", 9); err != nil || len(l) != 0 {
+		if l, err := store.ListSharedWith(ctx, q, "B", 0, "", "", 9); err != nil || len(l) != 0 {
 			t.Fatal(l, err)
 		}
-		if l, err := store.ListOpened(ctx, q, "A", 0, "", "", 9); err != nil || len(l) != 1 || l[0].Title != "Title P1" {
+		if l, err := store.ListSharedWith(ctx, q, "A", 0, "", "", 9); err != nil || len(l) != 1 || l[0].Title != "Title P1" {
 			t.Fatal(l, err)
 		}
 		// Ending the sharing keeps the block and nothing else, once swept.
 		if err := store.EndPageSharing(ctx, q, "S1", "P1", t0); err != nil {
 			t.Fatal(err)
 		}
-		if l, err := store.ListOpened(ctx, q, "A", 0, "", "", 9); err != nil || len(l) != 0 {
+		if l, err := store.ListSharedWith(ctx, q, "A", 0, "", "", 9); err != nil || len(l) != 0 {
 			t.Fatal(l, err)
 		}
-		if err := store.SweepPageSharing(ctx, q); err != nil {
+		if err := store.SweepPageSharing(ctx, q, t0); err != nil {
 			t.Fatal(err)
 		}
 		if n := rowsOf(t, st, `SELECT COUNT(*) FROM page_openers`); n != 1 {
@@ -137,7 +137,7 @@ func TestPageSharingRows(t *testing.T) {
 		if _, err := store.BlockOpener(ctx, q, "S1", "P1", "B", false); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.SweepPageSharing(ctx, q); err != nil {
+		if err := store.SweepPageSharing(ctx, q, t0); err != nil {
 			t.Fatal(err)
 		}
 		if n := rowsOf(t, st, `SELECT COUNT(*) FROM page_sharing`); n != 0 {

@@ -716,7 +716,7 @@ func TestADraftIsNotAppliedOnceTheSpaceClosesToItsAuthor(t *testing.T) {
 		}{{settings.AccessNone, false}, {settings.AccessEdit, true}, {settings.AccessRead, false}, {settings.AccessEdit, true}, {settings.AccessNone, false}} {
 			f.set(f.space, step.access)
 			for _, id := range []string{f.mate.ID, root.ID} {
-				if ok, err := f.m.MayWrite(ctx, id, f.space); err != nil || ok != step.may {
+				if ok, err := f.m.MayWrite(ctx, id, f.space, ""); err != nil || ok != step.may {
 					t.Fatalf("%s with the space open to %s: %v %v", id, step.access, ok, err)
 				}
 			}

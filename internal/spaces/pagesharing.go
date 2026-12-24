@@ -28,7 +28,7 @@ import (
 // query on a miss, also for a page nobody shared) and, for a person, the link
 // they opened it by. The settings' limit, a takedown, a disabled space and the
 // end of the link are applied each time, never written. Whatever changes a row
-// calls dropPages or dropOpener after its commit; pageCache.gen keeps an answer
+// calls dropSpace, dropPage or dropUser after its commit; pageCache.gen keeps an answer
 // read before such a change from being stored after it.
 
 const (
@@ -59,11 +59,18 @@ type pageKey struct{ space, page string }
 type pageEntry struct {
 	key pageKey
 	st  store.PageStanding
+	at  uint64 // a number no other entry has
 }
 
+// opener is what a person has of a page themselves: the link they opened it by,
+// and whether it is shared with them by name. It holds as long as the page's
+// standing it was read beside is the one that is kept (at): whatever drops that
+// drops it too, for everybody.
 type opener struct {
-	link    string
-	blocked bool
+	link        string
+	blocked     bool
+	named, edit bool
+	at          uint64
 }
 
 type openerSet struct {
@@ -75,6 +82,7 @@ type openerSet struct {
 type pageCache struct {
 	mu       sync.Mutex
 	gen      uint64
+	entries  uint64                              // how many were made
 	pages    map[string]map[string]*list.Element // space, page
 	pageLRU  *list.List                          // of *pageEntry
 	users    map[string]*list.Element
@@ -105,7 +113,8 @@ func (c *pageCache) putPage(k pageKey, st store.PageStanding, gen uint64) {
 	if c.pages[k.space] == nil {
 		c.pages[k.space] = map[string]*list.Element{}
 	}
-	c.pages[k.space][k.page] = c.pageLRU.PushFront(&pageEntry{k, st})
+	c.entries++
+	c.pages[k.space][k.page] = c.pageLRU.PushFront(&pageEntry{k, st, c.entries})
 	for c.pageLRU.Len() > maxPageStandings {
 		c.removePage(c.pageLRU.Back())
 	}
@@ -146,15 +155,18 @@ func (c *pageCache) opener(user string, k pageKey) (o opener, gen uint64, ok boo
 		c.userLRU.MoveToFront(el)
 		o, ok = el.Value.(*openerSet).pages[k]
 	}
-	return o, c.gen, ok
+	of := c.pages[k.space][k.page]
+	return o, c.gen, ok && of != nil && of.Value.(*pageEntry).at == o.at
 }
 
 func (c *pageCache) putOpener(user string, k pageKey, o opener, gen uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.gen != gen {
+	of := c.pages[k.space][k.page]
+	if c.gen != gen || of == nil {
 		return
 	}
+	o.at = of.Value.(*pageEntry).at
 	el := c.users[user]
 	if el == nil {
 		el = c.userLRU.PushFront(&openerSet{user, map[pageKey]opener{}})
@@ -218,7 +230,10 @@ func (m *Manager) openerOf(ctx context.Context, userID string, k pageKey) (opene
 	if err != nil {
 		return opener{}, err
 	}
-	o = opener{link, blocked}
+	o = opener{link: link, blocked: blocked}
+	if o.named, o.edit, err = store.GetPageShare(ctx, m.opt.Store.Q(), k.space, k.page, userID); err != nil {
+		return opener{}, err
+	}
 	m.pages.putOpener(userID, k, o, gen)
 	return o, nil
 }
@@ -242,29 +257,28 @@ func clampStep(stored, max settings.Step, st store.PageStanding) settings.Step {
 	return s
 }
 
-// stepNow is the step in effect; StepMembers also for a space or an
+// stepNow is the step in effect, and the rule of the settings; the zero rule
+// (nothing opens, by name neither) for a page nobody shared, and for a space or an
 // organisation that is disabled.
-func (m *Manager) stepNow(ctx context.Context, k pageKey, st store.PageStanding) (settings.Step, error) {
-	if st.OpenTo == store.OpenToMembers {
-		return settings.StepMembers, nil
-	}
-	if m.opt.Store.TenantDisabled(st.TenantID) {
-		return settings.StepMembers, nil
+func (m *Manager) stepNow(ctx context.Context, k pageKey, st store.PageStanding) (settings.Step, settings.PageRule, error) {
+	none := settings.PageRule{}
+	if st.OpenTo == store.OpenToMembers && !st.Named && !st.Invited || m.opt.Store.TenantDisabled(st.TenantID) {
+		return settings.StepMembers, none, nil
 	}
 	if err := m.loadDisabled(ctx); err != nil {
-		return settings.StepMembers, err
+		return settings.StepMembers, none, err
 	}
 	m.mu.Lock()
 	off := m.disabled[k.space]
 	m.mu.Unlock()
 	if off {
-		return settings.StepMembers, nil
+		return settings.StepMembers, none, nil
 	}
-	max, _, err := settings.Of(m.opt.Store).PageLimit(ctx, st.TenantID)
+	rule, err := settings.Of(m.opt.Store).PageRule(ctx, st.TenantID)
 	if err != nil {
-		return settings.StepMembers, err
+		return settings.StepMembers, none, err
 	}
-	return clampStep(settings.StepOf(st.OpenTo), max, st), nil
+	return clampStep(settings.StepOf(st.OpenTo), rule.Max, st), rule, nil
 }
 
 func (m *Manager) linkOpen(st store.PageStanding) bool {
@@ -276,18 +290,30 @@ func (m *Manager) linkOpen(st store.PageStanding) bool {
 // their session may act in it.
 type Reader func(tenant string) (userID string, entered bool)
 
-// PageGrounds is why somebody may read a page; at least one is set.
+// PageGrounds is why somebody may read a page (at least one of Space, Named, Org,
+// Link and Guest is set), and what more they may do.
 type PageGrounds struct {
 	Tenant string // the space's
 	Space  bool   // they can read the space itself
+	Write  bool   // and write in it
+	Named  bool   // the page is shared with them by name
 	Org    bool   // they stand in the space's organisation, which the page is open to
 	Link   bool   // they opened it by the link it has
 	// Entered: the session may act in the organisation. With Org alone the
 	// caller asks the organisation's proof first.
 	Entered bool
 	Guest   bool // they hold a pass of the link, and it is open to anyone
-	st      store.PageStanding
+	// Edit: the page, not the space, lets them change it; Title: the title too.
+	Edit, Title bool
+	// Outside: they are not of the space's organisation. Budget: from outside, and
+	// editing by a link only.
+	Outside, Budget bool
+	st              store.PageStanding
 }
+
+// NeedsProof says that the organisation's own proof is asked before the page is
+// given.
+func (g PageGrounds) NeedsProof() bool { return !g.Space && !g.Link && !g.Guest && !g.Outside }
 
 // PageAccess says why the reader or the holder
 // of a pass for the link passLink ("" for none) may read a page, ErrNotFound
@@ -313,31 +339,42 @@ func (m *Manager) PageAccess(ctx context.Context, who Reader, passLink, spaceID,
 		if err != nil {
 			return PageGrounds{}, err
 		}
-		out.Space = ps.Has(perm.Read)
+		out.Space, out.Write = ps.Has(perm.Read), ps.Has(perm.Write)
 	}
-	step, err := m.stepNow(ctx, k, st)
+	step, rule, err := m.stepNow(ctx, k, st)
 	if err != nil {
 		return PageGrounds{}, err
 	}
 	byLink := step >= settings.StepSignedIn && m.linkOpen(st)
 	guest := true
 	if u != nil && !slices.Contains(u.suspended, st.TenantID) {
-		if _, in := u.standing(st.TenantID); in && hasOrg(st) {
-			out.Org = step >= settings.StepOrganization
-		}
-		if byLink {
-			o, err := m.openerOf(ctx, userID, k)
-			if err != nil {
+		at, in := u.standing(st.TenantID)
+		insider := in && hasOrg(st)
+		out.Outside = !insider
+		out.Org = insider && step >= settings.StepOrganization
+		var o opener
+		if byLink || st.Named {
+			if o, err = m.openerOf(ctx, userID, k); err != nil {
 				return PageGrounds{}, err
 			}
+		}
+		if byLink {
 			guest = !o.blocked
 			out.Link = !o.blocked && o.link == st.LinkID
+		}
+		out.Named = o.named && rule.Opens(insider)
+		if rule.Edits(insider) && (!insider || at.ceiling.Has(perm.Write)) {
+			// One of the organisation who has not proved themselves to it edits only what anybody with the link could.
+			inside := !insider || entered
+			out.Title = out.Named && o.edit && inside
+			out.Edit = out.Title || st.Edit && (out.Org && inside || out.Link)
+			out.Budget = out.Edit && !out.Title && !insider
 		}
 	} else if u != nil {
 		guest = false // suspended there: nothing while signed in
 	}
 	out.Guest = guest && byLink && step == settings.StepAnyone && passLink != "" && passLink == st.LinkID
-	if !out.Space && !out.Org && !out.Link && !out.Guest {
+	if !out.Space && !out.Named && !out.Org && !out.Link && !out.Guest {
 		return PageGrounds{}, ErrNotFound
 	}
 	return out, nil
@@ -411,7 +448,8 @@ func (m *Manager) newLink(by, spaceID, pageID string, ends int64) (store.ShareLi
 type OpenedLink struct {
 	SpaceID, PageID, LinkID string
 	// Guest: nobody is signed in; the caller gives a pass.
-	Guest bool
+	Guest  bool
+	Tenant string
 }
 
 // OpenLink opens a link with its key, and keeps that the person did; one whose
@@ -439,14 +477,14 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 		return OpenedLink{}, err
 	}
 	userID, entered := who(st.TenantID)
-	step, err := m.stepNow(ctx, k, st)
+	step, _, err := m.stepNow(ctx, k, st)
 	if err != nil {
 		return OpenedLink{}, err
 	}
 	if step < settings.StepSignedIn || st.LinkID != id || !m.linkOpen(st) {
 		return OpenedLink{}, ErrNotFound
 	}
-	out := OpenedLink{SpaceID: l.SpaceID, PageID: l.PageID, LinkID: id, Guest: userID == ""}
+	out := OpenedLink{SpaceID: l.SpaceID, PageID: l.PageID, LinkID: id, Guest: userID == "", Tenant: st.TenantID}
 	note := false
 	if userID == "" {
 		if step != settings.StepAnyone {
@@ -463,7 +501,8 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 		}
 		_, inOrg := u.standing(st.TenantID)
 		switch {
-		case ps.Has(perm.Read), inOrg && hasOrg(st) && entered:
+		// (One who reads the space and whom the link lets edit is noted: it is the link that does.)
+		case ps.Has(perm.Write), ps.Has(perm.Read) && !st.Edit, inOrg && hasOrg(st) && entered:
 		case slices.Contains(u.suspended, st.TenantID):
 			return OpenedLink{}, ErrNotFound
 		default:
@@ -506,8 +545,9 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 // PageSharing is who a page is open to, as those who manage it see it.
 type PageSharing struct {
 	OrgID, OrgName   string
-	Stored, InEffect settings.Step
-	Choices          []settings.Step
+	Stored, InEffect PageOpen
+	Choices          []PageOpen
+	Rule             settings.PageRule
 	Reason           *settings.SharingReason
 	TakenDown        bool
 	// Link is nil for a page without one. LinkKey is its key, only when asked
@@ -531,18 +571,24 @@ func (m *Manager) PageSharingOf(ctx context.Context, h *Handle, pageID string, p
 	if err != nil {
 		return PageSharing{}, err
 	}
-	out := PageSharing{Stored: settings.StepOf(st.OpenTo), TakenDown: st.TakenDown}
+	out := PageSharing{Stored: PageOpen{settings.StepOf(st.OpenTo), st.Edit}, TakenDown: st.TakenDown}
 	if public {
-		out.Stored = settings.StepAnyone
+		out.Stored = PageOpen{Step: settings.StepAnyone}
 	}
-	max, reason, err := settings.Of(m.opt.Store).PageLimit(ctx, st.TenantID)
+	rule, err := settings.Of(m.opt.Store).PageRule(ctx, st.TenantID)
 	if err != nil {
 		return PageSharing{}, err
 	}
-	out.InEffect, out.Reason = clampStep(out.Stored, max, st), reason
-	for s := settings.StepMembers; s <= max; s++ {
-		if s != settings.StepOrganization || hasOrg(st) {
-			out.Choices = append(out.Choices, s)
+	out.Rule, out.Reason = rule, rule.Reason()
+	out.InEffect.Step = clampStep(out.Stored.Step, rule.Max, st)
+	out.InEffect.Edit = out.Stored.Edit && out.InEffect.Step > settings.StepMembers && rule.Edits(hasOrg(st))
+	for s := settings.StepMembers; s <= rule.Max; s++ {
+		if s == settings.StepOrganization && !hasOrg(st) {
+			continue
+		}
+		out.Choices = append(out.Choices, PageOpen{Step: s})
+		if rule.EditAt(s) {
+			out.Choices = append(out.Choices, PageOpen{s, true})
 		}
 	}
 	if hasOrg(st) {
@@ -570,10 +616,19 @@ func (m *Manager) PageSharingOf(ctx context.Context, h *Handle, pageID string, p
 	return out, err
 }
 
+// PageOpen is a page's general access: who, and whether they may edit it.
+type PageOpen struct {
+	Step settings.Step
+	Edit bool
+}
+
+// wider says whether o gives anybody more than p.
+func (o PageOpen) wider(p PageOpen) bool { return o.Step > p.Step || o.Edit && !p.Edit }
+
 // PageChange is a change of who a page is open to.
 type PageChange struct {
 	Page, Title string
-	Want        settings.Step
+	Want        PageOpen
 	// Public: the page is on the public site now. SiteOn, SiteOff: the change
 	// puts it there, or takes it off.
 	Public, SiteOn, SiteOff bool
@@ -581,10 +636,10 @@ type PageChange struct {
 
 // PageChanged is what a change did, and what taking it back needs.
 type PageChanged struct {
-	From, To   settings.Step // the choice as it is shown (at least anyone while public)
+	From, To   PageOpen // the choice as it is shown (at least anyone while public)
 	Wrote      bool
-	was        settings.Step // as stored
-	Made, Gone string        // the link that was made, and the one that was deleted
+	was        PageOpen // as stored
+	Made, Gone string   // the link that was made, and the one that was deleted
 }
 
 // SetPageSharing stores who a page of the handle's space is open to, and makes
@@ -600,7 +655,7 @@ func (m *Manager) SetPageSharing(ctx context.Context, actorID string, h *Handle,
 	if err != nil {
 		return PageChanged{}, err
 	}
-	limit, _, err := settings.Of(m.opt.Store).PageLimit(ctx, h.Info.TenantID)
+	rule, err := settings.Of(m.opt.Store).PageRule(ctx, h.Info.TenantID)
 	if err != nil {
 		return PageChanged{}, err
 	}
@@ -616,36 +671,36 @@ func (m *Manager) SetPageSharing(ctx context.Context, actorID string, h *Handle,
 		if st.TenantID != h.Info.TenantID {
 			return ErrNotFound // moved since it was opened
 		}
-		out.was = settings.StepOf(st.OpenTo)
+		out.was = PageOpen{settings.StepOf(st.OpenTo), st.Edit}
 		out.From = out.was
 		if c.Public {
-			out.From = settings.StepAnyone
+			out.From = PageOpen{Step: settings.StepAnyone}
 		}
-		linked := max(c.Want, out.From) >= settings.StepSignedIn
+		linked := max(c.Want.Step, out.From.Step) >= settings.StepSignedIn
 		switch {
-		case c.Want == settings.StepOrganization && !hasOrg(st):
+		case c.Want.Step == settings.StepOrganization && !hasOrg(st):
 			return ErrNoOrganization
 		case c.Want == out.was && !c.SiteOn && !c.SiteOff:
 			return nil
-		case h.Info.ViaAdmin && (c.Want > out.From || c.SiteOn):
+		case h.Info.ViaAdmin && (c.Want.wider(out.From) || c.SiteOn):
 			return ErrTakeover
 		case (linked || c.SiteOn || c.SiteOff) && !h.Info.Perms.Has(perm.Manage):
 			return ErrNoPermission
-		case c.Want > limit && (c.Want != out.was || c.SiteOn):
+		case (c.Want.Step > rule.Max || c.Want.Edit && !rule.EditAt(c.Want.Step)) && (c.Want != out.was || c.SiteOn):
 			return ErrSharingRestricted
 		}
 		out.Wrote = c.Want != out.was
 		if !out.Wrote {
 			return nil
 		}
-		if err := store.SetPageOpenTo(ctx, q, h.Info.ID, c.Page, c.Title, openToOf(c.Want), m.opt.Now()); err != nil {
+		if err := store.SetPageOpenTo(ctx, q, h.Info.ID, c.Page, c.Title, openToOf(c.Want.Step), c.Want.Edit, m.opt.Now()); err != nil {
 			return err
 		}
 		switch {
-		case c.Want >= settings.StepSignedIn && st.LinkID == "":
+		case c.Want.Step >= settings.StepSignedIn && st.LinkID == "":
 			out.Made = link.ID
 			return store.InsertShareLink(ctx, q, link, m.opt.Now())
-		case c.Want < settings.StepSignedIn && st.LinkID != "":
+		case c.Want.Step < settings.StepSignedIn && st.LinkID != "":
 			out.Gone = st.LinkID
 			return store.DeletePageLink(ctx, q, h.Info.ID, c.Page)
 		}
@@ -679,7 +734,7 @@ func (m *Manager) UndoPageSharing(ctx context.Context, h *Handle, c PageChange, 
 		if err := store.LockSpace(ctx, q, h.Info.ID); err != nil {
 			return err
 		}
-		if err := store.SetPageOpenTo(ctx, q, h.Info.ID, c.Page, c.Title, openToOf(ch.was), m.opt.Now()); err != nil {
+		if err := store.SetPageOpenTo(ctx, q, h.Info.ID, c.Page, c.Title, openToOf(ch.was.Step), ch.was.Edit, m.opt.Now()); err != nil {
 			return err
 		}
 		if ch.Made != "" {
@@ -773,17 +828,52 @@ func (m *Manager) BlockPageOpener(ctx context.Context, h *Handle, pageID, userID
 	return changed, err
 }
 
-// LeavePage ends what a link gave the person; ErrNotFound when it gave nothing.
-func (m *Manager) LeavePage(ctx context.Context, userID, spaceID, pageID string) error {
+// LeavePage takes the person's name off the page and ends what a link gave them;
+// ErrNotFound when there was neither. gone is the first, zero for none.
+func (m *Manager) LeavePage(ctx context.Context, userID, spaceID, pageID string) (gone PageAddedPerson, err error) {
 	if m.single != nil {
-		return ErrNotFound
+		return gone, ErrNotFound
 	}
-	err := store.DropOpener(ctx, m.opt.Store.Q(), spaceID, pageID, userID)
-	m.pages.dropUser(userID)
+	k := pageKey{spaceID, pageID}
+	named, was, err := store.GetPageShare(ctx, m.opt.Store.Q(), spaceID, pageID, userID)
+	if err != nil {
+		return gone, err
+	}
+	if named {
+		st, err := m.pageStanding(ctx, k)
+		if err != nil {
+			return gone, err
+		}
+		in, _, _, err := m.insider(ctx, userID, st)
+		if err != nil {
+			return gone, err
+		}
+		gone = PageAddedPerson{userID, !in, was}
+	}
+	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
+		err := store.DropPageShare(ctx, q, spaceID, pageID, userID)
+		if named = err == nil; err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err := store.DropOpener(ctx, q, spaceID, pageID, userID); err != nil && !(named && errors.Is(err, store.ErrNotFound)) {
+			return err
+		}
+		return nil
+	})
+	m.forgetPerson(k, userID)
 	if errors.Is(err, store.ErrNotFound) {
-		return ErrNotFound
+		err = ErrNotFound
 	}
-	return err
+	if err != nil || !named {
+		return PageAddedPerson{}, err
+	}
+	return gone, nil
+}
+
+// PageTenant is the organisation of a page's space.
+func (m *Manager) PageTenant(ctx context.Context, spaceID, pageID string) (string, error) {
+	st, err := m.pageStanding(ctx, pageKey{spaceID, pageID})
+	return st.TenantID, err
 }
 
 // PagesGone ends the sharing of the pages a request deleted, before it is
@@ -809,6 +899,9 @@ func (m *Manager) PagesGone(ctx context.Context, spaceID string, sp *space.Space
 	}
 	defer m.PageSharingChanged(spaceID)
 	return m.opt.Store.Tx(ctx, func(q store.Q) error {
+		if err := store.LockSpace(ctx, q, spaceID); err != nil {
+			return err
+		}
 		for _, id := range gone {
 			if err := store.EndPageSharing(ctx, q, spaceID, id, m.opt.Now()); err != nil {
 				return err
@@ -860,7 +953,7 @@ func (m *Manager) sweepPageSharing(ctx context.Context) error {
 		release()
 		m.PageSharingChanged(id)
 	}
-	return store.SweepPageSharing(ctx, q)
+	return store.SweepPageSharing(ctx, q, m.opt.Now())
 }
 
 // pagesThere opens a space to ask which pages it has, and the release to call

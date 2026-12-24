@@ -21,6 +21,8 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 	want = append(want, mail.KindTodoReminder)
 	// The mail of reports carries no token or code: the address of the list of reports, and what was decided.
 	want = append(want, mail.KindReportReceived, mail.KindModerationNotice)
+	// The address of a shared page, with a mark and no secret (TestOnlyPlainLinksAreKept).
+	want = append(want, mail.KindPageInvite)
 	var got []string
 	for _, k := range mail.Kinds {
 		if mailKinds[k].durable {
@@ -42,7 +44,7 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 			if strings.Contains(m.Text+m.HTML, secret) {
 				t.Errorf("%s (%s) carries a code or a list of links", k, lang)
 			}
-			if k != mail.KindJoinApproved && k != mail.KindTodoReminder && strings.Contains(m.Text+m.HTML, linkSecret) {
+			if k != mail.KindJoinApproved && k != mail.KindTodoReminder && k != mail.KindPageInvite && strings.Contains(m.Text+m.HTML, linkSecret) {
 				t.Errorf("%s (%s) carries a link", k, lang)
 			}
 		}
@@ -66,6 +68,9 @@ func TestOnlyPlainLinksAreKept(t *testing.T) {
 		"https://pb.example.test/s/6FAVM4ZE32/p/01FXPLAN04": true,
 		"https://pb.example.test/todos#tok":                 false,
 		"https://pb.example.test/todos?x=1":                 false,
+		"https://pb.example.test/s/S1/p/P1?invited=1":       true,
+		"https://pb.example.test/s/S1/p/P1?invited=1&t=x":   false,
+		"https://pb.example.test/todos?invited=1":           false,
 		"https://pb.example.test/s/S1/p/P1#tok":             false,
 		"https://pb.example.test/s/S1/p/P1/extra":           false,
 		"https://pb.example.test/verify-email":              false,
@@ -81,7 +86,7 @@ func TestOnlyPlainLinksAreKept(t *testing.T) {
 // goes in the first lane is listed here on purpose.
 func TestTheUrgencyOfEachKind(t *testing.T) {
 	t.Parallel()
-	want := map[string]mail.Urgency{mail.KindInvite: mail.UrgencySoon}
+	want := map[string]mail.Urgency{mail.KindInvite: mail.UrgencySoon, mail.KindPageInvite: mail.UrgencySoon}
 	for _, k := range []string{mail.KindSignInCode, mail.KindSignUpCode, mail.KindReverifyCode, mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary,
 		mail.KindReset, mail.KindResetSSO, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin,
 		mail.KindRegisterJoinRequest, mail.KindAccountNotice, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary,

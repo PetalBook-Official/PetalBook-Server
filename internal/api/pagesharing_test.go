@@ -838,7 +838,7 @@ func TestASessionThatIsNotFullIsAGuest(t *testing.T) {
 // openToBy changes the access in the store, for a test in which nobody can sign in.
 func (f *sharedFx) openToBy(t *testing.T, who string) {
 	t.Helper()
-	if err := store.SetPageOpenTo(ctxBG, f.a.st.Q(), f.sid, f.id, "Plan", who, f.a.clock.Now()); err != nil {
+	if err := store.SetPageOpenTo(ctxBG, f.a.st.Q(), f.sid, f.id, "Plan", who, false, f.a.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	f.a.mgr.PageSharingChanged(f.sid)
@@ -924,6 +924,13 @@ var sharedRoutes = map[string][2]int{
 	"GET /api/shared/{space}/{id}/state":           {200, 200},
 	"GET /api/shared/{space}/{id}/files/{path...}": {200, 200},
 	"DELETE /api/shared/{space}/{id}/me":           {204, 401},
+	"PUT /api/shared/{space}/{id}":                 {403, 403},
+	"PUT /api/shared/{space}/{id}/draft":           {403, 403},
+	"DELETE /api/shared/{space}/{id}/draft":        {403, 403},
+	"POST /api/shared/{space}/{id}/commit":         {403, 403},
+	"POST /api/shared/{space}/{id}/assets":         {403, 403},
+	"POST /api/shared/{space}/{id}/accept":         {404, 401},
+	"DELETE /api/shared/{space}/{id}/accept":       {204, 401},
 	"GET /api/shared":                              {200, 401},
 }
 
@@ -965,7 +972,11 @@ func TestEveryRouteForAPersonWithALink(t *testing.T) {
 			if name == "POST /api/links/{link}/open" {
 				body = map[string]any{"key": key}
 			}
-			r := c.do(rt.Method, path, body)
+			var extra []string
+			if shared && rt.Upload {
+				extra = []string{"Content-Type", "application/octet-stream"}
+			}
+			r := c.do(rt.Method, path, body, extra...)
 			if shared {
 				if r.code != want[i] {
 					t.Errorf("%s, %s: want %d, got %d %s", name, who, want[i], r.code, r.raw)
@@ -1130,6 +1141,7 @@ func TestTheSharingAfterAPullAndARestore(t *testing.T) {
 // guestRoutes are the routes at which a session that is not full counts as nobody's.
 var guestRoutes = map[string]bool{
 	"POST /api/links/{link}/open": true, "GET /api/shared/{space}/{id}": true, "GET /api/shared/{space}/{id}/state": true, "GET /api/shared/{space}/{id}/files/{path...}": true,
+	"PUT /api/shared/{space}/{id}": true, "PUT /api/shared/{space}/{id}/draft": true, "DELETE /api/shared/{space}/{id}/draft": true, "POST /api/shared/{space}/{id}/commit": true, "POST /api/shared/{space}/{id}/assets": true,
 }
 
 // The address of a link on an organisation's own host leads to the app's.

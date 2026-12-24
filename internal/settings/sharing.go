@@ -122,7 +122,7 @@ func (s *Service) SharingRule(ctx context.Context, tenant string) (SharingRule, 
 	if def == nil || open == nil || edit == nil {
 		return SharingRule{}, &Error{Code: CodeNotFound, Msg: "no such setting"}
 	}
-	r := SharingRule{open: StepOf(open.Value) >= StepOrganization, edit: edit.Value == SharingOrganization, value: accessOfSetting(def.Value)}
+	r := SharingRule{open: StepOf(open.Value) >= StepOrganization, edit: StepOf(edit.Value) >= StepOrganization, value: accessOfSetting(def.Value)}
 	r.may[AccessNone] = true
 	if def.Below.Mode == Lock {
 		r.Forced, r.forced = true, r.value
@@ -203,6 +203,66 @@ func (s *Service) PageLimit(ctx context.Context, tenant string) (Step, *SharingR
 		return max, nil, nil
 	}
 	return max, limitReason(open), nil
+}
+
+// PageRule is what the settings let a page of the tenant's spaces be opened to.
+type PageRule struct {
+	Max Step // the widest step
+	// MaxEdit is who may be given more than reading: StepSignedIn is anyone with
+	// an account, StepOrganization the people of the organisation, StepMembers
+	// nobody but the space's own.
+	MaxEdit Step
+	// PeoplePerPage and NewPeoplePerHour are the limits of adding people, and
+	// ShowEmails whether colleagues see each other's address.
+	PeoplePerPage, NewPeoplePerHour int
+	ShowEmails                      bool
+	openBy, editBy                  *SharingReason
+}
+
+// Opens says whether a person can be let into a page by name, and Edits whether
+// they may be given more than reading: insider for one of the space's organisation.
+func (r PageRule) Opens(insider bool) bool { return withinStep(r.Max, insider) }
+func (r PageRule) Edits(insider bool) bool { return withinStep(r.MaxEdit, insider) }
+
+func withinStep(s Step, insider bool) bool {
+	return s >= StepSignedIn || insider && s >= StepOrganization
+}
+
+// EditAt says whether "edit" is offered for a step of the general access.
+func (r PageRule) EditAt(s Step) bool {
+	return s == StepOrganization && r.Edits(true) || s == StepSignedIn && r.Edits(false)
+}
+
+// Reason is the setting that leaves out a choice, nil when none does.
+func (r PageRule) Reason() *SharingReason {
+	if r.openBy != nil {
+		return r.openBy
+	}
+	return r.editBy
+}
+
+// PageRule reads the tenant's cached settings: no query.
+func (s *Service) PageRule(ctx context.Context, tenant string) (PageRule, error) {
+	m, err := s.For(ctx, tenant)
+	if err != nil {
+		return PageRule{}, err
+	}
+	open, edit, per, hour, show := m[SharingMaxOpen], m[SharingMaxEdit], m[SharingPeoplePerPage], m[SharingNewPeoplePerHour], m[PeopleShowEmails]
+	if open == nil || edit == nil || per == nil || hour == nil || show == nil {
+		return PageRule{}, &Error{Code: CodeNotFound, Msg: "no such setting"}
+	}
+	r := PageRule{Max: StepOf(open.Value), MaxEdit: min(StepOf(edit.Value), StepSignedIn)}
+	n, _ := per.Value.(int64)
+	h, _ := hour.Value.(int64)
+	r.PeoplePerPage, r.NewPeoplePerHour = int(n), int(h)
+	r.ShowEmails, _ = show.Value.(bool)
+	if r.Max < StepAnyone {
+		r.openBy = limitReason(open)
+	}
+	if r.MaxEdit < StepSignedIn {
+		r.editBy = limitReason(edit)
+	}
+	return r, nil
 }
 
 func byLayer(l Layer) Layer {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"regexp"
+	"strings"
 
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/store"
@@ -116,6 +117,11 @@ func (s *Service) PrepareMail(ctx context.Context, tenant, kind, lang, to string
 
 // todoLinkPath matches the paths of the links a reminder email carries: a page of a space, and the to-do list.
 var todoLinkPath = regexp.MustCompile(`^/(todos|s/[A-Za-z0-9_-]+/p/[A-Za-z0-9_-]+)$`)
+
+// isPageInvite says whether an address is a page's with the mark of an invitation, which is no secret.
+func isPageInvite(u *url.URL) bool {
+	return u.RawQuery == "invited=1" && todoLinkPath.MatchString(u.Path) && strings.HasPrefix(u.Path, "/s/")
+}
 
 // keepableLink says whether a path of an address in a message that is kept in the database is one that carries nothing
 // secret: the sign-in page, or a link of a reminder (see todoLinkPath). The caller has already checked that it has no

@@ -39,7 +39,7 @@ func (f *shareFx) openPage(id string, s settings.Step) (link, key string) {
 		f.t.Fatal(err)
 	}
 	defer h.Release()
-	if _, err := f.m.SetPageSharing(ctx, f.owner.ID, h, PageChange{Page: id, Want: s}); err != nil {
+	if _, err := f.m.SetPageSharing(ctx, f.owner.ID, h, PageChange{Page: id, Want: PageOpen{Step: s}}); err != nil {
 		f.t.Fatal(err)
 	}
 	sh, err := f.m.PageSharingOf(ctx, h, id, false, true)
@@ -366,16 +366,23 @@ func TestThePageCacheIsBounded(t *testing.T) {
 	c.putPage(k, store.PageStanding{Title: "a"}, 0)
 	c.putOpener("u", k, opener{link: "l"}, 0)
 	c.putOpener("u", k, opener{link: "m"}, 0)
-	if c.openings != 1 {
-		t.Fatal(c.openings)
+	if _, _, ok := c.opener("u", k); !ok || c.openings != 1 {
+		t.Fatal(ok, c.openings)
 	}
 	c.dropSpace("S")
+	if _, _, ok := c.opener("u", k); ok {
+		t.Fatal("what a person has of a page outlives what is kept of the page")
+	}
 	if _, _, ok := c.page(k); ok || c.pageLRU.Len() != 0 || len(c.pages) != 0 {
 		t.Fatal("a dropped space is still there")
 	}
 	c.putPage(k, store.PageStanding{}, 0) // read before the drop
 	if c.pageLRU.Len() != 0 {
 		t.Fatal("an old answer was kept")
+	}
+	c.putPage(k, store.PageStanding{}, c.gen)
+	if _, _, ok := c.opener("u", k); ok {
+		t.Fatal("it is back with the page")
 	}
 	c.dropUser("u")
 	if c.openings != 0 || c.userLRU.Len() != 0 {

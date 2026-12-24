@@ -5,6 +5,7 @@ import (
 
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/quota"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -29,6 +30,18 @@ func (s *server) fileLimitFor(ctx context.Context, tenant string, u *store.User)
 		return n
 	}
 	return s.opt.MaxUpload
+}
+
+// pageFileLimit is the largest file somebody who has one page of the tenant may
+// write into it. For a person from outside it is the tenant's, whose space takes
+// the file; a limit of their own counts only where it is lower, so that nobody
+// brings a larger one along.
+func (s *server) pageFileLimit(ctx context.Context, g spaces.PageGrounds, u *store.User) int64 {
+	limit := s.fileLimitFor(ctx, g.Tenant, u)
+	if g.Outside {
+		limit = min(limit, s.fileLimitFor(ctx, g.Tenant, nil))
+	}
+	return limit
 }
 
 // bindDraftFileLimit gives the draft service the limit of a person, for the

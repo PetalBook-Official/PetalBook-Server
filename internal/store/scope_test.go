@@ -28,6 +28,9 @@ var scopeAllowlist = map[string]string{
 	"SetSpaceOrgRole": "a space already opened by the caller, by id",
 	"GetPageStanding": "one page of one space by id; the answer carries the space's tenant, which the manager compares with the person's",
 	"ListOpeners":     "the people who opened one page by its link, for those who manage the page's space, which the caller has opened",
+	"ListPageShares":  "the people one page is shared with by name, for those who manage the page's space, which the caller has opened",
+	"ListSharedWith":  "one person's own rows, by their user id: the pages shared with them, which the manager checks one by one",
+	"EmailHolder":     "who holds an invited address, only to notify them after the answer: nobody is told whether there is one",
 	"SpaceOrgRole":    "one space by id; the answer carries its tenant, which the manager compares with the person's",
 	// --- reports: the handler's scope is ReportViewer (who handles, and which organisation) ---
 	"AnyPublicSpace": "whether any space of the server is served publicly, for the site's administrators: one row, no content",

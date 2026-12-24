@@ -916,8 +916,9 @@ CREATE INDEX space_prefs_added ON space_prefs(user_id) WHERE added_at IS NOT NUL
 
 -- One page open to more than its space, and links (Core's docs/api.md, "Sharing one page, and links").
 -- open_to is the page's own choice ('' for the people of its space only) and open_role what it gives. A row also
--- stays for a page that is open to nobody while somebody is blocked from its links. title is the last known one,
--- for "Shared with me". gone_at is when the page was found missing; the daily sweep deletes the row 30 days later.
+-- stays for a page that is open to nobody while somebody is blocked from its links, or was added to it by name. title
+-- is the last known one, for "Shared with me". gone_at is when the page was found missing; the daily sweep deletes the
+-- row 30 days later.
 CREATE TABLE page_sharing (
   space_id  TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   page_id   TEXT COLLATE "C" NOT NULL,
@@ -961,6 +962,41 @@ CREATE TABLE page_openers (
 );
 CREATE INDEX page_openers_page ON page_openers(space_id, page_id, opened, user_id);
 CREATE INDEX page_openers_user ON page_openers(user_id, opened);
+
+-- The people a page is shared with by name. shared_by is who added them ('' once that account is gone).
+CREATE TABLE page_shares (
+  space_id  TEXT COLLATE "C" NOT NULL,
+  page_id   TEXT COLLATE "C" NOT NULL,
+  user_id   TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role      TEXT COLLATE "C" NOT NULL CHECK (role IN ('viewer', 'editor')),
+  shared_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created   BIGINT NOT NULL,
+  PRIMARY KEY (space_id, page_id, user_id),
+  FOREIGN KEY (space_id, page_id) REFERENCES page_sharing(space_id, page_id) ON DELETE CASCADE
+);
+CREATE INDEX page_shares_user ON page_shares(user_id, created);
+
+-- The addresses that were invited to a page and have not accepted: the right is made for the account that holds the
+-- address when it accepts, never before. An ended row stays for as long again and is then deleted. page_id '' is
+-- reserved for a whole space. declined hides it from the invited person and from nobody else. sent and sends are of
+-- the mail.
+CREATE TABLE share_invites (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  email      TEXT COLLATE "C" NOT NULL,
+  email_key  TEXT COLLATE "C" NOT NULL,
+  role       TEXT COLLATE "C" NOT NULL CHECK (role IN ('viewer', 'editor')),
+  invited_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created    BIGINT NOT NULL,
+  expires    BIGINT NOT NULL,
+  sent       BIGINT NOT NULL DEFAULT 0,
+  sends      BIGINT NOT NULL DEFAULT 0,
+  declined   BIGINT NOT NULL DEFAULT 0,
+  UNIQUE (space_id, page_id, email_key)
+);
+CREATE INDEX share_invites_email ON share_invites(email_key, expires);
+CREATE INDEX share_invites_expires ON share_invites(expires);
 
 -- The notification centre (3.10 part 4). A row is something that happened to one
 -- person: kind says what (see store/notifications.go for the registry), ref the

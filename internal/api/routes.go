@@ -236,6 +236,8 @@ type call struct {
 	// due is, on a route of guestRoutes, the refusal of the session that was left out of the request for not being
 	// full (nil otherwise).
 	due func()
+	// pageEdit is set when the page, and not their role in the space, lets the caller change it (sharededit.go).
+	pageEdit *spaces.PageGrounds
 	// notify: the change of a setting asked to tell the people it concerns (a new legal.version, terms.go).
 	notify bool
 }
@@ -490,6 +492,14 @@ var routeTable = []route{
 	{"PATCH", "/api/spaces/{space}/pages/{id}/sharing/link", inSpace(perm.Manage).always(), true, false, false, (*server).patchPageLink},
 	{"POST", "/api/spaces/{space}/pages/{id}/sharing/link/renew", inSpace(perm.Manage).always(), true, false, false, (*server).renewPageLink},
 	{"GET", "/api/spaces/{space}/pages/{id}/sharing/opened", inSpace(perm.Manage).always(), true, false, false, (*server).listPageOpened},
+	// People by name, and the addresses that were invited (pagepeople.go).
+	{"GET", "/api/spaces/{space}/pages/{id}/sharing/find", inSpace(perm.Members).always(), true, false, false, (*server).findPagePeople},
+	{"POST", "/api/spaces/{space}/pages/{id}/sharing/people", inSpace(perm.Members).always(), true, false, false, (*server).addPagePeople},
+	{"PATCH", "/api/spaces/{space}/pages/{id}/sharing/people/{user}", inSpace(perm.Members).always(), true, false, false, (*server).patchPagePerson},
+	{"DELETE", "/api/spaces/{space}/pages/{id}/sharing/people/{user}", inSpace(perm.Members).always(), true, false, false, (*server).deletePagePerson},
+	{"PATCH", "/api/spaces/{space}/pages/{id}/sharing/invited/{invitation}", inSpace(perm.Members).always(), true, false, false, (*server).patchPageInvite},
+	{"DELETE", "/api/spaces/{space}/pages/{id}/sharing/invited/{invitation}", inSpace(perm.Members).always(), true, false, false, (*server).deletePageInvite},
+	{"POST", "/api/spaces/{space}/pages/{id}/sharing/invited/{invitation}/resend", inSpace(perm.Members).always(), true, false, false, (*server).resendPageInvite},
 	{"PUT", "/api/spaces/{space}/pages/{id}/sharing/blocked/{user}", inSpace(perm.Manage).always(), true, false, false, (*server).blockPageOpener},
 	{"DELETE", "/api/spaces/{space}/pages/{id}/sharing/blocked/{user}", inSpace(perm.Manage).always(), true, false, false, (*server).unblockPageOpener},
 	// The page as those read it who have it and not the space (sharedpage.go): the only content of a space that is
@@ -499,6 +509,14 @@ var routeTable = []route{
 	{"GET", "/api/shared/{space}/{id}", public.always(), true, true, false, (*server).getSharedPage},
 	{"GET", "/api/shared/{space}/{id}/state", public.always(), true, true, false, (*server).getSharedPageState},
 	{"GET", "/api/shared/{space}/{id}/files/{path...}", public.always(), true, true, false, (*server).getSharedFile},
+	// Changing it (sharededit.go): asked again by each what the page lets them do.
+	{"PUT", "/api/shared/{space}/{id}", public.always(), true, true, false, (*server).putSharedPage},
+	{"PUT", "/api/shared/{space}/{id}/draft", public.always(), true, true, false, (*server).putSharedDraft},
+	{"DELETE", "/api/shared/{space}/{id}/draft", public.always(), true, true, false, (*server).deleteSharedDraft},
+	{"POST", "/api/shared/{space}/{id}/commit", public.always(), true, true, false, (*server).commitSharedDraft},
+	{"POST", "/api/shared/{space}/{id}/assets", public.always(), true, true, true, unlessCritical("upload_attachment", (*server).postSharedAsset)},
+	{"POST", "/api/shared/{space}/{id}/accept", signedIn.always(), true, false, false, (*server).acceptPageInvite},
+	{"DELETE", "/api/shared/{space}/{id}/accept", signedIn.always(), true, false, false, (*server).declinePageInvite},
 	{"DELETE", "/api/shared/{space}/{id}/me", signedIn.always(), true, false, false, (*server).leaveSharedPage},
 	{"PUT", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).always(), true, false, false, (*server).addToList},
 	{"DELETE", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).always(), true, false, false, (*server).removeFromList},
@@ -515,9 +533,9 @@ var routeTable = []route{
 	{"PUT", "/api/spaces/{space}/views", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PutViews)},
 	{"POST", "/api/spaces/{space}/pages", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).CreatePage)},
 	{"GET", "/api/spaces/{space}/pages/{id}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetPage)},
-	{"PUT", "/api/spaces/{space}/pages/{id}", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).SavePage)},
+	{"PUT", "/api/spaces/{space}/pages/{id}", inSpace(perm.Write).always(), false, false, false, pageEditing(shared((*localapi.Handlers).SavePage))},
 	{"DELETE", "/api/spaces/{space}/pages/{id}", inSpace(perm.Write).always(), false, false, false, freesRoom(shared((*localapi.Handlers).DeletePage))},
-	{"PUT", "/api/spaces/{space}/pages/{id}/draft", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PutDraft)},
+	{"PUT", "/api/spaces/{space}/pages/{id}/draft", inSpace(perm.Write).always(), false, false, false, pageEditing(shared((*localapi.Handlers).PutDraft))},
 	{"DELETE", "/api/spaces/{space}/pages/{id}/draft", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).DeleteDraft)},
 	{"POST", "/api/spaces/{space}/pages/{id}/commit", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).CommitDraft)},
 	{"PATCH", "/api/spaces/{space}/pages/{id}/props", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PatchProps)},
@@ -1135,7 +1153,7 @@ func (s *server) openSpace(c *call, rt route) bool {
 	if self {
 		need = perm.Read
 	}
-	if !h.Info.Perms.Has(need) {
+	if !h.Info.Perms.Has(need) && !s.pageLetsEdit(c, rt) {
 		h.Release()
 		c.sp = nil
 		writeError(w, http.StatusForbidden, "no_permission", "Your role in this space does not allow that; it needs the "+need.String()+" permission.")
