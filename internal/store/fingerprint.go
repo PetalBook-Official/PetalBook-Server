@@ -12,10 +12,11 @@ import (
 // touches it was made from: its organization, its state, where it is stored, its
 // owners and its members with their roles. The record of the server's copy
 // (cache_state) is left out: the server writes it by itself, so a plan that
-// says something of the copy adds what it said. A confirmation token is bound to the hash of these (docs/api.md,
-// "Confirmations and bulk actions"), so that a member who was added since the
-// plan was shown makes the token stale. A space that is not in the scope is not
-// in the map. Two queries for any number of spaces.
+// says something of the copy adds what it said. A confirmation token is bound
+// to the hash of these (docs/api.md, "Confirmations and bulk actions"), so that
+// a member who was added since the plan was shown makes the token stale. A
+// space that is not in the scope is not in the map. Two queries for any number
+// of spaces.
 func SpaceFingerprints(ctx context.Context, q Q, sc Scope, ids []string) (map[string]string, error) {
 	out := map[string]string{}
 	if len(ids) == 0 {
