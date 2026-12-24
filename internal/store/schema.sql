@@ -1549,13 +1549,17 @@ CREATE TABLE saml_sessions (
 );
 CREATE INDEX saml_sessions_name ON saml_sessions(provider_id, name_id);
 
--- What a device signed in through a SAML provider keeps of it, as saml_sessions does for a session: a logout that the
--- identity provider asks for finds the device by it. It goes when the sign-in of the device ends.
+-- What a device proved through a SAML provider keeps of it, as saml_sessions does for a session: a logout that the
+-- identity provider asks for finds the device by it. tenant_id is whose proof it is (see sessions.proofs): the default
+-- tenant's is the sign-in, with which the device ends; an organization's is taken from the device. It goes when the
+-- sign-in of the device ends.
 CREATE TABLE app_device_saml (
-  device_id     TEXT COLLATE "C" PRIMARY KEY REFERENCES app_devices(id) ON DELETE CASCADE,
+  device_id     TEXT COLLATE "C" NOT NULL REFERENCES app_devices(id) ON DELETE CASCADE,
+  tenant_id     TEXT COLLATE "C" NOT NULL,
   provider_id   TEXT COLLATE "C" NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
   name_id       TEXT COLLATE "C" NOT NULL,
-  session_index TEXT COLLATE "C" NOT NULL DEFAULT ''
+  session_index TEXT COLLATE "C" NOT NULL DEFAULT '',
+  PRIMARY KEY (device_id, tenant_id)
 );
 CREATE INDEX app_device_saml_name ON app_device_saml(provider_id, name_id);
 

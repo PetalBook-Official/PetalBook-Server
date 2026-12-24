@@ -317,9 +317,10 @@ func (s *Service) SAMLSLO(ctx context.Context, slug string, r *http.Request, ip 
 	var users []string
 	var n int
 	var apps []store.AppDevice
+	var changed []string
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		var e error
-		if apps, e = store.EndSAMLDevices(ctx, q, rt.row.ID, lr.NameID, lr.SessionIndexes, now); e != nil {
+		if apps, changed, e = store.EndSAMLDevices(ctx, q, rt.row.ID, lr.NameID, lr.SessionIndexes, now); e != nil {
 			return e
 		}
 		users, n, e = store.EndSAMLSessions(ctx, q, rt.row.ID, lr.NameID, lr.SessionIndexes, endIdP, now)
@@ -330,6 +331,9 @@ func (s *Service) SAMLSLO(ctx context.Context, slug string, r *http.Request, ip 
 		return SLOAnswer{Err: errf(Unavailable, "Try again in a moment.")}
 	}
 	s.devicesEnded(apps)
+	for _, id := range changed {
+		s.appChanged("", id)
+	}
 	// An organisation's provider is audited in that organisation's log.
 	tenant := store.DefaultTenantID
 	if rt.row.Owner != store.ProviderSite {

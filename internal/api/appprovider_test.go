@@ -331,6 +331,91 @@ func TestSAMLInAnApp(t *testing.T) {
 	})
 }
 
+// The logout of an identity provider takes back what a device proved there after its
+// sign-in, from the sheet or in its page: the person stays signed in.
+func TestASAMLLogoutTakesTheProofOfADevice(t *testing.T) {
+	t.Parallel()
+	oidc := proofIDP(t)
+	idp := newFakeSAML(t, false)
+	idp.setSLO(t, "redirect")
+	eachAccounts(t, phoneOpts(t), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, oidc)
+		const slug = "acme-campus"
+		id := f.admB.do("POST", providersPath(f.tenB), idp.body(slug, map[string]any{"enabled": true})).want(t, 201, "").body["id"].(string)
+		idp.learn(t, f.admB, slug)
+		a.clock.Advance(time.Since(a.clock.Now())) // the assertions are stamped with the real time
+		f.admB = f.signIn(t, "adm-b")
+		f.identity(t, id, "duo", "duo-there")
+		f.identity(t, f.own, "duo", "sub-alice")
+		f.ssoOnly(t, f.admB, f.tenB, true)
+		idp.reset()
+		idp.setSession(func(s *crewjamsaml.Session) {
+			s.NameID, s.Index = "duo-there", "idx-1"
+			s.CustomAttributes = []crewjamsaml.Attribute{samlAttr("mail", "duo@acme.example"), samlAttr("displayName", "Duo"), samlAttr("uid", "duo")}
+		})
+		logout := func(index string) {
+			t.Helper()
+			req := idp.logout("duo-there", index)
+			req.dest = testPublic + "/api/auth/saml/" + slug + "/slo"
+			q := redirectBinding(t, "SAMLRequest", xmlBytes(t, req.element()), "", idp.key(), dsig.RSASHA256SignatureMethod, nil)
+			if r := a.newClient("").do("GET", "/api/auth/saml/"+slug+"/slo?"+q, nil, "Sec-Fetch-Site", "cross-site"); r.code != 302 && r.code != 303 {
+				t.Fatalf("%d %s", r.code, r.raw)
+			}
+		}
+		inSheet := func(p *app, _ *client) {
+			c := p.asks(t, a, f.tenB)
+			s := newSheet(t, a, c, slug)
+			r := s.open()
+			var ck *http.Cookie
+			for _, x := range r.resp.Cookies() {
+				if x.Name == "__Secure-petalbook_samlapp_"+slug {
+					ck = x
+				}
+			}
+			rec := httptest.NewRecorder()
+			idp.idp.ServeSSO(rec, httptest.NewRequest("GET", r.resp.Header.Get("Location"), nil))
+			response, relay := formFields(t, rec.Body.String())
+			s.give(c, appBack(t, s.state, s.postACS(slug, response, relay, ck).resp.Header.Get("Location"))).want(t, 204, "")
+		}
+		inPage := func(_ *app, page *client) {
+			at := idp.begin(t, page, slug, obj{"intent": "verify", "tenant": f.tenB, "return": "/"})
+			if loc := page.postACS(slug, at.response, at.relay, at.cookie).resp.Header.Get("Location"); loc != "/" {
+				t.Fatal(loc)
+			}
+		}
+		other := a.signInApp(t, "duo")
+		for name, prove := range map[string]func(*app, *client){"in the sheet": inSheet, "in the page": inPage} {
+			p := a.signInApp(t, "duo")
+			page := p.pageOf(t)
+			prove(p, page)
+			p.keep(f.spaceB).want(t, 200, "")
+			page.do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 200, "")
+			logout("idx-other")
+			p.keep(f.spaceB).want(t, 200, "")
+
+			logout("idx-1")
+			if r := p.keep(f.spaceB); r.code != 403 || r.body["error"] != "tenant_sso_required" {
+				t.Errorf("%s: the device has the proof still: %d %s", name, r.code, r.raw)
+			}
+			if r := page.do("GET", "/api/account", nil); r.code != 401 {
+				t.Errorf("%s: the session with the proof goes on: %d %s", name, r.code, r.raw)
+			}
+			p.pageOf(t).do("GET", "/api/spaces/"+f.spaceB+"/tree", nil).want(t, 403, "tenant_sso_required")
+			p.keep(f.spaceC).want(t, 200, "")
+			p.renew(t)
+
+			// What was proved elsewhere since is not that provider's to take back.
+			prove(p, p.pageOf(t))
+			c := p.asks(t, a, f.tenB)
+			s := newSheet(t, a, c, "acme-sso")
+			s.give(c, s.through(t, oidc, "alice")).want(t, 204, "")
+			logout("idx-1")
+			p.keep(f.spaceB).want(t, 200, "")
+		}
+		other.renew(t)
+	})
+}
+
 // A provider is linked to the account from the page of an app, which is not enough alone:
 // the app begins the attempt, for the session that asked.
 func TestAnAppLinksAProvider(t *testing.T) {

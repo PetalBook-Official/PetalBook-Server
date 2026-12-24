@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync"
@@ -122,6 +123,12 @@ func TestThePageEndsWithItsDevice(t *testing.T) {
 				a.clock.Advance(2 * time.Minute)
 				wantRefused(t, p.refreshWith(old), "reuse_detected", "keep")
 			},
+			"a password set on the command line": func(p *app) {
+				if _, err := a.auth.SetPassword(context.Background(), "edith", pw); err != nil {
+					t.Fatal(err)
+				}
+				wantRefused(t, p.refreshWith(p.refresh), "device_signed_out", "keep")
+			},
 			"the next sign-in on it": func(p *app) {
 				c := a.beginApp(t, obj{"client": "ios", "os": "ios", "device": p.id})
 				c.do("POST", "/api/login", good("edith")).want(t, 200, "")
@@ -210,5 +217,62 @@ func TestNothingIsAdministeredInAnApp(t *testing.T) {
 		}
 		sid := page.do("POST", "/api/spaces", obj{"name": "Mine"}).want(t, 201, "").body["id"].(string)
 		page.do("GET", "/api/spaces/"+sid+"/tree", nil).want(t, 200, "")
+	})
+}
+
+// The page of an app where somebody is signed in makes no session of a browser, which would
+// outlive the device and have administration: the next person signs in through the app too.
+func TestNobodySignsInBesideTheApp(t *testing.T) {
+	t.Parallel()
+	idp := ssoIDP(t)
+	o := providersOpts()
+	o.oauth = true
+	eachAccounts(t, o, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		root.do("POST", "/api/admin/providers", idp.providerBody("company", map[string]any{"enabled": true})).want(t, 201, "")
+		tm := newTeam(t, a)
+		p := a.signInApp(t, "edith")
+		page := p.pageOf(t)
+		invite := root.do("POST", "/api/invites", obj{"role": "member"}).want(t, 201, "").body["token"].(string)
+		accept := obj{"token": invite, "username": "nia", "name": "Nia", "password": pw}
+
+		for path, body := range map[string]obj{
+			"/api/login":                    good("root"),
+			"/api/setup":                    {},
+			"/api/invites/accept":           accept,
+			"/api/register/confirm":         {},
+			"/api/auth/passkey/finish":      {},
+			"/api/auth/email/finish":        {},
+			"/api/auth/email/signup":        {},
+			"/api/auth/oidc/company/start":  {"intent": "login"},
+			"/api/auth/oidc/company/start ": {"intent": "invite", "token": invite},
+		} {
+			for _, secret := range []string{"", "pbs_unknown"} {
+				page.do("POST", strings.TrimSpace(path), body, signinHeader, secret).want(t, 409, "signin_expired")
+			}
+		}
+		if r := page.do("GET", "/api/auth/oidc/company/start", nil); r.resp.Header.Get("Location") != "/login?sso_error=expired" {
+			t.Errorf("a provider asked in the page: %d %s", r.code, r.resp.Header.Get("Location"))
+		}
+		// An attempt that is over takes nothing from the person who is signed in.
+		if u := page.do("GET", "/api/session", nil, signinHeader, "pbs_unknown").want(t, 200, "").user(); u == nil || u["id"] != tm.editorID {
+			t.Fatalf("%v", u)
+		}
+		page.do("GET", "/api/account", nil, signinHeader, "pbs_unknown").want(t, 200, "")
+		// Nor does it let anybody else past.
+		tm.editor.do("GET", "/api/account", nil, signinHeader, "pbs_unknown").want(t, 409, "signin_expired")
+
+		// Through the app the invitation is still good, and makes a device of its own.
+		c := a.beginApp(t, phoneApp())
+		c.cookies = page.cookies
+		c.do("POST", "/api/invites/accept", accept).want(t, 201, "")
+		if s := c.do("GET", "/api/session", nil).want(t, 200, ""); s.body["client"] != "signin" {
+			t.Fatalf("%s", s.raw)
+		}
+		next := appOf(t, a, c.do("POST", "/api/app/signin/finish", obj{}).want(t, 200, ""))
+		if next.id == p.id {
+			t.Fatal("another person has the same device")
+		}
+		next.pageOf(t).do("GET", "/api/admin/settings", nil).want(t, 403, "app_session_scope")
 	})
 }

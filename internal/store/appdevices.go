@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -103,8 +104,8 @@ func SignInAppDevice(ctx context.Context, q Q, d *AppDevice, was, from string) (
 		if _, err := q.Exec(ctx, `DELETE FROM app_device_saml WHERE device_id = ?`, d.ID); err != nil || from == "" {
 			return err
 		}
-		_, err := q.Exec(ctx, `INSERT INTO app_device_saml(device_id, provider_id, name_id, session_index)
-			SELECT CAST(? AS TEXT), provider_id, name_id, session_index FROM saml_sessions WHERE session_id = ?`, d.ID, from)
+		_, err := q.Exec(ctx, `INSERT INTO app_device_saml(device_id, tenant_id, provider_id, name_id, session_index)
+			SELECT CAST(? AS TEXT), '`+DefaultTenantID+`', provider_id, name_id, session_index FROM saml_sessions WHERE session_id = ?`, d.ID, from)
 		return err
 	}
 	err = atomically(ctx, q, func(q Q) error {
@@ -285,13 +286,74 @@ func EndProviderDevices(ctx context.Context, q Q, provider string, now time.Time
 	return endAppDevices(ctx, q, "system", AppSignedOut, now, `ended = 0 AND provider_id = ?`, provider)
 }
 
-// EndSAMLDevices is EndSAMLSessions for the devices that signed in through the provider.
-func EndSAMLDevices(ctx context.Context, q Q, provider, nameID string, indexes []string, now time.Time) ([]AppDevice, error) {
-	cond, args := `ended = 0 AND id IN (SELECT device_id FROM app_device_saml WHERE provider_id = ? AND name_id = ?`, []any{provider, nameID}
-	if len(indexes) > 0 {
-		cond, args = cond+` AND session_index IN (`+placeholders(len(indexes))+`)`, withStrings(args, indexes)
+// KeepDeviceSAML notes with what a device proved something to an organization: x, of a SAML
+// provider, or (nil) nothing that a logout could name.
+func KeepDeviceSAML(ctx context.Context, q Q, device, tenant string, x *SAMLSession) error {
+	if _, err := q.Exec(ctx, `DELETE FROM app_device_saml WHERE device_id = ? AND tenant_id = ?`, device, tenant); err != nil || x == nil {
+		return err
 	}
-	return endAppDevices(ctx, q, "system", AppSignedOut, now, cond+` ORDER BY device_id LIMIT `+itoa(maxLogoutSessions)+`)`, args...)
+	_, err := q.Exec(ctx, `INSERT INTO app_device_saml(device_id, tenant_id, provider_id, name_id, session_index) VALUES (?, ?, ?, ?, ?)`,
+		device, tenant, x.ProviderID, x.NameID, x.SessionIndex)
+	return err
+}
+
+// EndSAMLDevices is EndSAMLSessions for devices. One that signed in through the provider
+// has ended. One that only proved an organization's sign-in there (changed, by id) stays
+// signed in without that proof, and the sessions of its page, which have it too, end.
+func EndSAMLDevices(ctx context.Context, q Q, provider, nameID string, indexes []string, now time.Time) (ended []AppDevice, changed []string, err error) {
+	named, args := `FROM app_device_saml WHERE provider_id = ? AND name_id = ?`, []any{provider, nameID}
+	if len(indexes) > 0 {
+		named, args = named+` AND session_index IN (`+placeholders(len(indexes))+`)`, withStrings(args, indexes)
+	}
+	err = atomically(ctx, q, func(q Q) error {
+		ended, changed = nil, nil
+		// All are locked at once, in the order of every other lock of devices.
+		l, err := appDevices(ctx, q, `SELECT `+appDeviceCols+` FROM app_devices WHERE ended = 0 AND id IN (SELECT device_id `+named+` ORDER BY device_id LIMIT `+itoa(maxLogoutSessions)+`) ORDER BY id`+forUpdate(q), args...)
+		if err != nil {
+			return err
+		}
+		for _, d := range l {
+			tenants, err := strCol(ctx, q, `SELECT tenant_id `+named+` AND device_id = ?`, append(args[:len(args):len(args)], d.ID)...)
+			if err != nil {
+				return err
+			}
+			if slices.Contains(tenants, DefaultTenantID) {
+				gone, err := endAppDevices(ctx, q, "system", AppSignedOut, now, `ended = 0 AND id = ?`, d.ID)
+				if err != nil {
+					return err
+				}
+				ended = append(ended, gone...)
+				continue
+			}
+			had := false
+			for _, t := range tenants {
+				// Proved in another way since, it is not the provider's to take back.
+				if p := d.Proofs[t]; p.Method == ProofSSO && p.ProviderID == provider {
+					had = true
+					delete(d.Proofs, t)
+					if p.After > 0 {
+						// Nor does what the organization's idle time ended count again.
+						d.Proofs[t] = Proof{Method: ProofExpired, At: p.After, Seen: p.After, After: p.After}
+					}
+				}
+				if err := KeepDeviceSAML(ctx, q, d.ID, t, nil); err != nil {
+					return err
+				}
+			}
+			if !had {
+				continue
+			}
+			if _, err := q.Exec(ctx, `UPDATE app_devices SET proofs = ? WHERE id = ?`, encodeProofs(d.Proofs), d.ID); err != nil {
+				return err
+			}
+			if err := endDeviceSessions(ctx, q, d.ID, EndElsewhere, now); err != nil {
+				return err
+			}
+			changed = append(changed, d.ID)
+		}
+		return nil
+	})
+	return ended, changed, err
 }
 
 // endScopedDevices ends the sign-ins of a person that are for one organization only

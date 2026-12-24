@@ -228,6 +228,10 @@ func (s *server) ssoStartJSON(c *call, kind, slug string) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Unknown intent.")
 		return
 	}
+	if req.Intent != "verify" && req.Intent != "link" && c.signIn == nil && s.ofAppPage(c.r) {
+		signInExpired(c.w) // an app signs in through its sheet (ofAppSignIn)
+		return
+	}
 	// A start that acts for a signed-in person (linking a sign-in, verifying to an organisation) is theirs: the
 	// terms they have not agreed to in the context it acts in stop it (terms.go). A plain sign-in is not theirs yet.
 	if c.p != nil && req.Intent != "" && req.Intent != "login" && req.Intent != "invite" && req.Intent != "setup" && !s.termsGate(c, c.scope.tenant) {
@@ -283,6 +287,10 @@ func (s *server) ssoStartGET(c *call) {
 	kind := c.r.PathValue("kind")
 	if !validKind(kind) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such endpoint.")
+		return
+	}
+	if c.signIn == nil && s.ofAppPage(c.r) {
+		http.Redirect(c.w, c.r, "/login?sso_error=expired", http.StatusSeeOther)
 		return
 	}
 	res, err := s.auth.SSOBegin(c.r.Context(), kind, c.r.PathValue("slug"), auth.BeginParams{Intent: "login", Return: c.r.URL.Query().Get("return"), LoginHint: c.r.URL.Query().Get("login_hint")}, s.auth.ClientAddr(c.r))

@@ -503,6 +503,9 @@ func dropProofs(ctx context.Context, q Q, userID, tenant string) error {
 			if _, err := q.Exec(ctx, `UPDATE app_devices SET proofs = ? WHERE id = ?`, encodeProofs(d.proofs), d.id); err != nil {
 				return err
 			}
+			if err := KeepDeviceSAML(ctx, q, d.id, tenant, nil); err != nil {
+				return err
+			}
 		}
 	}
 	rows, err := sessionProofs(ctx, q, `user_id = ?`, userID)

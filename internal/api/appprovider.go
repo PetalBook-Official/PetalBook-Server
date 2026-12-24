@@ -146,9 +146,7 @@ func (s *server) startFailure(err error) string {
 
 // appSignInCode is POST /api/app/signin/code: the app gives the code of a provider's answer.
 func (s *server) appSignInCode(c *call) {
-	expired := func() {
-		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
-	}
+	expired := func() { signInExpired(c.w) }
 	a := c.signIn
 	if a == nil {
 		expired()
@@ -206,7 +204,7 @@ func (s *server) appAsksFor(c *call, a *appAttempt, tenant, link string) bool {
 	a.who, a.was = &u, c.p.Grant.ID
 	if link != "" {
 		if a.link = s.signIns.takeLink(a.was, link, s.now()); a.link == nil || a.link.user != u.ID || tenant != "" {
-			writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
+			signInExpired(c.w)
 			return false
 		}
 		return true

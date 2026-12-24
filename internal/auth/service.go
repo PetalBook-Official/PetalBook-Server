@@ -1268,7 +1268,8 @@ func FindAccount(ctx context.Context, q store.Q, login string) (*store.User, err
 }
 
 // SetPassword sets a user's password without asking for the old one and ends
-// all their sessions: the command-line tool, for when nobody can sign in. login
+// all their sessions and the sign-ins of their devices, which would make new
+// ones: the command-line tool, for when nobody can sign in. login
 // is an address or a username (FindAccount); it returns the username of the
 // account it found.
 func (s *Service) SetPassword(ctx context.Context, login, password string) (string, error) {
@@ -1283,11 +1284,15 @@ func (s *Service) SetPassword(ctx context.Context, login, password string) (stri
 	if err != nil {
 		return "", err
 	}
+	var ended []store.AppDevice
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.SetPasswordHash(ctx, q, u.ID, hash, s.now()); err != nil {
 			return err
 		}
 		if err := store.DeleteResetTokens(ctx, q, u.ID); err != nil {
+			return err
+		}
+		if ended, err = store.EndAppDevices(ctx, q, u.ID, nil, "admin", store.AppSignedOut, s.now()); err != nil {
 			return err
 		}
 		return store.DeleteUserSessions(ctx, q, u.ID, "", store.EndPassword, s.now())
@@ -1296,6 +1301,7 @@ func (s *Service) SetPassword(ctx context.Context, login, password string) (stri
 		return "", err
 	}
 	s.evictUser(u.ID, "")
+	s.devicesEnded(ended)
 	return u.Username, nil
 }
 

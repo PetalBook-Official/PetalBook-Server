@@ -215,7 +215,12 @@ again. The proof is then the device's and its pages'.
   and nothing else. They are not settings of the console: a wrong one lets another app take the
   sign-ins.
 - Deleting a provider, a logout by an identity provider and a suspension by a directory end
-  the devices whose sign-in came from there, as they end sessions.
+  the devices whose sign-in came from there, as they end sessions. A logout by a SAML provider
+  where a device only proved an organization's sign-in later takes that proof and ends the
+  sessions of its page; the person stays signed in (`app_device_saml`).
+- The page of an app where somebody is signed in cannot make another session of its own: the
+  routes that sign in refuse it without an attempt of the app (`409 signin_expired`), before
+  anything is done. Such a session would be a browser's, with administration, and outlive the device.
 
 - The device and its sign-in are one row, not a device and an OAuth grant: there is
   exactly one of each for the other, and every statement about the grants of MCP clients
@@ -233,8 +238,8 @@ again. The proof is then the device's and its pages'.
   organization. `apps.idleDays` and `apps.maxDays` say how long the sign-in lasts.
   `sessions.idleDays` and `sessions.maxDays` count for apps only where an administrator set
   them, not by their defaults.
-- Signing out everywhere, a temporary password, a password reset by a mailed link and the
-  deletion of the account, by its person or an administrator, end every device of the
+- Signing out everywhere, a temporary password, a password reset by a mailed link, one set with
+  `petalbook user passwd` and the deletion of the account, by its person or an administrator, end every device of the
   person, and a restored account does not bring them back. One's own new password does not
   end them: the person holds the account, and is usually on one of the devices.
 - Anybody may begin a sign-in, so what was begun is bounded: 100 at once for an address

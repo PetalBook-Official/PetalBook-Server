@@ -71,6 +71,33 @@ var signInAlways = map[string]bool{
 	appFinishRoute:            true,
 }
 
+// signInRoutes are the routes that make a session of a person who was nobody before. A
+// provider is asked in ssoStartJSON.
+var signInRoutes = map[string]bool{
+	"POST /api/setup":               true,
+	"POST /api/login":               true,
+	"POST /api/register/confirm":    true,
+	"POST /api/invites/accept":      true,
+	"POST /api/auth/passkey/finish": true,
+	"POST /api/auth/email/finish":   true,
+	"POST /api/auth/email/signup":   true,
+}
+
+// ofAppPage says whether the request comes from the page of an app that somebody is
+// signed in to.
+func (s *server) ofAppPage(r *http.Request) bool {
+	ck, err := r.Cookie(s.auth.SessionCookieName())
+	if err != nil {
+		return false
+	}
+	p, err := s.auth.Authenticate(r.Context(), ck.Value)
+	return err == nil && p.Device != ""
+}
+
+func signInExpired(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
+}
+
 func signInReaches(route string) bool {
 	return signInAlways[route] || heldAllowed(auth.HoldPassword, route) || heldAllowed("", route)
 }
@@ -192,14 +219,27 @@ func (l *appAttempts) named(id string, now time.Time) *appAttempt {
 // ofAppSignIn is the request of a page in the sign-in of an app: it gets the attempt,
 // and what starts or judges a session under the request's context knows of it. false
 // when the secret is of none: the page is not to go on and make a session of a browser.
+// Where somebody is signed in to the app that alone is refused, with no secret too: such a
+// session would outlive the device and administer.
 func (s *server) ofAppSignIn(c *call, rt route) bool {
 	secret := c.r.Header.Get(signInHeader)
-	if secret == "" || s.single || rt.access.device {
+	if s.single || rt.access.device {
+		return true
+	}
+	makes := signInRoutes[rt.method+" "+rt.pattern]
+	if secret == "" {
+		if makes && s.ofAppPage(c.r) {
+			signInExpired(c.w)
+			return false
+		}
 		return true
 	}
 	a := s.signIns.get(secret, s.now())
 	if a == nil {
-		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
+		if !makes && s.ofAppPage(c.r) {
+			return true
+		}
+		signInExpired(c.w)
 		return false
 	}
 	c.signIn = a
@@ -331,7 +371,7 @@ func unfinished(w http.ResponseWriter, needs string, terms *auth.TermsLayer) {
 func (s *server) appSignInFinish(c *call) {
 	a := c.signIn
 	if a == nil || s.oauth == nil {
-		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
+		signInExpired(c.w)
 		return
 	}
 	ck, err := c.r.Cookie(s.auth.SessionCookieName())

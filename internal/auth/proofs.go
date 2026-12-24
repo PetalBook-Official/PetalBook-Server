@@ -473,7 +473,19 @@ func (s *Service) changeProofs(ctx context.Context, id string, change func(map[s
 // while the person is an active member of it (store.ChangeMemberProofs,
 // store.ErrNotMember otherwise).
 func (s *Service) changeProofsAsMember(ctx context.Context, id, tenant string, change func(map[string]store.Proof)) error {
-	_, device, err := store.ChangeMemberProofs(ctx, s.st.Q(), id, tenant, change)
+	return s.changeProofsWith(ctx, id, tenant, change, nil)
+}
+
+// changeProofsWith is changeProofsAsMember that writes, for the session of a page in an
+// app, what goes with the proof of its device in the same transaction.
+func (s *Service) changeProofsWith(ctx context.Context, id, tenant string, change func(map[string]store.Proof), with func(q store.Q, device string) error) error {
+	var device string
+	err := s.st.Tx(ctx, func(q store.Q) (err error) {
+		if _, device, err = store.ChangeMemberProofs(ctx, q, id, tenant, change); err != nil || device == "" || with == nil {
+			return err
+		}
+		return with(q, device)
+	})
 	s.cmu.Lock()
 	s.gen++
 	delete(s.sessions, id)
@@ -729,11 +741,22 @@ func (s *Service) ssoVerify(ctx context.Context, rt *providerRT, e *pendingEntry
 	write := func(m map[string]store.Proof) {
 		m[tenant] = store.Proof{Method: store.ProofSSO, Provider: rt.row.Slug, ProviderID: rt.row.ID, At: at, Seen: at, After: m[tenant].After}
 	}
+	saml := c.samlSess
+	if saml != nil {
+		saml.ProviderID = rt.row.ID
+	}
 	if e.app != nil {
-		err = store.ChangeDeviceProofs(ctx, s.st.Q(), e.app.Device, u.ID, tenant, write)
+		err = s.st.Tx(ctx, func(q store.Q) error {
+			if err := store.ChangeDeviceProofs(ctx, q, e.app.Device, u.ID, tenant, write); err != nil {
+				return err
+			}
+			return store.KeepDeviceSAML(ctx, q, e.app.Device, tenant, saml)
+		})
 		s.appChanged("", e.app.Device)
 	} else {
-		err = s.changeProofsAsMember(ctx, p.SessionID, tenant, write)
+		err = s.changeProofsWith(ctx, p.SessionID, tenant, write, func(q store.Q, device string) error {
+			return store.KeepDeviceSAML(ctx, q, device, tenant, saml)
+		})
 	}
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
