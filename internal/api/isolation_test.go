@@ -248,6 +248,13 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/shared/{space}/{id}":                 {kind: isoExempt, reason: "one page, by its own sharing, with nothing of its space: pagesharing_test.go"},
 	"GET /api/shared/{space}/{id}/state":           {kind: isoExempt, reason: "as the page: pagesharing_test.go"},
 	"GET /api/shared/{space}/{id}/files/{path...}": {kind: isoExempt, reason: "as the page, and only a file it uses: pagesharing_test.go"},
+	"PUT /api/shared/{space}/{id}":                 {kind: isoExempt, reason: "one page, by its own sharing: sharededit_test.go"},
+	"PUT /api/shared/{space}/{id}/draft":           {kind: isoExempt, reason: "as the page: sharededit_test.go"},
+	"DELETE /api/shared/{space}/{id}/draft":        {kind: isoExempt, reason: "as the page: sharededit_test.go"},
+	"POST /api/shared/{space}/{id}/commit":         {kind: isoExempt, reason: "as the page: sharededit_test.go"},
+	"POST /api/shared/{space}/{id}/assets":         {kind: isoExempt, reason: "as the page: sharededit_test.go"},
+	"POST /api/shared/{space}/{id}/accept":         {kind: isoExempt, reason: "an invitation of an address the caller holds: pagepeople_test.go"},
+	"DELETE /api/shared/{space}/{id}/accept":       {kind: isoExempt, reason: "an invitation of an address the caller holds: pagepeople_test.go"},
 	"DELETE /api/shared/{space}/{id}/me":           {kind: isoExempt, reason: "the caller's own row: pagesharing_test.go"},
 	// The drop area: every route reads or writes the caller's own rows (user_id of the session), takes no person or organisation, and does not act in one.
 	"GET /api/drop":                {kind: isoExempt, reason: "lists the caller's own items only: drop_test.go"},

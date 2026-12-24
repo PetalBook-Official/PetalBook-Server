@@ -804,7 +804,10 @@ func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdm
 		if _, err = q.Exec(ctx, `DELETE FROM group_members WHERE user_id = ? AND group_id IN (SELECT id FROM groups WHERE tenant_id = ?)`, user, tenant); err != nil {
 			return err
 		}
-		// What they opened by a link stops working with the place; a link they still have opens it again, as for any outsider.
+		// Their name comes off its pages, and what they opened by a link stops working with the place; a link they still have opens it again, as for any outsider.
+		if err := dropSharesIn(ctx, q, tenant, user); err != nil {
+			return err
+		}
 		if err := dropOpenedIn(ctx, q, tenant, user); err != nil {
 			return err
 		}

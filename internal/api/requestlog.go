@@ -33,6 +33,7 @@ var slowByNature = map[string]bool{
 	// Uploads and imports.
 	"POST /api/spaces/{space}/pages/{id}/assets": true,
 	"POST /api/spaces/{space}/import":            true,
+	"POST /api/shared/{space}/{id}/assets":       true,
 	"POST /api/drop/files":                       true,
 	"POST /api/feedback/uploads":                 true,
 	// Downloads and exports.

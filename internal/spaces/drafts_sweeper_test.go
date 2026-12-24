@@ -205,7 +205,7 @@ func TestSweeperDoesNotApplyADraftOfADisabledUser(t *testing.T) {
 func TestSweeperSeesAUserChangeOnTheNextSweep(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := newShared(t, st)
-		if ok, err := f.mgr.MayWrite(ctx, f.editor.ID, f.space); err != nil || !ok { // fills the cache
+		if ok, err := f.mgr.MayWrite(ctx, f.editor.ID, f.space, ""); err != nil || !ok { // fills the cache
 			t.Fatal(ok, err)
 		}
 		if err := store.SetDisabled(ctx, st.Q(), f.editor.ID, true); err != nil {

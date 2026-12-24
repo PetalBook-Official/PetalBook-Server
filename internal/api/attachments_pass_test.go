@@ -175,6 +175,47 @@ func TestLargeAttachmentsPassThroughFromTheBucketAlsoOnPublicPages(t *testing.T)
 		if code, _, _ := fileGet(visitor, href); code != 404 || asked() != n {
 			t.Fatalf("not public any more: %d", code)
 		}
+
+		fake.FailGets(&conntest.FileFaults{})
+		// Somebody from outside who edits it: the file of the page, one they have just uploaded, which is nobody
+		// else's to read yet, and the same once the text names it.
+		general := func(access string) {
+			root.do("PUT", base+"/pages/"+pid+"/sharing", map[string]any{"who": "signedIn", "access": access}).want(t, 200, "")
+		}
+		general("edit")
+		link, key = linkOf(t, root.do("GET", base+"/pages/"+pid+"/sharing", nil).want(t, 200, ""))
+		otto, vera := a.addUser("otto", pw, "member"), a.addUser("vera", pw, "member")
+		for _, c := range []*client{otto, vera} {
+			c.openLink(link, key).want(t, 200, "")
+		}
+		passes(t, a, otto, shared, tag, want, asked)
+		cut := film(filmSize + 1)[1:]
+		at := otto.do("POST", sharedPath(sid, pid, "/assets?name=cut.mp4"), cut, "Content-Type", "application/octet-stream").want(t, 201, "").body["path"].(string)
+		a.mgr.AssetCache().DropSpace(sid)
+		theirs := sharedPath(sid, pid, "/files"+at)
+		_, h, _ = fileGet(otto, theirs)
+		cutTag := h.Get("ETag")
+		passes(t, a, otto, theirs, cutTag, cut, asked)
+		refused := func(c *client, p string) {
+			t.Helper()
+			n := asked()
+			for _, r := range []string{"", "bytes=0-99"} {
+				if code, _, _ := fileGet(c, p, "Range", r); code != 404 || asked() != n {
+					t.Fatalf("%s: %d, asked %d times", p, code, asked()-n)
+				}
+			}
+		}
+		refused(vera, theirs)
+		now := otto.do("GET", sharedPath(sid, pid, ""), nil).want(t, 200, "")
+		otto.do("PUT", sharedPath(sid, pid, ""), map[string]any{"baseRev": now.body["rev"], "body": now.body["body"].(string) + "\n\n[cut](" + at + ")\n"}).want(t, 200, "")
+		passes(t, a, vera, theirs, cutTag, cut, asked)
+		// Only to read, they have the files of the text; with nothing, none, from the next request on.
+		general("read")
+		passes(t, a, otto, theirs, cutTag, cut, asked)
+		root.do("PUT", base+"/pages/"+pid+"/sharing", pageGeneral("members")).want(t, 200, "")
+		refused(otto, theirs)
+		refused(otto, shared)
+		refused(guest, shared)
 	})
 }
 

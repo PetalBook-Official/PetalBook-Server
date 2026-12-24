@@ -74,7 +74,8 @@ type ReadOnly struct {
 type ReadOnlyHooks struct {
 	OfSpace  func(spaceID, tenant string) *ReadOnly
 	OfPerson func(tenant, userID string) *ReadOnly
-	Room     func(ctx context.Context, spaceID, tenant string, extra int64, attachment bool) (*ReadOnly, error)
+	// (percent of the limit is what may be filled.)
+	Room func(ctx context.Context, spaceID, tenant string, extra int64, attachment bool, percent int64) (*ReadOnly, error)
 }
 
 // SetReadOnly installs them; nil functions mean none is refused. Call it before
@@ -88,9 +89,30 @@ func (m *Manager) CheckQuotaRoom(ctx context.Context, h *Handle, extra int64, at
 	if m.single != nil || m.readOnlyHooks.Room == nil || extra <= 0 {
 		return nil
 	}
-	ro, err := m.readOnlyHooks.Room(ctx, h.Info.ID, h.Info.TenantID, extra, attachment)
+	ro, err := m.readOnlyHooks.Room(ctx, h.Info.ID, h.Info.TenantID, extra, attachment, 100)
 	if err != nil || ro == nil {
 		return err
+	}
+	return ReadOnlyError(ro)
+}
+
+// OutsideQuotaPercent is how much of a quota the people from outside the
+// organisation can fill: what they add never makes the space read only for its
+// members.
+const OutsideQuotaPercent = 90
+
+// CheckOutsideRoom is CheckQuotaRoom for somebody from outside the space's
+// organisation, and refuses while the space is read only.
+func (m *Manager) CheckOutsideRoom(ctx context.Context, spaceID, tenant string, extra int64, attachment bool) error {
+	ro := m.ReadOnlyOf(spaceID, tenant)
+	if ro == nil && m.single == nil && m.readOnlyHooks.Room != nil {
+		var err error
+		if ro, err = m.readOnlyHooks.Room(ctx, spaceID, tenant, extra, attachment, OutsideQuotaPercent); err != nil {
+			return err
+		}
+	}
+	if ro == nil {
+		return nil
 	}
 	return ReadOnlyError(ro)
 }

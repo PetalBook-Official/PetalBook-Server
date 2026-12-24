@@ -158,7 +158,7 @@ func TestEffectivePermissionIsTheUnionOfDirectAndGroupRoles(t *testing.T) {
 			t.Fatal("cy keeps the space after leaving the group")
 		}
 		// MayWrite (the drafts sweeper) sees the same permission.
-		if ok, _ := f.m.MayWrite(ctx, "bob", "S1"); ok {
+		if ok, _ := f.m.MayWrite(ctx, "bob", "S1", ""); ok {
 			t.Fatal("a viewer may write")
 		}
 	})

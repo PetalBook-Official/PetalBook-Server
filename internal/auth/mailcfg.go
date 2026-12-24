@@ -395,6 +395,8 @@ var mailKinds = map[string]mailClass{
 	// (never held back). Neither has a token.
 	mail.KindReportReceived: {false, false, true}, mail.KindModerationNotice: {true, false, true},
 	mail.KindEmailChanged: {true, false, true}, mail.KindEmailAdded: {true, false, true}, mail.KindEmailRemoved: {true, false, true}, mail.KindEmailPrimary: {true, false, true},
+	// A page shared with an address: ordinary mail whose link is the page's plain address.
+	mail.KindPageInvite: {false, false, true},
 	// An invitation (its link makes a new account: an address any account holds
 	// cannot be invited) and a test.
 	mail.KindInvite: {}, mail.KindTest: {},
@@ -421,7 +423,7 @@ func urgencyOf(kind string) mail.Urgency {
 		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction,
 		mail.KindAccountDeletionScheduled, mail.KindAccountDeletionCanceled, mail.KindAccountDeletionBlocked, mail.KindAccountDeleted:
 		return mail.UrgencyNow
-	case mail.KindInvite:
+	case mail.KindInvite, mail.KindPageInvite:
 		return mail.UrgencySoon
 	}
 	if securityMail(kind) {
