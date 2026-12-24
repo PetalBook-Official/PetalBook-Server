@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -540,7 +541,12 @@ func (f *routeAccessFx) decide(t *testing.T, c *client, rt api.RouteInfo) string
 		}
 		segs = append(segs, s)
 	}
-	req := httptest.NewRequest(rt.Method, strings.Join(segs, "/"), nil)
+	var sent io.Reader
+	if rt.Pattern == "/api/app/spaces/{space}/apply" { // its body is read before the space is opened
+		sent = strings.NewReader(`{"form":1,"change":"c","files":[]}`)
+	}
+	req := httptest.NewRequest(rt.Method, strings.Join(segs, "/"), sent)
+	req.Header.Set("Content-Type", "application/json")
 	req.Host = "notes.example.test"
 	req.RemoteAddr = c.ip + ":4321"
 	for k, v := range values {
