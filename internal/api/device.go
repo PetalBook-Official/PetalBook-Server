@@ -135,11 +135,6 @@ func (s *server) deviceMayAsk(c *call, rt route) bool {
 	return ok
 }
 
-func (s *server) tooOften(c *call, wait time.Duration) {
-	c.w.Header().Set("Retry-After", retrySeconds(wait))
-	writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Too many requests. Try again later.")
-}
-
 // deviceRefusal is the body of a refusal that is about files.
 type deviceRefusal struct {
 	Error   string   `json:"error"`
@@ -720,7 +715,7 @@ func (a *applying) apply() {
 		a.s.countEdit(a.c.sp.Info.TenantID)
 	}
 	// Of a repeated change too: the server may have stopped before it came to this.
-	a.dropDrafts(res.Files)
+	a.afterDeletions(res.Files)
 	out := appliedResp{Commit: res.Commit, Written: res.Written, Conflicts: []conflictResp{}, Files: make([]appliedFile, 0, len(a.in.Files))}
 	for _, x := range res.Conflicts {
 		out.Conflicts = append(out.Conflicts, conflictResp{Kind: string(x.Kind), Page: x.ID, Path: x.Path, CopyPage: x.CopyID, CopyPath: x.CopyPath})
@@ -796,18 +791,19 @@ func (a *applying) failApply(err error) {
 	}
 }
 
-// dropDrafts removes the drafts of the pages the change deleted, everybody's, as the
-// deletion of a page at the web does.
-func (a *applying) dropDrafts(files []space.AppliedFile) {
-	if a.s.drafts == nil {
-		return
-	}
+// afterDeletions does what the deletion of a page at the web does for the pages the
+// change deleted: everybody's drafts of them go, and their sharing ends (call.deleted).
+func (a *applying) afterDeletions(files []space.AppliedFile) {
 	for _, f := range files {
 		if !f.Deleted || f.Page == "" {
 			continue
 		}
 		if _, err := a.c.sp.Space.Get(f.Page); !errors.Is(err, space.ErrNotFound) {
 			continue // another file has the id
+		}
+		a.c.deleted = append(a.c.deleted, f.Page)
+		if a.s.drafts == nil {
+			continue
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(a.ctx), 5*time.Second)
 		err := a.s.drafts.DeletePage(ctx, a.c.sp.Info.ID, f.Page)

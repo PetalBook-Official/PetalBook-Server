@@ -1117,6 +1117,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	if _, err := store.PrunePublishTraffic(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the old days of the public sites' traffic", "error", err)
 	}
+	if err := m.sweepPageSharing(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up the sharing of pages", "error", err)
+	}
 	if _, err := store.PruneClientUsage(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the old days of the usage overview", "error", err)
 	}

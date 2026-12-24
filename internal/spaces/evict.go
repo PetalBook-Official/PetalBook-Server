@@ -1119,7 +1119,7 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 	if has, err := m.hasPublicPages(ctx, id); err != nil {
 		return err
 	} else if has {
-		return fmt.Errorf("%w: it has public pages", ErrNotEvictable)
+		return fmt.Errorf("%w: it has public pages, or pages somebody opened by a link lately", ErrNotEvictable)
 	}
 	st, err := store.GetSpaceStorage(ctx, q, id)
 	if err != nil {

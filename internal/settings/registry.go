@@ -66,13 +66,16 @@ const (
 	PublishingSite        = "publishing.site"
 	PublishingGithubPages = "publishing.githubPages"
 
-	// SharingMaxOpen and SharingMaxEdit are the widest a space may be opened and
+	// SharingMaxOpen is the widest step a page may be opened to (for a space every
+	// value but members is the same), SharingMaxEdit the widest a space may be
 	// edited, and SharingSpaceDefault what a space of an organisation is open to
 	// when it is made (Core's docs/api.md, "Sharing"). See sharing.go.
 	SharingMaxOpen      = "sharing.maxOpen"
 	SharingMaxEdit      = "sharing.maxEdit"
 	SharingSpaceDefault = "sharing.spaceDefault"
 
+	SharingAnyone           = "anyone"
+	SharingSignedIn         = "signedIn"
 	SharingOrganization     = "organization"
 	SharingMembers          = "members"
 	SharingOrganizationRead = "organizationRead"
@@ -457,7 +460,7 @@ func baseDefinitions() []*Def {
 		{Key: PublishingSite, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: PublishingGithubPages, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		// Sharing: what a space may be open to (limits) and what a new space gets (Core's docs/api.md, "Sharing").
-		{Key: SharingMaxOpen, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingOrganization, Choices: []string{SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: SharingMaxOpen, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingAnyone, Choices: []string{SharingAnyone, SharingSignedIn, SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
 		{Key: SharingMaxEdit, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingOrganization, Choices: []string{SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
 		{Key: SharingSpaceDefault, Kind: Choice, Layers: []Layer{Site, Tenant, Space}, Default: SharingMembers, Choices: []string{SharingOrganizationEdit, SharingOrganizationRead, SharingMembers}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
 		{Key: AttachmentsAutoCleanup, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},

@@ -77,8 +77,8 @@ func tokenAllowed(rt route) bool {
 		if strings.HasSuffix(rt.pattern, "/draft") || strings.HasSuffix(rt.pattern, "/commit") {
 			return false
 		}
-		// Who a space is open to is asked by a person.
-		if strings.HasSuffix(rt.pattern, "/sharing") {
+		// Who a space or a page is open to is asked by a person.
+		if strings.HasSuffix(rt.pattern, "/sharing") || strings.Contains(rt.pattern, "/sharing/") {
 			return false
 		}
 		// A to-do is its person's own (todos.go).

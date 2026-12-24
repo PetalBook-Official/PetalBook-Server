@@ -194,8 +194,10 @@ func inSpace(need perm.Perm) access {
 type call struct {
 	// quotaChecked: the quota's room for the upload was judged already (withinQuota).
 	quotaChecked bool
-	w            http.ResponseWriter
-	r            *http.Request
+	// deleted are the pages the request deleted (localapi.Call.Deleted).
+	deleted []string
+	w       http.ResponseWriter
+	r       *http.Request
 	// p is the signed-in user; nil only on public routes, where it is also nil
 	// for a visitor who is not signed in.
 	p *auth.Principal
@@ -227,6 +229,9 @@ type call struct {
 	emergencyOK bool
 	// termsFree is set for a route a person who has not agreed to changed terms may still use (termsFree).
 	termsFree bool
+	// due is, on a route of guestRoutes, the refusal of the session that was left out of the request for not being
+	// full (nil otherwise).
+	due func()
 	// notify: the change of a setting asked to tell the people it concerns (a new legal.version, terms.go).
 	notify bool
 }
@@ -474,6 +479,23 @@ var routeTable = []route{
 	{"GET", "/api/spaces/{space}", inSpace(perm.Read).always(), true, false, false, (*server).getSpace},
 	{"GET", "/api/spaces/{space}/sharing", inSpace(perm.Read).always(), true, false, false, (*server).getSharing},
 	{"PUT", "/api/spaces/{space}/sharing", inSpace(perm.Members).always(), true, false, false, (*server).putSharing},
+	// One page open to more than its space, and its link (pagesharing.go; "Sharing one page, and links"). The
+	// steps by a link and the link itself need manage, which the change of the page's sharing checks itself.
+	{"GET", "/api/spaces/{space}/pages/{id}/sharing", inSpace(perm.Read).always(), true, false, false, (*server).getPageSharing},
+	{"PUT", "/api/spaces/{space}/pages/{id}/sharing", inSpace(perm.Members).always(), true, false, false, (*server).putPageSharing},
+	{"PATCH", "/api/spaces/{space}/pages/{id}/sharing/link", inSpace(perm.Manage).always(), true, false, false, (*server).patchPageLink},
+	{"POST", "/api/spaces/{space}/pages/{id}/sharing/link/renew", inSpace(perm.Manage).always(), true, false, false, (*server).renewPageLink},
+	{"GET", "/api/spaces/{space}/pages/{id}/sharing/opened", inSpace(perm.Manage).always(), true, false, false, (*server).listPageOpened},
+	{"PUT", "/api/spaces/{space}/pages/{id}/sharing/blocked/{user}", inSpace(perm.Manage).always(), true, false, false, (*server).blockPageOpener},
+	{"DELETE", "/api/spaces/{space}/pages/{id}/sharing/blocked/{user}", inSpace(perm.Manage).always(), true, false, false, (*server).unblockPageOpener},
+	// The page as those read it who have it and not the space (sharedpage.go): the only content of a space that is
+	// given outside it. A new route here goes into guestRoutes or needs a session, and into the table of its test.
+	{"POST", "/api/links/{link}/open", public.always(), true, true, false, (*server).openPageLink},
+	{"GET", "/api/shared", signedIn.always(), true, false, false, (*server).listShared},
+	{"GET", "/api/shared/{space}/{id}", public.always(), true, true, false, (*server).getSharedPage},
+	{"GET", "/api/shared/{space}/{id}/state", public.always(), true, true, false, (*server).getSharedPageState},
+	{"GET", "/api/shared/{space}/{id}/files/{path...}", public.always(), true, true, false, (*server).getSharedFile},
+	{"DELETE", "/api/shared/{space}/{id}/me", signedIn.always(), true, false, false, (*server).leaveSharedPage},
 	{"PUT", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).always(), true, false, false, (*server).addToList},
 	{"DELETE", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).always(), true, false, false, (*server).removeFromList},
 	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, unlessCritical("create_space", (*server).createSpace)},
@@ -700,6 +722,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			s.passkeyAppHost(w)
 			return
 		}
+		if ofSharedPages(rt.pattern) {
+			sharedHeaders(w.Header())
+		}
 		viewing := viewAsRequested(r)
 		if viewing && !viewable {
 			writeError(w, http.StatusForbidden, "view_as_read_only", "A view as a person is read only.")
@@ -778,6 +803,10 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 		}
+		// A shared page is read as by nobody signed in with a session that is not full (sharedpage.go).
+		if guestRoutes[rt.method+" "+rt.pattern] {
+			s.guestInstead(c)
+		}
 		if c.p != nil && c.p.Held && !heldAllowed(c.p.HeldBy, rt.method+" "+rt.pattern) {
 			if c.p.HeldBy == auth.HoldPassword {
 				writeError(w, http.StatusForbidden, "password_change_required", "Choose a new password to continue.")
@@ -794,7 +823,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		}
 		// A session made by an organisation's single sign-on by the domain rule is for that organisation only
 		// (3.7): it does not reach the account itself. What acts in a tenant is judged by the gate below.
-		if c.p != nil && auth.ScopedTo(c.p) != "" && !scopedRouteAllowed(rt) {
+		if c.p != nil && auth.ScopedTo(c.p) != "" && !scopedRouteAllowed(rt) && !guestRoutes[rt.method+" "+rt.pattern] {
 			e := auth.Gate{Code: auth.GateScoped}.Error()
 			writeError(w, e.Status, e.Code, e.Msg)
 			return
@@ -946,6 +975,9 @@ var indexOnlyRoutes = map[string]bool{
 	"GET /api/spaces/{space}/pages/{id}/links":     true,
 	"GET /api/spaces/{space}/pages/{id}/headings":  true,
 	"GET /api/spaces/{space}/checks":               true,
+	// Who a page is open to, and who opened it: rows of the state database.
+	"GET /api/spaces/{space}/pages/{id}/sharing":        true,
+	"GET /api/spaces/{space}/pages/{id}/sharing/opened": true,
 	// The people search of a space's dialog of members reads no content.
 	"GET /api/spaces/{space}/people": true,
 }
