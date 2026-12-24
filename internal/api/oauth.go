@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/oauth"
@@ -27,7 +28,7 @@ func oauthPath(p string) bool {
 	case oauth.PathMetadata, oauth.PathResource, oauth.PathResourceMCP, oauth.PathAuthorize, oauth.PathToken, oauth.PathRevoke, oauth.PathRegister:
 		return true
 	}
-	return false
+	return apphost.HandlesPath(p)
 }
 
 // HandlesPath says whether a request path is the API's: the API itself and the
@@ -48,7 +49,8 @@ func oauthCrossSite(r *http.Request) bool {
 	case oauth.PathAuthorize:
 		return r.Method == http.MethodGet
 	}
-	return false
+	// The files the systems of phones read, and where a provider's answer goes back to the app.
+	return apphost.HandlesPath(r.URL.Path) && r.Method == http.MethodGet
 }
 
 // oauthRefuse answers a refusal of the checks in front of the handlers in the
@@ -71,6 +73,17 @@ func oauthForm(r *http.Request) bool {
 func (s *server) mountOAuth(mux *http.ServeMux) {
 	if s.oauth == nil {
 		return
+	}
+	apps := s.opt.Apps.Handler(strings.TrimRight(s.opt.PublicURL, "/"))
+	for _, p := range []string{apphost.PathApple, apphost.PathAndroid, apphost.PathCallback, apphost.PathClients} {
+		mux.HandleFunc("GET "+p, func(w http.ResponseWriter, r *http.Request) {
+			if hostTenantOf(r.Context()) != "" {
+				// The apps belong to the one host they were built for.
+				writeError(w, http.StatusNotFound, "not_found", "No such endpoint.")
+				return
+			}
+			apps.ServeHTTP(w, r)
+		})
 	}
 	for p, h := range s.oauth.Public() {
 		mux.Handle(p, h)

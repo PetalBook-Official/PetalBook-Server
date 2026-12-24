@@ -98,7 +98,7 @@ func (s *Service) initPasskeys(ctx context.Context) error {
 		return err
 	}
 	svc, err := passkey.New(passkey.Config{
-		RPID: rp, RPDisplayName: "PetalBook", RPOrigins: []string{u.Scheme + "://" + u.Host},
+		RPID: rp, RPDisplayName: "PetalBook", RPOrigins: append([]string{u.Scheme + "://" + u.Host}, s.cfg.PasskeyOrigins...),
 		AuthenticatorSelection: protocol.AuthenticatorSelection{ResidentKey: protocol.ResidentKeyRequirementPreferred, UserVerification: protocol.VerificationRequired},
 		UserVerification:       protocol.VerificationRequired,
 		Sessions:               passkey.NewMemoryStore(passkey.DefaultSessionCapacity, passkey.DefaultSessionTTL),

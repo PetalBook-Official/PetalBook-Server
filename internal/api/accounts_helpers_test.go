@@ -21,6 +21,7 @@ import (
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/api"
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/avatar"
 	"petalbook.app/server/internal/connections"
@@ -105,6 +106,8 @@ type acc struct {
 
 type accOpts struct {
 	public string
+	// apps are the apps for phones of the server.
+	apps apphost.Apps
 	// sso, when set, is made the site provider "sso" (OpenID Connect, named
 	// "Company SSO", on) before the server starts; ssoOpen opens the site's registration
 	// mode, so that its sign-ins make accounts (the default, invite, makes none).
@@ -300,7 +303,7 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 			t.Fatal(err)
 		}
 	}
-	cfg := auth.Config{Logger: log, Store: st, Spaces: mgr, PublicURL: o.public, TrustedProxies: trusted, HTTPClient: o.httpc, RemoteUnsafe: !o.ghStrict,
+	cfg := auth.Config{Logger: log, Store: st, Spaces: mgr, PublicURL: o.public, PasskeyOrigins: o.apps.PasskeyOrigins(), TrustedProxies: trusted, HTTPClient: o.httpc, RemoteUnsafe: !o.ghStrict,
 		Password: fastPasswords, Now: clk.Now, OrgDomains: dom.OfTenant, ManagedDomain: dom.Managed,
 		RouteDomain: dom.Route, RoutedProviders: dom.RoutedProviders, JoinDomain: dom.Join, JoiningTenants: dom.JoiningTenants}
 	if hosts != nil {
@@ -381,7 +384,7 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 			t.Fatal(err)
 		}
 	}
-	opts := api.Options{Logger: log, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tok, OAuth: oa, PublicURL: o.public, Version: "test-1", DailyFetch: o.dailyFetch, Connections: reg, Now: clk.Now, PrefsQuiet: o.prefsQuiet,
+	opts := api.Options{Logger: log, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tok, OAuth: oa, PublicURL: o.public, Apps: o.apps, Version: "test-1", DailyFetch: o.dailyFetch, Connections: reg, Now: clk.Now, PrefsQuiet: o.prefsQuiet,
 		Domains: dom, Avatars: o.avatars, Hosts: hosts, PublishURL: o.publish}
 	if o.maxSpaces > 0 {
 		n := o.maxSpaces // --max-spaces given: the site's quota.spacesPerPerson

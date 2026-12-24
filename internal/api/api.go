@@ -19,6 +19,7 @@ import (
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/export"
 	"petalbook.app/server/internal/announce"
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/avatar"
@@ -97,6 +98,8 @@ type Options struct {
 	// PublicURL is the address people use in accounts mode; its origin is
 	// accepted as the server's own on any listen address.
 	PublicURL string
+	// Apps are the apps for phones that belong to PublicURL's host.
+	Apps apphost.Apps
 	// PublishURL, when set, is the address that serves public pages alone (5.11):
 	// pages are served on its host, and /p/ on the app's host sends readers there,
 	// so the app's cookies are never sent with a public page. Without it they are

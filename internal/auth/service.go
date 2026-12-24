@@ -72,6 +72,9 @@ type Config struct {
 	// scheme decides whether cookies are Secure. May be empty (plain http,
 	// loopback or testing) unless a provider is configured.
 	PublicURL string
+	// PasskeyOrigins are the origins besides PublicURL's that a passkey may be used from:
+	// those of the server's own apps (apphost.Apps.PasskeyOrigins).
+	PasskeyOrigins []string
 	// URLFor is the address (scheme://host, no trailing slash) an organisation
 	// is served at: its slug host or a host of its own (5.14). Nil: PublicURL
 	// for everyone. Mail links, callbacks and webhooks of an organisation ask
