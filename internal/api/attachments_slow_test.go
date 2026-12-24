@@ -2,11 +2,13 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/export"
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
@@ -179,7 +181,7 @@ func TestAnExportSaysWhatItCouldNotInclude(t *testing.T) {
 		for _, format := range exportFormats {
 			// (Two of the bucket client's own tries are one of the export's.)
 			f.cold(conntest.FileFaults{Status: 503, Times: 3})
-			if row, files := f.export(t, format); row["missing"] != 0.0 || len(row["warnings"].([]any)) != 0 {
+			if row, files := f.export(t, format); row["missing"] != 0.0 || len(row["warnings"].([]any)) != 0 || len(anyList(row["lacks"])) != 0 || row["errorCode"] != "" {
 				t.Errorf("%s after a short failure: %v", format, row)
 			} else if b, _ := fileNamed(files, f.film); b != f.want {
 				t.Errorf("%s after a short failure: the film has %d bytes", format, len(b))
@@ -189,7 +191,25 @@ func TestAnExportSaysWhatItCouldNotInclude(t *testing.T) {
 			if row["state"] != "ready" || row["missing"] != 2.0 || !strings.Contains(strings.Join(anyStrings(row["warnings"]), "\n"), f.film) {
 				t.Errorf("%s: %v", format, row)
 			}
+			// One object a line: the administration's says why, and each line is that in English;
+			// a person's lines are only paths.
+			lacks := lacksOf(t, row)
+			for i, l := range lacks {
+				line := row["warnings"].([]any)[i].(string)
+				if format != "archive" {
+					if l != (export.Lack{}) {
+						t.Errorf("%s: lack %d is %+v", format, i, l)
+					}
+					continue
+				}
+				if l.Code != export.LackBucket || l.Space == "" || !strings.HasPrefix(l.Path, "assets/") || line != l.Line() {
+					t.Errorf("%s: lack %d is %+v, the line %q", format, i, l, line)
+				}
+			}
 			list, ok := fileNamed(files, "/NOT-INCLUDED.txt")
+			if format == "archive" && list != export.LackList(lacks) {
+				t.Errorf("%s: the list is %q", format, list)
+			}
 			if !ok || !strings.Contains(list, f.film) || !strings.Contains(list, f.pict) || !strings.Contains(list, "未") {
 				t.Errorf("%s: the list is %q", format, list)
 			}
@@ -226,6 +246,15 @@ func TestTheExportOfARecycledSpaceSaysWhatItLacks(t *testing.T) {
 		if row["missing"] != 2.0 || len(row["warnings"].([]any)) != 2 || !strings.Contains(list, f.film) || !strings.Contains(list, f.pict) {
 			t.Fatalf("%v; the list is %q", row, list)
 		}
+		lacks := lacksOf(t, row)
+		for i, l := range lacks {
+			if l.Code != export.LackRecycledBucket || l.Space == "" || !strings.HasPrefix(l.Path, "assets/") || row["warnings"].([]any)[i] != l.Line() {
+				t.Fatalf("lack %d is %+v in %v", i, l, row)
+			}
+		}
+		if list != export.LackList(lacks) || row["errorCode"] != "" {
+			t.Fatalf("%v; the list is %q", row, list)
+		}
 	})
 }
 
@@ -255,4 +284,27 @@ func TestADirectExportWithoutACache(t *testing.T) {
 			t.Error(r.raw)
 		}
 	})
+}
+
+// anyList is v as a list, empty when it is none.
+func anyList(v any) []any {
+	l, _ := v.([]any)
+	return l
+}
+
+// lacksOf are the lacks of an export's row: there is one for each line of its warnings.
+func lacksOf(t *testing.T, row map[string]any) []export.Lack {
+	t.Helper()
+	b, err := json.Marshal(row["lacks"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []export.Lack
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != len(anyList(row["warnings"])) {
+		t.Fatalf("%d lacks for the warnings of %v", len(out), row)
+	}
+	return out
 }

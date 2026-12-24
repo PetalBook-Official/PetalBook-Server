@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 
+	"petalbook.app/core/engine/export"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/lowprio"
 	"petalbook.app/server/internal/pubsite"
@@ -31,18 +32,21 @@ type exportSourceResp struct {
 }
 
 type exportResp struct {
-	ID       string             `json:"id"`
-	Tenant   string             `json:"tenant"`
-	MadeBy   recycleUserRef     `json:"madeBy"`
-	Spaces   []exportSourceResp `json:"spaces"`
-	History  bool               `json:"history"`
-	State    string             `json:"state"`
-	Error    string             `json:"error,omitempty"`
-	Warnings []string           `json:"warnings"`
-	Missing  int                `json:"missing"`
-	Bytes    int64              `json:"bytes"`
-	Created  string             `json:"created"`
-	Expires  string             `json:"expires"`
+	ID      string             `json:"id"`
+	Tenant  string             `json:"tenant"`
+	MadeBy  recycleUserRef     `json:"madeBy"`
+	Spaces  []exportSourceResp `json:"spaces"`
+	History bool               `json:"history"`
+	State   string             `json:"state"`
+	Error   string             `json:"error,omitempty"`
+	// As myExportResp's.
+	ErrorCode string        `json:"errorCode"`
+	Warnings  []string      `json:"warnings"`
+	Lacks     []export.Lack `json:"lacks"`
+	Missing   int           `json:"missing"`
+	Bytes     int64         `json:"bytes"`
+	Created   string        `json:"created"`
+	Expires   string        `json:"expires"`
 	// Total, Done and BytesDone are the job's progress: the spaces made into the
 	// zip so far, and the bytes written. Progress is for site administrators only
 	// (the site's capacity); anyone else is told the state and nothing more, so these
@@ -205,7 +209,8 @@ func sourceSpace(src store.ExportSource) string {
 func exportOf(j *store.Job, open map[string]bool, view *exportView) exportResp {
 	params := store.ExportParamsOf(j)
 	out := exportResp{ID: j.ID, Tenant: j.TenantID, MadeBy: recycleUserRef{j.MadeBy, j.MadeByName}, Spaces: make([]exportSourceResp, len(params.Spaces)), History: params.History,
-		State: exportStateOf(j), Created: rfc3339(j.Created), Expires: expiresOf(j), Warnings: []string{}}
+		State: exportStateOf(j), Created: rfc3339(j.Created), Expires: expiresOf(j),
+		ErrorCode: spaces.ExportErrorCode(j), Warnings: []string{}, Lacks: []export.Lack{}}
 	for i, src := range params.Spaces {
 		id := sourceSpace(src)
 		out.Spaces[i] = exportSourceResp{Space: src.Space, Item: src.Item, Name: src.Name, SpaceID: id, Open: open[id]}
@@ -224,16 +229,16 @@ func exportOf(j *store.Job, open map[string]bool, view *exportView) exportResp {
 	case exportReady:
 		out.Bytes = j.BytesDone
 		// What a finished export could not include is listed, not hidden.
-		out.Warnings, out.Missing = exportLacks(j)
+		out.Warnings, out.Lacks, out.Missing = exportLacks(j)
 	}
 	return out
 }
 
 // exportLacks is what a finished export could not include: a line each (of many,
-// the first), and how many attachments.
-func exportLacks(j *store.Job) (lines []string, missing int) {
+// the first), the same for a program, and how many attachments.
+func exportLacks(j *store.Job) (lines []string, lacks []export.Lack, missing int) {
 	res := store.ExportResultOf(j)
-	return append([]string{}, splitLines(res.Warnings)...), res.Missing
+	return append([]string{}, splitLines(res.Warnings)...), append([]export.Lack{}, res.Lacks...), res.Missing
 }
 
 func (s *server) adminCreateExport(c *call) {

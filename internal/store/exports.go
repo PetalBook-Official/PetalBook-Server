@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"petalbook.app/core/engine/export"
 )
 
 // JobExport is the kind of the jobs that make an export.
@@ -31,7 +33,7 @@ type ExportParams struct {
 // read: it is theirs alone, and the administration neither lists nor downloads it.
 const MemberCapacity = "member"
 
-// ExportResult is what an export job's result holds once it is done.
+// ExportResult is what an export job's result holds once it has ended.
 type ExportResult struct {
 	// Path is the file, relative to the data directory.
 	Path string `json:"path"`
@@ -39,6 +41,11 @@ type ExportResult struct {
 	// first), and Missing how many attachments that is.
 	Warnings string `json:"warnings,omitempty"`
 	Missing  int    `json:"missing,omitempty"`
+	// Lacks says the same as Warnings for a program, one for each line.
+	Lacks []export.Lack `json:"lacks,omitempty"`
+	// ErrorCode is why the export failed (export.FailedFull and so on), kept by one
+	// that the server's own work ended; the job's error is the sentence.
+	ErrorCode string `json:"errorCode,omitempty"`
 }
 
 // ExportParamsOf reads the params of an export job.
