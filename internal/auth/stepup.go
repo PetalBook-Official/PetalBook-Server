@@ -669,13 +669,21 @@ func (s *Service) ReverifyEmailFinish(ctx context.Context, p *Principal, code, i
 // the address is not one the person verified, or its hour's allowance is spent,
 // and never fails the action it is about.
 func (s *Service) NoteAccount(ctx context.Context, u store.User, what, lang string) {
-	if !s.MailEnabled() || u.Email == "" || !u.EmailVerified || !s.mailable(ctx, u.Email) {
+	if u.EmailVerified {
+		s.noteAccountAt(ctx, u, u.Email, lang, mail.Vars{What: what})
+	}
+}
+
+// noteAccountAt is NoteAccount to one address the account holds.
+func (s *Service) noteAccountAt(ctx context.Context, u store.User, addr, lang string, v mail.Vars) {
+	if !s.MailEnabled() || !s.mailable(ctx, addr) {
 		return
 	}
-	if _, ok := s.mailSlot(u.Email, ""); !ok {
+	if _, ok := s.mailSlot(addr, ""); !ok {
 		return
 	}
-	if err := s.sendMail(store.DefaultTenantID, mail.KindAccountNotice, s.mailLang(ctx, store.DefaultTenantID, &u, lang), u.Email, mail.Vars{Name: u.Name, Username: u.Username, What: what}); err != nil {
+	v.Name, v.Username = u.Name, u.Username
+	if err := s.sendMail(store.DefaultTenantID, mail.KindAccountNotice, s.mailLang(ctx, store.DefaultTenantID, &u, lang), addr, v); err != nil {
 		s.log.Warn("could not queue a message", "reason", err.Error())
 	}
 }
