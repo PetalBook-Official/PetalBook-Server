@@ -261,6 +261,7 @@ var isolationRoutes = map[string]isoEntry{
 	"POST /api/drop":                        {kind: isoExempt, reason: "makes an item of the caller: drop_test.go"},
 	"PUT /api/app/blobs/{sha256}":           {kind: isoExempt, reason: "bytes of the caller's own, in a folder of the person: device_test.go"},
 	"POST /api/app/signin":                  {kind: isoExempt, reason: "public: begins the sign-in of an app, of nobody yet: appsignin_test.go"},
+	"POST /api/app/signin/code":             {kind: isoExempt, reason: "the caller's own sign-in, by its two secrets: appprovider_test.go"},
 	"POST /api/app/signin/finish":           {kind: isoExempt, reason: "the caller's own session, made in that sign-in: appsignin_test.go"},
 	"GET /api/app/copies":                   {kind: isoExempt, reason: "a token only, for the spaces its person reaches; a space of another person or tenant is not_found or gone: copies_test.go"},
 	"GET /api/app/copies/{space}":           {kind: isoExempt, reason: "a token only, for the spaces its person reaches; a space of another person or tenant is not_found or gone: copies_test.go"},

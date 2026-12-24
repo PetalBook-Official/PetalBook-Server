@@ -372,13 +372,8 @@ func ChangeMemberProofs(ctx context.Context, q Q, id, tenant string, change func
 		if is < 0 {
 			return ErrNotFound
 		}
-		if tenant != "" && tenant != DefaultTenantID {
-			var n int
-			if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND state = 'active'`, tenant, user).Scan(&n); err != nil {
-				return err
-			} else if n == 0 {
-				return ErrNotMember
-			}
+		if err := provesAsMember(ctx, q, tenant, user); err != nil {
+			return err
 		}
 		was := rows[is].proofs
 		out = maps.Clone(was)
@@ -399,6 +394,51 @@ func ChangeMemberProofs(ctx context.Context, q Q, id, tenant string, change func
 		return err
 	})
 	return out, device, err
+}
+
+// ChangeDeviceProofs is ChangeMemberProofs for what the device itself proves, with no
+// session of its page: its sessions get it too. ErrNotFound when the sign-in is not the
+// person's or has ended.
+func ChangeDeviceProofs(ctx context.Context, q Q, device, user, tenant string, change func(map[string]Proof)) error {
+	return atomically(ctx, q, func(q Q) error {
+		var raw string
+		if err := q.QueryRow(ctx, `SELECT proofs FROM app_devices WHERE id = ? AND user_id = ? AND ended = 0`+forUpdate(q), device, user).Scan(&raw); err != nil {
+			return mapNoRows(err)
+		}
+		rows, err := sessionProofs(ctx, q, `device_id = ?`, device)
+		if err != nil {
+			return err
+		}
+		if err := provesAsMember(ctx, q, tenant, user); err != nil {
+			return err
+		}
+		was := decodeProofs(raw)
+		is := maps.Clone(was)
+		change(is)
+		for _, r := range rows {
+			if lasting(was, is, r.proofs) {
+				if err := setSessionProofs(ctx, q, r.id, r.proofs); err != nil {
+					return err
+				}
+			}
+		}
+		_, err = q.Exec(ctx, `UPDATE app_devices SET proofs = ? WHERE id = ?`, encodeProofs(is), device)
+		return err
+	})
+}
+
+// provesAsMember is ErrNotMember unless the person is an active member of the tenant, or
+// it is none or the home.
+func provesAsMember(ctx context.Context, q Q, tenant, user string) error {
+	if tenant == "" || tenant == DefaultTenantID {
+		return nil
+	}
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND state = 'active'`, tenant, user).Scan(&n)
+	if err == nil && n == 0 {
+		return ErrNotMember
+	}
+	return err
 }
 
 // lasting puts in p what of a change from was to is holds for the whole of a device,

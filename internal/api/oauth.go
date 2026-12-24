@@ -88,7 +88,12 @@ func (s *server) mountOAuth(mux *http.ServeMux) {
 	for p, h := range s.oauth.Public() {
 		mux.Handle(p, h)
 	}
-	mux.Handle("GET "+oauth.PathAuthorize, s.oauth.Gate(http.HandlerFunc(s.oauthAuthorize)))
+	mcp := s.oauth.Gate(http.HandlerFunc(s.oauthAuthorize))
+	mux.HandleFunc("GET "+oauth.PathAuthorize, func(w http.ResponseWriter, r *http.Request) {
+		if !s.appAuthorize(w, r) {
+			mcp.ServeHTTP(w, r)
+		}
+	})
 }
 
 // oauthAuthorize is GET /oauth/authorize. The person must have a session; if

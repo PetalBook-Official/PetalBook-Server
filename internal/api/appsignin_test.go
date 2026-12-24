@@ -27,6 +27,7 @@ func (a *acc) beginApp(t *testing.T, in obj) *client {
 	r := a.newClient("").do("POST", "/api/app/signin", in).want(t, 200, "")
 	c := a.newClient("")
 	c.headers[signinHeader] = r.body["secret"].(string)
+	c.attempt, _ = r.body["attempt"].(string)
 	if !strings.HasPrefix(c.headers[signinHeader], "pbs_") || r.body["attempt"] == "" || r.body["expires"] == "" {
 		t.Fatalf("%s", r.raw)
 	}

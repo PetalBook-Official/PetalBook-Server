@@ -404,7 +404,8 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 
 // client is a browser: it keeps cookies and has an address.
 type client struct {
-	a *acc
+	attempt string // the id of the sign-in of an app that the client is of
+	a       *acc
 	// host is the Host the client addresses (the app's when empty).
 	host    string
 	cookies map[string]*http.Cookie

@@ -662,7 +662,14 @@ func (s *Service) VerifyPasskeyFinish(ctx context.Context, p *Principal, ceremon
 func (s *Service) ssoVerify(ctx context.Context, rt *providerRT, e *pendingEntry, c claimed, sessionToken, ip string) error {
 	tenant := e.tenant
 	var p *Principal
-	if rt.row.Kind == KindSAML {
+	if e.app != nil {
+		// The device that asked: whether it still may is judged where the proof is written.
+		u, access, err := s.cachedEntry(ctx, e.userID)
+		if err != nil || u.Disabled {
+			return ssoErr("expired")
+		}
+		p = &Principal{User: *u, Access: access}
+	} else if rt.row.Kind == KindSAML {
 		// A SAML response is posted from the identity provider's site, where the
 		// session cookie (SameSite=Lax) is not sent: the attempt, which only that
 		// session could start and which SAMLComplete has checked is tied to this
@@ -719,9 +726,16 @@ func (s *Service) ssoVerify(ctx context.Context, rt *providerRT, e *pendingEntry
 		}
 	}
 	at := s.now().UnixMilli()
-	if err := s.changeProofsAsMember(ctx, p.SessionID, tenant, func(m map[string]store.Proof) {
+	write := func(m map[string]store.Proof) {
 		m[tenant] = store.Proof{Method: store.ProofSSO, Provider: rt.row.Slug, ProviderID: rt.row.ID, At: at, Seen: at, After: m[tenant].After}
-	}); err != nil {
+	}
+	if e.app != nil {
+		err = store.ChangeDeviceProofs(ctx, s.st.Q(), e.app.Device, u.ID, tenant, write)
+		s.appChanged("", e.app.Device)
+	} else {
+		err = s.changeProofsAsMember(ctx, p.SessionID, tenant, write)
+	}
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return ssoErr("expired")
 		}

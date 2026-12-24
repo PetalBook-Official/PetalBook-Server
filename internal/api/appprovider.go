@@ -1,0 +1,212 @@
+package api
+
+import (
+	"crypto/subtle"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/oauth"
+	"petalbook.app/server/internal/store"
+)
+
+// A provider in the sign-in of an app (Core's docs/design/milestones/native-sign-in.md, 5).
+// The app shows GET /oauth/authorize in a sheet of the phone's system, for the attempt it
+// began, with a challenge whose verifier it keeps. That goes on to the provider; the answer
+// comes back to the server's callback, as every provider's does, and from there to the
+// app's own address with a code. The app gives the code with the attempt's secret and the
+// verifier (appSignInCode), and has a session of its sign-in as after a password.
+//
+// So what is seen in the sheet, or by whoever else opens the address, is worth nothing: the
+// code is good once, for a minute, and with the two secrets that never leave the app.
+
+// appCodeTTL is how long a code is good.
+const appCodeTTL = 60 * time.Second
+
+// appFlow is one provider that was asked in an attempt.
+type appFlow struct {
+	s                *server
+	a                *appAttempt
+	state, challenge string
+
+	// code and what it is for, once the provider has answered; a.mu guards them.
+	code    string
+	expires time.Time
+	redeem  auth.Redeem
+}
+
+// Answer is auth.AppFlow's.
+func (f *appFlow) Answer(redeem auth.Redeem, failed string) string {
+	f.a.mu.Lock()
+	defer f.a.mu.Unlock()
+	now := f.s.now()
+	if f.a.flow != f || f.a.answer != nil || f.code != "" || now.After(f.a.expires) {
+		failed = "expired" // the app asked again since, or is done
+	}
+	if failed != "" {
+		return f.back(url.Values{"error": {failed}})
+	}
+	f.code, f.expires, f.redeem = randomText(32), now.Add(appCodeTTL), redeem
+	return f.back(url.Values{"code": {f.code}})
+}
+
+func (f *appFlow) back(v url.Values) string { return f.s.oauth.AppAnswer(f.a.platform, f.state, v) }
+
+// appAuthorize is GET /oauth/authorize for the client of an app; false for another's. It
+// comes before the switch of MCP, which it has nothing to do with, and reads no session:
+// whoever is signed in where the sheet is shown is not who signs in.
+func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
+	q := r.URL.Query()
+	req, app, problem := s.oauth.AppRequestOf(q, s.opt.Apps.Has)
+	if !app {
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	var a *appAttempt
+	if problem == nil {
+		if a = s.signIns.named(q.Get("attempt"), s.now()); a == nil || a.platform != req.Platform {
+			problem = oauth.AppProblem()
+		}
+	}
+	if problem != nil {
+		s.oauth.WriteProblem(w, r, problem)
+		return true
+	}
+	kind, base, ok := s.auth.ProviderKind(q.Get("provider"))
+	if ok && hostTenantOf(r.Context()) == "" && !strings.EqualFold(base, strings.TrimRight(s.opt.PublicURL, "/")) {
+		// The provider of an organization with a host of its own answers there, so its cookie has to be there.
+		http.Redirect(w, r, base+r.URL.RequestURI(), http.StatusFound)
+		return true
+	}
+	f := &appFlow{s: s, a: a, state: req.State, challenge: req.Challenge}
+	a.mu.Lock()
+	over := a.answer != nil
+	if !over {
+		a.flow = f // what was asked before is void
+	}
+	a.mu.Unlock()
+	fail := func(code string) bool {
+		http.Redirect(w, r, f.back(url.Values{"error": {code}}), http.StatusFound)
+		return true
+	}
+	switch {
+	case over:
+		return fail("expired")
+	case !ok:
+		return fail("provider_unavailable")
+	case s.auth.AppRefused(r.Context(), "", a.platform):
+		return fail("app_refused")
+	}
+	begin := &auth.AppBegin{Flow: f, Platform: a.platform, Device: a.was}
+	p := auth.BeginParams{Intent: "login", LoginHint: q.Get("login_hint"), App: begin}
+	switch invite := q.Get("invite"); {
+	case a.tenant != "":
+		p.Intent, p.User, p.Tenant, p.Member = "verify", a.who, a.tenant, true // asked again with the answer
+	case a.who != nil:
+		begin.Same = a.who.ID
+	case invite != "":
+		p.Intent, p.Token = "invite", invite
+	}
+	res, err := s.auth.SSOBegin(r.Context(), kind, q.Get("provider"), p, s.auth.ClientAddr(r))
+	if err != nil {
+		return fail(s.startFailure(err))
+	}
+	http.SetCookie(w, res.Cookie)
+	if res.Binding != nil {
+		http.SetCookie(w, res.Binding)
+	}
+	http.Redirect(w, r, res.URL, http.StatusFound)
+	return true
+}
+
+// startFailure is the sign-in page's code for a provider that could not be asked.
+func (s *server) startFailure(err error) string {
+	var ae *auth.Error
+	if !errors.As(err, &ae) {
+		s.log.Error("could not start a sign-in", "error", err)
+		return "internal"
+	}
+	switch ae.Kind {
+	case auth.RateLimited:
+		return "rate_limited"
+	case auth.NotFound, auth.Unavailable:
+		return "provider_unavailable"
+	}
+	return "internal"
+}
+
+// appSignInCode is POST /api/app/signin/code: the app gives the code of a provider's answer.
+func (s *server) appSignInCode(c *call) {
+	expired := func() {
+		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
+	}
+	a := c.signIn
+	if a == nil {
+		expired()
+		return
+	}
+	var in struct {
+		Code     string `json:"code"`
+		Verifier string `json:"verifier"`
+	}
+	if !s.readJSONMax(c.w, c.r, &in, false, authBodyLimit) {
+		return
+	}
+	a.mu.Lock()
+	f := a.flow
+	good := f != nil && a.answer == nil && f.code != "" && !s.now().After(f.expires) &&
+		subtle.ConstantTimeCompare([]byte(f.code), []byte(in.Code)) == 1 && oauth.AppVerifies(f.challenge, in.Verifier)
+	if f != nil && f.code != "" {
+		a.flow = nil // one try, good or not
+	}
+	a.mu.Unlock()
+	if !good {
+		expired()
+		return
+	}
+	c.w.Header().Set("Cache-Control", "no-store")
+	session, failed := f.redeem(auth.WithAcceptLanguage(c.r.Context(), c.r.Header.Get("Accept-Language")), s.auth.ClientAddr(c.r))
+	if failed != "" {
+		writeJSON(c.w, http.StatusConflict, struct {
+			errorBody
+			Code string `json:"code"`
+		}{errorBody{Error: "signin_failed", Message: "The sign-in with this provider did not work."}, failed})
+		return
+	}
+	if session != "" {
+		s.startSession(c, session)
+	}
+	c.w.WriteHeader(http.StatusNoContent)
+}
+
+// appAsksFor notes what a device that is signed in begins the attempt for: without an
+// organization, that its person signs in again. false when the request was answered.
+func (s *server) appAsksFor(c *call, a *appAttempt, tenant string) bool {
+	if c.p == nil {
+		if tenant != "" {
+			writeError(c.w, http.StatusUnauthorized, "unauthenticated", "Sign in to continue.")
+			return false
+		}
+		return true
+	}
+	if !isApp(c.p) || c.p.Grant.Platform != a.platform {
+		writeError(c.w, http.StatusForbidden, "token_scope", "Begin with the credential of the app itself.")
+		return false
+	}
+	u := c.user()
+	a.who, a.was = &u, c.p.Grant.ID
+	if tenant == "" {
+		return true
+	}
+	id, ok := s.resolveTenant(strings.TrimSpace(tenant))
+	if only := auth.ScopedTo(c.p); !ok || id == store.DefaultTenantID || !c.p.Access.Active(id) || only != "" && only != id {
+		tenantNotFound(c)
+		return false
+	}
+	a.tenant = id
+	return true
+}

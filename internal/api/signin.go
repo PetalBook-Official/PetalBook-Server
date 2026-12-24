@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
-	"errors"
 	"html"
 	"io"
 	"net/http"
@@ -288,19 +287,7 @@ func (s *server) ssoStartGET(c *call) {
 	}
 	res, err := s.auth.SSOBegin(c.r.Context(), kind, c.r.PathValue("slug"), auth.BeginParams{Intent: "login", Return: c.r.URL.Query().Get("return"), LoginHint: c.r.URL.Query().Get("login_hint")}, s.auth.ClientAddr(c.r))
 	if err != nil {
-		code := "internal"
-		var ae *auth.Error
-		if errors.As(err, &ae) {
-			switch ae.Kind {
-			case auth.RateLimited:
-				code = "rate_limited"
-			case auth.NotFound, auth.Unavailable:
-				code = "provider_unavailable"
-			}
-		} else {
-			s.log.Error("could not start a sign-in", "error", err)
-		}
-		http.Redirect(c.w, c.r, "/login?sso_error="+code, http.StatusSeeOther)
+		http.Redirect(c.w, c.r, "/login?sso_error="+s.startFailure(err), http.StatusSeeOther)
 		return
 	}
 	http.SetCookie(c.w, res.Cookie)
@@ -310,14 +297,15 @@ func (s *server) ssoStartGET(c *call) {
 func (s *server) oidcSlugCallback(c *call) {
 	slug := c.r.PathValue("slug")
 	c.w.Header().Set("Cache-Control", "no-store")
-	binding, sessionTok := "", ""
-	if ck, err := c.r.Cookie(s.auth.SSOCookieName()); err == nil {
-		binding = ck.Value
-	}
+	sessionTok := ""
+	at := s.auth.SSOAttemptOf(c.r, c.r.URL.Query().Get("state"))
 	if ck, err := c.r.Cookie(s.auth.SessionCookieName()); err == nil {
 		sessionTok = ck.Value
 	}
-	out := s.auth.OIDCComplete(auth.WithAcceptLanguage(c.r.Context(), c.r.Header.Get("Accept-Language")), slug, binding, sessionTok, c.r.URL.Query(), s.auth.ClientAddr(c.r))
+	out := s.auth.OIDCComplete(auth.WithAcceptLanguage(c.r.Context(), c.r.Header.Get("Accept-Language")), slug, at.Binding, sessionTok, c.r.URL.Query(), s.auth.ClientAddr(c.r))
+	if out.Lost = at.Lost; len(out.Clear) > 0 {
+		out.Clear = []*http.Cookie{at.Clear}
+	}
 	s.finishOutcome(c, out)
 }
 
@@ -366,6 +354,9 @@ func (s *server) finishOutcome(c *call, out auth.Outcome) {
 	}
 	if out.Session != "" {
 		s.startSession(c, out.Session)
+	}
+	if out.Lost != "" {
+		out.Redirect = s.oauth.AppAnswer(out.Lost, "", url.Values{"error": {"expired"}})
 	}
 	http.Redirect(c.w, c.r, out.Redirect, http.StatusSeeOther)
 }

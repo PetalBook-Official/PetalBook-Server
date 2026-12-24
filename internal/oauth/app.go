@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/settings"
@@ -28,7 +30,7 @@ import (
 
 const (
 	// appClientPath and a platform make the client id of an app.
-	appClientPath = "/oauth/clients/"
+	appClientPath = apphost.PathClients
 	// AppResource is where an app's access token is good.
 	AppResource = "/api/app"
 	PathRevoke  = "/oauth/revoke"
@@ -78,6 +80,54 @@ func (s *Service) platformOf(clientID string) (string, bool) {
 	p, ok := strings.CutPrefix(clientID, s.issuer+appClientPath)
 	return p, ok && slices.Contains(settings.AppPlatforms, p)
 }
+
+// AppRequest is an authorization request of an app: the sign-in with a provider that it
+// shows in a sheet of the system.
+type AppRequest struct {
+	Platform, State, Challenge string
+}
+
+// AppRequestOf judges the parameters of GET /oauth/authorize that make a request an app's.
+// app is false for the client of anybody else.
+func (s *Service) AppRequestOf(q url.Values, has func(platform string) bool) (r AppRequest, app bool, p *Problem) {
+	platform, app := strings.CutPrefix(q.Get("client_id"), s.issuer+appClientPath)
+	if !app {
+		return r, false, nil
+	}
+	r = AppRequest{platform, q.Get("state"), q.Get("code_challenge")}
+	switch {
+	case !has(platform):
+		return r, true, &Problem{Status: http.StatusBadRequest, why: reasonClient, err: errUnknownClient}
+	case len(q["redirect_uri"]) != 1 || q.Get("redirect_uri") != s.appCallback(platform):
+		return r, true, &Problem{Status: http.StatusBadRequest, why: reasonRedirect}
+	case q.Get("response_type") != "code":
+		return r, true, badRequest(http.StatusBadRequest, "unsupported_response_type", "response_type must be code")
+	case q.Get("code_challenge_method") != "S256" || !challengeRe.MatchString(r.Challenge):
+		return r, true, badRequest(http.StatusBadRequest, "invalid_request", "PKCE with code_challenge_method S256 is required")
+	case q.Get("resource") != s.issuer+AppResource:
+		return r, true, badRequest(http.StatusBadRequest, "invalid_target", "unknown resource")
+	case len(r.State) < 16 || len(r.State) > 256:
+		return r, true, badRequest(http.StatusBadRequest, "invalid_request", "state of 16 to 256 characters is required")
+	}
+	return r, true, nil
+}
+
+// AppProblem is a request of an app whose attempt is not there.
+func AppProblem() *Problem {
+	return badRequest(http.StatusBadRequest, "invalid_request", "this sign-in has ended; start again in the app")
+}
+
+func (s *Service) appCallback(platform string) string {
+	return s.issuer + apphost.PathCallback + platform
+}
+
+// AppAnswer is the address that ends the sheet of an app.
+func (s *Service) AppAnswer(platform, state string, params url.Values) string {
+	return s.callback(s.appCallback(platform), state, params)
+}
+
+// AppVerifies says whether the verifier is that of the challenge.
+func AppVerifies(challenge, verifier string) bool { return pkceOK(verifier, challenge) }
 
 // AppTokens is what an app gets at the end of its sign-in and at a refresh.
 type AppTokens struct {

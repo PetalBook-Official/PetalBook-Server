@@ -33,10 +33,14 @@ import (
 
 func init() { routeTable = append(routeTable, appSignInRoutes...) }
 
-const appFinishRoute = "POST /api/app/signin/finish"
+const (
+	appBeginRoute  = "POST /api/app/signin"
+	appFinishRoute = "POST /api/app/signin/finish"
+)
 
 var appSignInRoutes = []route{
 	{"POST", "/api/app/signin", public.always(), true, false, false, (*server).appSignIn},
+	{"POST", "/api/app/signin/code", public.always(), true, false, false, (*server).appSignInCode},
 	{"POST", "/api/app/signin/finish", public.always(), true, true, false, (*server).appSignInFinish},
 	{"POST", "/api/app/session", signedIn.always().forDevices(), true, false, false, (*server).appSession},
 }
@@ -85,7 +89,20 @@ type appAttempt struct {
 	finishes int
 	answer   *appSignedIn
 	answered time.Time
+
+	// id names it where the secret must not be seen: in the address the sheet opens.
+	id string
+	// who is the person of the device was, when that asked: to sign in again (tenant and
+	// link are unset), to prove the sign-in of an organization, or to link a provider.
+	who    *store.User
+	tenant string
+	// flow is the last provider that was asked (appprovider.go).
+	flow *appFlow
 }
+
+// proves says whether the attempt is for something of a device that is signed in already,
+// so that no sign-in is made in it.
+func (a *appAttempt) proves() bool { return a.tenant != "" }
 
 type appAttempts struct {
 	begins *ratelimit.Bucket
@@ -93,13 +110,14 @@ type appAttempts struct {
 	mu     sync.Mutex
 	m      map[attemptKey]*appAttempt
 	of     map[string]int // how many of m each address has
+	byID   map[string]attemptKey
 }
 
 type attemptKey = [sha256.Size]byte
 
 func newAppAttempts(now ratelimit.Clock) *appAttempts {
 	return &appAttempts{begins: ratelimit.NewBucket(maxGateKeys, signInsPerMinute, signInsPerMinute, now),
-		pages: ratelimit.NewBucket(maxGateKeys, pageSessionsPerMinute, pageSessionsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}}
+		pages: ratelimit.NewBucket(maxGateKeys, pageSessionsPerMinute, pageSessionsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}, byID: map[string]attemptKey{}}
 }
 
 // put keeps an attempt. Anybody may begin one, so where there are too many, of its address
@@ -132,7 +150,8 @@ func (l *appAttempts) put(secret string, a *appAttempt, now time.Time) bool {
 			l.drop(last)
 		}
 	}
-	l.m[sha256.Sum256([]byte(secret))] = a
+	k := sha256.Sum256([]byte(secret))
+	l.m[k], l.byID[a.id] = a, k
 	l.of[a.addr]++
 	return true
 }
@@ -140,6 +159,7 @@ func (l *appAttempts) put(secret string, a *appAttempt, now time.Time) bool {
 func (l *appAttempts) drop(k attemptKey) {
 	a := l.m[k]
 	delete(l.m, k)
+	delete(l.byID, a.id)
 	if l.of[a.addr]--; l.of[a.addr] == 0 {
 		delete(l.of, a.addr)
 	}
@@ -155,6 +175,16 @@ func (l *appAttempts) get(secret string, now time.Time) *appAttempt {
 		return nil
 	}
 	return a
+}
+
+// named is the attempt with the id.
+func (l *appAttempts) named(id string, now time.Time) *appAttempt {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if a := l.m[l.byID[id]]; a != nil && !now.After(a.expires) {
+		return a
+	}
+	return nil
 }
 
 // ofAppSignIn is the request of a page in the sign-in of an app: it gets the attempt,
@@ -223,6 +253,7 @@ func (s *server) appSignIn(c *call) {
 		OS         string `json:"os"`
 		DeviceName string `json:"deviceName"`
 		Device     string `json:"device"`
+		Tenant     string `json:"tenant"`
 	}
 	if !s.readJSONMax(c.w, c.r, &in, false, authBodyLimit) {
 		return
@@ -241,7 +272,10 @@ func (s *server) appSignIn(c *call) {
 	}
 	secret, id := signInPrefix+randomText(32), randomText(12)
 	now := s.now()
-	a := &appAttempt{platform: in.Client, os: in.OS, name: name, was: in.Device, addr: addr, expires: now.Add(auth.SignInLifetime)}
+	a := &appAttempt{platform: in.Client, os: in.OS, name: name, was: in.Device, addr: addr, expires: now.Add(auth.SignInLifetime), id: id}
+	if !s.appAsksFor(c, a, in.Tenant) {
+		return
+	}
 	if !s.signIns.put(secret, a, now) {
 		s.tooOften(c, time.Minute)
 		return
@@ -303,6 +337,10 @@ func (s *server) appSignInFinish(c *call) {
 		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in has ended. Start again.")
 		return
 	}
+	if a.proves() {
+		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in has ended. Start again.")
+		return
+	}
 	if a.finishes++; a.finishes > finishesOfASignIn {
 		s.tooOften(c, time.Until(a.expires))
 		return
@@ -313,6 +351,10 @@ func (s *server) appSignInFinish(c *call) {
 	}
 	if !mine || !c.p.SignIn {
 		writeError(c.w, http.StatusForbidden, "forbidden", "This session was not made in this sign-in.")
+		return
+	}
+	if a.who != nil && a.who.ID != c.p.User.ID {
+		writeError(c.w, http.StatusForbidden, "forbidden", "Sign in with the account that is signed in on this device.")
 		return
 	}
 	if c.p.Held {
@@ -509,9 +551,10 @@ var notInApps = map[string]bool{
 // --- the credential --------------------------------------------------------------
 
 // appReaches says whether the sign-in of an app may be sent to the route: the routes of
-// a device, and the session, which tells the app whose it is.
+// a device, the session, which tells the app whose it is, and the begin of a sign-in for
+// what the person proves again.
 func appReaches(rt route) bool {
-	return rt.access.device || rt.method == http.MethodGet && rt.pattern == "/api/session"
+	return rt.access.device || rt.method+" "+rt.pattern == appBeginRoute || rt.method == http.MethodGet && rt.pattern == "/api/session"
 }
 
 // credential is who a bearer credential acts for: an app's access token, or an API token.

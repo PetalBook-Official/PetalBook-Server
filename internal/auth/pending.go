@@ -39,6 +39,8 @@ type pendingEntry struct {
 	// browser that started it (see samlLinkCookie).
 	linkBinding string
 	ret         string
+	// app is set where the answer goes back to an app (appflow.go).
+	app *AppBegin
 	// formName is the name a provider posted beside its answer (Apple's
 	// form_post user field, at the first sign-in only): kept here with the
 	// attempt, never put in an address, and taken with it.
