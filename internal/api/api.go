@@ -17,6 +17,7 @@ import (
 
 	"petalbook.app/core/client/drafts"
 	"petalbook.app/core/client/localapi"
+	"petalbook.app/server/internal/announce"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/avatar"
@@ -247,6 +248,11 @@ type server struct {
 	views    *viewTable
 	// viewsAs are the views as a person that administrators opened (viewas.go).
 	viewsAs *viewAsTable
+	// announced holds the live announcements (announcements.go); nil in single-user mode.
+	announced *announce.Live
+	// census counts whom an announcement would reach, and tryouts are the drafts administrators show to themselves.
+	census  *announce.Census
+	tryouts announce.Tryouts
 	// drops is what the drop area keeps in memory: its live streams and the uploads running (drop.go).
 	drops *dropState
 	// consoles throttles the record of entering a tenant's scope (scope.go).
@@ -494,6 +500,7 @@ func New(opt Options) *Handler {
 	s.searches.now, s.searches.budget, s.searches.parallel = opt.SearchNow, opt.SearchBudget, opt.SearchParallel
 	now := func() time.Time { return s.now() }
 	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger, LongWrite: pubsite.Paced})
+	s.initAnnouncements()
 	if opt.Spaces != nil {
 		// The daily cleanup of the drop area tells the streams of the people whose items it deleted.
 		opt.Spaces.SetDropSwept(s.drops.hub.resyncUsers)

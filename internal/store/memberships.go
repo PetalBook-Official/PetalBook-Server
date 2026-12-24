@@ -967,7 +967,7 @@ func MembershipsOf(u User, ms []Membership) []authz.Membership {
 	out := make([]authz.Membership, 0, len(ms)+1)
 	home := false
 	for _, m := range ms {
-		out = append(out, authz.Membership{Tenant: m.TenantID, Role: m.Role, State: m.State, Emergency: m.Emergency})
+		out = append(out, authz.Membership{Tenant: m.TenantID, Role: m.Role, State: m.State, Emergency: m.Emergency, Joined: m.Joined})
 		home = home || m.TenantID == DefaultTenantID
 	}
 	if !home && u.Role != "" {

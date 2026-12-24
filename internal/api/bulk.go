@@ -168,6 +168,9 @@ func (s *server) adminBulk(c *call) {
 		return
 	}
 	switch confirmActions[e.req.Action] {
+	case "announcement":
+		writeError(c.w, http.StatusBadRequest, "invalid", "This confirmation is of an announcement: send it as confirm with the announcement.")
+		return
 	case "key":
 		writeError(c.w, http.StatusBadRequest, "invalid", "This confirmation is of a setting's change: send it as confirm with the change.")
 		return
