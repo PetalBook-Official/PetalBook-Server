@@ -32,12 +32,25 @@ import (
 type argvRunner struct {
 	mu   sync.Mutex
 	argv [][]string
+	held func(gitstore.Cmd) bool // commands that do not end before their context does
+}
+
+// stall makes the commands held reports wait out their time.
+func (r *argvRunner) stall(held func(gitstore.Cmd) bool) {
+	r.mu.Lock()
+	r.held = held
+	r.mu.Unlock()
 }
 
 func (r *argvRunner) Run(c context.Context, cmd gitstore.Cmd) (string, string, error) {
 	r.mu.Lock()
 	r.argv = append(r.argv, append([]string(nil), cmd.Args...))
+	held := r.held
 	r.mu.Unlock()
+	if held != nil && held(cmd) {
+		<-c.Done()
+		return "", "", c.Err()
+	}
 	return gitstore.RunReal(c, cmd)
 }
 

@@ -218,8 +218,11 @@ const (
 	StorageMode = "storage.mode"
 	// StoragePinnedBytes is what the tenant's administrators may pin.
 	StoragePinnedBytes = "storage.pinnedBytes"
+	// StorageMoveCooldownHours is how long after a move of a space the next one
+	// of the same kind waits (0: not at all).
+	StorageMoveCooldownHours = "storage.moveCooldownHours"
 	// StorageTargetCreatesPerHour is how many repositories a tenant's spaces
-	// may make at its storage target in an hour (a burst of 5 at most): the
+	// may make at its storage target in an hour (a burst of 20 at most): the
 	// site's value, which a rule for one tenant may replace.
 	StorageTargetCreatesPerHour = "storage.target.createsPerHour"
 
@@ -334,6 +337,9 @@ const (
 	StorageAdvHysteresis           = "hysteresis"
 	StorageAdvReserveBytes         = "reserveBytes"
 	StorageAdvAttachmentCacheBytes = "attachmentCacheBytes"
+	StorageAdvAttachmentCacheMode  = "attachmentCacheMode"
+	StorageAdvAttachmentCacheMax   = "attachmentCacheMaxFileBytes"
+	StorageAdvAttachmentCacheDays  = "attachmentCacheDays"
 	StorageAdvEvictDays            = "evictDays"
 	StorageAdvEvictDaysElevated    = "evictDaysElevated"
 	StorageAdvArchiveDays          = "archiveDays"
@@ -465,10 +471,10 @@ func baseDefinitions() []*Def {
 		// the tenant's comes between the space's and the site's. Validated by
 		// the daily text's code (see Service.Bind, Check).
 		{Key: DailyDefault, Kind: Doc, Layers: []Layer{Site, Tenant}, Default: nil, Lower: Lower{Mode: Allow}},
-		// The size of one file (3.5). The default and the site's lower rule are the
-		// site's --max-upload, which the server sets (SetFileCeiling).
+		// The size of one file (3.5). The server's --max-upload is the default
+		// (SetDefault); a layer below may only be lower until the site says else.
 		{Key: FilesMaxBytes, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(10 << 20), Min: 1, Max: 256 << 20,
-			Lower: Lower{Mode: Restrict, Max: i64(10 << 20)}, Strict: StrictLower},
+			Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		// Attachments are separate by default. The space layer is the owner's
 		// request when the space is made, read by AssetsRule, not a stored
 		// setting. A site administrator may also lock the value for one tenant.
@@ -647,7 +653,9 @@ func baseDefinitions() []*Def {
 
 		// Where new spaces may sync; restrict is the modes allowed.
 		{Key: StorageMode, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "server", Choices: []string{"server", "own", "tenant", "site"}, Lower: Lower{Mode: Allow}},
-		{Key: StorageTargetCreatesPerHour, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(20), Min: 0, Max: 100000, Lower: Lower{Mode: Allow}},
+		{Key: StorageMoveCooldownHours, Kind: Limit, Layers: []Layer{Site}, Default: int64(24), Min: 0, Max: 720, Lower: Lower{Mode: Allow},
+			ServerWide: "how often spaces move is for the site's administrators, who bear what a move costs the platform"},
+		{Key: StorageTargetCreatesPerHour, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(100), Min: 0, Max: 100000, Lower: Lower{Mode: Allow}},
 		{Key: StoragePinnedBytes, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(0), Min: 0, Max: 1 << 50, Lower: Lower{Mode: Allow}},
 
 		// The tenant's totals: the site's, for each tenant by a rule (manual,

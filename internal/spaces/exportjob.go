@@ -13,7 +13,6 @@ import (
 	"errors"
 	"math"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -322,8 +321,10 @@ func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progres
 		return err
 	}
 	defer release()
+	m.exportAssetsReady(ctx, src.SpaceID)
 	pace := m.exportPacer(c.Duty)
-	req := export.Request{Folder: params.Folder, Format: export.Format(params.Format), Name: src.Name, Pace: pace.Wait}
+	wctx, retry := m.wanted(ctx)
+	req := export.Request{Folder: params.Folder, Format: export.Format(params.Format), Name: src.Name, Pace: pace.Wait, Retry: retry}
 	ex, err := export.Prepare(ctx, sp, req, export.Limits{})
 	if err != nil {
 		return err
@@ -336,7 +337,7 @@ func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progres
 		return err
 	}
 	cw := &countWriter{w: &lowprio.Writer{W: f, Ctx: ctx, Pacer: pace, Progress: func(n int64) { p.Step(0, n) }}, room: room}
-	err = ex.Write(ctx, cw)
+	err = ex.Write(wctx, cw)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -351,8 +352,8 @@ func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progres
 		return err
 	}
 	p.Step(0, 0)
-	res := store.ExportResult{Path: path.Join("exports", j.ID+".zip")}
-	b, _ := json.Marshal(res)
+	missing := ex.Missing()
+	b, _ := json.Marshal(exportResult(j.ID, missing, len(missing)))
 	p.SetResult(b)
 	return nil
 }
@@ -505,9 +506,13 @@ func (m *Manager) exportEnded(ctx context.Context, j *store.Job) {
 		detail["spaces"], detail["names"], detail["format"] = ids, names, "archive"
 		payload["format"], payload["admin"], payload["count"] = "archive", true, len(ids)
 	}
+	missing := store.ExportResultOf(cur).Missing
 	switch j.State {
 	case store.JobDone:
 		ev = notify.ExportReady
+		if missing > 0 {
+			detail["missing"], payload["missing"] = missing, missing
+		}
 		detail["bytes"] = j.BytesDone
 		payload["bytes"], payload["expires"] = j.BytesDone, cur.Expires.UTC().Format(time.RFC3339)
 	default:
@@ -516,9 +521,9 @@ func (m *Manager) exportEnded(ctx context.Context, j *store.Job) {
 		payload["error"] = j.Error
 	}
 	to := []string{j.MadeBy}
-	if admin && j.State == store.JobDone {
+	if admin && j.State == store.JobDone && missing == 0 {
 		// The administration's export that is ready is not told (the console
-		// lists it); one that failed still is.
+		// lists it); one that failed still is, and one that lacks files.
 		to = nil
 	}
 	if err := notify.WithAudit(context.WithoutCancel(ctx), m.opt.Store.Q(), ev, notify.Entry{

@@ -9,6 +9,7 @@ import (
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/client/userstate"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/assetpass"
 	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
@@ -25,6 +26,21 @@ func shared(h func(*localapi.Handlers, *localapi.Call)) func(*server, *call) {
 		h(s.shared, lc)
 		c.deleted = lc.Deleted
 	}
+}
+
+// getFile is GetFile, with who reads named for the limits on large attachments
+// (internal/assetpass).
+func (s *server) getFile(c *call) {
+	s.nameReader(c)
+	s.shared.GetFile(s.localCall(c))
+}
+
+func (s *server) nameReader(c *call) {
+	key, anonymous := "address "+s.clientAddr(c.r), true
+	if c.p != nil {
+		key, anonymous = c.p.User.ID, false
+	}
+	c.r = c.r.WithContext(assetpass.WithReader(c.r.Context(), key, anonymous))
 }
 
 // localCall is c as the shared handlers see it. Its Host is c itself, which

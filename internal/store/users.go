@@ -45,6 +45,9 @@ type User struct {
 	// Lang is the person's language: a tag of the language registry, or ""
 	// when it is not known yet.
 	Lang string
+	// Quota is the person's own limits as stored (users.quota, "" for none; see
+	// package quota).
+	Quota string
 }
 
 // HasAvatar says whether the person has a picture of their own.
@@ -75,13 +78,13 @@ func siteAdminSQL(t string) string {
 // userSelect is the columns scanUser reads of the table t (its alias, or "users").
 func userSelect(t string) string {
 	return t + `.id, ` + t + `.username, ` + t + `.name, ` + t + `.email, ` + userRoleSQL(t) + `, ` + t + `.disabled, ` + t + `.created, ` +
-		t + `.email_verified, ` + t + `.passkey_required, ` + t + `.site_admin, ` + t + `.remote_exempt, ` + t + `.avatar_version, ` + t + `.lang`
+		t + `.email_verified, ` + t + `.passkey_required, ` + t + `.site_admin, ` + t + `.remote_exempt, ` + t + `.avatar_version, ` + t + `.lang, ` + t + `.quota`
 }
 
 func scanUser(sc interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var disabled, created, verified, required, siteAdmin, exempt int64
-	if err := sc.Scan(&u.ID, &u.Username, &u.Name, &u.Email, &u.Role, &disabled, &created, &verified, &required, &siteAdmin, &exempt, &u.AvatarVersion, &u.Lang); err != nil {
+	if err := sc.Scan(&u.ID, &u.Username, &u.Name, &u.Email, &u.Role, &disabled, &created, &verified, &required, &siteAdmin, &exempt, &u.AvatarVersion, &u.Lang, &u.Quota); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}

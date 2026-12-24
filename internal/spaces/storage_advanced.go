@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"petalbook.app/server/internal/assetcache"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -29,6 +30,12 @@ const (
 	// DefaultAttachmentShare is the part of the budget the attachment cache may
 	// take when its own cap is not set.
 	DefaultAttachmentShare = 0.1
+	// The attachment cache keeps files up to DefaultAttachmentMaxFile, for
+	// DefaultAttachmentDays after their last read; MinAttachmentCache is the
+	// least it may be set to.
+	DefaultAttachmentMaxFile = 5 << 20
+	DefaultAttachmentDays    = 7
+	MinAttachmentCache       = 16 << 20
 	// DefaultReserveShare and DefaultReserveFloor make the emergency reserve:
 	// max(5% of the budget, 2 GiB).
 	DefaultReserveShare = 0.05
@@ -71,13 +78,17 @@ type StorageAdvanced struct {
 	// ReserveBytes and AttachmentCacheBytes are nil for "derived from the budget".
 	ReserveBytes         *int64 `json:"reserveBytes"`
 	AttachmentCacheBytes *int64 `json:"attachmentCacheBytes"`
-	EvictDays            int    `json:"evictDays"`
-	EvictDaysElevated    int    `json:"evictDaysElevated"`
-	ArchiveDays          int    `json:"archiveDays"`
-	ArchiveDaysHigh      int    `json:"archiveDaysHigh"`
-	ProtectHours         int    `json:"protectHours"`
-	MinArchiveBytes      int64  `json:"minArchiveBytes"`
-	Prefetch             struct {
+	// AttachmentCacheMode is what the cache keeps (assetcache.Mode*).
+	AttachmentCacheMode         string `json:"attachmentCacheMode"`
+	AttachmentCacheMaxFileBytes int64  `json:"attachmentCacheMaxFileBytes"`
+	AttachmentCacheDays         int    `json:"attachmentCacheDays"`
+	EvictDays                   int    `json:"evictDays"`
+	EvictDaysElevated           int    `json:"evictDaysElevated"`
+	ArchiveDays                 int    `json:"archiveDays"`
+	ArchiveDaysHigh             int    `json:"archiveDaysHigh"`
+	ProtectHours                int    `json:"protectHours"`
+	MinArchiveBytes             int64  `json:"minArchiveBytes"`
+	Prefetch                    struct {
 		Enabled     bool `json:"enabled"`
 		ActiveDays  *int `json:"activeDays"`
 		Concurrency int  `json:"concurrency"`
@@ -101,7 +112,10 @@ var advFields = []advField{
 	{path: settings.StorageAdvBandCritical, min: 50, max: 99},
 	{path: settings.StorageAdvHysteresis, min: 1, max: 30},
 	{path: settings.StorageAdvReserveBytes, min: 0, max: 1 << 50},
-	{path: settings.StorageAdvAttachmentCacheBytes, min: 64 << 20, max: 1 << 50},
+	{path: settings.StorageAdvAttachmentCacheBytes, min: MinAttachmentCache, max: 1 << 50},
+	{path: settings.StorageAdvAttachmentCacheMode, choices: []string{assetcache.ModeSmall, assetcache.ModeAll, assetcache.ModeNone}},
+	{path: settings.StorageAdvAttachmentCacheMax, min: 0, max: 1 << 50},
+	{path: settings.StorageAdvAttachmentCacheDays, min: 1, max: 365},
 	{path: settings.StorageAdvEvictDays, min: 1, max: 365},
 	{path: settings.StorageAdvEvictDaysElevated, min: 1, max: 365},
 	{path: settings.StorageAdvArchiveDays, min: 0, max: 3650},
@@ -267,6 +281,15 @@ func resolveAdvanced(doc map[string]any) (a StorageAdvanced, bad bool) {
 	if n, ok := asInt(flat[settings.StorageAdvAttachmentCacheBytes]); ok {
 		a.AttachmentCacheBytes = &n
 	}
+	a.AttachmentCacheMode = assetcache.ModeSmall
+	if c, ok := flat[settings.StorageAdvAttachmentCacheMode].(string); ok {
+		a.AttachmentCacheMode = c
+	}
+	a.AttachmentCacheMaxFileBytes = DefaultAttachmentMaxFile
+	if n, ok := asInt(flat[settings.StorageAdvAttachmentCacheMax]); ok {
+		a.AttachmentCacheMaxFileBytes = n
+	}
+	a.AttachmentCacheDays = or(settings.StorageAdvAttachmentCacheDays, DefaultAttachmentDays)
 	a.EvictDays = or(settings.StorageAdvEvictDays, p.evictDays)
 	a.EvictDaysElevated = or(settings.StorageAdvEvictDaysElevated, p.evictDaysElevated)
 	a.ArchiveDays = or(settings.StorageAdvArchiveDays, p.archiveDays)

@@ -363,6 +363,13 @@ type RepoLooker interface {
 	LookRepo(ctx context.Context, p *Plan, id int64) (*RepoLook, error)
 }
 
+// RepoFinder is a provider that says which repository is at a name now, with a
+// plan's token: a job that goes on later checks that it is still the one it
+// made.
+type RepoFinder interface {
+	FindRepo(ctx context.Context, p *Plan, fullName string) (*Repo, error)
+}
+
 // ErrNoHookPermission: the credential may not make or delete webhooks on the
 // repository (no administration right, a token without the scope, a forge
 // that does not let a person's token do it).

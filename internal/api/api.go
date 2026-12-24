@@ -64,6 +64,9 @@ type Options struct {
 	// shows it instead of the commit's time.
 	BuildTime string
 	MaxBody   int64 // bytes; DefaultMaxBody when 0
+	// ConnectAnswer is how long PUT …/remote waits for the connection before it
+	// answers 202 with its job; DefaultConnectAnswer when 0.
+	ConnectAnswer time.Duration
 	// BodyTimes are how long a signed-in caller's JSON body may take (localapi.PatientBody).
 	BodyTimes localapi.BodyTimes
 	// DropRecheck is how often an open drop-area stream asks again whether its session and person are still good
@@ -494,7 +497,7 @@ func New(opt Options) *Handler {
 	}
 	s.searches.now, s.searches.budget, s.searches.parallel = opt.SearchNow, opt.SearchBudget, opt.SearchParallel
 	now := func() time.Time { return s.now() }
-	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
+	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger, LongWrite: pubsite.Paced})
 	s.initAnnouncements()
 	if opt.Spaces != nil {
 		// The daily cleanup of the drop area tells the streams of the people whose items it deleted.
@@ -575,7 +578,7 @@ func New(opt Options) *Handler {
 		})
 	}
 	s.vault = secrets.Of(opt.Store, boxOf(opt))
-	s.settings.SetFileCeiling(opt.MaxUpload)
+	s.settings.SetDefault(settings.FilesMaxBytes, opt.MaxUpload)
 	s.bindRecycle()
 	s.bindDraftFileLimit()
 	s.jobs = jobs.New(jobs.Options{Store: opt.Store, Logger: s.log, Now: now, WriteFault: jobWriteFault,
@@ -591,6 +594,9 @@ func New(opt Options) *Handler {
 		// attachments run on the same runner.
 		opt.Spaces.UseJobs(s.jobs)
 		opt.Spaces.SetRecycleEnded(s.purgeEnded)
+		if !s.single {
+			opt.Spaces.SetMoverCheck(s.mayStillMove)
+		}
 		// The daily cleanup of attachments no page refers to asks what the layers above a tenant's spaces decide.
 		opt.Spaces.SetAutoCleanRule(s.autoCleanRule)
 	}
@@ -785,6 +791,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var riu *spaces.RepoInUseError
 	var hie *spaces.HistoryIncompleteError
 	var rle *spaces.RateLimitedError
+	var cde *spaces.CooldownError
 	var full *spaces.SpaceFullError
 	var setErr *settings.Error
 	var secErr *secrets.Error
@@ -802,6 +809,12 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, store.ErrProviderGone):
 		// A write that names a provider deleted meanwhile: look again and retry.
 		writeError(w, http.StatusConflict, "conflict", "The GitHub provider was removed while this was being saved: look again and retry.")
+	case errors.As(err, &cde):
+		w.Header().Set("Retry-After", retrySeconds(cde.Until.Sub(s.now())))
+		writeJSON(w, http.StatusConflict, struct {
+			errorBody
+			RetryAt time.Time `json:"retryAt"`
+		}{errorBody{Error: "move_cooldown", Message: cde.Error()}, retryAt(cde.Until)})
 	case errors.Is(err, store.ErrSiteDecision):
 		writeError(w, http.StatusConflict, "site_decision", "The site's administrators decided this: only they change it.")
 	case errors.Is(err, store.ErrOutranked):
@@ -848,6 +861,10 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "conflict", "A personal space is restored with its person: restore the person.")
 	case errors.As(err, &nrs):
 		writeError(w, http.StatusConflict, "conflict", nrs.Error())
+	case errors.Is(err, spaces.ErrNoConnect):
+		writeError(w, http.StatusNotFound, "no_connect", "This space has not been connected to a repository by a job.")
+	case errors.Is(err, spaces.ErrCredentialNeeded):
+		writeError(w, http.StatusConflict, "credential_needed", "The credential of that connection is no longer kept: connect again and enter it.")
 	case errors.As(err, &hie):
 		writeError(w, http.StatusConflict, "history_incomplete", hie.Error())
 	case errors.As(err, &riu):

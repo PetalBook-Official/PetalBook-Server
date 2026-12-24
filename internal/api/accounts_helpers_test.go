@@ -226,7 +226,8 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	t.Cleanup(func() { os.RemoveAll(base) })
 	dir := filepath.Join(base, "data")
 	sopt := spaces.Options{Store: st, DataDir: dir, Committer: "PetalBook Test <svc@example.test>", CloseWait: 200 * time.Millisecond,
-		CommitIdle: time.Hour, CommitMax: 2 * time.Hour, Now: clk.Now, MaxSpaces: o.maxSpaces}
+		CommitIdle: time.Hour, CommitMax: 2 * time.Hour, Now: clk.Now, MaxSpaces: o.maxSpaces,
+		AttachmentRetry: []time.Duration{5 * time.Millisecond, 5 * time.Millisecond}}
 	var fake, fake2 *githubapptest.Fake
 	var ghsvc *github.Service
 	var ghm *github.Manager

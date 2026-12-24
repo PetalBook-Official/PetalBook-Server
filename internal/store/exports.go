@@ -35,8 +35,10 @@ const MemberCapacity = "member"
 type ExportResult struct {
 	// Path is the file, relative to the data directory.
 	Path string `json:"path"`
-	// Warnings is what the export could not include, a line each.
+	// Warnings is what the export could not include, a line each (of many, the
+	// first), and Missing how many attachments that is.
 	Warnings string `json:"warnings,omitempty"`
+	Missing  int    `json:"missing,omitempty"`
 }
 
 // ExportParamsOf reads the params of an export job.

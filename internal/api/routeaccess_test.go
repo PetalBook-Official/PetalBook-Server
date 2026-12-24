@@ -80,7 +80,10 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/spaces/open":            {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/spaces/{space}":         {"403 no_permission", "403 no_permission", "ok", "ok"},
 	"GET /api/spaces/{space}/sharing": {"ok", "ok", "ok", "403 token_scope"},
-	"PUT /api/spaces/{space}/sharing": {"ok", "ok", "403 no_permission", "403 token_scope"},
+	// A connection's job: who started it reads it, and trying again is the owner's, as connecting is.
+	"GET /api/spaces/{space}/remote/job":        {"403 no_permission", "403 no_permission", "ok", "ok"},
+	"POST /api/spaces/{space}/remote/job/retry": {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},
+	"PUT /api/spaces/{space}/sharing":           {"ok", "ok", "403 no_permission", "403 token_scope"},
 	// One page's sharing and its link (pagesharing_test.go); an administrator who is not a member reaches the
 	// handler, which lets them only narrow it.
 	"GET /api/spaces/{space}/pages/{id}/sharing":                   {"ok", "ok", "ok", "403 token_scope"},

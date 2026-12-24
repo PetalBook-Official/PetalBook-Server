@@ -11,14 +11,15 @@ import (
 	"petalbook.app/core/engine/index"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
 
-// A move survives nothing: cut short at the switch (the engine already follows
-// the new remote, the state database does not name it yet), the space is still on
-// its old remote when the server starts again, nothing it held is lost, and the
-// job reads interrupted.
+// Cut short at the switch (the engine already follows the new remote, the state
+// database does not name it yet), the space is still on its old remote when the
+// server starts again, and nothing it held is lost. The move then goes on, with
+// what was written in between.
 
 type moveStep struct {
 	mu   sync.Mutex
@@ -127,9 +128,6 @@ func TestAMoveCutShortAtTheSwitchLeavesAServerSpaceWhereItWas(t *testing.T) {
 			t.Fatalf("the space was recorded as following %s before the move ended", r.URL)
 		}
 		m2 := e.restart()
-		if got := jobEnded(t, st, j.ID); got.State != store.JobInterrupted {
-			t.Fatalf("the job reads %s", got.State)
-		}
 		if mode, target, err := store.GetSpaceMode(ctx, st.Q(), in.ID); err != nil || mode != ModeServer || target != "" {
 			t.Fatalf("%q %q %v", mode, target, err)
 		}
@@ -149,8 +147,32 @@ func TestAMoveCutShortAtTheSwitchLeavesAServerSpaceWhereItWas(t *testing.T) {
 		if got := len(titles(t, h2.Space)); got != 2 {
 			t.Fatalf("%d pages", got)
 		}
+		h2.Release()
+		goOn(t, m2, e.ghEnv, in.ID, j.ID)
 		e.noLeak()
 	})
+}
+
+// goOn starts the jobs of a restarted server and waits for the move to end.
+func goOn(t *testing.T, m *Manager, e *ghEnv, space, job string) {
+	t.Helper()
+	r := jobs.New(jobs.Options{Store: e.st})
+	m.UseJobs(r)
+	r.Start()
+	if got := jobEnded(t, e.st, job); got.State != store.JobDone {
+		t.Fatalf("%s %q", got.State, got.Error)
+	}
+	if row := mustRemote(t, e.st, space); row.TargetID != "TG1" {
+		t.Fatalf("%+v", row)
+	}
+	h, err := m.Open(ctx, e.user, space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Release()
+	if got := len(titles(t, h.Space)); got != 2 {
+		t.Fatalf("%d pages after the move", got)
+	}
 }
 
 func TestAMoveCutShortAtTheSwitchLeavesASpaceOfItsOwnOnItsOldRemote(t *testing.T) {
@@ -179,9 +201,6 @@ func TestAMoveCutShortAtTheSwitchLeavesASpaceOfItsOwnOnItsOldRemote(t *testing.T
 			t.Fatal("the move did not reach the switch")
 		}
 		m2 := e.restart()
-		if got := jobEnded(t, st, j.ID); got.State != store.JobInterrupted {
-			t.Fatalf("the job reads %s", got.State)
-		}
 		if r := mustRemote(t, st, in.ID); r.URL != oldURL || r.TargetID != "" {
 			t.Fatalf("the space was switched: %+v", r)
 		}
@@ -201,6 +220,8 @@ func TestAMoveCutShortAtTheSwitchLeavesASpaceOfItsOwnOnItsOldRemote(t *testing.T
 		if got := len(titles(t, h2.Space)); got != 2 {
 			t.Fatalf("%d pages", got)
 		}
+		h2.Release()
+		goOn(t, m2, e.ghEnv, in.ID, j.ID)
 		e.noLeak()
 	})
 }
