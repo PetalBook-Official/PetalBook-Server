@@ -228,6 +228,10 @@ var registered = []Kind{
 	// A repository in the site's storage organisation deleted (3.6): a purge of its
 	// space, or a move out of "site" after recycle.days.
 	{Name: "space_repo_deleted", Category: Admin},
+	// Its content taken away instead, where the server may not delete it.
+	{Name: "space_repo_emptied", Category: Admin},
+	// One that was gone before the server had done either.
+	{Name: "space_repo_gone", Category: Admin},
 	{Name: "storage_reclaimed", Category: Admin, Visibility: Site},
 	// Restore waits rose above their target and reclaiming slowed, or fell back.
 	{Name: "storage_waits_high", Category: Admin, Visibility: Site},

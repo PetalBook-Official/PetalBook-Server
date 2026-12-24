@@ -1,6 +1,7 @@
 package githubapptest
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -13,6 +14,10 @@ import (
 // SeedPagesRepo gives it one, as a new one made by the API does not.
 
 type principalKey struct{}
+
+func withPrincipal(r *http.Request, p principal) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+}
 
 // GitData is the fake's repositories' objects, for a test to look at what a push left.
 func (f *Fake) GitData() *ghtest.Fake { return f.gd }
@@ -58,7 +63,7 @@ func (f *Fake) authorizeGitData(r *http.Request, owner, name, need string) int {
 		}
 		return 0
 	case "installation":
-		if !f.reaches(f.installs[p.inst.install], rp) {
+		if !f.reachesAs(p, rp) {
 			return 404
 		}
 		have := func(k, level string) bool {

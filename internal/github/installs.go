@@ -219,7 +219,16 @@ func (s *Service) completeInstall(ctx context.Context, a *attempt, code string, 
 		who.Login = row.Login
 		tok = t
 	}
-	in, err := s.userInstallation(ctx, tok, id)
+	var in *githubapp.Installation
+	look := func(tok string) (err error) {
+		in, err = s.userInstallation(ctx, tok, id)
+		return err
+	}
+	if code != "" {
+		err = look(tok) // the token just exchanged: not the stored one
+	} else {
+		err = s.asUser(ctx, a.userID, &tok, look)
+	}
 	if err != nil {
 		s.log.Warn("could not list the person's GitHub installations", "reason", reason(err))
 		return fail(cbError)

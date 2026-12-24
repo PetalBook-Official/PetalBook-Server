@@ -2,6 +2,7 @@ package forge_test
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"sync"
 	"testing"
@@ -386,6 +387,62 @@ func TestASpaceSyncingThroughALinkKeepsWorkingAfterTheLoopRenewedIt(t *testing.T
 		}
 		if st, err := forgeUser(h, tok); err != nil {
 			t.Fatalf("the host does not take the renewed token: %d %v", st, err)
+		}
+	})
+}
+
+// Whatever status a renewal is answered with is about the renewal: it is never
+// read as the host's answer about the repository the call was for.
+func TestARefusedRenewalRequestIsNotAnAnswerAboutTheRepository(t *testing.T) {
+	each(t, func(t *testing.T, h *harness) {
+		p := h.add("main").(*forge.Provider)
+		h.user("U1", "tang")
+		h.f.AddUser("tang-h")
+		h.f.AddRepo("tang-h", "site", true)
+		h.connect(p, "U1", "tang-h")
+		h.clk.Advance(h.f.AccessTTL + time.Minute)
+		for _, answer := range []int{401, 403, 404, 422} {
+			h.f.Set(func() { h.f.RefreshStatus = answer })
+			_, _, err := p.ResolveExistingIn(ctx, store.DefaultTenantID, "U1", "tang-h", "site", "user")
+			if code(err) != "unavailable" || errors.As(err, new(*forge.StatusError)) {
+				t.Fatalf("%d: %v", answer, err)
+			}
+			if l, err := store.GetRepoLink(ctx, h.st.Q(), "main", "U1"); err != nil || l.State != store.LinkOK {
+				t.Fatalf("%d: %+v, %v", answer, l, err)
+			}
+		}
+		h.f.Set(func() { h.f.RefreshStatus = 0 })
+		if _, _, err := p.ResolveExistingIn(ctx, store.DefaultTenantID, "U1", "tang-h", "site", "user"); err != nil {
+			t.Fatal(err)
+		}
+		h.mustNotLeak()
+	})
+}
+
+// The host makes a repository in the account of whoever's token it gets: a plan
+// made with one account makes nothing in another.
+func TestARepositoryIsNotMadeInAnAccountConnectedMeanwhile(t *testing.T) {
+	each(t, func(t *testing.T, h *harness) {
+		p := h.add("main").(*forge.Provider)
+		h.user("U1", "tang")
+		h.f.AddUser("tang-h")
+		h.f.AddUser("other-h")
+		h.connect(p, "U1", "tang-h")
+		plan, err := p.PlanCreate(ctx, "U1", "tang-h")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Disconnect(ctx, "U1"); err != nil {
+			t.Fatal(err)
+		}
+		h.connect(p, "U1", "other-h")
+		_, err = p.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: "notes", Private: true})
+		if code(err) != "not_connected" || h.f.RepoByName("other-h/notes") != nil || h.f.RepoByName("tang-h/notes") != nil {
+			t.Fatalf("%v", err)
+		}
+		h.connect(p, "U1", "tang-h")
+		if _, err = p.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: "notes", Private: true}); err != nil || h.f.RepoByName("tang-h/notes") == nil {
+			t.Fatalf("%v", err)
 		}
 	})
 }

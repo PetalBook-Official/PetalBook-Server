@@ -486,6 +486,7 @@ type Manager struct {
 	// testCost, set by tests only, replaces space.MemoryCost.
 	testCost  func(id string, sp *space.Space) int64
 	createMu  sync.Mutex       // space creation is one at a time, so the limit cannot be passed by racing
+	waitMu    sync.Mutex       // one repository of the site's organisation is emptied at a time (siteempty.go)
 	staging   map[string]bool  // spaces being made with a repository on a provider, whose first push needs no member yet (guarded by mu)
 	reserved  map[ownerKey]int // spaces being made with a repository on a provider, by tenant and owner (guarded by createMu)
 	reservedT map[string]int   // the same, by tenant (guarded by createMu)

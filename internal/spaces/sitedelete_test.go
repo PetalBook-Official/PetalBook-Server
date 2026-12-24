@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -27,9 +28,10 @@ func newSiteEnv(t *testing.T, st *store.Store) *siteEnv {
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "T1", Slug: "t1", Name: "T1", Created: now, Updated: now}); err != nil {
 		t.Fatal(err)
 	}
+	orgID := strconv.FormatInt(e.f.Account("kazuhahub").ID, 10)
 	for _, tg := range []store.StorageTarget{
-		{ID: e.site, Owner: store.SiteOwner, ProviderID: store.ProviderGitHub, InstallationID: e.kazuhub, Namespace: "kazuhahub", State: store.TargetOK, InUse: true, Created: now, Updated: now},
-		{ID: e.other, Owner: "T1", ProviderID: store.ProviderGitHub, InstallationID: e.kazuhub, Namespace: "kazuhahub", State: store.TargetOK, InUse: true, Created: now, Updated: now},
+		{ID: e.site, Owner: store.SiteOwner, ProviderID: store.ProviderGitHub, InstallationID: e.kazuhub, Namespace: "kazuhahub", NamespaceID: orgID, State: store.TargetOK, InUse: true, Created: now, Updated: now},
+		{ID: e.other, Owner: "T1", ProviderID: store.ProviderGitHub, InstallationID: e.kazuhub, Namespace: "kazuhahub", NamespaceID: orgID, State: store.TargetOK, InUse: true, Created: now, Updated: now},
 	} {
 		if err := store.PutStorageTarget(ctx, st.Q(), tg); err != nil {
 			t.Fatal(err)
@@ -77,23 +79,43 @@ func TestARepositoryOutsideTheSitesOrganisationIsNeverDeleted(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		e := newSiteEnv(t, st)
-		// Recorded with a name in another organisation, and the id of a repository that
-		// is in the site's: only the name says it is not the site's.
-		inside := e.f.AddRepo("kazuhahub", "inside", true)
-		forged := store.SiteRepo{TargetRepo: store.TargetRepo{TargetID: e.site, RepoID: inside.ID, FullName: "elsewhere/inside", Role: store.RoleContent, SpaceID: "S2", State: store.TargetRepoUsed}, Namespace: "kazuhahub", Installation: e.kazuhub}
-		deleted, err := e.m.deleteSiteRepo(ctx, forged, "T1", "S2", "", whyPurged)
-		if deleted || !errors.Is(err, errSiteRepoRefused) || !e.remains("kazuhahub/inside") {
-			t.Fatalf("deleted %v: %v", deleted, err)
-		}
 		// Recorded with a name in the site's organisation and the id of a repository in
 		// another, which the installation reaches (GitHub could be made to answer so): the
 		// provider finds it by its id and sees whose it is.
 		e.f.ReachAll = true
 		victim := e.f.AddRepo("elsewhere", "victim", true)
-		forged = store.SiteRepo{TargetRepo: store.TargetRepo{TargetID: e.site, RepoID: victim.ID, FullName: "kazuhahub/victim", Role: store.RoleContent, SpaceID: "S3", State: store.TargetRepoUsed}, Namespace: "kazuhahub", Installation: e.kazuhub}
-		deleted, err = e.m.deleteSiteRepo(ctx, forged, "T1", "S3", "", whyPurged)
-		if deleted || err == nil || !e.remains("elsewhere/victim") {
+		forged := store.SiteRepo{TargetRepo: store.TargetRepo{TargetID: e.site, RepoID: victim.ID, FullName: "kazuhahub/victim", Role: store.RoleContent, SpaceID: "S3", State: store.TargetRepoUsed}, Namespace: "kazuhahub", Installation: e.kazuhub}
+		deleted, err := e.m.deleteSiteRepo(ctx, forged, "T1", "S3", "", whyPurged)
+		if deleted || !errors.Is(err, errSiteRepoRefused) || !e.remains("elsewhere/victim") {
 			t.Fatalf("deleted %v: %v", deleted, err)
+		}
+	})
+}
+
+// A name decides nothing: neither what the organisation was called when the
+// repository was recorded, nor another account that has its name now.
+func TestTheAccountsIdDecidesWhetherARepositoryIsTheSites(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newSiteEnv(t, st)
+		r := e.repoAt(e.site, "kazuhahub", "mine", "S1", store.TargetRepoUsed)
+		if _, err := st.Q().Exec(ctx, `UPDATE storage_targets SET namespace_id = '1' WHERE id = ?`, e.site); err != nil {
+			t.Fatal(err)
+		}
+		if deleted, err := e.m.deleteSiteRepo(ctx, r, "T1", "S1", "", whyPurged); deleted || !errors.Is(err, errSiteRepoRefused) || !e.remains(r.FullName) {
+			t.Fatalf("another account of the name: deleted %v: %v", deleted, err)
+		}
+		if _, err := st.Q().Exec(ctx, `UPDATE storage_targets SET namespace_id = ? WHERE id = ?`, strconv.FormatInt(e.f.Account("kazuhahub").ID, 10), e.site); err != nil {
+			t.Fatal(err)
+		}
+		e.f.RenameAccount("kazuhahub", "elsewhere")
+		// With another name than was recorded it waits first, to prove itself.
+		if deleted, err := e.m.deleteSiteRepo(ctx, r, "T1", "S1", "", whyPurged); deleted || !errors.Is(err, errSiteRepoRenamed) {
+			t.Fatalf("renamed: deleted %v: %v", deleted, err)
+		}
+		r.FullName = "elsewhere/mine"
+		if deleted, err := e.m.deleteSiteRepo(ctx, r, "T1", "S1", "", whyPurged); !deleted || err != nil || e.remains("elsewhere/mine") {
+			t.Fatalf("renamed: deleted %v: %v", deleted, err)
 		}
 	})
 }
@@ -142,7 +164,7 @@ func TestARepositoryAnythingPointsToIsNeverDeleted(t *testing.T) {
 		if err := store.PutRemote(ctx, e.st.Q(), store.Remote{SpaceID: other2.ID, URL: addr, Branch: "main", CredType: "token", State: store.RemoteOK, Updated: e.clk.Now()}); err != nil {
 			t.Fatal(err)
 		}
-		if deleted, err := e.m.deleteSiteRepo(ctx, r2, "T1", s2, "", whyPurged); deleted || err != nil || !e.remains(r2.FullName) {
+		if deleted, err := e.m.deleteSiteRepo(ctx, r2, "T1", s2, "", whyPurged); deleted || !errors.Is(err, errSiteRepoInUse) || !e.remains(r2.FullName) {
 			t.Fatalf("by address: deleted %v: %v", deleted, err)
 		}
 		// The same repository kept for another space.

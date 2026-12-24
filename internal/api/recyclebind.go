@@ -47,6 +47,7 @@ func (s *server) bindRecycle() {
 		return ok, err
 	})
 	if s.auth != nil {
+		s.opt.Spaces.SetAdminExportCheck(s.mayStillExportAsAdmin)
 		s.opt.Spaces.SetSessionLifetimes(s.auth.SessionLifetimes)
 	}
 	// The limits of an export's people and of the server's queue and disk share, read
