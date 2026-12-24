@@ -320,6 +320,80 @@ func TestASAMLLinkRecordsItsAddressOnlyWithTheOptIn(t *testing.T) {
 	})
 }
 
+// The SAML answer comes without the session's cookie: an attempt whose session
+// ended meanwhile links nothing and records no address, whichever route began it.
+func TestASAMLLinkEndsWithTheSessionThatStartedIt(t *testing.T) {
+	t.Parallel()
+	idp := newFakeSAML(t, false)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		admin := samlFixture(t, a, idp, nil)
+		admin.do("PATCH", "/api/admin/providers/"+samlSlug, map[string]any{"mergeVerifiedEmail": true}).want(t, 200, "")
+		for user, start := range map[string]struct {
+			path string
+			body map[string]any
+		}{
+			"vic": {"/api/auth/saml/" + samlSlug + "/start", map[string]any{"intent": "link", "return": "/settings"}},
+			"val": {"/api/account/links/" + samlSlug + "/start", map[string]any{"purpose": "signin", "return": "/settings"}},
+		} {
+			c := a.addUser(user, pw, "member")
+			idp.reset()
+			idp.setSession(func(x *crewjamsaml.Session) {
+				x.NameID = "saml-" + user
+				x.CustomAttributes = []crewjamsaml.Attribute{samlAttr("mail", user+"@example.test")}
+			})
+			at := idp.beginVia(t, c, samlSlug, start.path, start.body)
+			// Another session of the person changes the password: this one ends.
+			other := a.newClient("")
+			other.do("POST", "/api/login", good(user)).want(t, 200, "")
+			other.do("POST", "/api/account/password", map[string]any{"current": pw, "new": pw + "-2"}).want(t, 204, "")
+			c.do("GET", "/api/account", nil).want(t, 401, "")
+			if r := c.postACS(samlSlug, at.response, at.relay, at.cookie); r.resp.Header.Get("Location") != "/settings?sso_error=expired" {
+				t.Fatalf("%s: %d %s", user, r.code, r.resp.Header.Get("Location"))
+			}
+			wantAddresses(t, a, user, "")
+			if links := other.do("GET", "/api/account/links", nil).want(t, 200, "").body["links"].([]any); len(links) != 0 {
+				t.Fatalf("%s: %v", user, links)
+			}
+			// A session that lives goes on to the end.
+			at = idp.beginVia(t, other, samlSlug, start.path, start.body)
+			if r := other.postACS(samlSlug, at.response, at.relay, at.cookie); r.resp.Header.Get("Location") != "/settings" {
+				t.Fatalf("%s: %d %s", user, r.code, r.resp.Header.Get("Location"))
+			}
+			wantAddresses(t, a, user, "*"+user+"@example.test provider:"+samlSlug)
+		}
+	})
+}
+
+// An address the person asked for and that waited for its link waits no more
+// once linking recorded it: neither as the new primary nor as a further one.
+func TestLinkingSettlesAClaimOfTheSameAddress(t *testing.T) {
+	t.Parallel()
+	idp := linkIDP(t)
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newLinkFx(t, a, idp)
+		f.user(t, "squat", "new@example.test", false)
+		f.user(t, "squat2", "another@example.test", false)
+		c := f.user(t, "tang", "tang@example.test", true)
+		if r := c.do("PATCH", "/api/account", map[string]any{"email": "New@example.test"}).want(t, 200, ""); r.body["emailPending"] != "New@example.test" {
+			t.Fatal(r.raw)
+		}
+		c.do("POST", "/api/account/emails", map[string]any{"email": "Another@example.test"}).want(t, 202, "")
+
+		// Linking one address leaves the claim of the other.
+		f.link(t, c, "two", "another")
+		r := c.do("GET", "/api/account", nil).want(t, 200, "")
+		if r.body["emailPending"] != "New@example.test" || strings.Contains(r.raw, "Another@example.test") {
+			t.Fatal(r.raw)
+		}
+		f.link(t, c, "one", "new")
+		r = c.do("GET", "/api/account", nil).want(t, 200, "")
+		if r.body["emailPending"] != nil || r.user()["email"] != "tang@example.test" {
+			t.Fatal(r.raw)
+		}
+		wantAddresses(t, a, "tang", "*tang@example.test, another@example.test provider:two, new@example.test provider:one")
+	})
+}
+
 // Two links at once: one address goes to one account, and both links are made;
 // one account that links two providers has one primary and loses neither address.
 func TestLinksAtOnceKeepEachAddressOnce(t *testing.T) {

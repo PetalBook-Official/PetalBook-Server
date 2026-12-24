@@ -102,7 +102,13 @@ func (s *Service) linkRecording(ctx context.Context, a linkAddress, userID strin
 		if errors.Is(err, store.ErrEmailTaken) {
 			got, err = linkedAddress{}, nil
 		}
-		return err
+		if err != nil || got.email == "" {
+			return err
+		}
+		// The address waits for no link any more: a claim of it (the new primary
+		// typed in the profile, or a further one) is withdrawn. It does not become
+		// the primary by that: the person makes it so, as any address they hold.
+		return store.DropEmailClaims(ctx, q, userID, got.email)
 	})
 	return got, err
 }
