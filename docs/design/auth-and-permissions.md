@@ -224,12 +224,18 @@ the row of the credential is gone (`credential_ends`). A removal that an adminis
 for is told to the device at every request about the space until the device confirms it, for
 which a credential that has ended will do.
 
-**Which installation is asking** is said only by a registration (`PUT
-/api/app/copies/{space}`), which an app sends for every copy at each start. Where several
-installations use one token, nothing but a registration can tell them apart: it is answered
-with the removals of that installation, also when the token has ended, and every other
-request only with what is asked of all of them. Until its next start such a device goes on
-fetching; the others must not be told to delete what they keep.
+**Which installation is asking** is said by the header `PetalBook-Install`, the id with
+which it registers its copies, on every request of an app. Several installations may use
+one token, and nothing else tells them apart. With the header an answer is about the copies
+of that installation alone, whichever credential they were registered with: a removal asked
+for it is in its next heads, refuses it the content at once, and is named when its
+credential has ended, and the others go on. The header is taken as said. It opens nothing:
+what may be read is decided by the credential, and an app that gives another id keeps its
+access to the space, as one that hides a copy does. A registration names the installation in
+its body too, and there the body counts. For a request that does not name one, the credential
+decides: it is told only what is asked of all the copies registered with it, as the wrong one
+must not be told to delete what it keeps. Git sends no such header, so its routes, which are
+not built yet, will go by the credential.
 
 **An organization that is closed to the app** is not in the list of what may be copied, and
 none of its names is: its rules keep the app out, it is disabled, or its terms changed and
@@ -239,8 +245,9 @@ every other request about it gets the refusal that says what is missing.
 `POST /api/app/copies/heads` is asked every minute by every phone. It opens no space and
 starts no git process: the rights are in memory, one query reads the copies and one the
 remotes, and the commit is read from the repository's files. A credential may ask 40 times a
-minute, 100 spaces at a time, which is twice all the copies a person may have (2,000): a
-device that is refused one part of its question begins again with the first.
+minute, 100 spaces at a time, which is twice all the copies a person may have (2,000). A
+device that is refused one part of its question keeps the answers to the parts before it,
+and asks for the rest when it is told to.
 
 ## 16. Reserved: custom roles and permissions
 

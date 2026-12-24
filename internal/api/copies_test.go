@@ -297,8 +297,9 @@ func TestARemovalReachesADevice(t *testing.T) {
 	})
 }
 
-// Two installations with one token: which of them is asking is known only from a
-// registration, and there it is told of its own removal, also when the token has ended.
+// Two installations with one token that do not name themselves: which of them is asking is
+// known only from a registration, and there it is told of its own removal, also when the
+// token has ended.
 func TestARemovalOfOneOfTwoInstallations(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
@@ -340,6 +341,89 @@ func TestARemovalOfOneOfTwoInstallations(t *testing.T) {
 		says((&device{t: t, a: a, url: d.url, tok: secretV}).keep(tm.sid))
 		d.ask("POST", "/api/app/copies/removed", obj{"install": phoneID, "spaces": []string{tm.sid}}).want(t, 200, "")
 		says(put(phoneID, tm.sid))
+	})
+}
+
+// Two installations with one token whose requests name them: a removal reaches the one it was
+// asked for, on every route and at once, and the other goes on as if there were none.
+func TestARemovalReachesTheInstallationThatIsNamed(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		tm := newTeam(t, a)
+		a.flush(tm.sid)
+		tok, secret := mkToken(t, tm.editor, "write", nil, tm.sid)
+		one := &device{t: t, a: a, url: a.listen(), tok: secret, install: phoneID}
+		two := &device{t: t, a: a, url: one.url, tok: secret, install: otherPhone}
+		none := &device{t: t, a: a, url: one.url, tok: secret}
+		one.keep(tm.sid).want(t, 200, "")
+		two.ask("PUT", "/api/app/copies/"+tm.sid, obj{"install": otherPhone}).want(t, 200, "")
+		unsent := func(install string) int64 {
+			t.Helper()
+			rows, err := store.OfflineCopiesIn(context.Background(), a.st.Q(), tm.editorID, []string{tm.sid})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range rows {
+				if r.Install == install {
+					return r.Unsent
+				}
+			}
+			t.Fatal("there is no copy")
+			return 0
+		}
+		one.headOf(tm.sid, 3)
+		two.headOf(tm.sid, 5)
+		if a, b := unsent(phoneID), unsent(otherPhone); a != 3 || b != 5 {
+			t.Errorf("unsent: %d and %d", a, b)
+		}
+
+		root.reverify(t)
+		root.do("POST", "/api/admin/offline-copies/remove", obj{"user": tm.editorID, "install": phoneID, "spaces": []string{tm.sid}}).want(t, 200, "")
+		n := 0
+		routes := func(d *device, code int, word string) {
+			t.Helper()
+			n++
+			a.clock.Advance(time.Minute)
+			d.ask("GET", "/api/app/copies/"+tm.sid, nil).want(t, code, word)
+			d.send("GET", "/api/app/spaces/"+tm.sid+"/changes", "", nil).want(t, code, word)
+			d.ask("POST", "/api/app/spaces/"+tm.sid+"/files", obj{"paths": []string{"a.png"}}).want(t, code, word)
+			d.apply(tm.sid, fmt.Sprint("chg-", n), newFile(fmt.Sprintf("AAAAAAAAA%d", n), fmt.Sprintf("A%d.md", n), "a")).want(t, code, word)
+		}
+		wantHead(t, one.headOf(tm.sid, 0), "remove", nil)
+		routes(one, 403, "copy_removed")
+		// The other, one that says nothing or nothing that can be read, and one that keeps no copy.
+		for _, d := range []*device{two, none, {t: t, a: a, url: one.url, tok: secret, install: "x y"}, {t: t, a: a, url: one.url, tok: secret, install: "install-0003"}} {
+			wantHead(t, d.headOf(tm.sid, 0), "ok", nil)
+			routes(d, 200, "")
+		}
+		// Whichever credential it comes with; another person's installation is another one.
+		for _, c := range []*client{root, tm.editor, tm.viewer} {
+			c.reverify(t)
+		}
+		_, second := mkToken(t, tm.editor, "write", nil, tm.sid)
+		wantHead(t, (&device{t: t, a: a, url: one.url, tok: second, install: phoneID}).headOf(tm.sid, 0), "remove", nil)
+		_, his := mkToken(t, tm.viewer, "write", nil, tm.sid)
+		wantHead(t, (&device{t: t, a: a, url: one.url, tok: his, install: phoneID}).headOf(tm.sid, 0), "readonly", nil)
+
+		// When the credential has ended, any request of it hears the same.
+		root.do("DELETE", "/api/admin/tokens/"+tok, nil).want(t, 204, "")
+		says := func(d *device, remove ...any) {
+			t.Helper()
+			a.clock.Advance(time.Minute)
+			for _, r := range []devAnswer{d.ask("GET", "/api/app/copies", nil), d.ask("POST", "/api/app/copies/heads", obj{"spaces": []obj{}}), d.send("GET", "/api/app/spaces/"+tm.sid+"/changes", "", nil)} {
+				if got, _ := r.want(t, 401, "token_revoked").body["remove"].([]any); !slices.Equal(got, remove) {
+					t.Fatalf("%s: %s", d.install, r.raw)
+				}
+			}
+		}
+		says(one, tm.sid)
+		says(two)
+		says(none)
+		// The body of a registration is what is registered, and counts before the header.
+		if r := one.ask("PUT", "/api/app/copies/"+tm.sid, obj{"install": otherPhone}).want(t, 401, "token_revoked"); r.body["remove"] != nil {
+			t.Fatalf("%s", r.raw)
+		}
 	})
 }
 

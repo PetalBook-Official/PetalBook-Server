@@ -185,13 +185,34 @@ func TestAnOfflineCopyAndItsRemoval(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if is, err := store.OfflineCopyRemoved(ctx, q, "Ub", "Sb", "token", cred); err != nil || is != (len(ids) > 0) {
+			if is, err := store.OfflineCopyRemoved(ctx, q, "Ub", "Sb", store.CopyKeeper{Kind: "token", Credential: cred}); err != nil || is != (len(ids) > 0) {
 				t.Fatalf("%s: %v %v %v", cred, ids, is, err)
 			}
 			return len(ids)
 		}
 		if removals("T1") != 0 {
 			t.Fatal("a removal of one device is told to another one with the same token")
+		}
+		// A device that says which it is hears its own, whatever its credential, and only that.
+		for install, want := range map[string]bool{"phone": true, "tablet": false, "other": false} {
+			for _, cred := range []string{"T1", "T9"} {
+				k := store.CopyKeeper{Install: install, Kind: "token", Credential: cred}
+				if is, err := store.OfflineCopyRemoved(ctx, q, "Ub", "Sb", k); err != nil || is != want {
+					t.Fatalf("%+v: %v %v", k, is, err)
+				}
+			}
+		}
+		if err := store.OfflineFetched(ctx, q, "Ub", "Sb", store.CopyKeeper{Install: "tablet", Kind: "token", Credential: "T1"}, now); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := store.OfflineCopiesIn(ctx, q, "Ub", []string{"Sb"})
+		if err != nil || len(rows) != 2 {
+			t.Fatal(rows, err)
+		}
+		for _, c := range rows {
+			if c.LastFetch.IsZero() != (c.Install == "phone") {
+				t.Fatalf("fetched: %+v", c)
+			}
 		}
 		putCopy(t, st, "Ub", "Sb", "tablet", tenB, "T2", now)
 		if removals("T1") != 1 || removals("T2") != 0 {

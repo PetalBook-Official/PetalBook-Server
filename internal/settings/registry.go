@@ -767,8 +767,6 @@ func checkLegalVersion(v any) (any, error) {
 	return s, nil
 }
 
-// checkSocial is a list of provider slugs, or ["*"] (every provider): "*"
-// with anything else is "*" alone.
 // AppsRefuse is the value of AppsAccess that lets no app in, and AppPlatforms the platforms there are apps for.
 const AppsRefuse = "refuse"
 
@@ -791,6 +789,8 @@ func checkPlatforms(v any) (any, error) {
 	return out, nil
 }
 
+// checkSocial is a list of provider slugs, or ["*"] (every provider): "*"
+// with anything else is "*" alone.
 func checkSocial(v any) (any, error) {
 	in := v.([]string)
 	if len(in) > 50 {

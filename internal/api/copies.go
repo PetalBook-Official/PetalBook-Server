@@ -59,8 +59,8 @@ const (
 	copyInfosPerMinute = 60
 	// A phone registers every copy at each start.
 	copyWritesPerMinute = 300
-	// A device asks for all of its copies every minute, maxHeads at a time, and begins
-	// again when it is refused one: as many as a person may have have to fit, twice.
+	// A device asks for all of its copies every minute, maxHeads at a time: as many as a
+	// person may have have to fit, twice, as several devices may use one credential.
 	copyHeadsPerMinute   = 2 * maxCopies / maxHeads
 	copyRemovedPerMinute = 30
 	copyFilesPerMinute   = 30 // and a space
@@ -70,7 +70,7 @@ const (
 // copyLimits is what these routes keep in memory.
 type copyLimits struct {
 	lists, infos, writes, heads, removed, files *ratelimit.Bucket
-	// fetched has the credentials and spaces whose fetch was noted in this hour.
+	// fetched has the credentials, installations and spaces whose fetch was noted in this hour.
 	fetched *ratelimit.Bucket
 	sending exportSlots
 }
@@ -81,6 +81,26 @@ func newCopyLimits(now ratelimit.Clock) *copyLimits {
 	}
 	return &copyLimits{lists: of(copyListsPerMinute), infos: of(copyInfosPerMinute), writes: of(copyWritesPerMinute), heads: of(copyHeadsPerMinute),
 		removed: of(copyRemovedPerMinute), files: of(copyFilesPerMinute), fetched: of(1)}
+}
+
+// installHeader names the installation that asks, by the id it registers its copies
+// with. Several may have one credential: with it an answer is about the copies of this
+// one, whichever credential they were registered with, and about nothing else. It is
+// taken as said, like the id of a registration: it opens nothing, a space is reached by
+// what the credential may do.
+const installHeader = "PetalBook-Install"
+
+// namedInstall is the installation a request names, "" when it names none that could be
+// registered.
+func namedInstall(r *http.Request) string {
+	if id := r.Header.Get(installHeader); installID.MatchString(id) {
+		return id
+	}
+	return ""
+}
+
+func keeperOf(c *call) store.CopyKeeper {
+	return store.CopyKeeper{Install: namedInstall(c.r), Kind: c.p.Grant.Kind, Credential: c.p.Grant.ID}
 }
 
 func credentialKey(p *auth.Principal) string { return p.Grant.Kind + ":" + p.Grant.ID }
@@ -159,17 +179,16 @@ func (s *server) failCredential(w http.ResponseWriter, r *http.Request, rt route
 	writeJSON(w, te.Status, endedBody{tokenErrorBody(te), te.Copies, remove})
 }
 
-// installOf is the installation that a refused registration of a copy names; "" for any
-// other request. Of several with one credential it is the only one that says which it is.
+// installOf is the installation that a refused request names: a registration of a copy in
+// its body, any request in its header; "" when it names none.
 func installOf(r *http.Request, rt route) string {
-	if rt.method != http.MethodPut || rt.pattern != copyRoute {
-		return ""
+	if rt.method == http.MethodPut && rt.pattern == copyRoute {
+		var in installReq
+		if json.NewDecoder(io.LimitReader(r.Body, authBodyLimit)).Decode(&in) == nil && installID.MatchString(in.Install) {
+			return in.Install
+		}
 	}
-	var in installReq
-	if json.NewDecoder(io.LimitReader(r.Body, authBodyLimit)).Decode(&in) != nil || !installID.MatchString(in.Install) {
-		return ""
-	}
-	return in.Install
+	return namedInstall(r)
 }
 
 // --- what a credential may do with the spaces --------------------------------------
@@ -205,8 +224,9 @@ func (st copyState) reached() bool { return st.info.ID != "" }
 func (st copyState) closed() bool { return st.shut || !st.gate.Open() || st.terms != nil }
 
 // copyStates says of each space what a device may do with its copy: the one place
-// that decides it. rows are the person's copies of the spaces (store.OfflineCopiesIn).
-func (s *server) copyStates(ctx context.Context, p *auth.Principal, ids []string, rows []store.OfflineCopy) (map[string]copyState, error) {
+// that decides it. rows are the person's copies of the spaces (store.OfflineCopiesIn), k
+// is which of them the device has.
+func (s *server) copyStates(ctx context.Context, p *auth.Principal, k store.CopyKeeper, ids []string, rows []store.OfflineCopy) (map[string]copyState, error) {
 	infos, others, err := s.spaces.KeptInfos(ctx, p.User.ID, ids)
 	if err != nil {
 		return nil, err
@@ -220,7 +240,7 @@ func (s *server) copyStates(ctx context.Context, p *auth.Principal, ids []string
 		if _, done := out[id]; done {
 			continue
 		}
-		st, err := s.copyState(ctx, p, id, infos[id], others[id], bySpace[id])
+		st, err := s.copyState(ctx, p, k, id, infos[id], others[id], bySpace[id])
 		if err != nil {
 			return nil, err
 		}
@@ -231,8 +251,8 @@ func (s *server) copyStates(ctx context.Context, p *auth.Principal, ids []string
 
 // copyState is copyStates of one space. in is zero for one the person does not reach,
 // and there says that the space is there all the same.
-func (s *server) copyState(ctx context.Context, p *auth.Principal, id string, in spaces.Info, there bool, rows []store.OfflineCopy) (copyState, error) {
-	if removalAsked(p, rows) {
+func (s *server) copyState(ctx context.Context, p *auth.Principal, k store.CopyKeeper, id string, in spaces.Info, there bool, rows []store.OfflineCopy) (copyState, error) {
+	if removalAsked(k, rows) {
 		return copyState{state: copyRemove}, nil
 	}
 	if in.ID == "" || !p.Grant.Names(id) || !p.Grant.InTenant(in.TenantID) || !in.Perms.Has(perm.Read) {
@@ -306,12 +326,12 @@ func (s *server) closeCopy(ctx context.Context, p *auth.Principal, st *copyState
 	return err
 }
 
-// removalAsked says whether the credential's copy of a space is to be removed, by the
-// rule of store.PendingOfflineRemovals.
-func removalAsked(p *auth.Principal, rows []store.OfflineCopy) bool {
+// removalAsked says whether the keeper's copy of a space is to be removed, by the rule
+// of store.OfflineCopyRemoved.
+func removalAsked(k store.CopyKeeper, rows []store.OfflineCopy) bool {
 	n := 0
 	for _, c := range rows {
-		if c.Kind != p.Grant.Kind || c.Credential != p.Grant.ID {
+		if !k.Has(c) {
 			continue
 		}
 		if c.RemovalAsked.IsZero() {
@@ -325,7 +345,7 @@ func removalAsked(p *auth.Principal, rows []store.OfflineCopy) bool {
 // removalHolds answers a request about the content of a space whose copy an
 // administrator asked to have removed, before anything else is said of the space.
 func (s *server) removalHolds(c *call) bool {
-	is, err := store.OfflineCopyRemoved(c.r.Context(), s.opt.Store.Q(), c.p.User.ID, c.r.PathValue("space"), c.p.Grant.Kind, c.p.Grant.ID)
+	is, err := store.OfflineCopyRemoved(c.r.Context(), s.opt.Store.Q(), c.p.User.ID, c.r.PathValue("space"), keeperOf(c))
 	switch {
 	case err != nil:
 		s.fail(c.w, err)
@@ -437,7 +457,7 @@ func (s *server) listCopies(c *call) {
 	}
 	sts := []copyState{}
 	for _, in := range l {
-		st, err := s.copyState(ctx, c.p, in.ID, in, true, nil)
+		st, err := s.copyState(ctx, c.p, store.CopyKeeper{}, in.ID, in, true, nil)
 		if err != nil {
 			s.fail(c.w, err)
 			return
@@ -460,8 +480,16 @@ func (s *server) copyInfo(c *call) {
 	if !s.mayAsk(c, s.copies.infos) {
 		return
 	}
-	id := c.r.PathValue("space")
-	sts, err := s.copyStates(c.r.Context(), c.p, []string{id}, nil)
+	id, k := c.r.PathValue("space"), keeperOf(c)
+	var rows []store.OfflineCopy
+	var err error
+	if k.Install != "" { // else it is not known whose copy it would be
+		if rows, err = store.OfflineCopiesIn(c.r.Context(), s.opt.Store.Q(), c.p.User.ID, []string{id}); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
+	sts, err := s.copyStates(c.r.Context(), c.p, k, []string{id}, rows)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -538,7 +566,7 @@ func (s *server) registerCopy(c *call) {
 		refuseRemoved(c.w)
 		return
 	}
-	sts, err := s.copyStates(ctx, c.p, []string{id}, nil)
+	sts, err := s.copyStates(ctx, c.p, store.CopyKeeper{}, []string{id}, nil)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -673,7 +701,8 @@ func (s *server) copyHeads(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	sts, err := s.copyStates(ctx, c.p, ids, rows)
+	k := keeperOf(c)
+	sts, err := s.copyStates(ctx, c.p, k, ids, rows)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -697,7 +726,7 @@ func (s *server) copyHeads(c *call) {
 		if tip, ok := tips[a.ID]; ok {
 			out[i].Tip = &tip
 		}
-		if r, ok := reportOf(c.p, rows, a.ID, max(a.Unsent, 0), st.reached(), now); ok {
+		if r, ok := reportOf(k, rows, a.ID, max(a.Unsent, 0), st.reached(), now); ok {
 			reports = append(reports, r)
 		}
 	}
@@ -710,12 +739,12 @@ func (s *server) copyHeads(c *call) {
 }
 
 // reportOf is what is to be written of what a device said of its copy of a space;
-// false when nothing is new. When several devices use one credential it is not known
-// whose copy is meant, and nothing is.
-func reportOf(p *auth.Principal, rows []store.OfflineCopy, space string, unsent int64, reached bool, now time.Time) (store.OfflineReport, bool) {
+// false when nothing is new. When several devices use one credential and it does not say
+// which it is, it is not known whose copy is meant, and nothing is.
+func reportOf(k store.CopyKeeper, rows []store.OfflineCopy, space string, unsent int64, reached bool, now time.Time) (store.OfflineReport, bool) {
 	var mine *store.OfflineCopy
 	for i, r := range rows {
-		if r.SpaceID == space && r.Kind == p.Grant.Kind && r.Credential == p.Grant.ID {
+		if r.SpaceID == space && k.Has(r) {
 			if mine != nil {
 				return store.OfflineReport{}, false
 			}
@@ -728,14 +757,14 @@ func reportOf(p *auth.Principal, rows []store.OfflineCopy, space string, unsent 
 	return store.OfflineReport{SpaceID: space, Install: mine.Install, Unsent: unsent, Reached: reached}, true
 }
 
-// noteFetched writes down that a credential took in what is in a space, once a minute
+// noteFetched writes down that a device took in what is in a space, once a minute
 // at most (the bucket) and once an hour in the row.
 func (s *server) noteFetched(c *call) {
-	id := c.sp.Info.ID
-	if _, ok := s.copies.fetched.TakeOf(credentialKey(c.p)+" "+id, 1, 1, time.Hour); !ok {
+	id, k := c.sp.Info.ID, keeperOf(c)
+	if _, ok := s.copies.fetched.TakeOf(credentialKey(c.p)+" "+k.Install+" "+id, 1, 1, time.Hour); !ok {
 		return
 	}
-	if err := store.OfflineFetched(c.r.Context(), s.opt.Store.Q(), c.p.User.ID, id, c.p.Grant.Kind, c.p.Grant.ID, s.now()); err != nil {
+	if err := store.OfflineFetched(c.r.Context(), s.opt.Store.Q(), c.p.User.ID, id, k, s.now()); err != nil {
 		s.log.Warn("could not note that a device fetched a space", "space", id, "error", err)
 	}
 }

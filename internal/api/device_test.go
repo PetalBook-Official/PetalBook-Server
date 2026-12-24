@@ -28,6 +28,8 @@ type device struct {
 	a   *acc
 	url string
 	tok string
+	// install is the installation its requests name, "" for none.
+	install string
 }
 
 func (a *acc) listen() string {
@@ -69,6 +71,9 @@ func (d *device) send(method, path, kind string, body io.Reader, head ...string)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", kind)
+	}
+	if d.install != "" {
+		req.Header.Set("PetalBook-Install", d.install)
 	}
 	for i := 0; i+1 < len(head); i += 2 {
 		req.Header.Set(head[i], head[i+1])
