@@ -57,6 +57,8 @@ type membershipRemovalResp struct {
 	// SpacesWithheld: asked under an emergency proof, which reads nothing of spaces: the spaces the person only takes
 	// part in (which they leave) are not listed. A removal that hands on or recycles spaces is refused to it.
 	SpacesWithheld bool `json:"spacesWithheld,omitempty"`
+	// OpenedByLink are the pages of the organisation's spaces the person opened by a link they may still have.
+	OpenedByLink openedByLinkResp `json:"openedByLink"`
 }
 
 // errEmergencySpaces: a removal that hands on or recycles spaces, asked under an emergency proof (403 emergency_scope).
@@ -144,6 +146,13 @@ func (s *server) removalPlanOf(c *call, tenant, user, heir string, keepAdmin boo
 		plan.Leave = nil
 	}
 	out.SpacesWithheld = withheld
+	out.OpenedByLink = openedByLinkResp{Pages: []openedByLinkPage{}}
+	if !withheld {
+		if out.OpenedByLink, err = s.openedByLink(c, tenant, user); err != nil {
+			s.fail(c.w, err)
+			return out, false
+		}
+	}
 	if ref := s.toTenantRef(tenant); ref != nil {
 		out.Tenant = *ref
 	}

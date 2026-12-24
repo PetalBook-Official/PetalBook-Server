@@ -347,6 +347,8 @@ func nameMap(ctx context.Context, q Q, query string, args ...any) (map[string]st
 type recycledTable struct {
 	name      string
 	user, grp string
+	// outside: the person may be of any tenant (they came by a link).
+	outside bool
 }
 
 // recycledTables is every table that holds rows of a space, in the order a
@@ -364,6 +366,9 @@ var recycledTables = []recycledTable{
 	{name: "space_prefs", user: "user_id"},
 	{name: "drafts", user: "user_id"},
 	{name: "todos", user: "user_id"},
+	{name: "page_sharing"},
+	{name: "share_links"},
+	{name: "page_openers", user: "user_id", outside: true},
 }
 
 // RecycledTables names the tables a recycled space's rows are kept from (for
@@ -529,6 +534,9 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		`DELETE FROM space_prefs WHERE space_id = ?`,
 		`DELETE FROM space_daily WHERE space_id = ?`,
 		`DELETE FROM space_autoclean WHERE space_id = ?`,
+		`DELETE FROM share_links WHERE space_id = ?`,
+		`DELETE FROM page_openers WHERE space_id = ?`,
+		`DELETE FROM page_sharing WHERE space_id = ?`,
 		`DELETE FROM public_redirects WHERE space_id = ?`,
 		`DELETE FROM public_pages WHERE space_id = ?`,
 		`DELETE FROM space_publish WHERE space_id = ?`,
@@ -757,7 +765,11 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 			where := `WHERE s.id = ?`
 			wargs := []any{item.SpaceID}
 			if userCol >= 0 {
-				from += ` JOIN users u ON ` + inSpaceTenantSQL("u", "s")
+				if t.outside {
+					from += ` JOIN users u ON u.id <> ''`
+				} else {
+					from += ` JOIN users u ON ` + inSpaceTenantSQL("u", "s")
+				}
 				where += ` AND u.id = ? AND u.deleted_at IS NULL`
 				wargs = append(wargs, jsonValue(r[userCol]))
 			}

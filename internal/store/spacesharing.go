@@ -60,13 +60,15 @@ func SetSpaceOrgRole(ctx context.Context, q Q, id, role string) error {
 // OrgStanding is one organisation a person stands in and their role there.
 type OrgStanding struct {
 	TenantID, Role string
+	// Suspended: the membership is, so the person stands there for nothing.
+	Suspended bool
 }
 
-// UserOrgs are the organisations a person stands in: their active memberships,
+// UserOrgs are the organisations a person is a member of,
 // without the default tenant, which is no organisation.
 func UserOrgs(ctx context.Context, q Q, userID string) ([]OrgStanding, error) {
-	rows, err := q.Query(ctx, `SELECT tenant_id, role FROM tenant_members WHERE user_id = ? AND state = ? AND tenant_id <> ?`,
-		userID, MemberActive, DefaultTenantID)
+	rows, err := q.Query(ctx, `SELECT tenant_id, role, CASE WHEN state = ? THEN 0 ELSE 1 END FROM tenant_members WHERE user_id = ? AND tenant_id <> ?`,
+		MemberActive, userID, DefaultTenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -74,9 +76,11 @@ func UserOrgs(ctx context.Context, q Q, userID string) ([]OrgStanding, error) {
 	var out []OrgStanding
 	for rows.Next() {
 		var s OrgStanding
-		if err := rows.Scan(&s.TenantID, &s.Role); err != nil {
+		var off int64
+		if err := rows.Scan(&s.TenantID, &s.Role, &off); err != nil {
 			return nil, err
 		}
+		s.Suspended = off != 0
 		out = append(out, s)
 	}
 	return out, rows.Err()

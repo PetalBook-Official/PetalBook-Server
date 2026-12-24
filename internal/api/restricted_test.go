@@ -226,6 +226,12 @@ func TestEveryRouteOutsideTheAllowListRefusesARestrictedSession(t *testing.T) {
 			_ = json.Unmarshal(rec.Body.Bytes(), &body)
 			got := fmt.Sprintf("%d %s", rec.Code, body.Error)
 			tried++
+			if guestRoutes[rt.Method+" "+rt.Pattern] {
+				if rec.Code != 299 { // the session is nobody's there: TestASessionThatIsNotFullIsAGuest
+					t.Errorf("%s %s: %s", rt.Method, rt.Pattern, got)
+				}
+				continue
+			}
 			if rt.RestrictedOK {
 				allowed++
 				if body.Error == "account_disabled" {

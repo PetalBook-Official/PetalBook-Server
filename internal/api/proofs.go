@@ -27,6 +27,9 @@ import (
 // GET /api/meta lists no space of an organisation that is closed.)
 var proofFree = map[string]bool{
 	"PUT /api/session/tenant": true,
+	// The pages a person opened by a link are their own list, whatever organisation they are in.
+	"GET /api/shared":                    true,
+	"DELETE /api/shared/{space}/{id}/me": true,
 	// Carrying the session to another host (5.14) is the session's own; what an organisation asks is asked on the other side.
 	"POST /api/session/handoff": true,
 	// Agreeing to changed terms needs no organisation's proof, whichever the request acts in (terms.go).

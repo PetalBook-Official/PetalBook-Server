@@ -21,7 +21,11 @@ import (
 // asking, their tenant, their permissions, the features, the space), with
 // the call as the shared handlers know it.
 func shared(h func(*localapi.Handlers, *localapi.Call)) func(*server, *call) {
-	return func(s *server, c *call) { h(s.shared, s.localCall(c)) }
+	return func(s *server, c *call) {
+		lc := s.localCall(c)
+		h(s.shared, lc)
+		c.deleted = lc.Deleted
+	}
 }
 
 // getFile is GetFile, with who reads named for the limits on large attachments

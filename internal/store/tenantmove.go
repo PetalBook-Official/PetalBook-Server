@@ -359,6 +359,10 @@ func MoveSpaceTenant(ctx context.Context, q Q, mv SpaceMove) (SpaceMoved, error)
 		if _, err := q.Exec(ctx, `DELETE FROM space_prefs WHERE space_id = ? AND pinned_at IS NULL AND visited_at IS NULL AND added_at IS NULL`, mv.Space); err != nil {
 			return err
 		}
+		// Nor does what its pages were open to: the people there have not chosen it.
+		if err := clearSpaceSharing(ctx, q, mv.Space); err != nil {
+			return err
+		}
 		if _, err := q.Exec(ctx, `UPDATE space_measure SET tenant_id = ? WHERE space_id = ?`, mv.To, mv.Space); err != nil {
 			return err
 		}
