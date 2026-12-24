@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -367,5 +368,74 @@ func TestLittleAllowanceLeft(t *testing.T) {
 	now = now.Add(2 * time.Minute)
 	if _, err := h.read(context.Background(), h.src, space.AssetRange{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// One address cannot take every place there is for visitors.
+func TestOneAddressLeavesRoomForOthers(t *testing.T) {
+	h := newHost(t, 900<<10, Limits{})
+	h.p.wait = 100 * time.Millisecond
+	open := func(key, sp string) error {
+		src := h.src
+		src.Space = sp
+		part, err := h.p.Open(WithReader(context.Background(), key, true), src, space.AssetRange{})
+		if err == nil {
+			t.Cleanup(func() { part.Body.Close() })
+		}
+		return err
+	}
+	for i := 0; i < DefaultLimits.Anonymous; i++ {
+		_ = open("1.1.1.1", string(rune('A'+i)))
+	}
+	if err := open("2.2.2.2", "Z"); err != nil {
+		t.Fatalf("another visitor: %v", err)
+	}
+}
+
+// A size a host said once is no proof: another one later is asked again, and
+// the repository is not said to be wrong.
+func TestAWrongSizeIsNotBelievedForever(t *testing.T) {
+	h := newHost(t, 6<<20, Limits{})
+	var wrong atomic.Int32
+	h.src.Size = 123
+	h.src.Forget = func() {}
+	h.src.Learned = func(n int64) { h.src.Size = n }
+	h.src.Mismatch = func() { wrong.Add(1) }
+	b, err := h.read(context.Background(), h.src, space.AssetRange{})
+	if err != nil || !bytes.Equal(b, h.data) || wrong.Load() != 0 || h.src.Size != 6<<20 {
+		t.Fatalf("%d bytes, %v, wrong %d, size %d", len(b), err, wrong.Load(), h.src.Size)
+	}
+	h.idle()
+}
+
+// The largest numbers a range can have.
+func TestARangeToTheLargestNumber(t *testing.T) {
+	h := newHost(t, 6<<20, Limits{})
+	for _, size := range []int64{-1, 6 << 20} {
+		for _, from := range []int64{0, 5} {
+			src := h.src
+			src.Size = size
+			b, err := h.read(context.Background(), src, space.AssetRange{Kind: space.AssetSpan, From: from, To: math.MaxInt64})
+			if err != nil || !bytes.Equal(b, h.data[from:]) {
+				t.Fatalf("size %d from %d: %d bytes, %v", size, from, len(b), err)
+			}
+		}
+	}
+	h.idle()
+}
+
+// A reader that comes as a shared read is given up begins another.
+func TestAReaderAfterTheLastOneLeft(t *testing.T) {
+	h := newHost(t, 9<<20, Limits{})
+	h.files.Fail(conntest.FileFaults{IgnoreRange: true})
+	h.p.linger = time.Millisecond
+	want := space.AssetRange{Kind: space.AssetFrom, From: 8 << 20}
+	for i := 0; i < 30; i++ {
+		part, err := h.p.Open(context.Background(), h.src, want)
+		if err != nil {
+			t.Fatalf("%d: %v", i, err)
+		}
+		part.Body.Close()
+		time.Sleep(time.Duration(i%4) * 500 * time.Microsecond)
 	}
 }

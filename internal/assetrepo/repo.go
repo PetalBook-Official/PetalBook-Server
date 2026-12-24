@@ -344,6 +344,19 @@ func (r *Repo) Lookup(rel string) (space.AssetInfo, bool) {
 // Learn records the size of the contents with an id: the table has none.
 func (r *Repo) Learn(id string, size int64) { r.sizes.Store(id, size) }
 
+// Forget takes back what Learn was told of the contents with an id.
+func (r *Repo) Forget(id string) {
+	r.sizes.Delete(id)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for rel, e := range r.table {
+		if e.id == id {
+			e.size = -1
+			r.table[rel] = e
+		}
+	}
+}
+
 // Ref is the file at rel as a host's interface names it: its content id and
 // size (-1 when not known), and the commit the table is of.
 func (r *Repo) Ref(rel string) (id string, size int64, commit string, ok bool) {

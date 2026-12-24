@@ -51,6 +51,7 @@ var ErrNoRoom = errors.New("there is no room on the disk to hold the file")
 type heldFile struct {
 	size int64
 	last time.Time
+	read bool // somebody has opened it
 }
 
 func (c *Cache) rule() Rule {
@@ -124,12 +125,37 @@ func (c *Cache) Hold(space, id string, size int64) (*Hold, error) {
 func (h *Hold) room(n int64) error {
 	h.c.mu.Lock()
 	defer h.c.mu.Unlock()
-	if h.c.o.Room != nil && !h.c.o.Room(h.n+h.promised+n, h.c.promised+n) {
-		return ErrNoRoom
+	if h.c.o.Room != nil {
+		for !h.c.o.Room(h.n+h.promised+n, h.c.promised+n) {
+			if !h.c.giveWay() {
+				return ErrNoRoom
+			}
+		}
 	}
 	h.c.promised += n
 	h.promised += n
 	return nil
+}
+
+// giveWay removes the temporary file read longest ago; false when there is
+// none. One that was just written and not read yet is spared: whoever asked for
+// it is about to open it. Callers hold c.mu.
+func (c *Cache) giveWay() bool {
+	now, old := c.now(), ""
+	for p, h := range c.held {
+		if !h.read && now.Sub(h.last) < freshFor {
+			continue
+		}
+		if old == "" || h.last.Before(c.held[old].last) {
+			old = p
+		}
+	}
+	if old == "" {
+		return false
+	}
+	os.Remove(old)
+	delete(c.held, old)
+	return true
 }
 
 func (h *Hold) release() {
@@ -234,7 +260,7 @@ func (h *Hold) Commit() error {
 		os.Remove(tmp)
 		return err
 	}
-	c.held[hp] = heldFile{h.n, c.now()}
+	c.held[hp] = heldFile{size: h.n, last: c.now()}
 	return nil
 }
 
@@ -258,7 +284,7 @@ func (c *Cache) openHeld(space, id string) (*os.File, fs.FileInfo, error) {
 		f.Close()
 		return nil, nil, err
 	}
-	h.last = c.now()
+	h.last, h.read = c.now(), true
 	c.held[p] = h
 	return f, fi, nil
 }
@@ -330,12 +356,23 @@ func (c *Cache) makeRoom(space, id string, need int64) bool {
 
 // entries are the files that may be removed, the one read least recently
 // first. Callers hold c.mu.
-func (c *Cache) entries() []entry {
-	var all []entry
+func (c *Cache) entries() []entry { return c.entriesOf(c.unpinned()) }
+
+// unpinned are the spaces whose files may be removed. Callers hold c.mu.
+func (c *Cache) unpinned() []string {
+	var out []string
 	for sp := range c.space {
-		if c.pinned != nil && c.pinned(sp) {
-			continue
+		if c.pinned == nil || !c.pinned(sp) {
+			out = append(out, sp)
 		}
+	}
+	return out
+}
+
+// entriesOf is entries for some spaces; it needs no lock.
+func (c *Cache) entriesOf(spaces []string) []entry {
+	var all []entry
+	for _, sp := range spaces {
 		files, err := os.ReadDir(filepath.Join(c.dir, sp))
 		if err != nil {
 			continue
@@ -365,11 +402,16 @@ func (c *Cache) remove(e entry) {
 	c.total -= e.size
 }
 
+// sweepEvery is how often Sweep looks at every file of the cache while the rule
+// stays the same: days are counted, not minutes.
+const sweepEvery = time.Hour
+
 // Sweep removes the temporary files whose time is over, and the files of the
 // cache that were not read for the days of the rule or that it no longer
-// keeps, and brings the cache under its budget. The server runs it every minute.
+// keeps, and brings the cache under its budget. The server runs it every
+// minute. The files are looked at without the lock, which every read needs.
 func (c *Cache) Sweep() {
-	rule, now := c.rule(), c.now()
+	rule, budget, now := c.rule(), c.Budget(), c.now()
 	c.mu.Lock()
 	for p, h := range c.held {
 		if now.Sub(h.last) >= HeldFor {
@@ -382,14 +424,38 @@ func (c *Cache) Sweep() {
 			delete(c.fresh, p)
 		}
 	}
-	for _, e := range c.entries() {
-		old := rule.Days > 0 && now.Sub(e.mtime) >= time.Duration(rule.Days)*24*time.Hour
-		if _, fresh := c.fresh[c.path(e.space, e.id)]; !fresh && (old || !c.Keeps(e.space, e.size)) {
-			c.remove(e)
+	due := c.swept.IsZero() || c.sweptFor != rule || c.sweptBudget != budget || now.Sub(c.swept) >= sweepEvery
+	if due {
+		c.swept, c.sweptFor, c.sweptBudget = now, rule, budget
+	}
+	spaces := c.unpinned()
+	c.mu.Unlock()
+	if due {
+		over := func(e entry) bool {
+			return rule.Days > 0 && now.Sub(e.mtime) >= time.Duration(rule.Days)*24*time.Hour || !c.Keeps(e.space, e.size)
+		}
+		for _, e := range c.entriesOf(spaces) {
+			if over(e) {
+				c.removeIf(e, over)
+			}
 		}
 	}
-	c.mu.Unlock()
 	c.Trim()
+}
+
+// removeIf takes a file out of the cache if it is still what over was asked
+// about: it may have been read, or written again, since it was looked at.
+func (c *Cache) removeIf(e entry, over func(entry) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.path(e.space, e.id)
+	fi, err := os.Lstat(p)
+	if _, fresh := c.fresh[p]; err != nil || fresh {
+		return
+	}
+	if e.size, e.mtime = fi.Size(), fi.ModTime(); over(e) {
+		c.remove(e)
+	}
 }
 
 // Put stores what r reads as the file id of the space, where the rule says: in

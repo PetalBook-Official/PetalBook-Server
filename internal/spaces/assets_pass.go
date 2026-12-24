@@ -95,6 +95,7 @@ func (b backend) source(ctx context.Context, rel string) (assetpass.Source, erro
 			return reader.ContentSize(ctx, &now, ref)
 		},
 		Learned:  func(n int64) { r.Learn(blob, n) },
+		Forget:   func() { r.Forget(blob) },
 		Mismatch: r.Mismatch,
 	}, nil
 }

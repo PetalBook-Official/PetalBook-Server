@@ -69,6 +69,11 @@ type Cache struct {
 	held              map[string]heldFile
 	writing, promised int64
 	fresh             map[string]time.Time
+
+	// When Sweep last looked at every file, and for which rule and budget.
+	swept       time.Time
+	sweptFor    Rule
+	sweptBudget int64
 }
 
 // check is one file's pending check: done is closed when it has been made.

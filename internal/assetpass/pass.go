@@ -27,11 +27,12 @@ type Limits struct {
 	Spools    int // of one space, into temporary files
 	Server    int // in all
 	Anonymous int // in all, for readers without an account, straight
-	Reader    int // that one person (or one address) has open
+	Reader    int // that one person has open
+	Address   int // that one address has open, for readers without an account
 }
 
 // DefaultLimits are the server's.
-var DefaultLimits = Limits{Space: 4, Spools: 2, Server: 32, Anonymous: 8, Reader: 8}
+var DefaultLimits = Limits{Space: 4, Spools: 2, Server: 32, Anonymous: 8, Reader: 8, Address: 3}
 
 const (
 	// maxSkip is how much of a file a host may send in vain before the part
@@ -57,8 +58,12 @@ type Source struct {
 	Open func(ctx context.Context, from, n int64) (*connections.Contents, error)
 	Stat func(ctx context.Context) (int64, connections.RateState, error)
 	// Learned is told the size when it was not known, and Mismatch when the
-	// host's file is not the one the id names. Both may be nil.
+	// host's file is not the one the id names. Forget takes back what Learned
+	// was told: a host that answers with something else once (a page saying it
+	// is down) must not decide the size for good. All may be nil; without
+	// Forget the size is known for certain.
 	Learned  func(size int64)
+	Forget   func()
 	Mismatch func()
 }
 
@@ -143,8 +148,12 @@ func (p *Passer) wake() {
 
 // enter takes one of the reader's own places.
 func (p *Passer) enter(ctx context.Context, r reader) (func(), error) {
+	most := p.limits.Reader
+	if r.anonymous && p.limits.Address > 0 {
+		most = p.limits.Address
+	}
 	err := p.until(ctx, func() bool {
-		if r.key != "" && p.readers[r.key] >= p.limits.Reader {
+		if r.key != "" && p.readers[r.key] >= most {
 			return false
 		}
 		p.readers[r.key]++
@@ -251,6 +260,9 @@ func (p *Passer) failure(ctx context.Context, src Source, err error) error {
 	}
 	var he *connections.Error
 	if errors.Is(err, connections.ErrContentMismatch) {
+		if src.Forget != nil {
+			src.Forget()
+		}
 		if src.Mismatch != nil {
 			src.Mismatch()
 		}
@@ -335,7 +347,7 @@ func (p *Passer) open(ctx context.Context, src Source, want space.AssetRange) (*
 			return nil, err
 		}
 	}
-	for {
+	for again := false; ; again = true {
 		start, length := want.From, int64(-1)
 		if src.Size >= 0 {
 			var ok bool
@@ -347,7 +359,7 @@ func (p *Passer) open(ctx context.Context, src Source, want space.AssetRange) (*
 			}
 		} else if want.Kind == space.AssetWhole {
 			start = 0
-		} else if want.Kind == space.AssetSpan {
+		} else if want.Kind == space.AssetSpan && want.To < farOff {
 			length = want.To - want.From + 1
 		}
 		if s := p.join(src, start); s != nil {
@@ -383,6 +395,12 @@ func (p *Passer) open(ctx context.Context, src Source, want space.AssetRange) (*
 		}
 		part, skip, err := p.straight(ctx, &src, start, length, done)
 		switch {
+		case err == errOtherSize:
+			if again {
+				return nil, &space.NotCachedError{RetryAfter: failedRetry, Msg: "The attachment cannot be read from where it is stored at the moment. Try again shortly."}
+			}
+			src.Size = -1
+			continue
 		case errors.Is(err, connections.ErrRangeNotSatisfiable) && src.Size < 0:
 			if err := p.size(ctx, &src); err != nil {
 				return nil, err
@@ -398,6 +416,12 @@ func (p *Passer) open(ctx context.Context, src Source, want space.AssetRange) (*
 		return part, err
 	}
 }
+
+// errOtherSize: the host's file has another size than it said before.
+var errOtherSize = errors.New("the size of the file is another one")
+
+// farOff is past the end of any file: a range that ends there goes to the end.
+const farOff = int64(1) << 62
 
 type eof struct{}
 
@@ -427,7 +451,7 @@ func (p *Passer) straight(ctx context.Context, src *Source, start, length int64,
 			drop()
 			return nil, false, space.ErrNotPassed
 		}
-		if length < 0 || start+length > c.Size {
+		if length < 0 || length > c.Size-start {
 			length = c.Size - start
 		}
 		if length <= 0 {
@@ -439,6 +463,10 @@ func (p *Passer) straight(ctx context.Context, src *Source, start, length int64,
 		return nil, false, space.ErrNotPassed
 	case c.Size >= 0 && c.Size != src.Size:
 		drop()
+		if src.Forget != nil {
+			src.Forget()
+			return nil, false, errOtherSize
+		}
 		return nil, false, p.failure(ctx, *src, connections.MismatchError(""))
 	}
 	if c.Skip > maxSkip {

@@ -99,7 +99,9 @@ func (s *spool) run(ctx context.Context, src Source, anonymous bool) {
 		err = p.failure(ctx, src, err)
 	}
 	p.mu.Lock()
-	delete(p.spools, s.key)
+	if p.spools[s.key] == s {
+		delete(p.spools, s.key)
+	}
 	if p.making[src.Space]--; p.making[src.Space] <= 0 {
 		delete(p.making, src.Space)
 	}
@@ -140,6 +142,10 @@ func (s *spool) fill(ctx context.Context, src Source) error {
 	s.p.note(src.Account, c.Rate)
 	if c.Size >= 0 && c.Size != src.Size {
 		h.Drop()
+		if src.Forget != nil {
+			src.Forget()
+			return &space.NotCachedError{RetryAfter: failedRetry, Err: errOtherSize}
+		}
 		return connections.MismatchError("")
 	}
 	r, err := connections.VerifyContents(c.Body, src.ID, src.Size)
@@ -207,6 +213,10 @@ func (s *spool) leave() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if s.refs == 0 {
+			// From here on nobody joins it: the next reader begins another.
+			if p.spools[s.key] == s {
+				delete(p.spools, s.key)
+			}
 			s.cancel()
 		}
 	})
@@ -239,7 +249,7 @@ func (s *spool) after(ctx context.Context, off int64, limit <-chan time.Time) er
 // part is a reader's view of the spool; the caller has taken its place.
 func (s *spool) part(ctx context.Context, start, length int64) (*space.AssetPart, error) {
 	leave := sync.OnceFunc(s.leave)
-	if length < 0 || start+length > s.size {
+	if length < 0 || length > s.size-start {
 		length = s.size - start
 	}
 	if length <= 0 {

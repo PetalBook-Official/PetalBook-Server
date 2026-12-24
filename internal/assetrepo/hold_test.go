@@ -52,6 +52,12 @@ func TestFiftyPicturesAndASmallCache(t *testing.T) {
 			if info, _ := r.Lookup("p/f0.png"); info.Size != 500000 {
 				t.Fatalf("size %d", info.Size)
 			}
+			// A size that proves wrong is unknown again, and learned anew.
+			info, _ := r.Lookup("p/f0.png")
+			r.Forget(info.ID)
+			if info, _ := r.Lookup("p/f0.png"); info.Size != -1 {
+				t.Fatalf("size %d after it was taken back", info.Size)
+			}
 			// More than the cache may hold, a file is read all the same.
 			f, _, err := r.Open(context.Background(), "p/f1.png")
 			if err != nil {

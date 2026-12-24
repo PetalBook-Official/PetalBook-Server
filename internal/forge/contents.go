@@ -74,7 +74,7 @@ func (p *Provider) ContentSize(ctx context.Context, r *store.Remote, ref connect
 		}
 		c.Body.Close()
 		if c.Size < 0 {
-			return 0, c.Rate, connections.MismatchError(p.id)
+			return 0, c.Rate, connections.Errorf(p.id, http.StatusBadGateway, connections.CodeInvalid, "The host does not say how large the file is.")
 		}
 		return c.Size, c.Rate, nil
 	}

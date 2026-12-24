@@ -218,3 +218,88 @@ func TestTemporaryFilesGoAtTheStart(t *testing.T) {
 		t.Fatal("a dropped space's temporary file stayed")
 	}
 }
+
+// Files that were read already give way to the next one when the disk has no
+// more room: a job that reads many large files in turn gets them all. One that
+// nobody has opened yet stays.
+func TestTemporaryFilesGiveWay(t *testing.T) {
+	var c *Cache
+	const disk = 100
+	c, err := Open(Options{Dir: t.TempDir(), Budget: func() int64 { return 10 }, Rule: func() Rule { return Rule{Mode: ModeNone} },
+		Room: func(_, more int64) bool {
+			var n int64
+			for _, h := range c.held {
+				n += h.size
+			}
+			return n+more <= disk
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(i int) (string, error) {
+		id, body := blob(byte('a'+i), 20)
+		h, err := c.Hold("S", id, 20)
+		if err != nil {
+			return id, err
+		}
+		defer h.File().Close()
+		h.Write(body)
+		return id, h.Commit()
+	}
+	for i := 0; i < 12; i++ {
+		id, err := put(i)
+		if err != nil {
+			t.Fatalf("file %d: %v", i, err)
+		}
+		f, _, err := c.Open("S", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	c.DropSpace("S")
+	for i := 0; i < 5; i++ {
+		if _, err := put(i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := put(9); err != ErrNoRoom {
+		t.Fatalf("a file nobody has read yet was taken away: %v", err)
+	}
+}
+
+// Days are looked at once an hour, a changed rule at once, and a file that was
+// read again since stays.
+func TestSweepLooksAtTheFilesSeldom(t *testing.T) {
+	clk := &clock{t: time.Now()}
+	rule := Rule{Mode: ModeAll, Days: 1}
+	c, err := Open(Options{Dir: t.TempDir(), Budget: func() int64 { return 1000 }, Now: clk.now, Rule: func() Rule { return rule }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, b := blob('a', 100)
+	if _, err := c.Put("S", old, bytes.NewReader(b)); err != nil {
+		t.Fatal(err)
+	}
+	clk.add(24*time.Hour - 30*time.Minute)
+	c.Sweep()
+	clk.add(31 * time.Minute)
+	c.Sweep()
+	if !c.Has("S", old) {
+		t.Fatal("the files were looked at again within the hour")
+	}
+	clk.add(30 * time.Minute)
+	c.Sweep()
+	if c.Has("S", old) || c.Total() != 0 {
+		t.Fatalf("an old file stayed, %d bytes", c.Total())
+	}
+	if _, err := c.Put("S", old, bytes.NewReader(b)); err != nil {
+		t.Fatal(err)
+	}
+	clk.add(2 * time.Minute)
+	rule = Rule{Mode: ModeNone}
+	c.Sweep()
+	if c.Has("S", old) {
+		t.Fatal("a changed rule waited")
+	}
+}
