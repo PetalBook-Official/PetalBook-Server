@@ -31,12 +31,16 @@ func shared(h func(*localapi.Handlers, *localapi.Call)) func(*server, *call) {
 // getFile is GetFile, with who reads named for the limits on large attachments
 // (internal/assetpass).
 func (s *server) getFile(c *call) {
+	s.nameReader(c)
+	s.shared.GetFile(s.localCall(c))
+}
+
+func (s *server) nameReader(c *call) {
 	key, anonymous := "address "+s.clientAddr(c.r), true
 	if c.p != nil {
 		key, anonymous = c.p.User.ID, false
 	}
 	c.r = c.r.WithContext(assetpass.WithReader(c.r.Context(), key, anonymous))
-	s.shared.GetFile(s.localCall(c))
 }
 
 // localCall is c as the shared handlers see it. Its Host is c itself, which

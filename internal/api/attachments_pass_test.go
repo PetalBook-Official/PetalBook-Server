@@ -146,6 +146,18 @@ func TestLargeAttachmentsPassThroughFromTheBucketAlsoOnPublicPages(t *testing.T)
 		}
 		passes(t, a, visitor, href, tag, want, asked)
 
+		// The page shared by a link.
+		link, key := linkOf(t, root.do("PUT", base+"/pages/"+pid+"/sharing", pageGeneral("anyone")).want(t, 200, ""))
+		guest := a.newClient("203.0.113.10")
+		guest.openLink(link, key).want(t, 200, "")
+		raw := guest.do("GET", sharedPath(sid, pid, ""), nil).want(t, 200, "").raw
+		end = strings.Index(raw, `.mp4`)
+		if end < 0 {
+			t.Fatalf("no link to the film in %s", raw)
+		}
+		shared := sharedPath(sid, pid, "/files/"+raw[strings.LastIndex(raw[:end], "assets/"):end+4])
+		passes(t, a, guest, shared, tag, want, asked)
+
 		// A host in trouble is not a file that does not exist.
 		fake.FailGets(&conntest.FileFaults{Status: 500, Body: "bucket-secret-text"})
 		if code, h, body := fileGet(visitor, href); code != http.StatusServiceUnavailable || h.Get("Retry-After") == "" || strings.Contains(body, "secret") || h.Get("Cache-Control") != "no-store" {

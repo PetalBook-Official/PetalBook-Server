@@ -21,6 +21,7 @@ import (
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/hostname"
+	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
@@ -514,7 +515,15 @@ func (s *server) getSharedFile(c *call) {
 		noSuchShared(c.w)
 		return
 	}
-	if err := localapi.ServeFile(c.w, c.r, sp, rel); err != nil {
+	s.nameReader(c)
+	err = localapi.ServeFile(pubsite.Paced(c.w), c.r, sp, rel, func(err error) {
+		s.log.Warn("could not pass an attachment of a shared page through", "space", spaceID, "error", err, "cause", errors.Unwrap(err))
+	})
+	switch {
+	case err == nil:
+	case c.r.Context().Err() != nil:
+		panic(http.ErrAbortHandler) // the reader left
+	default:
 		s.failShared(c, err)
 	}
 }
