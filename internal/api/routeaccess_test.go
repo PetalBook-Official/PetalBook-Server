@@ -66,6 +66,11 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// Of devices with offline copies: a token and no session (device_test.go).
+	"GET /api/app/spaces/{space}/changes": {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"POST /api/app/spaces/{space}/apply":  {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"PUT /api/app/blobs/{sha256}":         {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"HEAD /api/app/blobs/{sha256}":        {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
 	// A person's own sign-ins (clientinfo_test.go).
 	"GET /api/account/sessions":         {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/account/sessions":      {"ok", "ok", "ok", "403 token_scope"},

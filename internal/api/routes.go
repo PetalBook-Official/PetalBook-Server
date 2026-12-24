@@ -52,6 +52,9 @@ type access struct {
 	feature  string
 	also     string
 	alwaysOn bool
+	// device: the route takes a credential from the Authorization header and nothing
+	// else (forDevices, device.go).
+	device bool
 }
 
 // on is the access of a route that belongs to a feature: while the caller's
@@ -646,6 +649,8 @@ type RouteInfo struct {
 	// OverQuota: for a route of a space that is not a read, how it is treated while the space is read only over a
 	// quota (readonly.go): "refused" or "allowed"; "" for a read.
 	OverQuota string
+	// Device: it takes a token and no session (forDevices).
+	Device bool `json:",omitempty"`
 }
 
 // Routes lists every endpoint with its access.
@@ -655,7 +660,7 @@ func Routes() []RouteInfo {
 		a := r.access
 		out[i] = RouteInfo{Method: r.method, Pattern: r.pattern, Feature: a.feature, AlsoFeature: a.also, AlwaysOn: a.alwaysOn, Public: a.kind == kindPublic, Space: a.kind == kindSpace, Perm: a.need, OrSelf: a.orSelf,
 			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern], Emergency: emergencyRoutes[r.method+" "+r.pattern], RestrictedOK: restrictedAllowed[r.method+" "+r.pattern],
-			Session: a.kind != kindPublic || r.optionalUser}
+			Session: a.kind != kindPublic && !a.device || r.optionalUser, Device: a.device}
 		if a.kind == kindSpace {
 			out[i].OverQuota = overQuotaClass(r.method, r.pattern)
 		}
@@ -751,6 +756,10 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				c.w = w
 				defer done()
 			}
+		} else if rt.access.device {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "Send a token in the Authorization header.")
+			return
 		} else if rt.access.kind != kindPublic || rt.optionalUser {
 			p, err := s.principal(r)
 			switch {
@@ -845,6 +854,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 		}
+		if !s.deviceMayAsk(c, rt) {
+			return
+		}
 		// The route's feature comes before the space is opened: an evicted space is not restored for a request that
 		// is refused anyway, and the answer is the same for every space. A route that names a space acts on the
 		// space's tenant, whatever organisation the caller says they are in: for a space the caller is a member of
@@ -865,7 +877,11 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		}
 		s.consoleOpened(c)
 		if rt.access.kind != kindPublic {
-			localapi.PatientBody(w, c.r, s.opt.BodyTimes)
+			times := s.opt.BodyTimes
+			if rt.access.device && times.Total == 0 {
+				times.Total = deviceBodyTime // a whole change, over a phone's line
+			}
+			localapi.PatientBody(w, c.r, times)
 		}
 		if rt.access.kind == kindSpace {
 			if !s.openSpace(c, rt) {
