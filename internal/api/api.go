@@ -296,8 +296,9 @@ type server struct {
 	// events read at once (hooks.go).
 	hookPool, appPool chan struct{}
 	// device is what the routes of devices with offline copies keep in memory (device.go).
-	device *deviceState
-	copies *copyLimits // what the routes about copies keep in memory (copies.go)
+	device  *deviceState
+	copies  *copyLimits  // what the routes about copies keep in memory (copies.go)
+	signIns *appAttempts // the sign-ins that apps began (appsignin.go)
 	// credGate holds each API token and OAuth grant to limits.credentialPerMinute (limits.go).
 	credGate *ratelimit.Bucket
 	// Background work (the bulk jobs) is started with goBg: it runs with bgCtx,
@@ -521,6 +522,7 @@ func New(opt Options) *Handler {
 	s.pingGate = ratelimit.NewBucket(maxGateKeys, pingPerMinute, pingPerMinute, now).OnFull(ratelimit.Overflow)
 	s.device = newDeviceState(now)
 	s.copies = newCopyLimits(now)
+	s.signIns = newAppAttempts(now)
 	s.sharedPages = newSharedPages(opt, now)
 	if !s.single && opt.Spaces != nil && opt.Drafts != nil {
 		opt.Drafts.SetGuard(s.guardDraft)
@@ -538,6 +540,7 @@ func New(opt Options) *Handler {
 			opt.Auth.Audit(auth.AuditEvent{Kind: "grant_created", Actor: g.UserID, User: g.UserID, Tenant: g.Tenant,
 				Detail: map[string]any{"grant": g.ID, "client": g.ClientName, "scopes": g.Scopes, "spaces": g.Spaces}})
 		})
+		opt.OAuth.OnAppEnded(appEnded(opt.Auth))
 	}
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	if s.log == nil {

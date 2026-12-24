@@ -3,6 +3,7 @@ package spaces
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,8 +19,9 @@ import (
 // for no change. No space is opened for it and no git process started:
 //
 //   - A space that follows a remote is shown at the last commit the remote is known
-//     to have, which is on its row: one query for all of them. The branch can be ahead
-//     of it by a commit that the remote may still refuse.
+//     to have, which its repository keeps in a file. The branch can be ahead of it by a
+//     commit that the remote may still refuse. Its row has it too, but later, and is
+//     asked for a space whose files are not here.
 //   - A space of the server's own is shown at its branch, read from the repository's
 //     files. Nothing of it is kept in memory, so nothing can be out of date after a
 //     restore, a rewind or a commit that nobody was told of.
@@ -87,10 +89,15 @@ func (m *Manager) Tips(ctx context.Context, ids []string) (map[string]string, er
 		return nil, err
 	}
 	for id, n := range before {
-		tip, follows := remote[id]
-		if !follows && !m.isEvicted(id) {
+		r, follows := remote[id]
+		tip := r.LastGood
+		if !m.isEvicted(id) {
 			root, _ := m.paths(id)
-			tip = branchTip(root)
+			if !follows {
+				tip = branchTip(root)
+			} else if accepted := remoteTip(root, r.Branch); accepted != "" {
+				tip = accepted
+			}
 		}
 		if now, ok := m.follows(id); ok && now == n {
 			out[id] = tip
@@ -109,13 +116,13 @@ func (m *Manager) Branches(ctx context.Context, ids []string) (map[string]string
 		}
 		return out, nil
 	}
-	remote, err := store.RemoteBranches(ctx, m.opt.Store.Q(), ids)
+	remote, err := store.RemoteTips(ctx, m.opt.Store.Q(), ids)
 	if err != nil {
 		return nil, err
 	}
 	for _, id := range ids {
-		if b, ok := remote[id]; ok {
-			out[id] = b
+		if r, ok := remote[id]; ok {
+			out[id] = r.Branch
 			continue
 		}
 		root, _ := m.paths(id)
@@ -153,6 +160,13 @@ func branchRef(root string) string {
 		return ""
 	}
 	return ref
+}
+
+// remoteTip reads the last commit of a remote's branch that the repository accepted
+// (gitstore's WriteLastGood), "" for none.
+func remoteTip(root, branch string) string {
+	b, _ := os.ReadFile(filepath.Join(root, ".git", "petalbook-last-good", url.PathEscape(branch)))
+	return strings.TrimSpace(string(b))
 }
 
 // branchTip reads the commit of the branch HEAD names: its own file or, when git

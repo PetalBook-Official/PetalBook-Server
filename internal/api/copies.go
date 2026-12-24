@@ -166,6 +166,7 @@ const (
 
 type copyState struct {
 	state, reason string
+	gate          auth.Gate   // why an app's sign-in may not act in the organization now
 	info          spaces.Info // zero without access
 }
 
@@ -229,6 +230,12 @@ func (s *server) copyState(ctx context.Context, p *auth.Principal, id string, in
 	if in.Disabled || !s.single && s.opt.Store.TenantDisabled(in.TenantID) {
 		st.state = copyDisabled
 		return st, nil
+	}
+	if s.auth != nil && isApp(p) {
+		if st.gate = s.auth.GateOf(ctx, p, in.TenantID); !st.gate.Open() {
+			st.state = copyDisabled
+			return st, nil
+		}
 	}
 	if !s.single && s.settings != nil {
 		on, err := s.featureOn(ctx, in.TenantID, settings.FeatureOffline)
@@ -294,6 +301,10 @@ func (s *server) refuseCopy(c *call, st copyState) bool {
 	case copyGone, copyUnshared:
 		s.fail(c.w, spaces.ErrNotFound)
 	case copyDisabled:
+		if !st.gate.Open() {
+			refuseGate(c, st.gate)
+			return true
+		}
 		deviceShut(c.w)
 	case copyOff:
 		s.refuse(c.w, featureOffError(settings.FeatureOffline, ""))

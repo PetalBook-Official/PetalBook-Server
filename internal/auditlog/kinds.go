@@ -33,6 +33,12 @@ var registered = []Kind{
 	{Name: "identity_linked", Category: Security},
 	{Name: "identity_unlinked", Category: Security},
 	{Name: "sessions_ended", Category: Security},
+	// The sign-ins of apps: made, made again on a device that has one, ended, over by its age, and a token used twice.
+	{Name: "device_added", Category: Security},
+	{Name: "device_reauthorized", Category: Security},
+	{Name: "device_signed_out", Category: Security},
+	{Name: "device_expired", Category: Security},
+	{Name: "app_token_reuse", Category: Security},
 	// An administrator looked at another person's sessions: at most one row an hour for the two.
 	{Name: "sessions_viewed", Category: Security, Visibility: Site},
 	{Name: "password_reset_requested", Category: Security},

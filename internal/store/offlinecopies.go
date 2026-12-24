@@ -469,6 +469,9 @@ func purgeOffline(ctx context.Context, q Q, user string, now time.Time) error {
 	if err := raiseEnds(ctx, q, now, CredAccountDeleted, CopiesRemove, `user_id = ?`, user); err != nil {
 		return err
 	}
+	if err := purgeAppDevices(ctx, q, user, now); err != nil {
+		return err
+	}
 	_, err := q.Exec(ctx, `UPDATE offline_copies SET device_name = '', removal_asked = CASE WHEN removal_asked = 0 THEN ? ELSE removal_asked END WHERE user_id = ?`, ms(now), user)
 	return err
 }

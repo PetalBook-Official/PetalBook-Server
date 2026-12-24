@@ -35,6 +35,8 @@ type grantEntry struct {
 type verifiedToken struct {
 	gid     string
 	write   bool // the scope claim has write
+	app     bool // of an app's sign-in: gid is the device, floor its RefreshFloor
+	floor   int64
 	expires time.Time
 }
 
@@ -65,6 +67,9 @@ func (s *Service) Authenticate(ctx context.Context, raw, ip string) (*auth.Princ
 	}
 	now := s.now()
 	v, bad := s.verify(raw, now)
+	if bad == nil && v.app {
+		return nil, refuse(http.StatusForbidden, "token_scope", "The sign-in of an app cannot be used on /mcp.")
+	}
 	if bad != nil {
 		s.failLimit.Fail(ip)
 		return nil, bad
@@ -137,11 +142,20 @@ func (s *Service) verify(raw string, now time.Time) (verifiedToken, *tokens.Erro
 	if h.KeyID != s.key.kid {
 		return verifiedToken{}, invalid
 	}
-	var c accessClaims
+	var c struct {
+		accessClaims
+		Kind   string `json:"kind"`
+		Device string `json:"did"`
+		Floor  int64  `json:"sin"`
+	}
 	if err := tok.Claims(&s.key.priv.PublicKey, &c); err != nil {
 		return verifiedToken{}, invalid
 	}
-	if c.Issuer != s.issuer || !c.Audience.Contains(s.resource) || c.Subject == "" || c.GrantID == "" || c.Expiry == nil {
+	if c.Issuer != s.issuer || c.Subject == "" || c.Expiry == nil {
+		return verifiedToken{}, invalid
+	}
+	app := c.Audience.Contains(s.issuer+AppResource) && c.Kind == auth.GrantApp && c.Device != "" && s.cfg.Apps != nil
+	if !app && (!c.Audience.Contains(s.resource) || c.GrantID == "") {
 		return verifiedToken{}, invalid
 	}
 	exp := c.Expiry.Time()
@@ -152,6 +166,9 @@ func (s *Service) verify(raw string, now time.Time) (verifiedToken, *tokens.Erro
 		return verifiedToken{}, invalid
 	}
 	v = verifiedToken{gid: c.GrantID, write: contains(strings.Fields(c.Scope), scopeWrite), expires: exp}
+	if app {
+		v = verifiedToken{gid: c.Device, app: true, floor: c.Floor, expires: exp}
+	}
 	s.gmu.Lock()
 	if len(s.verified) >= maxVerified {
 		for k, o := range s.verified {

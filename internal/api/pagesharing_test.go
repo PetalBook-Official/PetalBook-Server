@@ -1002,6 +1002,8 @@ func TestEveryRouteForAPersonWithALink(t *testing.T) {
 // publicElsewhere are the other routes anybody may call: the sign-in, the server's own description, and calls
 // with a proof of their own (a webhook's signature, an invitation). None gives anything of a space.
 var publicElsewhere = map[string]bool{
+	"POST /api/app/signin":                            true,
+	"POST /api/app/signin/finish":                     true,
 	"POST /api/github/webhook":                        true,
 	"GET /api/providers/{provider}/manifest/callback": true,
 	"GET /api/account/links/{provider}/callback":      true,

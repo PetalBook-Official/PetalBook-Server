@@ -24,7 +24,7 @@ import (
 // hands the rest to the app.
 func oauthPath(p string) bool {
 	switch p {
-	case oauth.PathMetadata, oauth.PathResource, oauth.PathResourceMCP, oauth.PathAuthorize, oauth.PathToken, oauth.PathRegister:
+	case oauth.PathMetadata, oauth.PathResource, oauth.PathResourceMCP, oauth.PathAuthorize, oauth.PathToken, oauth.PathRevoke, oauth.PathRegister:
 		return true
 	}
 	return false
@@ -43,7 +43,7 @@ func HandlesPath(p string) bool {
 // person, who is signed in here, to approve it on a page of this server).
 func oauthCrossSite(r *http.Request) bool {
 	switch r.URL.Path {
-	case oauth.PathMetadata, oauth.PathResource, oauth.PathResourceMCP, oauth.PathToken, oauth.PathRegister:
+	case oauth.PathMetadata, oauth.PathResource, oauth.PathResourceMCP, oauth.PathToken, oauth.PathRevoke, oauth.PathRegister:
 		return true
 	case oauth.PathAuthorize:
 		return r.Method == http.MethodGet
@@ -62,8 +62,10 @@ func oauthRefuse(w http.ResponseWriter, r *http.Request, status int, code, desc 
 	return true
 }
 
-// oauthForm is the one POST of the API whose body is a form.
-func oauthForm(r *http.Request) bool { return r.URL.Path == oauth.PathToken }
+// oauthForm: these are the POSTs of the API whose body is a form.
+func oauthForm(r *http.Request) bool {
+	return r.URL.Path == oauth.PathToken || r.URL.Path == oauth.PathRevoke
+}
 
 // mountOAuth registers the endpoints of the authorization server on the mux.
 func (s *server) mountOAuth(mux *http.ServeMux) {

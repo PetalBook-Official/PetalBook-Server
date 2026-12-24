@@ -210,6 +210,14 @@ const (
 	// organisation's spaces, to keep copies of them. Off, what they wrote before
 	// is still accepted (POST /api/app/spaces/{space}/apply).
 	FeatureOffline = "features.offline"
+	// The apps people sign in to (native sign-in). AppsAccess is whether they may, AppsPlatforms on which
+	// platforms: at the site for signing in at all, in an organisation for entering it from an app. A sign-in
+	// ends after AppsIdleDays without use, and AppsMaxDays after it was made (null: never for that); an
+	// organisation's say how long the sign-in proves the person to it.
+	AppsAccess    = "apps.access"
+	AppsPlatforms = "apps.platforms"
+	AppsIdleDays  = "apps.idleDays"
+	AppsMaxDays   = "apps.maxDays"
 	// FeedbackPublicURL is the address of the project's public discussion site,
 	// which the feedback dialog offers for ideas and votes ("" for none).
 	FeedbackPublicURL = "feedback.publicUrl"
@@ -596,6 +604,10 @@ func baseDefinitions() []*Def {
 		// shorten the lifetimes of its own people, never lengthen them.
 		{Key: SessionsIdleDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(30), Min: 1, Max: 365, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: SessionsMaxDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(90), Min: 1, Max: 3650, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: AppsAccess, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "allow", Choices: []string{"allow", AppsRefuse}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
+		{Key: AppsPlatforms, Kind: List, Layers: []Layer{Site, Tenant}, Default: []string{"*"}, Lower: Lower{Mode: Allow}, Check: checkPlatforms, Strict: StrictSubset},
+		{Key: AppsIdleDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(90), Min: 1, Max: 90, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: AppsMaxDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: nil, Min: 1, Max: 3650, Nullable: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: CaptchaProvider, Kind: Choice, Layers: []Layer{Site}, Default: "image", Choices: []string{"image", "turnstile", "recaptcha", "hcaptcha"}, Lower: Lower{Mode: Allow}, ServerWide: signinWhy},
 		// Validated and made whole by internal/auth (see its BindSettings).
 		// A tenant holds the forms the request is scoped to a tenant for (login,
@@ -757,6 +769,28 @@ func checkLegalVersion(v any) (any, error) {
 
 // checkSocial is a list of provider slugs, or ["*"] (every provider): "*"
 // with anything else is "*" alone.
+// AppsRefuse is the value of AppsAccess that lets no app in, and AppPlatforms the platforms there are apps for.
+const AppsRefuse = "refuse"
+
+var AppPlatforms = []string{"desktop", "ios", "android"}
+
+func checkPlatforms(v any) (any, error) {
+	in := v.([]string)
+	if slices.Contains(in, "*") {
+		return []string{"*"}, nil
+	}
+	out := []string{}
+	for _, p := range in {
+		if !slices.Contains(AppPlatforms, p) {
+			return nil, bad("%q is not a platform (desktop, ios or android)", p)
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 func checkSocial(v any) (any, error) {
 	in := v.([]string)
 	if len(in) > 50 {

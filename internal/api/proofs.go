@@ -192,13 +192,22 @@ func (s *server) enter(c *call, tenant string) bool {
 		// An emergency proof is a way into the organisation, not out of its terms (terms.go).
 		return s.termsGate(c, tenant)
 	}
+	refuseGate(c, g)
+	return false
+}
+
+// refuseGate answers what a closed gate refuses. A device is never told so with 401: its
+// credential is good, and would be given up.
+func refuseGate(c *call, g auth.Gate) {
 	e := g.Error()
+	if isApp(c.p) && e.Status == http.StatusUnauthorized {
+		e.Status = http.StatusForbidden
+	}
 	body := errorBody{Error: e.Code, Message: e.Msg, Tenant: g.Tenant, Start: g.Start}
 	if v := toVerify(g); v != nil {
 		body.Verify = v
 	}
 	writeJSON(c.w, e.Status, body)
-	return false
 }
 
 // verifyPasskeyBegin answers POST /api/session/verify/passkey/begin: the

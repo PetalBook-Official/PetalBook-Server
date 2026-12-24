@@ -232,7 +232,8 @@ CREATE TABLE sessions (
   -- The default tenant's entry also holds when the person last verified themselves
   -- again in this session (rv, epoch ms) and how (rvby: password|passkey|email):
   -- the step-up of high-risk actions, which counts for ten minutes and never slides.
-  -- Times are epoch milliseconds. client is web|app.
+  -- Times are epoch milliseconds. client is web, or signin for the unfinished
+  -- sign-in of an app, which reaches only what the sign-in still needs (internal/api/appsignin.go).
   current_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
   proofs         TEXT COLLATE "C" NOT NULL DEFAULT '{}',
   client         TEXT COLLATE "C" NOT NULL DEFAULT 'web',
@@ -1091,6 +1092,38 @@ CREATE TABLE credential_ends (
 );
 CREATE INDEX credential_ends_user ON credential_ends(user_id, tenant_id);
 CREATE INDEX credential_ends_until ON credential_ends(until);
+
+-- One installed app that signed in, and the sign-in it holds: there is one for each, so both are one row, and the id is what
+-- its tokens name. platform is desktop, ios or android; signed_in is when the person last signed in on it (what the longest
+-- age counts from), last_seen its last refresh. proofs is as in sessions: what the sign-in proved, and what an organization no
+-- longer counts. refresh_hash is the one live refresh token's, of the generation refresh_gen; refresh_prev the one's it took
+-- the place of, which stays good until the live one is presented, since its answer may have been lost; tokens of a generation
+-- below refresh_floor are of an earlier sign-in on the same device. An ended row is kept 90 days (400 when its copies are to
+-- be removed) to tell the device why (end_reason) and what becomes of its copies (end_copies: keep, release or remove).
+CREATE TABLE app_devices (
+  id            TEXT COLLATE "C" PRIMARY KEY,
+  user_id       TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  platform      TEXT COLLATE "C" NOT NULL,
+  os            TEXT COLLATE "C" NOT NULL DEFAULT '',
+  name          TEXT COLLATE "C" NOT NULL,
+  app_version   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created       BIGINT NOT NULL,
+  signed_in     BIGINT NOT NULL,
+  last_seen     BIGINT NOT NULL,
+  proofs        TEXT COLLATE "C" NOT NULL DEFAULT '{}',
+  refresh_hash  TEXT COLLATE "C" NOT NULL,
+  refresh_gen   BIGINT NOT NULL DEFAULT 0,
+  refresh_prev  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  refresh_floor BIGINT NOT NULL DEFAULT 0,
+  ended         BIGINT NOT NULL DEFAULT 0,
+  ended_by      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  end_reason    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  end_copies    TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+CREATE INDEX app_devices_user ON app_devices(user_id, ended, created);
+CREATE INDEX app_devices_seen ON app_devices(last_seen) WHERE ended = 0;
+CREATE INDEX app_devices_signed_in ON app_devices(signed_in) WHERE ended = 0;
+CREATE INDEX app_devices_ended ON app_devices(ended) WHERE ended > 0;
 
 -- The copies of spaces that devices keep to read without a network: one row for a person, a space and an installation of an
 -- app (install, an id the app made). The space and its organization are no foreign keys: the row outlives both, and so tells

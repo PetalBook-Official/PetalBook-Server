@@ -43,6 +43,9 @@ func (s *server) endMySession(c *call) {
 // endMyOtherSessions is DELETE /api/account/sessions.
 func (s *server) endMyOtherSessions(c *call) {
 	n, err := s.auth.EndOtherSessions(c.r.Context(), c.p, s.auth.ClientAddr(c.r))
+	if err == nil {
+		err = s.endApps(c, c.p.User.ID, "self")
+	}
 	if err != nil {
 		s.fail(c.w, err)
 		return

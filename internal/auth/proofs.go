@@ -162,8 +162,8 @@ func (s *Service) signInServes(ctx context.Context, home store.Proof, tenant str
 // or grant is bound to.
 //
 // It has nothing to say (an open gate) of the personal home, of a site
-// administrator (never refused by an organisation's rule), of a credential (a
-// token or a grant stands on its own: GrantGate judges it by the proof of the
+// administrator (never refused by an organisation's rule), of a credential but
+// an app's sign-in, which is judged as a session is (a token or a grant stands on its own: GrantGate judges it by the proof of the
 // session that made it) and of a tenant where the person has no active
 // membership: there the membership checks answer, and nothing is told of the tenant.
 func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate {
@@ -173,7 +173,8 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 	if only := ScopedTo(p); only != "" && tenant != only {
 		return Gate{Code: GateScoped, Tenant: tenant}
 	}
-	if p == nil || p.Grant != nil || tenant == "" || tenant == store.DefaultTenantID || p.User.IsSiteAdmin() {
+	app := p != nil && p.Grant != nil && p.Grant.Kind == GrantApp
+	if p == nil || p.Grant != nil && !app || tenant == "" || tenant == store.DefaultTenantID || p.User.IsSiteAdmin() {
 		return Gate{}
 	}
 	m, ok := p.Access.Members[tenant]
@@ -182,6 +183,9 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 	}
 	if s.st.TenantDisabled(tenant) {
 		return Gate{Code: GateDisabled, Tenant: tenant}
+	}
+	if app && s.AppRefused(ctx, tenant, p.Grant.Platform) {
+		return Gate{Code: GateApp, Tenant: tenant}
 	}
 	st := s.sec(ctx)
 	home, own, has, sso := s.tenantProofs(ctx, p, tenant)
@@ -231,7 +235,7 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 		return s.gate(ctx, st, GatePasskey, tenant, true)
 	}
 	// sessions.maxDays of the organisation caps how old the proof may be.
-	if _, max := s.lifetimesOf(ctx, st, tenant); s.now().Sub(time.UnixMilli(base.At)) > max {
+	if max := s.proofAge(ctx, st, p, tenant, ssoOnly); max > 0 && s.now().Sub(time.UnixMilli(base.At)) > max {
 		return s.gate(ctx, st, GateExpired, tenant, !ssoOnly)
 	}
 	return Gate{}
@@ -357,7 +361,7 @@ func (s *Service) Started(ctx context.Context, token string) (*Principal, error)
 	if err != nil {
 		return nil, err
 	}
-	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: row.Created, Held: row.Held, HeldBy: holdOf(row.Method), Restricted: restrictedMethod(row.Method),
+	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: row.Created, Held: row.Held, HeldBy: holdOf(row.Method), Restricted: restrictedMethod(row.Method), SignIn: row.Client == ClientSignIn,
 		CurrentTenant: row.CurrentTenant, Proofs: row.Proofs}, nil
 }
 
@@ -401,6 +405,8 @@ func (g Gate) Error() *Error {
 	switch g.Code {
 	case GateSSO:
 		return coded(403, "tenant_sso_required", "This organization asks you to sign in with its single sign-on to continue. Your personal space is not affected.")
+	case GateApp:
+		return coded(403, "app_refused", "This organization does not allow the PetalBook app on this device. Open it in your browser.")
 	case GatePasskey:
 		return coded(403, "passkey_required", "This organization asks for a passkey to continue. Your personal space is not affected.")
 	case GateScoped:

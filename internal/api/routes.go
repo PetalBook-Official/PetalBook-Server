@@ -224,6 +224,8 @@ type call struct {
 	self *auth.Principal
 	// started is the cookie value of the session this request began (a sign-in).
 	started string
+	// signIn is the sign-in of an app that the request is a part of (appsignin.go).
+	signIn *appAttempt
 	// entered is the tenant of the request's space once its gate was asked and found open.
 	entered string
 	// emergencyIn is the organisation the request was let into by an emergency proof ("" otherwise), and
@@ -769,6 +771,10 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		// password, a first passkey), which is not a public route.
 		r = r.WithContext(auth.WithSignInLanguage(r.Context(), r.Header.Get("Accept-Language")))
 		c := &call{w: w, r: r, emergencyOK: emergencyRoutes[rt.method+" "+rt.pattern]}
+		if !s.ofAppSignIn(c, rt) {
+			return
+		}
+		r = c.r
 		if secret, ok := bearerToken(r); ok {
 			if viewing {
 				writeError(w, http.StatusForbidden, "token_scope", "A view as a person is for a browser session, not a token.")
@@ -776,17 +782,16 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			}
 			// A request with a token is judged by the token alone: never by a
 			// cookie sent with it, and never falling back to one.
-			viaOAuth := s.oauth != nil && oauth.LooksLikeAccessToken(secret)
-			if viaOAuth {
-				// An access token of the authorization server is for /mcp only.
-				writeError(w, http.StatusForbidden, "token_scope", "An OAuth access token can only be used on /mcp.")
+			if s.oauth != nil && oauth.LooksLikeAccessToken(secret) && !appReaches(rt) {
+				// The access tokens of the authorization server are for /mcp, and those of an app for its own routes.
+				writeError(w, http.StatusForbidden, "token_scope", "An OAuth access token cannot use this endpoint.")
 				return
 			}
 			if !tokenAllowed(rt) {
 				writeError(w, http.StatusForbidden, "token_scope", "An API token cannot use this endpoint.")
 				return
 			}
-			p, err := s.tokenPrincipal(r, secret)
+			p, err := s.credential(r, rt, secret)
 			if rt.access.ended {
 				// What a credential the server knows may ask also when it has ended: it is no request of its person's.
 				if c.p = knownCredential(p, err); c.p != nil {
@@ -802,7 +807,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				writeError(w, http.StatusForbidden, "token_scope", "This token is read only.")
 				return
 			}
-			if !s.meterCredential(w, p) || !s.meterRequest(w, boundTenant(p), false) {
+			if !s.meterCredential(w, p) || !isApp(p) && !s.meterRequest(w, boundTenant(p), false) {
 				return
 			}
 			c.p = p
@@ -840,7 +845,13 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		if guestRoutes[rt.method+" "+rt.pattern] {
 			s.guestInstead(c)
 		}
-		if c.p != nil && c.p.Held && !heldAllowed(c.p.HeldBy, rt.method+" "+rt.pattern) {
+		// The session of an app's sign-in is refused by the accounts on every route but those of signInReaches,
+		// and what lifts a hold is only for one that is held.
+		if c.p != nil && c.p.SignIn && !c.p.Held && !signInAlways[rt.method+" "+rt.pattern] {
+			s.fail(w, auth.ErrSignInUnfinished())
+			return
+		}
+		if c.p != nil && c.p.Held && !heldAllowed(c.p.HeldBy, rt.method+" "+rt.pattern) && !(c.p.SignIn && signInAlways[rt.method+" "+rt.pattern]) {
 			if c.p.HeldBy == auth.HoldPassword {
 				writeError(w, http.StatusForbidden, "password_change_required", "Choose a new password to continue.")
 				return
@@ -932,6 +943,10 @@ func (s *server) handle(rt route) http.HandlerFunc {
 					return
 				}
 				c.entered = t
+				// An app's sign-in is bound to no organisation: what it asks counts for the space's.
+				if isApp(c.p) && !s.meterRequest(w, t, false) {
+					return
+				}
 			}
 		}
 		if !s.featureGate(c, rt) {

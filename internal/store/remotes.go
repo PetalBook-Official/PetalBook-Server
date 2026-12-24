@@ -327,33 +327,29 @@ func RemoteStates(ctx context.Context, q Q) (map[string]string, error) {
 	return out, rows.Err()
 }
 
-// RemoteTips gives, of the spaces that follow a remote, the last commit the remote is
-// known to have ("" for one that was not reached yet).
-func RemoteTips(ctx context.Context, q Q, ids []string) (map[string]string, error) {
-	return remoteColumn(ctx, q, "last_good", ids)
-}
+// RemoteTip is where a space that follows a remote stands: the branch, and the last
+// commit that the row says the remote has ("" for one that was not reached yet). An open
+// space writes its row when its state changes, and at least every half an hour.
+type RemoteTip struct{ Branch, LastGood string }
 
-// RemoteBranches gives, of the spaces that follow a remote, the branch.
-func RemoteBranches(ctx context.Context, q Q, ids []string) (map[string]string, error) {
-	return remoteColumn(ctx, q, "branch", ids)
-}
-
-func remoteColumn(ctx context.Context, q Q, column string, ids []string) (map[string]string, error) {
-	out := map[string]string{}
+// RemoteTips gives those of the spaces that follow a remote.
+func RemoteTips(ctx context.Context, q Q, ids []string) (map[string]RemoteTip, error) {
+	out := map[string]RemoteTip{}
 	for len(ids) > 0 {
 		n := min(len(ids), sizesChunk)
-		rows, err := q.Query(ctx, `SELECT space_id, `+column+` FROM remotes WHERE role = 'content' AND url <> '' AND space_id IN (`+placeholders(n)+`)`, withStrings(nil, ids[:n])...)
+		rows, err := q.Query(ctx, `SELECT space_id, branch, last_good FROM remotes WHERE role = 'content' AND url <> '' AND space_id IN (`+placeholders(n)+`)`, withStrings(nil, ids[:n])...)
 		if err != nil {
 			return nil, err
 		}
 		ids = ids[n:]
 		for rows.Next() {
-			var id, v string
-			if err := rows.Scan(&id, &v); err != nil {
+			var id string
+			var t RemoteTip
+			if err := rows.Scan(&id, &t.Branch, &t.LastGood); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			out[id] = v
+			out[id] = t
 		}
 		err = rows.Err()
 		rows.Close()

@@ -867,6 +867,7 @@ func SweepTombstones(ctx context.Context, q Q, limit int) (int64, error) {
 		AND NOT EXISTS (SELECT 1 FROM recycle_items r WHERE r.user_id = u.id OR r.deleted_by = u.id)
 		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.made_by = u.id)
 		AND NOT EXISTS (SELECT 1 FROM offline_copies o WHERE o.user_id = u.id)
+		AND NOT EXISTS (SELECT 1 FROM app_devices d WHERE d.user_id = u.id)
 		AND NOT EXISTS (SELECT 1 FROM spaces s WHERE s.personal_of = u.id OR s.usage_user = u.id)
 		LIMIT ?)`, limit)
 	if err != nil {
