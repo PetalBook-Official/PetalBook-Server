@@ -327,11 +327,11 @@ func TestChangesThatOnlyBeginTakeNoRoom(t *testing.T) {
 			}
 		}
 		time.Sleep(700 * time.Millisecond)
-		// A body that waits in a file for the most part.
+		// A body that waits in a file for the most part, and no page, which takes long to index.
 		d := newDevice(t, a, tm.editor, "write", tm.sid)
 		text := strings.Repeat("0123456789abcde\n", 9<<16)
-		r := d.apply(tm.sid, "chg-1", newFile("AAAAAAAAA1", "A.md", text)).want(t, 200, "")
-		if want := gitstore.BlobID([]byte(pageText("AAAAAAAAA1", "A", text))); r.file(t, 0)["blob"] != want {
+		r := d.apply(tm.sid, "chg-1", obj{"path": "list.txt", "content": text}).want(t, 200, "")
+		if want := gitstore.BlobID([]byte(text)); r.file(t, 0)["blob"] != want {
 			t.Errorf("another text than was sent: %.300s", r.raw)
 		}
 		for p := range a.stagedFiles() {
