@@ -25,7 +25,7 @@ const MaxBars = 3
 
 // Item is a live announcement as it is held: everything but the bodies.
 type Item struct {
-	ID, Kind, Audience string
+	ID, Kind, Color, Audience string
 	// Lang is the default language.
 	Lang                string
 	Titles              map[string]string
@@ -109,7 +109,7 @@ func For(items []*Item, p Person, marks map[string]bool, lang string, now time.T
 }
 
 // Bars are the entries whose bar is to be shown: it runs at now and is not
-// closed; the critical ones first, then the newest, at most MaxBars.
+// closed; the urgent ones first, then the newest, at most MaxBars.
 func Bars(entries []Entry, now time.Time) []Entry {
 	var out []Entry
 	for _, e := range entries {
@@ -118,7 +118,7 @@ func Bars(entries []Entry, now time.Time) []Entry {
 		}
 	}
 	rank := func(e Entry) int {
-		if e.Item.Kind == store.AnnouncementCritical {
+		if e.Item.Kind == store.AnnouncementUrgent {
 			return 0
 		}
 		return 1
@@ -176,7 +176,7 @@ func (l *Live) Items(ctx context.Context) ([]*Item, error) {
 	}
 	l.items = make([]*Item, len(rows))
 	for i, a := range rows {
-		it := &Item{ID: a.ID, Kind: a.Kind, Audience: a.Audience, Lang: a.Lang, Titles: map[string]string{}, Bar: a.Bar,
+		it := &Item{ID: a.ID, Kind: a.Kind, Color: a.Color, Audience: a.Audience, Lang: a.Lang, Titles: map[string]string{}, Bar: a.Bar,
 			Published: a.Published, BarUntil: a.BarUntil, NoticeID: a.NoticeID, Tenants: map[string]bool{}, Users: map[string]bool{}}
 		for lang, t := range a.Texts {
 			it.Titles[lang] = t.Title

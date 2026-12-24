@@ -78,7 +78,7 @@ func TestAnnouncementsAreTheSiteAdministratorsAlone(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		id := announceDraft(t, f.root, "important", "Maintenance")
+		id := announceDraft(t, f.root, "warning", "Maintenance")
 		routes := [][2]string{
 			{"GET", "/api/admin/announcements"}, {"POST", "/api/admin/announcements"}, {"POST", "/api/admin/announcements/preview"},
 			{"GET", "/api/admin/announcements/" + id}, {"PUT", "/api/admin/announcements/" + id}, {"DELETE", "/api/admin/announcements/" + id},
@@ -109,7 +109,7 @@ func TestSendingAnAnnouncementAsksForItsNumberAndAFreshProof(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		id := announceDraft(t, f.root, "important", "Maintenance")
+		id := announceDraft(t, f.root, "warning", "Maintenance")
 		send := "/api/admin/announcements/" + id + "/send"
 		f.root.do("POST", send, map[string]any{}).want(t, 400, "invalid")
 
@@ -130,7 +130,7 @@ func TestSendingAnAnnouncementAsksForItsNumberAndAFreshProof(t *testing.T) {
 
 		// A change of the draft makes the token stale.
 		cur := f.root.do("GET", "/api/admin/announcements/"+id, nil).want(t, 200, "")
-		f.root.do("PUT", "/api/admin/announcements/"+id, map[string]any{"rev": cur.body["rev"], "kind": "important", "lang": "en-US",
+		f.root.do("PUT", "/api/admin/announcements/"+id, map[string]any{"rev": cur.body["rev"], "kind": "warning", "lang": "en-US",
 			"texts": map[string]any{"en-US": map[string]any{"title": "Maintenance", "body": "Changed."}}}).want(t, 200, "")
 		f.root.do("POST", send, map[string]any{"confirm": tok}).want(t, 409, "confirm_stale")
 
@@ -178,7 +178,7 @@ func TestWhoSeesAnAnnouncement(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newViewAsFx(t, a)
-		draft := announceDraft(t, f.root, "important", "Not yet")
+		draft := announceDraft(t, f.root, "warning", "Not yet")
 		for who, c := range map[string]*client{"root": f.root, "a member": f.memA} {
 			if items, bars := shown(t, c); len(items)+len(bars) != 0 {
 				t.Fatalf("%s sees a draft: %v %v", who, items, bars)
@@ -188,11 +188,11 @@ func TestWhoSeesAnAnnouncement(t *testing.T) {
 		f.memA.do("POST", "/api/announcements/"+draft+"/close", nil).want(t, 404, "not_found")
 
 		general := publishAnnouncement(t, a, f.root, "general", "News")
-		important := publishAnnouncement(t, a, f.root, "important", "Maintenance")
-		both := []string{important, general}
+		warning := publishAnnouncement(t, a, f.root, "warning", "Maintenance")
+		both := []string{warning, general}
 		for who, c := range map[string]*client{"root": f.root, "a member": f.memA, "another organization's administrator": f.admB, "a person of both": f.dualA} {
 			items, bars := shown(t, c)
-			if fmt.Sprint(items) != fmt.Sprint(both) || fmt.Sprint(bars) != fmt.Sprint([]string{important}) {
+			if fmt.Sprint(items) != fmt.Sprint(both) || fmt.Sprint(bars) != fmt.Sprint([]string{warning}) {
 				t.Errorf("%s sees %v %v", who, items, bars)
 			}
 		}
@@ -201,11 +201,11 @@ func TestWhoSeesAnAnnouncement(t *testing.T) {
 		if got := f.tokA.do("GET", "/api/notifications/unread", nil); got.code == 200 && got.body["bars"] != nil {
 			t.Errorf("a token: %s", got.raw)
 		}
-		if got := f.tokA.do("GET", "/api/announcements/"+important, nil); got.code == 200 {
+		if got := f.tokA.do("GET", "/api/announcements/"+warning, nil); got.code == 200 {
 			t.Errorf("a token reads: %s", got.raw)
 		}
 		as := f.start(t, f.root, f.userA)
-		for _, path := range []string{"/api/notifications", "/api/notifications/unread", "/api/announcements/" + important} {
+		for _, path := range []string{"/api/notifications", "/api/notifications/unread", "/api/announcements/" + warning} {
 			got := f.root.do("GET", path, nil, viewAsHeader, as)
 			if strings.Contains(got.raw, "Maintenance") {
 				t.Errorf("a view as a person, %s: %s", path, got.raw)
@@ -223,8 +223,8 @@ func TestWhoSeesAnAnnouncement(t *testing.T) {
 		}
 		other := a.newClient("")
 		other.do("POST", "/api/login", map[string]any{"identifier": "mem-a", "password": pw}).want(t, 200, "")
-		f.memA.do("POST", "/api/announcements/"+important+"/close", nil).want(t, 204, "")
-		f.memA.do("POST", "/api/announcements/"+important+"/close", nil).want(t, 204, "")
+		f.memA.do("POST", "/api/announcements/"+warning+"/close", nil).want(t, 204, "")
+		f.memA.do("POST", "/api/announcements/"+warning+"/close", nil).want(t, 204, "")
 		if _, bars := shown(t, other); len(bars) != 0 || unreadCount(t, other) != before-2 {
 			t.Errorf("on the other device: bars %v, unread %v", bars, unreadCount(t, other))
 		}
@@ -246,15 +246,15 @@ func TestWhoSeesAnAnnouncement(t *testing.T) {
 
 		// One who joins later sees it while its bar runs, and then not.
 		late := a.addUser("late", pw, "member")
-		if items, _ := shown(t, late); fmt.Sprint(items) != fmt.Sprint([]string{important}) {
+		if items, _ := shown(t, late); fmt.Sprint(items) != fmt.Sprint([]string{warning}) {
 			t.Errorf("who joined later sees %v", items)
 		}
 		late.do("GET", "/api/announcements/"+general, nil).want(t, 404, "not_found")
 
 		// Moving the end of the bar into the past ends it for everybody.
-		f.root.do("PATCH", "/api/admin/announcements/"+important+"/bar", map[string]any{"until": a.clock.Now().Add(100 * 24 * time.Hour).Format(time.RFC3339)}).want(t, 400, "invalid")
+		f.root.do("PATCH", "/api/admin/announcements/"+warning+"/bar", map[string]any{"until": a.clock.Now().Add(100 * 24 * time.Hour).Format(time.RFC3339)}).want(t, 400, "invalid")
 		f.root.do("PATCH", "/api/admin/announcements/"+general+"/bar", map[string]any{"until": a.clock.Now().Format(time.RFC3339)}).want(t, 409, "announcement_state")
-		f.root.do("PATCH", "/api/admin/announcements/"+important+"/bar", map[string]any{"until": a.clock.Now().Add(-time.Minute).Format(time.RFC3339)}).want(t, 200, "")
+		f.root.do("PATCH", "/api/admin/announcements/"+warning+"/bar", map[string]any{"until": a.clock.Now().Add(-time.Minute).Format(time.RFC3339)}).want(t, 200, "")
 		if items, bars := shown(t, f.admB); len(bars) != 0 || len(items) != 2 {
 			t.Errorf("after the bar ended: %v %v", items, bars)
 		}
@@ -267,7 +267,7 @@ func TestWhoSeesAnAnnouncement(t *testing.T) {
 		if w.body["state"] != "withdrawn" || w.body["withdrawn"] == nil {
 			t.Fatalf("%s", w.raw)
 		}
-		if items, _ := shown(t, f.memA); fmt.Sprint(items) != fmt.Sprint([]string{important}) {
+		if items, _ := shown(t, f.memA); fmt.Sprint(items) != fmt.Sprint([]string{warning}) {
 			t.Errorf("after withdrawing: %v", items)
 		}
 		f.memA.do("GET", "/api/announcements/"+general, nil).want(t, 404, "not_found")
@@ -280,7 +280,7 @@ func TestWhoSeesAnAnnouncement(t *testing.T) {
 
 		// What is live is read again after a restart.
 		a.restart(t)
-		if items, _ := shown(t, f.memA); fmt.Sprint(items) != fmt.Sprint([]string{important}) {
+		if items, _ := shown(t, f.memA); fmt.Sprint(items) != fmt.Sprint([]string{warning}) {
 			t.Errorf("after a restart: %v", items)
 		}
 		// Older than 180 days it left the center.
@@ -297,7 +297,7 @@ func TestAnAnnouncementIsReadInThePersonsLanguage(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		root := a.setup("root", pw)
-		id := announceDraft(t, root, "critical", "Update", map[string]any{"texts": map[string]any{
+		id := announceDraft(t, root, "urgent", "Update", map[string]any{"texts": map[string]any{
 			"en-US": map[string]any{"title": "Update", "body": "Now."},
 			"zh-CN": map[string]any{"title": "更新", "body": "现在。"},
 		}})
@@ -317,33 +317,34 @@ func TestADraftOfAnAnnouncement(t *testing.T) {
 		root := a.setup("root", pw)
 		create := func(body map[string]any) result { return root.do("POST", "/api/admin/announcements", body) }
 		for name, body := range map[string]map[string]any{
-			"an audience":          {"audience": "tenants"},
-			"recipients":           {"people": []any{"x"}},
-			"mail":                 {"mail": true},
-			"a template":           {"kind": "template"},
-			"a general one's bar":  {"kind": "general", "bar": true},
-			"a critical one's off": {"kind": "critical", "bar": false},
-			"a long bar":           {"kind": "important", "barDays": 91},
-			"a language":           {"lang": "xx"},
-			"a time zone":          {"zone": "Nowhere/City"},
+			"an audience":         {"audience": "tenants"},
+			"recipients":          {"people": []any{"x"}},
+			"mail":                {"mail": true},
+			"a template":          {"kind": "template"},
+			"the old important":   {"kind": "important"},
+			"the old critical":    {"kind": "critical"},
+			"an urgent one's off": {"kind": "urgent", "bar": false},
+			"a long bar":          {"kind": "warning", "barDays": 91},
+			"a language":          {"lang": "xx"},
+			"a time zone":         {"zone": "Nowhere/City"},
 		} {
 			if r := create(body); r.code != 400 || r.body["error"] != "invalid" {
 				t.Errorf("%s: %d %s", name, r.code, r.raw)
 			}
 		}
 		d := create(map[string]any{}).want(t, 201, "")
-		if d.body["kind"] != "general" || d.body["bar"] != false || d.body["lang"] != "en-US" || d.body["rev"] != float64(1) || d.body["audience"] != "all" || d.body["state"] != "draft" {
+		if d.body["kind"] != "general" || d.body["bar"] != false || d.body["barDays"] != float64(7) || d.body["lang"] != "en-US" || d.body["rev"] != float64(1) || d.body["audience"] != "all" || d.body["state"] != "draft" {
 			t.Fatalf("%s", d.raw)
 		}
 		id := d.body["id"].(string)
 		path := "/api/admin/announcements/" + id
-		c := create(map[string]any{"kind": "critical"}).want(t, 201, "")
+		c := create(map[string]any{"kind": "urgent"}).want(t, 201, "")
 		if c.body["bar"] != true || c.body["barDays"] != float64(30) {
 			t.Fatalf("%s", c.raw)
 		}
 
 		// A draft is saved with problems, and not sent with them.
-		bad := map[string]any{"rev": 1, "kind": "important", "lang": "en-US", "texts": map[string]any{
+		bad := map[string]any{"rev": 1, "kind": "warning", "lang": "en-US", "texts": map[string]any{
 			"en-US": map[string]any{"title": strings.Repeat("t", 81), "body": "<b>x</b> [y](javascript:alert(1))"},
 			"zh-CN": map[string]any{"title": "只有标题"},
 		}}
@@ -371,11 +372,131 @@ func TestADraftOfAnAnnouncement(t *testing.T) {
 
 		// A copy starts from another one.
 		cp := create(map[string]any{"from": id}).want(t, 201, "")
-		if cp.body["id"] == id || cp.body["kind"] != "important" || cp.body["texts"].(map[string]any)["zh-CN"] == nil {
+		if cp.body["id"] == id || cp.body["kind"] != "warning" || cp.body["texts"].(map[string]any)["zh-CN"] == nil {
 			t.Errorf("%s", cp.raw)
 		}
 		root.do("DELETE", "/api/admin/announcements/"+cp.body["id"].(string), nil).want(t, 204, "")
 		root.do("GET", "/api/admin/announcements/"+cp.body["id"].(string), nil).want(t, 404, "not_found")
+	})
+}
+
+// The level of a draft can be changed: what the request leaves out of the bar
+// is the new level's own, and it counts as any change. A general one may have
+// a bar, which is closed like a warning's.
+func TestTheLevelOfAnAnnouncement(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		texts := map[string]any{"en-US": map[string]any{"title": "News", "body": "Now."}}
+		id := announceDraft(t, root, "general", "News")
+		path := "/api/admin/announcements/" + id
+		for i, c := range []struct {
+			kind string
+			bar  bool
+			days float64
+		}{{"warning", true, 7}, {"urgent", true, 30}, {"general", false, 7}} {
+			r := root.do("PUT", path, map[string]any{"rev": i + 1, "kind": c.kind, "lang": "en-US", "texts": texts}).want(t, 200, "")
+			if r.body["kind"] != c.kind || r.body["bar"] != c.bar || r.body["barDays"] != c.days || r.body["rev"] != float64(i+2) {
+				t.Errorf("changed to %s: %s", c.kind, r.raw)
+			}
+		}
+		r := root.do("PUT", path, map[string]any{"rev": 4, "kind": "general", "bar": true, "lang": "en-US", "texts": texts}).want(t, 200, "")
+		if r.body["bar"] != true || r.body["barDays"] != float64(7) {
+			t.Fatalf("%s", r.raw)
+		}
+		sendAnnouncement(t, root, id)
+		if _, bars := shown(t, root); fmt.Sprint(bars) != fmt.Sprint([]string{id}) {
+			t.Errorf("a general one's bar: %v", bars)
+		}
+		sent := root.do("GET", path, nil).want(t, 200, "")
+		if sent.body["barUntil"] != a.clock.Now().Add(7*24*time.Hour).UTC().Format(time.RFC3339) {
+			t.Errorf("%s", sent.raw)
+		}
+		root.do("PUT", path, map[string]any{"rev": 5, "kind": "urgent", "lang": "en-US", "texts": texts}).want(t, 409, "announcement_state")
+		root.do("POST", "/api/announcements/"+id+"/close", nil).want(t, 204, "")
+		if _, bars := shown(t, root); len(bars) != 0 {
+			t.Errorf("closed: %v", bars)
+		}
+	})
+}
+
+// A general one is blue or white; the other levels have their own color.
+// Every answer that describes one says which.
+func TestTheColorOfAnAnnouncement(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		texts := map[string]any{"en-US": map[string]any{"title": "News", "body": "Now."}}
+		create := func(body map[string]any) result { return root.do("POST", "/api/admin/announcements", body) }
+		for kind, want := range map[string]string{"general": "blue", "warning": "amber", "urgent": "red"} {
+			if r := create(map[string]any{"kind": kind}).want(t, 201, ""); r.body["color"] != want {
+				t.Errorf("%s: %s", kind, r.raw)
+			}
+		}
+		for _, bad := range [][2]string{{"general", "amber"}, {"general", "green"}, {"warning", "blue"}, {"urgent", "white"}} {
+			create(map[string]any{"kind": bad[0], "color": bad[1]}).want(t, 400, "invalid")
+		}
+		id := announceDraft(t, root, "general", "News", map[string]any{"color": "white", "bar": true})
+		path := "/api/admin/announcements/" + id
+		body := func(rev int, kind, color string) map[string]any {
+			m := map[string]any{"rev": rev, "kind": kind, "bar": true, "lang": "en-US", "texts": texts}
+			if color != "" {
+				m["color"] = color
+			}
+			return m
+		}
+		root.do("PUT", path, body(1, "warning", "white")).want(t, 400, "invalid")
+		if r := root.do("PUT", path, body(1, "warning", "")).want(t, 200, ""); r.body["color"] != "amber" {
+			t.Errorf("%s", r.raw)
+		}
+		if r := root.do("PUT", path, body(2, "general", "white")).want(t, 200, ""); r.body["color"] != "white" {
+			t.Errorf("%s", r.raw)
+		}
+		if p := root.do("POST", "/api/admin/announcements/preview", body(3, "general", "white")).want(t, 200, ""); p.body["color"] != "white" {
+			t.Errorf("preview: %s", p.raw)
+		}
+		if c := create(map[string]any{"from": id}).want(t, 201, ""); c.body["color"] != "white" {
+			t.Errorf("copy: %s", c.raw)
+		}
+		if c := create(map[string]any{"from": id, "kind": "urgent"}).want(t, 201, ""); c.body["color"] != "red" {
+			t.Errorf("copy at another level: %s", c.raw)
+		}
+		sendAnnouncement(t, root, id)
+		unread := root.do("GET", "/api/notifications/unread", nil).want(t, 200, "")
+		if bar := unread.body["bars"].([]any)[0].(map[string]any); bar["color"] != "white" || bar["level"] != "general" {
+			t.Errorf("bar: %s", unread.raw)
+		}
+		list := root.do("GET", "/api/notifications?kind=announcement", nil).want(t, 200, "")
+		if it := list.body["items"].([]any)[0].(map[string]any); it["payload"].(map[string]any)["color"] != "white" {
+			t.Errorf("center: %s", list.raw)
+		}
+		if r := root.do("GET", "/api/announcements/"+id, nil).want(t, 200, ""); r.body["color"] != "white" {
+			t.Errorf("text: %s", r.raw)
+		}
+	})
+}
+
+// A client reads the text ahead while the bar is shown: that is not reading it.
+func TestReadingAheadDoesNotMarkAnAnnouncementRead(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		id := publishAnnouncement(t, a, root, "urgent", "Update")
+		reads := func() any {
+			return root.do("GET", "/api/admin/announcements/"+id, nil).want(t, 200, "").body["reads"]
+		}
+		r := root.do("GET", "/api/announcements/"+id+"?peek=1", nil).want(t, 200, "")
+		if !strings.Contains(r.body["html"].(string), "<strong>all</strong>") {
+			t.Errorf("%s", r.raw)
+		}
+		if n := unreadCount(t, root); n != 1 || reads() != float64(0) {
+			t.Errorf("after reading ahead: %v unread, %v reads", n, reads())
+		}
+		root.do("GET", "/api/announcements/"+id, nil).want(t, 200, "")
+		if n := unreadCount(t, root); n != 0 || reads() != float64(1) {
+			t.Errorf("after opening: %v unread, %v reads", n, reads())
+		}
+		root.do("GET", "/api/announcements/an_none?peek=1", nil).want(t, 404, "not_found")
 	})
 }
 
@@ -451,7 +572,7 @@ func TestAPollMakesNoQueryForAnnouncements(t *testing.T) {
 		}
 		before := poll()
 		for _, title := range []string{"One", "Two", "Three"} {
-			publishAnnouncement(t, a, root, "important", title)
+			publishAnnouncement(t, a, root, "warning", title)
 		}
 		mem.do("GET", "/api/notifications/unread", nil).want(t, 200, "")
 		after := poll()
@@ -479,7 +600,7 @@ func TestADraftChangedSinceItWasShownIsNotConfirmed(t *testing.T) {
 			return root.do("POST", "/api/admin/confirm", body)
 		}
 		// B saves revision 2, half written.
-		root.do("PUT", "/api/admin/announcements/"+id, map[string]any{"rev": 1, "kind": "critical", "lang": "en-US",
+		root.do("PUT", "/api/admin/announcements/"+id, map[string]any{"rev": 1, "kind": "urgent", "lang": "en-US",
 			"texts": map[string]any{"en-US": map[string]any{"title": "Half", "body": ""}}}).want(t, 200, "")
 		ask(map[string]any{"rev": 1}).want(t, 409, "conflict")
 		ask(nil).want(t, 400, "invalid")
@@ -496,7 +617,7 @@ func TestARetriedChangeIsSeenEvenWhenItIsRefused(t *testing.T) {
 		ctx := context.Background()
 		root := a.setup("root", pw)
 		mem := a.addUser("mem", pw, "member")
-		sent := publishAnnouncement(t, a, root, "important", "Sent")
+		sent := publishAnnouncement(t, a, root, "warning", "Sent")
 		draft := announceDraft(t, root, "general", "Draft")
 		items, bars := shown(t, mem)
 		if len(items) != 1 || len(bars) != 1 {
@@ -527,7 +648,7 @@ func TestARetriedChangeIsSeenEvenWhenItIsRefused(t *testing.T) {
 		}
 
 		// The bar's end, of one withdrawn meanwhile.
-		other := publishAnnouncement(t, a, root, "important", "Other")
+		other := publishAnnouncement(t, a, root, "warning", "Other")
 		if _, bars := shown(t, mem); len(bars) != 1 {
 			t.Fatalf("%v", bars)
 		}
@@ -549,7 +670,7 @@ func TestAFailedFirstReadDoesNotBringClosedBarsBack(t *testing.T) {
 		ctx := context.Background()
 		root := a.setup("root", pw)
 		mem := a.addUser("mem", pw, "member")
-		id := publishAnnouncement(t, a, root, "important", "Closed")
+		id := publishAnnouncement(t, a, root, "warning", "Closed")
 		mem.do("POST", "/api/announcements/"+id+"/close", nil).want(t, 204, "")
 		a.restart(t)
 		a.clock.Advance(time.Hour) // the cached copy of the account is old
@@ -596,7 +717,7 @@ func TestAnnouncementsOutliveTheirSenderAndTheirOrganizations(t *testing.T) {
 		root.putSetting("features.tenancy", true).want(t, 200, "")
 		org := root.do("POST", "/api/admin/tenants", map[string]any{"slug": "acme", "name": "Acme"}).want(t, 201, "").body["id"].(string)
 		now := a.clock.Now()
-		forOrg := store.Announcement{ID: "an_org", State: store.AnnouncementDraft, Kind: store.AnnouncementGeneral, Audience: store.AudienceTenants, Lang: "en-US", Rev: 1,
+		forOrg := store.Announcement{ID: "an_org", State: store.AnnouncementDraft, Kind: store.AnnouncementGeneral, Color: store.AnnouncementBlue, Audience: store.AudienceTenants, Lang: "en-US", Rev: 1,
 			Created: now, Updated: now, Texts: map[string]store.AnnouncementText{"en-US": {Title: "Acme", Body: "x"}}, Tenants: []string{org}}
 		if err := store.InsertAnnouncement(ctx, a.st.Q(), forOrg); err != nil {
 			t.Fatal(err)

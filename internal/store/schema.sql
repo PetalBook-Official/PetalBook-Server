@@ -2409,7 +2409,9 @@ CREATE TABLE announcements (
   -- A template's name; '' otherwise.
   name       TEXT COLLATE "C" NOT NULL DEFAULT '',
   name_key   TEXT COLLATE "C" NOT NULL DEFAULT '',
-  kind       TEXT COLLATE "C" NOT NULL CHECK (kind IN ('general', 'important', 'critical')),
+  kind       TEXT COLLATE "C" NOT NULL CHECK (kind IN ('general', 'warning', 'urgent')),
+  -- The level's color; blue or white for general.
+  color      TEXT COLLATE "C" NOT NULL CHECK (color IN ('blue', 'white', 'amber', 'red')),
   audience   TEXT COLLATE "C" NOT NULL CHECK (audience IN ('all', 'tenants', 'people')),
   bar        BIGINT NOT NULL DEFAULT 0 CHECK (bar IN (0, 1)),
   mail       BIGINT NOT NULL DEFAULT 0 CHECK (mail IN (0, 1)),

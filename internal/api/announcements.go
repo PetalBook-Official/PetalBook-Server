@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -125,12 +126,12 @@ func (h serverHost) Announcements(lc *localapi.Call) (localapi.Announcements, er
 	}
 	var out localapi.Announcements
 	for _, e := range entries {
-		out.Items = append(out.Items, localapi.Announcement{ID: e.Item.ID, Place: e.Item.NoticeID, Level: e.Item.Kind,
+		out.Items = append(out.Items, localapi.Announcement{ID: e.Item.ID, Place: e.Item.NoticeID, Level: e.Item.Kind, Color: e.Item.Color,
 			Title: e.Title, Lang: e.Lang, At: e.Item.Published, Read: e.Read})
 	}
 	slices.SortFunc(out.Items, func(a, b localapi.Announcement) int { return strings.Compare(b.Place, a.Place) })
 	for _, e := range announce.Bars(entries, h.s.now()) {
-		out.Bars = append(out.Bars, localapi.AnnouncementBar{ID: e.Item.ID, Level: e.Item.Kind, Title: e.Title, Lang: e.Lang, Until: rfc3339(e.Item.BarUntil)})
+		out.Bars = append(out.Bars, localapi.AnnouncementBar{ID: e.Item.ID, Level: e.Item.Kind, Color: e.Item.Color, Title: e.Title, Lang: e.Lang, Until: rfc3339(e.Item.BarUntil)})
 	}
 	out.MarkRead = func(ids []string) error {
 		return h.s.markAnnouncements(c.r.Context(), c.user().ID, ids, false)
@@ -178,6 +179,8 @@ func (s *server) readAnnouncement(c *call) {
 	if !ok {
 		return
 	}
+	// A client that reads ahead of the person opening it asks to peek.
+	peek := c.r.URL.Query().Get("peek") == "1"
 	a, err := store.GetAnnouncement(c.r.Context(), s.opt.Store.Q(), e.Item.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		noAnnouncement(c)
@@ -187,7 +190,7 @@ func (s *server) readAnnouncement(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	if !e.Read {
+	if !e.Read && !peek {
 		if err := s.markAnnouncements(c.r.Context(), c.user().ID, []string{a.ID}, false); err != nil {
 			s.fail(c.w, err)
 			return
@@ -196,11 +199,12 @@ func (s *server) readAnnouncement(c *call) {
 	writeJSON(c.w, http.StatusOK, struct {
 		ID    string `json:"id"`
 		Level string `json:"level"`
+		Color string `json:"color"`
 		Title string `json:"title"`
 		HTML  string `json:"html"`
 		Lang  string `json:"lang"`
 		At    string `json:"at"`
-	}{a.ID, a.Kind, a.Texts[e.Lang].Title, publish.Notice(a.Texts[e.Lang].Body, publish.NoticeOptions{}).HTML, e.Lang, rfc3339(a.Published)})
+	}{a.ID, a.Kind, a.Color, a.Texts[e.Lang].Title, publish.Notice(a.Texts[e.Lang].Body, publish.NoticeOptions{}).HTML, e.Lang, rfc3339(a.Published)})
 }
 
 func (s *server) closeAnnouncement(c *call) {
@@ -227,6 +231,7 @@ type announcementText struct {
 // announcementBody is what a draft says, as a request writes it.
 type announcementBody struct {
 	Kind     string                      `json:"kind"`
+	Color    string                      `json:"color"`
 	Audience string                      `json:"audience"`
 	Tenants  []json.RawMessage           `json:"tenants"`
 	People   []json.RawMessage           `json:"people"`
@@ -240,14 +245,25 @@ type announcementBody struct {
 	Zone     string                      `json:"zone"`
 }
 
+// barDaysOf is how long the bar of a level runs unless the draft says.
 func barDaysOf(kind string) int {
-	switch kind {
-	case store.AnnouncementImportant:
-		return 7
-	case store.AnnouncementCritical:
+	if kind == store.AnnouncementUrgent {
 		return 30
 	}
-	return 0
+	return 7
+}
+
+// colorsOf are the colors of a level, its own first.
+func colorsOf(kind string) []string {
+	switch kind {
+	case store.AnnouncementGeneral:
+		return []string{store.AnnouncementBlue, store.AnnouncementWhite}
+	case store.AnnouncementWarning:
+		return []string{store.AnnouncementAmber}
+	case store.AnnouncementUrgent:
+		return []string{store.AnnouncementRed}
+	}
+	return nil
 }
 
 func offeredLanguage(tag string) bool {
@@ -258,10 +274,13 @@ func offeredLanguage(tag string) bool {
 // be a draft ("" when it can). What keeps a draft from being sent is
 // announce.Check's, not this.
 func (b announcementBody) draft(a *store.Announcement) string {
-	switch b.Kind {
-	case store.AnnouncementGeneral, store.AnnouncementImportant, store.AnnouncementCritical:
-	default:
-		return "The kind is general, important or critical."
+	colors := colorsOf(b.Kind)
+	if colors == nil {
+		return "The kind is general, warning or urgent."
+	}
+	color := cmp.Or(b.Color, colors[0])
+	if !slices.Contains(colors, color) {
+		return "A general announcement is blue or white; a warning is amber and an urgent one red."
 	}
 	if b.Audience != "" && b.Audience != store.AudienceAll || len(b.Tenants) > 0 || len(b.People) > 0 {
 		return "Choosing recipients is not available yet: an announcement goes to everyone."
@@ -269,20 +288,17 @@ func (b announcementBody) draft(a *store.Announcement) string {
 	if b.Mail {
 		return "E-mail is not available for announcements yet."
 	}
-	a.Kind, a.Audience, a.Mail = b.Kind, store.AudienceAll, false
+	a.Kind, a.Color, a.Audience, a.Mail = b.Kind, color, store.AudienceAll, false
 
 	a.Bar = b.Kind != store.AnnouncementGeneral
 	if b.Bar != nil {
 		a.Bar = *b.Bar
 	}
-	switch {
-	case a.Bar && b.Kind == store.AnnouncementGeneral:
-		return "A general announcement has no bar."
-	case !a.Bar && b.Kind == store.AnnouncementCritical:
-		return "The bar of a security or major change cannot be switched off."
+	if !a.Bar && b.Kind == store.AnnouncementUrgent {
+		return "The bar of an urgent announcement cannot be switched off."
 	}
 	a.BarDays = barDaysOf(b.Kind)
-	if b.BarDays != nil && b.Kind != store.AnnouncementGeneral {
+	if b.BarDays != nil {
 		if *b.BarDays < 1 || *b.BarDays > maxBarDays {
 			return "The bar runs from 1 to 90 days."
 		}
@@ -336,7 +352,7 @@ func (b announcementBody) draft(a *store.Announcement) string {
 
 // bodyOf is a draft as a request would write it, to be copied from.
 func bodyOf(a store.Announcement) announcementBody {
-	b := announcementBody{Kind: a.Kind, Lang: a.Lang, Zone: a.Zone, Texts: map[string]announcementText{}, Starts: optionalTime(a.Starts), Ends: optionalTime(a.Ends)}
+	b := announcementBody{Kind: a.Kind, Color: a.Color, Lang: a.Lang, Zone: a.Zone, Texts: map[string]announcementText{}, Starts: optionalTime(a.Starts), Ends: optionalTime(a.Ends)}
 	bar, days := a.Bar, a.BarDays
 	b.Bar = &bar
 	if days > 0 {
@@ -365,6 +381,7 @@ type announcementHead struct {
 	ID        string   `json:"id"`
 	State     string   `json:"state"`
 	Kind      string   `json:"kind"`
+	Color     string   `json:"color"`
 	Audience  string   `json:"audience"`
 	Bar       bool     `json:"bar"`
 	BarDays   int      `json:"barDays"`
@@ -408,7 +425,7 @@ func (s *server) announcementHeads(ctx context.Context, rows []store.Announcemen
 	}
 	out := make([]announcementHead, len(rows))
 	for i, a := range rows {
-		h := announcementHead{ID: a.ID, State: a.State, Kind: a.Kind, Audience: a.Audience, Bar: a.Bar, BarDays: a.BarDays, BarUntil: optionalTime(a.BarUntil),
+		h := announcementHead{ID: a.ID, State: a.State, Kind: a.Kind, Color: a.Color, Audience: a.Audience, Bar: a.Bar, BarDays: a.BarDays, BarUntil: optionalTime(a.BarUntil),
 			Mail: a.Mail, Lang: a.Lang, Starts: optionalTime(a.Starts), Ends: optionalTime(a.Ends), Zone: a.Zone, Rev: a.Rev,
 			Published: optionalTime(a.Published), Withdrawn: optionalTime(a.Withdrawn), Created: rfc3339(a.Created), Updated: rfc3339(a.Updated)}
 		if p, ok := people[a.SentBy]; ok {
@@ -548,7 +565,10 @@ func (s *server) adminCreateAnnouncement(c *call) {
 		}
 		from := bodyOf(source)
 		if b.Kind != "" && b.Kind != from.Kind {
-			from.Kind, from.Bar, from.BarDays = b.Kind, nil, nil
+			from.Kind, from.Color, from.Bar, from.BarDays = b.Kind, "", nil, nil
+		}
+		if b.Color != "" {
+			from.Color = b.Color
 		}
 		if b.Lang != "" {
 			from.Lang = b.Lang
@@ -662,10 +682,11 @@ func (s *server) adminPreviewAnnouncement(c *call) {
 		languages[l] = language{t.Title, publish.Notice(t.Body, publish.NoticeOptions{}).HTML}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
+		Color     string              `json:"color"`
 		Languages map[string]language `json:"languages"`
 		Problems  []announce.Problem  `json:"problems"`
 		Hosts     []string            `json:"hosts"`
-	}{languages, announce.Check(a.Texts, a.Lang), announce.Hosts(a.Texts)})
+	}{a.Color, languages, announce.Check(a.Texts, a.Lang), announce.Hosts(a.Texts)})
 }
 
 // announcementProblems answers 400 for a draft that cannot be sent.

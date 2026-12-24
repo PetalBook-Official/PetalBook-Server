@@ -74,7 +74,7 @@ func TestWhichTextAPersonReads(t *testing.T) {
 	}
 }
 
-func TestBarsAreTheCriticalFirstThenTheNewestAtMostThree(t *testing.T) {
+func TestBarsAreTheUrgentFirstThenTheNewestAtMostThree(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 	mk := func(id, kind string, day int) *Item {
@@ -83,7 +83,7 @@ func TestBarsAreTheCriticalFirstThenTheNewestAtMostThree(t *testing.T) {
 			Bar: kind != "general", BarUntil: at.Add(30 * 24 * time.Hour)}
 	}
 	// Newest first, as the list is loaded.
-	items := []*Item{mk("g", "general", 9), mk("i2", "important", 8), mk("closed", "critical", 7), mk("c1", "critical", 6), mk("i1", "important", 5), mk("c0", "critical", 4), mk("i0", "important", 3)}
+	items := []*Item{mk("g", "general", 9), mk("i2", "warning", 8), mk("closed", "urgent", 7), mk("c1", "urgent", 6), mk("i1", "warning", 5), mk("c0", "urgent", 4), mk("i0", "warning", 3)}
 	entries := For(items, Person{ID: "u", Created: items[len(items)-1].Published.Add(-time.Hour)}, map[string]bool{"closed": true, "i2": false}, "en-US", now)
 	var bars []string
 	for _, b := range Bars(entries, now) {

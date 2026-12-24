@@ -22,11 +22,20 @@ const (
 	AnnouncementTemplate  = "template"
 )
 
-// The kinds.
+// The kinds: the levels, the lowest first.
 const (
-	AnnouncementGeneral   = "general"
-	AnnouncementImportant = "important"
-	AnnouncementCritical  = "critical"
+	AnnouncementGeneral = "general"
+	AnnouncementWarning = "warning"
+	AnnouncementUrgent  = "urgent"
+)
+
+// The colors: blue or white for a general one, amber for a warning, red for an
+// urgent one.
+const (
+	AnnouncementBlue  = "blue"
+	AnnouncementWhite = "white"
+	AnnouncementAmber = "amber"
+	AnnouncementRed   = "red"
 )
 
 // The audiences. The kind of audience is a column, never derived from the list
@@ -49,9 +58,10 @@ type AnnouncementText struct {
 // Announcement is one row with its texts and targets. A time that is not set
 // is zero.
 type Announcement struct {
-	ID, Tenant, State, Kind, Audience string
-	Bar, Mail                         bool
-	BarDays                           int
+	ID, Tenant, State, Kind, Color string
+	Audience                       string
+	Bar, Mail                      bool
+	BarDays                        int
 	// Lang is the default language.
 	Lang                           string
 	Starts, Ends                   time.Time
@@ -65,13 +75,13 @@ type Announcement struct {
 	Tenants, Users                 []string
 }
 
-const announcementCols = `id, tenant_id, state, kind, audience, bar, mail, bar_days, lang, starts, ends, zone, published, bar_until, withdrawn, notice_id, rev, made_by, sent_by, created, updated`
+const announcementCols = `id, tenant_id, state, kind, color, audience, bar, mail, bar_days, lang, starts, ends, zone, published, bar_until, withdrawn, notice_id, rev, made_by, sent_by, created, updated`
 
 func scanAnnouncement(sc interface{ Scan(...any) error }) (Announcement, error) {
 	var a Announcement
 	var bar, mail, days, created, updated int64
 	var starts, ends, published, barUntil, withdrawn sql.NullInt64
-	err := sc.Scan(&a.ID, &a.Tenant, &a.State, &a.Kind, &a.Audience, &bar, &mail, &days, &a.Lang, &starts, &ends, &a.Zone,
+	err := sc.Scan(&a.ID, &a.Tenant, &a.State, &a.Kind, &a.Color, &a.Audience, &bar, &mail, &days, &a.Lang, &starts, &ends, &a.Zone,
 		&published, &barUntil, &withdrawn, &a.NoticeID, &a.Rev, &a.MadeBy, &a.SentBy, &created, &updated)
 	if err != nil {
 		return a, mapNoRows(err)
@@ -84,8 +94,8 @@ func scanAnnouncement(sc interface{ Scan(...any) error }) (Announcement, error) 
 
 // InsertAnnouncement adds a draft with its texts and targets. Call it inside Tx.
 func InsertAnnouncement(ctx context.Context, q Q, a Announcement) error {
-	if _, err := q.Exec(ctx, `INSERT INTO announcements (`+announcementCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', ?, ?, '', ?, ?)`,
-		a.ID, a.Tenant, a.State, a.Kind, a.Audience, b2i(a.Bar), b2i(a.Mail), a.BarDays, a.Lang, nullMS(a.Starts), nullMS(a.Ends), a.Zone,
+	if _, err := q.Exec(ctx, `INSERT INTO announcements (`+announcementCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', ?, ?, '', ?, ?)`,
+		a.ID, a.Tenant, a.State, a.Kind, a.Color, a.Audience, b2i(a.Bar), b2i(a.Mail), a.BarDays, a.Lang, nullMS(a.Starts), nullMS(a.Ends), a.Zone,
 		a.Rev, a.MadeBy, ms(a.Created), ms(a.Updated)); err != nil {
 		return err
 	}
@@ -112,9 +122,9 @@ func putAnnouncementParts(ctx context.Context, q Q, a Announcement) error {
 // of revision a.Rev, and moves it to the next one: ErrAnnouncementChanged
 // otherwise. Call it inside Tx.
 func SaveAnnouncementDraft(ctx context.Context, q Q, a Announcement) error {
-	res, err := q.Exec(ctx, `UPDATE announcements SET kind = ?, audience = ?, bar = ?, mail = ?, bar_days = ?, lang = ?, starts = ?, ends = ?, zone = ?,
+	res, err := q.Exec(ctx, `UPDATE announcements SET kind = ?, color = ?, audience = ?, bar = ?, mail = ?, bar_days = ?, lang = ?, starts = ?, ends = ?, zone = ?,
 		rev = rev + 1, updated = ? WHERE id = ? AND state = ? AND rev = ?`,
-		a.Kind, a.Audience, b2i(a.Bar), b2i(a.Mail), a.BarDays, a.Lang, nullMS(a.Starts), nullMS(a.Ends), a.Zone, ms(a.Updated), a.ID, AnnouncementDraft, a.Rev)
+		a.Kind, a.Color, a.Audience, b2i(a.Bar), b2i(a.Mail), a.BarDays, a.Lang, nullMS(a.Starts), nullMS(a.Ends), a.Zone, ms(a.Updated), a.ID, AnnouncementDraft, a.Rev)
 	if err != nil {
 		return err
 	}
