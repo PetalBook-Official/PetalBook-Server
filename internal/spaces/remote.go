@@ -102,6 +102,8 @@ type ConnectRequest struct {
 	Provider, Via, UserID string
 	// Mode is the storage mode asked for a new space (CreateWithRemote); "" for none.
 	Mode string
+	// repoID is the provider's id the repository has to have still; 0 for any.
+	repoID int64
 }
 
 func (m *Manager) knownHosts(id string) string {
@@ -160,18 +162,23 @@ func (m *Manager) credential(id string, r *store.Remote) gitstore.Credential {
 			m.mu.Lock()
 			staging := m.staging[id]
 			m.mu.Unlock()
-			now := row
-			if row.TargetID != "" && row.InstallationID != 0 {
-				// The App may have been installed again since the space was opened: the
-				// target knows by which installation it is reached.
-				if t, err := store.GetStorageTarget(ctx, m.opt.Store.Q(), row.TargetID); err == nil && t.InstallationID != 0 {
-					now.InstallationID = t.InstallationID
-				}
-			}
+			now := m.connectionRow(ctx, row)
 			return p.GitToken(ctx, &now, staging)
 		}}
 	}
 	return nil
+}
+
+// connectionRow is the row of a connection as it is used now: the App may have
+// been installed again since the space was opened, and the target knows by which
+// installation it is reached.
+func (m *Manager) connectionRow(ctx context.Context, row store.Remote) store.Remote {
+	if row.TargetID != "" && row.InstallationID != 0 {
+		if t, err := store.GetStorageTarget(ctx, m.opt.Store.Q(), row.TargetID); err == nil && t.InstallationID != 0 {
+			row.InstallationID = t.InstallationID
+		}
+	}
+	return row
 }
 
 // connectionGitUser is the user name Git is given with a provider's token. A
@@ -200,20 +207,76 @@ func (m *Manager) connectionGitUser(prov string) string {
 	return ""
 }
 
-// resetLastGood runs before a space is opened: a clone whose origin is not the
-// row's address (a connection that was not undone) keeps another remote's last
-// accepted commit, which would read as a rewritten history. The row's replaces it.
-func (m *Manager) resetLastGood(ctx context.Context, id, root string, r *store.Remote) {
-	if r.LastGood == "" {
-		return
+// readyClone runs before a space that follows the remote of r is opened, and
+// settles what a kill left of a change of its remote: the row says which one it
+// follows, and the clone may not be there yet or no longer.
+//
+// A clone whose origin is not the row's address (a connection that was not
+// undone) keeps another remote's last accepted commit, which would read as a
+// rewritten history: the row's replaces it.
+//
+// A clone with no origin was local (it was being disconnected, or moved to the
+// server). What was saved in it counts as saved once it is in the journal, and
+// opened as one that follows a remote the space would take that back as a change
+// that was never pushed. So it is opened as the local space it was first, which
+// commits it; the first sync sends the commits to the remote.
+func (m *Manager) readyClone(ctx context.Context, id, root string, r *store.Remote, opt space.Options) error {
+	out, stderr, err := m.gitRunner().Run(ctx, gitstore.Cmd{Dir: root, Args: []string{"remote", "get-url", "origin"}, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
+	none := err != nil && strings.Contains(stderr, "No such remote")
+	if err != nil && !none {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		m.log.Warn("could not read which remote a space's clone has", "space", id, "error", err, "stderr", gitstore.Scrub(stderr))
+		return nil // the open says what is wrong with it
+	}
+	if none {
+		local := opt
+		local.NoServiceWrites = true // only what people saved is committed
+		sp, err := space.Open(local)
+		if err != nil {
+			return err
+		}
+		err = sp.Flush()
+		if cerr := sp.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fmt.Errorf("what was saved before the space's remote was recorded could not be committed: %w", err)
+		}
+		m.log.Info("a space whose clone had no remote yet was settled before it follows its remote", "space", id)
+		return nil
+	}
+	if r.LastGood == "" || strings.TrimSpace(out) == r.URL {
+		return nil
 	}
 	repo := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
-	if url := repo.RemoteURL(ctx); url == "" || url == r.URL {
-		return
-	}
 	if err := repo.WriteLastGood(ctx, r.Branch, r.LastGood); err != nil {
 		m.log.Warn("could not restore the last good commit of a space's remote", "space", id, "error", err)
 	}
+	return nil
+}
+
+// disconnectClone makes an open space local while its row still names a remote,
+// and puts that on the disk: it is what readyClone goes by after a crash.
+func (m *Manager) disconnectClone(id string, sp *space.Space) error {
+	if err := sp.Disconnect(); err != nil {
+		return err
+	}
+	root, _ := m.paths(id)
+	git := filepath.Join(root, ".git")
+	if err := errors.Join(syncDir(git), syncFile(filepath.Join(git, "config"))); err != nil {
+		m.log.Warn("could not flush the configuration of a space's clone", "space", id, "error", err)
+	}
+	return nil
+}
+
+func syncFile(name string) error {
+	f, err := os.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
 }
 
 func statusOf(r *store.Remote) space.RemoteStatus {
@@ -446,8 +509,11 @@ func (m *Manager) SSHKey(ctx context.Context, h *Handle, rotate bool) (publicKey
 		return "", "", err
 	}
 	id := h.Info.ID
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
+	m.keyMu.Lock()
+	defer m.keyMu.Unlock()
 	r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return "", "", err
@@ -506,112 +572,14 @@ func providerOf(req ConnectRequest) string {
 }
 
 // Connect makes the space follow a remote repository. It does not return
-// until the space and the remote agree (see space.Connect).
+// until the space and the remote agree (see space.Connect), or the connection
+// has failed; a client that leaves does not end it (connectjob.go).
 func (m *Manager) Connect(ctx context.Context, h *Handle, req ConnectRequest) (*RemoteView, error) {
-	if m.single != nil {
-		return nil, ErrNotFound
-	}
-	box, err := m.box()
+	_, done, err := m.StartConnect(ctx, h, req)
 	if err != nil {
 		return nil, err
 	}
-	id := h.Info.ID
-	// One connection of a space at a time, and none while it is being moved.
-	if err := m.beginConnect(id); err != nil {
-		return nil, err
-	}
-	defer m.endConnect(id)
-	tenant, err := m.spaceTenant(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if req.UserID != "" {
-		ok, err := m.manages(ctx, req.UserID, id)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, ErrForbidden // the right was lost since the space was opened
-		}
-	}
-	to, err := m.connectTarget(ctx, id, req)
-	if err != nil {
-		return nil, err
-	}
-	// The address, once taken for a push, is this space's until the connection
-	// has ended: two spaces that upload to one repository would both push into it.
-	defer m.releaseRepos(id)
-	a, err := m.lockedAttempt(ctx, id, req, to, box)
-	if err != nil {
-		return nil, err
-	}
-	// A client that leaves must not end an upload or a switch half way.
-	ctx, cancel := m.connectContext(ctx)
-	defer cancel()
-
-	// What the repository holds is asked without any lock. A host key that is
-	// not the one of the remote followed now is kept apart until the switch.
-	kh := m.knownHosts(id)
-	hosts := kh
-	if a.old == nil || a.old.URL != a.row.URL {
-		hosts = kh + ".new"
-		os.Remove(hosts)
-		defer os.Remove(kh + ".new")
-	}
-	tip, err := m.remoteTip(ctx, id, &a.row, m.credentialAt(id, &a.row, hosts))
-	if err != nil {
-		return nil, m.plainConnectError(id, asConnectFailure(err))
-	}
-	wants, err := m.wantsHistory(ctx, id, h.Space, &a.row, a.old, tip)
-	if err != nil {
-		return nil, err
-	}
-	if !wants {
-		m.remoteMu.Lock()
-		defer m.remoteMu.Unlock()
-		// The question to the repository and the wait for the lock take time.
-		if err := m.stillConnectable(ctx, h, req, tenant); err != nil {
-			return nil, err
-		}
-		if a, err = m.connectAttempt(ctx, id, req, to, box); err != nil {
-			return nil, err
-		}
-		return m.finishConnect(ctx, h, a, "")
-	}
-
-	// The history goes now, while the space works as usual and other spaces can
-	// be connected; the switch below has only what was written since to push.
-	pushed, err := m.uploadHistory(ctx, h, a, hosts, req, tenant, to)
-	if err != nil {
-		return nil, err
-	}
-	// Everything is asked again, as it is now.
-	now, err := m.askAgain(ctx, h, req, tenant, to)
-	if err != nil {
-		return nil, err
-	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
-	if err := m.stillConnectable(ctx, h, req, tenant); err != nil {
-		return nil, err
-	}
-	again, err := m.connectAttempt(ctx, id, req, now, box)
-	if err != nil {
-		return nil, err
-	}
-	if !sameFollowed(a.stored, again.stored) {
-		return nil, connectConflict("its remote was changed meanwhile")
-	}
-	if tip, err = m.remoteTip(ctx, id, &again.row, m.credentialAt(id, &again.row, hosts)); err != nil {
-		return nil, m.plainConnectError(id, asConnectFailure(err))
-	}
-	if err := m.onlyOurs(ctx, id, tip, pushed); err != nil {
-		return nil, err
-	}
-	if err := m.stillOurs(ctx, id, pushed); err != nil {
-		return nil, err
-	}
-	return m.finishConnect(ctx, h, again, hosts)
+	return m.ConnectOutcome(context.WithoutCancel(ctx), <-done)
 }
 
 // connectTarget is where a connect request leads.
@@ -627,17 +595,6 @@ func (t connectTarget) repoID() int64 {
 	}
 	return t.cred.RepoID
 }
-
-// connectContext is ctx for the work of a connection: it goes on when the
-// request ends, within Options.ConnectDeadline and until the manager closes.
-func (m *Manager) connectContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.opt.ConnectDeadline)
-	stop := context.AfterFunc(m.closedCtx(), cancel)
-	return ctx, func() { stop(); cancel() }
-}
-
-// ConnectBound is how long Connect may take at most, but for undoing it.
-func (m *Manager) ConnectBound() time.Duration { return m.opt.ConnectDeadline }
 
 // connectPolicy asks what the server's own settings say of a connect request;
 // nothing of it uses the network. It returns the address of a plain remote.
@@ -705,8 +662,11 @@ type connectAttempt struct {
 }
 
 func (m *Manager) lockedAttempt(ctx context.Context, id string, req ConnectRequest, to connectTarget, box sealer) (*connectAttempt, error) {
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	if err := lk.LockContext(ctx); err != nil {
+		return nil, err
+	}
+	defer lk.Unlock()
 	return m.connectAttempt(ctx, id, req, to, box)
 }
 
@@ -741,8 +701,10 @@ func (m *Manager) checkTarget(ctx context.Context, id string, req ConnectRequest
 // there: not earlier, so that nobody is kept off an address by a connection
 // that has pushed nothing yet.
 func (m *Manager) claimRepo(ctx context.Context, id string, req ConnectRequest, to connectTarget) error {
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	if err := m.claimMu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer m.claimMu.Unlock()
 	if err := m.checkTarget(ctx, id, req, to); err != nil {
 		return err
 	}
@@ -750,7 +712,7 @@ func (m *Manager) claimRepo(ctx context.Context, id string, req ConnectRequest, 
 }
 
 // connectAttempt checks that the repository may be taken and builds the row.
-// The caller holds remoteMu.
+// What it says holds only for a caller that holds the space's remote lock.
 func (m *Manager) connectAttempt(ctx context.Context, id string, req ConnectRequest, to connectTarget, box sealer) (*connectAttempt, error) {
 	remote, ghCred, branch := to.remote, to.cred, to.branch
 	if err := m.checkTarget(ctx, id, req, to); err != nil {
@@ -806,25 +768,7 @@ func (m *Manager) connectAttempt(ctx context.Context, id string, req ConnectRequ
 		}
 		row.CredType = CredSSH
 		if row.PrivKeyEnc == "" {
-			k, err := gitstore.GenerateSSHKey("petalbook-" + id)
-			if err != nil {
-				return nil, err
-			}
-			if row.PrivKeyEnc, err = box.Seal(id, "ssh-key", k.Private); err != nil {
-				return nil, err
-			}
-			row.PubKey = k.Public
-			// Kept even if connecting fails, so the public key can be added to the
-			// repository. For a space that is connected already (it is changing
-			// from a token to a key) only the key is added to its row: the row
-			// keeps saying what the space follows until the new connection works.
-			keyOnly := row
-			keyOnly.URL, keyOnly.State, keyOnly.Updated = "", store.RemoteLocal, m.opt.Now()
-			if old != nil && old.Connected() {
-				keyOnly = *old
-				keyOnly.PrivKeyEnc, keyOnly.PubKey = row.PrivKeyEnc, row.PubKey
-			}
-			if err := store.PutRemote(ctx, m.opt.Store.Q(), keyOnly); err != nil {
+			if err := m.firstKey(ctx, id, &row, box); err != nil {
 				return nil, err
 			}
 		}
@@ -847,28 +791,71 @@ func (m *Manager) connectAttempt(ctx context.Context, id string, req ConnectRequ
 	return &connectAttempt{row: row, old: old, stored: stored}, nil
 }
 
+// firstKey gives row the space's SSH key, making one when it has none yet.
+func (m *Manager) firstKey(ctx context.Context, id string, row *store.Remote, box sealer) error {
+	m.keyMu.Lock()
+	defer m.keyMu.Unlock()
+	// Another request may have made it since the row was read.
+	cur, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if err == nil && cur.PrivKeyEnc != "" {
+		row.PrivKeyEnc, row.PubKey = cur.PrivKeyEnc, cur.PubKey
+		return nil
+	}
+	k, err := gitstore.GenerateSSHKey("petalbook-" + id)
+	if err != nil {
+		return err
+	}
+	if row.PrivKeyEnc, err = box.Seal(id, "ssh-key", k.Private); err != nil {
+		return err
+	}
+	row.PubKey = k.Public
+	// Kept even if connecting fails, so the public key can be added to the
+	// repository. For a space that is connected already (it is changing from a
+	// token to a key) only the key is added to its row: the row keeps saying
+	// what the space follows until the new connection works.
+	keyOnly := *row
+	keyOnly.URL, keyOnly.State, keyOnly.Updated = "", store.RemoteLocal, m.opt.Now()
+	if err == nil && cur.Connected() {
+		keyOnly = *cur
+		keyOnly.PrivKeyEnc, keyOnly.PubKey = row.PrivKeyEnc, row.PubKey
+	}
+	return store.PutRemote(ctx, m.opt.Store.Q(), keyOnly)
+}
+
 // finishConnect switches the space to the remote of the attempt. uploaded is
 // the known_hosts file the history was uploaded with, "" when nothing was
-// uploaded ahead. The caller holds remoteMu.
+// uploaded ahead. The caller holds the space's remote lock.
 func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttempt, uploaded string) (*RemoteView, error) {
 	id, row, old := h.Info.ID, a.row, a.old
 	restoreHosts, dropOldHosts := func() {}, func() {}
-	switch kh := m.knownHosts(id); {
-	case row.CredType == CredSSH && old != nil && old.URL != row.URL:
+	kh := m.knownHosts(id)
+	moved := old == nil || old.URL != row.URL
+	switch {
+	case row.CredType == CredSSH && old != nil && moved:
 		// Host keys are trusted per connection: a changed address starts afresh.
 		// The old file is set aside, not deleted, until the new connection works:
 		// if it fails the space keeps following the old remote with the host key
-		// it trusted.
-		if err := os.Rename(kh, kh+".old"); err == nil {
-			restoreHosts = func() { os.Rename(kh+".old", kh) }
-			dropOldHosts = func() { os.Remove(kh + ".old") }
+		// it trusted. One set aside by a switch that was cut is that key: it is
+		// not written over.
+		if _, err := os.Stat(kh + ".old"); errors.Is(err, os.ErrNotExist) {
+			os.Rename(kh, kh+".old")
 		}
+		restoreHosts = func() { os.Rename(kh+".old", kh) }
+		dropOldHosts = func() { os.Remove(kh + ".old") }
 	case row.CredType == CredConnection && old != nil && old.CredType == CredSSH:
 		dropOldHosts = func() { os.Remove(kh) }
 	}
-	if row.CredType == CredSSH && uploaded != "" && uploaded != m.knownHosts(id) {
-		// The host key the upload trusted is the one the switch is held to.
-		if err := os.Rename(uploaded, m.knownHosts(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if row.CredType == CredSSH && moved {
+		// The host key the job asked the repository with is the one the switch is
+		// held to. It is copied: a later run needs it when this switch fails.
+		b, err := os.ReadFile(kh + ".new")
+		if err == nil {
+			err = os.WriteFile(kh, b, 0o600)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			restoreHosts()
 			return nil, err
 		}
@@ -891,6 +878,10 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 	st, _ := h.Space.Remote()
 	row.State, row.LastGood, row.LastSync = st.State, st.LastGood, st.LastSync
 	err := m.moveHook(ctx, id, "connect:switched")
+	if errors.Is(err, ErrMoveCrash) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if err == nil {
 		// The space follows the new remote by now: the row is stored whatever
 		// has become of the request.
@@ -903,9 +894,13 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 		if berr := m.followBefore(ctx, id, h.Space, old); berr != nil {
 			m.log.Error("a space could not follow what it followed after its new remote could not be stored", "space", id, "error", berr)
 			berr = m.plainConnectError(id, berr)
-			return nil, errors.Join(err, fmt.Errorf("the space could not be put back on its old remote (it still has everything, and the next start follows the old remote): %w", berr))
+			return nil, finalError{errors.Join(err, fmt.Errorf("the space could not be put back on its old remote (it still has everything, and the next start follows the old remote): %w", berr))}
 		}
-		return nil, err
+		return nil, finalError{err}
+	}
+	if err := m.moveHook(ctx, id, "connect:stored"); errors.Is(err, ErrMoveCrash) {
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	g.release()
 	dropOldHosts()
@@ -953,8 +948,12 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	if err := m.CheckRemoval(ctx, id); err != nil {
 		return err
 	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
+	if err := m.refuseWhileMoving(id); err != nil {
+		return err // a connection was asked for while the lock was waited for
+	}
 	// Attachments in their own repository are read through the space's remote;
 	// without one the space could not serve them.
 	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err == nil && row.URL != "" {
@@ -969,13 +968,17 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	if err := h.Space.MakeFull(ctx); err != nil {
 		return err
 	}
-	if err := h.Space.Disconnect(); err != nil {
+	if err := m.disconnectClone(id, h.Space); err != nil {
 		return err
 	}
 	if old, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); err == nil {
 		m.dropHook(ctx, old)
 	}
 	if err := store.DeleteRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); err != nil {
+		return err
+	}
+	// The token of a connection that failed is a credential too.
+	if err := store.ForgetRemoteAttempt(ctx, m.opt.Store.Q(), id); err != nil {
 		return err
 	}
 	os.Remove(m.knownHosts(id))

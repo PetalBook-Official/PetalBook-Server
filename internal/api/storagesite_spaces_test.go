@@ -59,14 +59,16 @@ func TestTheSiteRepositoriesAreNamedFromTheOwnerAndTheSpace(t *testing.T) {
 		}
 		// Taken with the suffix too: the id alone.
 		next()
-		a.fake.FailCreate = func(owner, name string) int {
-			if strings.HasPrefix(name, slug+"-delta") {
-				return 422
+		a.fake.Set(func() {
+			a.fake.FailCreate = func(owner, name string) int {
+				if strings.HasPrefix(name, slug+"-delta") {
+					return 422
+				}
+				return 0
 			}
-			return 0
-		}
+		})
 		id3 := idOf(mkAtSite(f.memB, "Delta").want(t, 201, ""))
-		a.fake.FailCreate = nil
+		a.fake.Set(func() { a.fake.FailCreate = nil })
 		if !repoNamed(a, "storage-gh", strings.ToLower(id3)) {
 			t.Fatalf("no repository named by the id %s", id3)
 		}
@@ -254,6 +256,11 @@ func TestASpaceMovesIntoTheSiteOrganisationAndItsQuotaIsCheckedFirst(t *testing.
 		b := f.admB.do("POST", "/api/admin/bulk", map[string]any{"confirm": c.body["confirm"]}).want(t, 202, "")
 		if bj := waitJob(t, f.admB, b.body["job"].(map[string]any)["id"].(string)); bj["state"] != "done" || len(bj["failed"].([]any)) != 0 {
 			t.Fatalf("%v", bj)
+		}
+		// The bulk job ends when each space has a move of its own.
+		mv := f.memB.do("GET", "/api/spaces/"+srv+"/storage/move", nil).want(t, 200, "").body["job"].(map[string]any)
+		if mj := waitJob(t, f.admB, mv["id"].(string)); mj["state"] != "done" || mj["error"] != "" {
+			t.Fatalf("%v", mj)
 		}
 		if !repoNamed(a, "storage-gh", slug+"-stays") {
 			t.Fatal("the bulk move made no repository")

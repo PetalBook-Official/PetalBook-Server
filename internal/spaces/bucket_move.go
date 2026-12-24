@@ -49,10 +49,6 @@ const (
 // ViaBucket is the "via" of the params of a move that goes to or from the bucket.
 const ViaBucket = "bucket"
 
-func bucketMoveParams(direction string) []byte {
-	return assetMoveParamsOfVia(direction, ViaBucket)
-}
-
 // viaBucket reports whether a move's job is one of the bucket's.
 func viaBucket(j *store.Job) bool { return paramsOf(j).Via == ViaBucket }
 
@@ -64,20 +60,20 @@ func (m *Manager) StartMove(ctx context.Context, h *Handle, byID, byName string)
 
 // StartMoveTo starts moving the attachments of the space into the place to
 // names: its attachment repository (the default) or the site's bucket.
-func (m *Manager) StartMoveTo(ctx context.Context, h *Handle, to, byID, byName string) (*AssetsView, bool, error) {
+func (m *Manager) StartMoveTo(ctx context.Context, h *Handle, to, byID, byName string, opts ...MoveOption) (*AssetsView, bool, error) {
 	switch to {
 	case "", ToRepository:
 		if m.bucketActive(ctx, h.Info.ID) != nil {
 			return nil, false, assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
 		}
-		return m.startMoveRepository(ctx, h, byID, byName)
+		return m.startMoveRepository(ctx, h, byID, byName, opts...)
 	case ToBucket:
-		return m.startMoveBucket(ctx, h, byID, byName)
+		return m.startMoveBucket(ctx, h, byID, byName, opts...)
 	}
 	return nil, false, fmt.Errorf("%w: to is \"repository\" or \"bucket\"", ErrInvalid)
 }
 
-func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName string) (*AssetsView, bool, error) {
+func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName string, opts ...MoveOption) (*AssetsView, bool, error) {
 	if m.single != nil {
 		return nil, false, ErrNotFound
 	}
@@ -100,8 +96,9 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 	if err != nil {
 		return nil, false, err
 	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
 	if _, err := m.needSpaceRemote(ctx, id); err != nil {
 		return nil, false, err
 	}
@@ -129,6 +126,21 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 			return m.bucketView2(ctx, cur), false, nil
 		}
 	}
+	// Asked before the space is placed: a refused move leaves it as it was.
+	if !slices.Contains(opts, ExemptFromCooldown) {
+		until, err := m.retryAt(ctx, MoveKind, id)
+		if err != nil {
+			return nil, false, err
+		}
+		if !until.IsZero() {
+			return nil, false, &CooldownError{Until: until}
+		}
+	}
+	params, err := m.assetMoveParamsOf(ctx, MoveIn, ViaBucket, opts...)
+	if err != nil {
+		return nil, false, err
+	}
+	before, placed := cur, cur == nil || !cur.Active()
 	if err := m.placeInBucket(ctx, id); err != nil {
 		return nil, false, err
 	}
@@ -161,9 +173,18 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 		m.clearMoving(id)
 		return nil, false, err
 	}
-	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: bucketMoveParams(MoveIn),
+	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: params,
 		MadeBy: byID, MadeByName: byName, Total: int64(len(files)), BytesTotal: bytes})
 	if err != nil {
+		if placed {
+			// No move will come: the space stops using the bucket again.
+			if perr := store.UnplaceSpaceBucket(context.WithoutCancel(ctx), m.opt.Store.Q(), id, before); perr != nil {
+				m.log.Warn("could not take a space out of the bucket after its move was refused", "space", id, "error", perr)
+			} else {
+				m.noteBucketPlaced(id, false)
+				h.Space.SetAssets(nil)
+			}
+		}
 		m.clearMoving(id)
 		if rerr := store.SetBucketMoveJob(context.WithoutCancel(ctx), m.opt.Store.Q(), id, cur.JobID); rerr != nil {
 			m.log.Warn("could not put back the last move of attachments of a space", "space", id, "error", rerr)
@@ -186,7 +207,7 @@ func (m *Manager) bucketView2(ctx context.Context, sb *store.SpaceBucket) *Asset
 
 // startMoveBackBucket moves the attachments in the bucket back into assets/ of
 // the space.
-func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.SpaceBucket, byID, byName string) (*AssetsView, bool, error) {
+func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.SpaceBucket, byID, byName string, opts ...MoveOption) (*AssetsView, bool, error) {
 	r := m.runner()
 	if r == nil {
 		return nil, false, errors.New("the server runs no jobs")
@@ -195,8 +216,9 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, false, err
 	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
 	sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), id)
 	if err != nil {
 		return nil, false, err
@@ -234,6 +256,10 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	for _, o := range files {
 		bytes += max(o.Bytes, 0)
 	}
+	params, err := m.assetMoveParamsOf(ctx, MoveBack, ViaBucket, opts...)
+	if err != nil {
+		return nil, false, err
+	}
 	jobID := store.NewJobID(m.opt.Now())
 	if err := store.SetBucketMoveJob(ctx, m.opt.Store.Q(), id, jobID); err != nil {
 		return nil, false, err
@@ -241,7 +267,7 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	// Uploads go on to the bucket, but nothing may be taken away, moved or
 	// cleaned up meanwhile.
 	m.setBacking(id, MoveCopying)
-	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: bucketMoveParams(MoveBack),
+	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: params,
 		MadeBy: byID, MadeByName: byName, Total: int64(len(files)), BytesTotal: bytes})
 	if err != nil {
 		m.clearBacking(id)
@@ -298,7 +324,7 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *
 		return err
 	}
 	if sb == nil || !sb.Active() {
-		return errors.New("the space is not placed in the bucket any more")
+		return said(codeSpaceChanged, nil, "The space is not placed in the bucket any more.")
 	}
 	bk, err := m.bucketBackendOf(ctx, id)
 	if err != nil {
@@ -316,8 +342,15 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *
 	} else if recovered {
 		m.log.Info("finished a switch of attachments a stop of the server cut short", "space", id)
 	}
+	switched := false
 	if ok, err := sp.AssetsSwitched(ctx); err == nil && ok {
+		switched = true
 		m.releaseUploads(id) // past the switch: nothing goes into assets/ any more
+	}
+	if !switched {
+		if err := m.stillMayMove(ctx, j); err != nil {
+			return err
+		}
 	}
 	prog := &moveProgress{p: p, stepped: j.Done, stepByte: j.BytesDone}
 	copyMissing := func(ctx context.Context, files []space.SpaceAsset) error {
@@ -329,7 +362,7 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *
 			totalBytes += f.Size
 			if cur, ok := have[f.Rel]; ok {
 				if cur.BlobID != f.ID {
-					return fmt.Errorf("the bucket has a different file at %s", f.Rel)
+					return said(codeAttachmentsDiffer, nil, "The bucket has a different file at %s.", f.Rel)
 				}
 				done++
 				doneBytes += f.Size
@@ -372,6 +405,11 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *
 	if err := m.assetsHook("copied-all"); err != nil {
 		return errCrash{err}
 	}
+	if !switched {
+		if err := m.stillMayMove(ctx, j); err != nil {
+			return err
+		}
+	}
 	m.setPhase(id, MoveSwitching)
 	if err := m.assetsHook("switching"); err != nil {
 		return errCrash{err}
@@ -385,7 +423,7 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *
 		have := bk.t.snapshot()
 		for _, f := range files {
 			if cur, ok := have[f.Rel]; !ok || cur.BlobID != f.ID {
-				return fmt.Errorf("the attachment %s is not in the bucket", f.Rel)
+				return said(codeAttachmentsDiffer, nil, "The attachment %s is not in the bucket.", f.Rel)
 			}
 		}
 		return nil
@@ -417,7 +455,7 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("the switch landed but could not be recorded: %w", err)
+		return said("", err, "The switch landed but could not be recorded.")
 	}
 	prog.add(prog.files-prog.filesDone, prog.bytes-prog.bytesDone)
 	return nil
@@ -449,7 +487,7 @@ func (c *bucketBackCopier) plan(ctx context.Context) (todo []string, have, haveB
 	for rel, o := range c.bk.t.snapshot() {
 		if f, ok := at[rel]; ok {
 			if f.ID != o.BlobID {
-				return nil, 0, 0, fmt.Errorf("the space has a different file at %s", rel)
+				return nil, 0, 0, said(codeAttachmentsDiffer, nil, "The space has a different file at %s.", rel)
 			}
 			have++
 			haveBytes += f.Size
@@ -537,7 +575,7 @@ func (c *bucketBackCopier) copyOne(ctx context.Context, key, dst string, o store
 	body, err := client.Get(ctx, key, o.Bytes)
 	if err != nil {
 		c.m.noteBucketState(false, err)
-		return fmt.Errorf("%s: %s", o.Path, reasonOf(err))
+		return said("", err, "The attachment %s could not be written to the bucket.", o.Path)
 	}
 	defer body.Close()
 	h := sha1.New()
@@ -547,7 +585,7 @@ func (c *bucketBackCopier) copyOne(ctx context.Context, key, dst string, o store
 		return err
 	}
 	if n != o.Bytes || hex.EncodeToString(h.Sum(nil)) != o.BlobID {
-		return fmt.Errorf("%s: the object in the bucket is not what was written", o.Path)
+		return said(codeAttachmentsDiffer, nil, "The object of %s in the bucket is not what was written.", o.Path)
 	}
 	return out.Close()
 }
@@ -577,7 +615,7 @@ func (m *Manager) doMoveBackBucket(ctx context.Context, id string, j *store.Job,
 		return err
 	}
 	if sb == nil {
-		return errors.New("the space has no attachments in the bucket any more")
+		return said(codeSpaceChanged, nil, "The space has no attachments in the bucket any more.")
 	}
 	if !sb.Active() {
 		return nil // recorded already: an answer that was lost
@@ -640,6 +678,9 @@ func (m *Manager) doMoveBackBucket(ctx context.Context, id string, j *store.Job,
 	if err := svcHook("copied-all"); err != nil {
 		return err
 	}
+	if err := m.stillMayMove(ctx, j); err != nil {
+		return err
+	}
 	m.setPhase(id, MoveSwitching)
 	if err := svcHook("switching"); err != nil {
 		return err
@@ -664,7 +705,7 @@ func (m *Manager) doMoveBackBucket(ctx context.Context, id string, j *store.Job,
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("the switch landed but could not be recorded: %w", err)
+		return said("", err, "The switch landed but could not be recorded.")
 	}
 	c.prog.add(c.prog.files-c.prog.filesDone, c.prog.bytes-c.prog.bytesDone)
 	return nil

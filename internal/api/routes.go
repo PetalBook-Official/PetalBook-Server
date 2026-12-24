@@ -587,7 +587,7 @@ var routeTable = []route{
 	{"PUT", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutAutoCleanup)},
 
 	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset)))},
-	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetFile)},
+	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, (*server).getFile},
 	// Exports (Core's docs/api.md, "Exports and downloads"): whoever reads the space, unless exports.members says otherwise
 	// (the host decides). Not viewable: a view as a person never takes a file out.
 	{"GET", "/api/spaces/{space}/export/plan", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).PlanExport)},
@@ -624,6 +624,8 @@ var routeTable = []route{
 	{"POST", "/api/spaces/{space}/remote/key", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).remoteKey},
 	{"PUT", "/api/spaces/{space}/remote", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).putRemote},
 	{"DELETE", "/api/spaces/{space}/remote", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).deleteRemote},
+	{"GET", "/api/spaces/{space}/remote/job", inSpace(perm.Read).always(), true, false, false, (*server).getConnectJob},
+	{"POST", "/api/spaces/{space}/remote/job/retry", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).retryConnectJob},
 	{"POST", "/api/spaces/{space}/remote/sync", inSpace(perm.Manage).always(), true, false, false, (*server).syncRemote},
 	{"POST", "/api/spaces/{space}/remote/accept", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).acceptRemote},
 	{"GET", "/api/spaces/{space}/remote/assets", inSpace(perm.Manage).always(), true, false, false, (*server).getAssetsRemote},

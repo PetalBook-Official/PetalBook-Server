@@ -161,82 +161,104 @@ func TestAnUploadHoldsUpNoOtherConnection(t *testing.T) {
 	})
 }
 
-func TestWhatChangesDuringAnUploadRefusesTheConnection(t *testing.T) {
+// While its connection runs, the job holds the space: what would close it is
+// refused as busy, deleting or disabling it cancels the connection first, and
+// whatever else changes refuses the switch.
+func TestWhatChangesDuringAnUpload(t *testing.T) {
 	t.Parallel()
 	type env struct {
 		f    *rm
 		in   Info
-		h    *Handle
 		next string
 	}
-	admin := func(e env) store.Scope { return store.AllTenants() }
-	theirs := func(t *testing.T, e env) { push(t, e.next, "Theirs.md", pageFile("THER000001", "Theirs", "theirs\n")) }
+	admin := store.AllTenants()
+	theirs := func(t *testing.T, e env) error {
+		push(t, e.next, "Theirs.md", pageFile("THER000001", "Theirs", "theirs\n"))
+		return nil
+	}
 	cases := []struct {
 		name, at string
-		// release says the request has let the space go, without which it
-		// cannot be closed.
-		release bool
-		change  func(t *testing.T, e env)
-		want    error
+		// cancels: the change ends the job, which it does from outside it.
+		cancels bool
+		change  func(t *testing.T, e env) error
+		// refused is what the change is told, want how the connection ends.
+		refused, want error
 	}{
-		{"deleted", "connect:pushed", true, func(t *testing.T, e env) {
-			if _, err := e.f.m.RecycleSpace(ctx, admin(e), e.in.ID, RecycleOptions{By: e.f.user.ID}); err != nil {
-				t.Error(err)
-			}
-		}, ErrNotFound},
-		{"archived", "connect:pushed", true, func(t *testing.T, e env) {
-			if _, err := e.f.m.Archive(ctx, e.in.ID, ArchiveOptions{By: e.f.user.ID}); err != nil {
-				t.Error(err)
-			}
-		}, ErrConnectConflict},
-		{"moved to another organization", "connect:pushed", true, func(t *testing.T, e env) {
+		{"deleted", "connect:pushed", true, func(t *testing.T, e env) error {
+			_, err := e.f.m.RecycleSpace(ctx, admin, e.in.ID, RecycleOptions{By: e.f.user.ID})
+			return err
+		}, nil, ErrNotFound},
+		{"disabled", "connect:pushed", true, func(t *testing.T, e env) error {
+			return e.f.m.SetDisabled(ctx, admin, e.in.ID, true, store.ReportToSite)
+		}, nil, ErrDisabled},
+		{"archived", "connect:pushed", false, func(t *testing.T, e env) error {
+			_, err := e.f.m.Archive(ctx, e.in.ID, ArchiveOptions{By: e.f.user.ID})
+			return err
+		}, ErrBusy, nil},
+		{"moved to another organization", "connect:pushed", false, func(t *testing.T, e env) error {
 			to := addTenant(t, e.f.st, e.f.user.ID)
-			if _, err := e.f.m.MoveToTenant(ctx, TenantMove{SpaceID: e.in.ID, From: store.DefaultTenantID, To: to, Owner: e.f.user.ID}); err != nil {
-				t.Error(err)
-			}
-		}, ErrConnectConflict},
-		{"given to somebody else", "connect:pushed", false, func(t *testing.T, e env) {
+			_, err := e.f.m.MoveToTenant(ctx, TenantMove{SpaceID: e.in.ID, From: store.DefaultTenantID, To: to, Owner: e.f.user.ID})
+			return err
+		}, ErrBusy, nil},
+		{"given to somebody else", "connect:pushed", false, func(t *testing.T, e env) error {
 			other := addUser(t, e.f.st, "U2", "danika")
-			if _, err := e.f.m.Transfer(ctx, admin(e), e.in.ID, other.ID); err != nil {
-				t.Error(err)
-			}
-		}, ErrForbidden},
-		{"written by another before the push", "connect:completed", false, theirs, ErrConnectConflict},
-		{"written by another after the push", "connect:pushed", false, func(t *testing.T, e env) {
-			theirs(t, e)
-		}, ErrConnectConflict},
+			_, err := e.f.m.Transfer(ctx, admin, e.in.ID, other.ID)
+			return err
+		}, nil, ErrForbidden},
+		{"written by another before the push", "connect:completed", false, theirs, nil, ErrConnectConflict},
+		{"written by another after the push", "connect:pushed", false, theirs, nil, ErrConnectConflict},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			storetest.Each(t, func(t *testing.T, st *store.Store) {
-				var change func(step string)
+				var change func(context.Context, string)
 				f := remoteManager(t, st, func(o *Options) {
-					o.MoveHook = func(_ context.Context, _, step string) error {
+					o.MoveHook = func(c context.Context, _, step string) error {
 						if change != nil {
-							change(step)
+							change(c, step)
 						}
 						return nil
 					}
 				})
 				in, h, old := f.partialSpace(t)
-				e := env{f: f, in: in, h: h, next: filterBare(t)}
-				ran := false
-				change = func(step string) {
-					if step != c.at || ran {
+				e := env{f: f, in: in, next: filterBare(t)}
+				reached := make(chan struct{})
+				var once sync.Once
+				change = func(job context.Context, step string) {
+					if step != c.at {
 						return
 					}
-					ran = true
-					if c.release {
-						h.Release()
-					}
-					c.change(t, e)
+					once.Do(func() {
+						close(reached)
+						if c.cancels {
+							<-job.Done()
+						} else if err := c.change(t, e); !errors.Is(err, c.refused) {
+							t.Errorf("the change: %v, want %v", err, c.refused)
+						}
+					})
 				}
 				req := fileTokenReq(e.next)
 				req.UserID = f.user.ID
-				_, err := f.m.Connect(ctx, h, req)
-				if !ran || !errors.Is(err, c.want) {
-					t.Fatalf("ran %v: %v, want %v", ran, err, c.want)
+				_, done, err := f.m.StartConnect(ctx, h, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-reached
+				if c.cancels {
+					h.Release()
+					if err := c.change(t, e); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, err = f.m.ConnectOutcome(ctx, <-done)
+				// A deleted space is off before its row goes.
+				if !errors.Is(err, c.want) && !(c.name == "deleted" && errors.Is(err, ErrDisabled)) {
+					t.Fatalf("%v, want %v", err, c.want)
+				}
+				if c.want == nil {
+					followsURL(t, f, in.ID, e.next)
+					return
 				}
 				r, rerr := store.GetRemote(ctx, st.Q(), in.ID, store.RoleContent)
 				if rerr == nil && r.URL != "file://"+old {

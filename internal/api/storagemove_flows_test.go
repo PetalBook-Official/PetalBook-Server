@@ -28,6 +28,7 @@ func rgErr(dir string, args ...string) (string, error) {
 func TestASpaceAtTheTargetMovesToTheServerAndTheRepositoriesAreLeftAlone(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, moveOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		noCooldown(t, a.st)
 		f, _ := targetFx(t, a, "")
 		sid := mkAtTarget(f.memB, "Alpha").want(t, 201, "").body["id"].(string)
 		base := "/api/spaces/" + sid
@@ -200,6 +201,7 @@ func TestTheHistoryIsPushedBeforeTheSwitchAndTheSwitchSendsOnlyTheDelta(t *testi
 func TestAServerSpaceKeepsItsAttachmentsGoingThereAndBack(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, moveOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		noCooldown(t, a.st)
 		f, _ := targetFx(t, a, "")
 		sid := mkServerSpace(t, f.memB, "Round")
 		base := "/api/spaces/" + sid
@@ -343,7 +345,7 @@ func TestAFailedVerificationLeavesTheSpaceOnItsOldRemote(t *testing.T) {
 		}
 		// The owner, who cannot read the administration's jobs, sees that it failed and why.
 		st := f.memB.do("GET", "/api/spaces/"+sid+"/storage/move", nil).want(t, 200, "").body["job"].(map[string]any)
-		if st["state"] != "failed" || !strings.Contains(st["error"].(string), "does not hold") {
+		if st["state"] != "failed" || st["code"] != "remote_changed" || !strings.Contains(st["error"].(string), "does not hold") {
 			t.Fatalf("the owner's view of the failed move: %v", st)
 		}
 		base := "/api/spaces/" + sid
@@ -420,8 +422,10 @@ func TestWhoMayMoveASpace(t *testing.T) {
 		if j := moved(t, f.root, f.root, sid, "server"); j["state"] != "done" {
 			t.Fatalf("%v", j)
 		}
-		// A personal space is nobody's organisation's to move.
-		startMove(f.admB, f.admB.personalSpace(), "tenant").want(t, 409, "personal_space")
+		// A personal space is its owner's to move, not the organisation's
+		// administrators'.
+		startMove(f.admB, f.memB.personalSpace(), "tenant").want(t, 404, "not_found")
+		f.admB.do("GET", "/api/spaces/"+f.memB.personalSpace()+"/storage/move", nil).want(t, 404, "not_found")
 	})
 }
 

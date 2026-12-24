@@ -104,6 +104,11 @@ func (r *Repo) fetchChunkTo(ctx context.Context, ids []string, paths map[string]
 		return err
 	}
 	defer done()
+	if patient(ctx) { // which has no limit of its own
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, batchLimit)
+		defer cancel()
+	}
 	s, dir, err := r.newScratch(ctx)
 	if err != nil {
 		return err

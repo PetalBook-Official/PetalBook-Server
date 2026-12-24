@@ -855,7 +855,7 @@ func TestABucketSpaceIsExportedWithItsAttachments(t *testing.T) {
 		}
 		var buf bytes.Buffer
 		zw := zip.NewWriter(&buf)
-		if warn := f.m.zipBucketAssets(ctx, zw, f.in.ID, "space"); len(warn) != 0 {
+		if warn := f.m.zipBucketAssets(ctx, zw, nil, f.in.ID, "space"); len(warn) != 0 {
 			t.Fatalf("%v", warn)
 		}
 		zw.Close()

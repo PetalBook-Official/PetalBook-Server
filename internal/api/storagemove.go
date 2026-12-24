@@ -7,8 +7,10 @@ package api
 // move_storage (bulk.go), with a confirmation.
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
@@ -79,7 +81,8 @@ func (s *server) tenantStorageMoves(c *call) {
 	}{Items: []moveItem{}}
 	out.Effective.Mode, out.Effective.Target, out.Effective.Usable = eff.Mode, eff.Target, eff.Usable
 	if eff.Usable {
-		rows, next, err := store.ListStorageMoves(ctx, s.opt.Store.Q(), store.StorageMoveFilter{Tenant: id, Mode: eff.Mode, Target: eff.Target, From: from, After: q.Get("cursor"), Limit: limit})
+		rows, next, err := store.ListStorageMoves(ctx, s.opt.Store.Q(), store.StorageMoveFilter{Tenant: id, Mode: eff.Mode, Target: eff.Target, From: from, After: q.Get("cursor"), Limit: limit,
+			Personal: id == store.DefaultTenantID && c.siteWide(authz.TenantSpacesManage)})
 		if errors.Is(err, store.ErrBadCursor) {
 			writeError(c.w, http.StatusBadRequest, "invalid", "That cursor is not one this list gave.")
 			return
@@ -128,7 +131,7 @@ func (s *server) moveSpaceStorage(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	admin, ok := s.mayMove(c, row.TenantID, id)
+	admin, ok := s.mayMove(c, row.TenantID, id, row.Personal)
 	if !ok {
 		return
 	}
@@ -151,7 +154,8 @@ func (s *server) moveSpaceStorage(c *call) {
 	if admin {
 		capacity = capacityIn(c.p.Access, authz.TenantSpacesManage, row.TenantID)
 	}
-	job, err := s.spaces.StartStorageMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: c.user().ID, ByName: c.user().Username, Capacity: capacity, SiteOnly: admin && c.siteWide(authz.TenantSpacesManage)})
+	job, err := s.spaces.StartStorageMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: c.user().ID, ByName: c.user().Username, Capacity: capacity, SiteOnly: admin && c.siteWide(authz.TenantSpacesManage),
+		Exempt: s.actsForSomebody(c, admin, id)})
 	if err != nil {
 		s.failMove(c, err)
 		return
@@ -164,8 +168,12 @@ func (s *server) moveSpaceStorage(c *call) {
 // mayMove is who may move a space or follow its move: its owners, its tenant's
 // administrators and the site's. A member who is not an owner is 403; anyone
 // else learns nothing of the space (404).
-func (s *server) mayMove(c *call, tenant, id string) (admin, ok bool) {
+// A person's own space is theirs and the site's administrators' alone.
+func (s *server) mayMove(c *call, tenant, id string, personal bool) (admin, ok bool) {
 	admin = c.p.Access.Can(authz.TenantSpacesManage, tenant)
+	if personal {
+		admin = c.siteWide(authz.TenantSpacesManage)
+	}
 	role, member := s.spaces.MemberRole(c.r.Context(), c.user().ID, id)
 	switch {
 	case admin || (member && role == perm.Owner):
@@ -182,8 +190,60 @@ func (s *server) mayMove(c *call, tenant, id string) (admin, ok bool) {
 	return admin, true
 }
 
+// actsForSomebody says that an administrator moves a space they do not own: no
+// cooldown holds that, and it starts none.
+func (s *server) actsForSomebody(c *call, admin bool, id string) bool {
+	role, member := s.spaces.MemberRole(c.r.Context(), c.user().ID, id)
+	return admin && !(member && role == perm.Owner)
+}
+
+// mayStillMove is mayMove, and the attachment routes' rule, for a person who
+// asked for a move that has not ended: somebody disabled, deleted or no longer
+// in the space's organisation may not.
+func (s *server) mayStillMove(ctx context.Context, person, id string, attachments bool) (bool, error) {
+	q := s.opt.Store.Q()
+	u, err := store.GetUser(ctx, q, store.AllTenants(), person)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil || u.Disabled {
+		return false, err
+	}
+	row, err := store.GetAdminSpace(ctx, q, store.AllTenants(), id)
+	if err != nil {
+		return false, err
+	}
+	access, err := s.subjectOf(ctx, *u)
+	if err != nil {
+		return false, err
+	}
+	if !access.Active(row.TenantID) && !access.SiteWide(authz.TenantSpacesManage) {
+		return false, nil
+	}
+	// Nothing goes on for a disabled organization but what the site's
+	// administrators ask.
+	if s.opt.Store.TenantDisabled(row.TenantID) && !u.IsSiteAdmin() && !access.SiteWide(authz.TenantSpacesManage) {
+		return false, nil
+	}
+	if attachments {
+		return s.spaces.Manages(ctx, person, id)
+	}
+	admin := access.Can(authz.TenantSpacesManage, row.TenantID)
+	if row.Personal {
+		admin = access.SiteWide(authz.TenantSpacesManage)
+	}
+	if admin {
+		return true, nil
+	}
+	role, member, err := s.spaces.RoleIn(ctx, person, id)
+	return member && role == perm.Owner, err
+}
+
+// retryAt is the time a cooldown is said to end: whole seconds, never early.
+func retryAt(t time.Time) time.Time { return t.UTC().Add(time.Second - 1).Truncate(time.Second) }
+
 // spaceStorageMove answers GET /api/spaces/{space}/storage/move: the latest
-// move of the space since the server started, for its owners (who cannot read
+// move of the space, for its owners (who cannot read
 // the administration's jobs): how far it came and, when it failed, why. 404
 // no_move when there is none.
 func (s *server) spaceStorageMove(c *call) {
@@ -202,7 +262,7 @@ func (s *server) spaceStorageMove(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	if _, ok := s.mayMove(c, row.TenantID, id); !ok {
+	if _, ok := s.mayMove(c, row.TenantID, id, row.Personal); !ok {
 		return
 	}
 	job, err := s.spaces.LastStorageMove(ctx, id)
@@ -211,12 +271,23 @@ func (s *server) spaceStorageMove(c *call) {
 		return
 	}
 	if job == nil {
-		writeError(c.w, http.StatusNotFound, "no_move", "The space has not been moved since the server started.")
+		writeError(c.w, http.StatusNotFound, "no_move", "The space has not been moved.")
 		return
 	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Job jobResp `json:"job"`
-	}{jobOf(job)})
+	out := struct {
+		Job     jobResp    `json:"job"`
+		RetryAt *time.Time `json:"retryAt,omitempty"`
+	}{Job: jobOf(job)}
+	until, err := s.spaces.MoveRetryAt(ctx, id)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if !until.IsZero() {
+		at := retryAt(until)
+		out.RetryAt = &at
+	}
+	writeJSON(c.w, http.StatusOK, out)
 }
 
 type moveLine struct {
@@ -250,6 +321,10 @@ func (s *server) planMoveLine(c *call, sc store.Scope, req confirmRequest, id st
 		}
 		return moveLine{}, false
 	}
+	if row.Personal && !c.siteWide(authz.TenantSpacesManage) {
+		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
+		return moveLine{}, false
+	}
 	from, target, err := store.GetSpaceMode(ctx, s.opt.Store.Q(), id)
 	if err != nil {
 		s.fail(c.w, err)
@@ -259,10 +334,19 @@ func (s *server) planMoveLine(c *call, sc store.Scope, req confirmRequest, id st
 	if row.SizeBytes != nil {
 		out.bytes = *row.SizeBytes
 	}
-	if _, err := s.spaces.PlanMove(ctx, id, req.Mode); err != nil {
+	pl, err := s.spaces.PlanMove(ctx, id, req.Mode)
+	// The wait holds the space's own people only, as the move itself does.
+	if err == nil && !pl.RetryAt.IsZero() && !s.actsForSomebody(c, true, id) {
+		err = &spaces.CooldownError{Until: pl.RetryAt}
+	}
+	if err != nil {
 		code, msg := errorCodeOf(s, err)
 		out.blocker = map[string]any{"space": id, "reason": code, "message": msg}
 		out.state += "|" + code
+		var ce *spaces.CooldownError
+		if errors.As(err, &ce) {
+			out.blocker["retryAt"] = retryAt(ce.Until)
+		}
 	}
 	return out, true
 }

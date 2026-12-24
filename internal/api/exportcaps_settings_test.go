@@ -46,8 +46,9 @@ func TestTheLimitsOfExportsAreSiteSettingsReadWhenAnExportIsAskedFor(t *testing.
 		f.root.putSetting("exports.bytesPerPerson", 2<<30).want(t, 200, "")
 
 		// The queue of the whole server.
+		later := a.clock.Now().Add(time.Hour) // none starts while they are counted
 		for i := 0; i < 3; i++ {
-			a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "other" + string(rune('a'+i)), Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
+			a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "other" + string(rune('a'+i)), Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued, NotBefore: later})
 		}
 		f.root.putSetting("exports.queueMax", 2).want(t, 200, "")
 		f.start(t, f.memA, "", "md").want(t, 429, "rate_limited")

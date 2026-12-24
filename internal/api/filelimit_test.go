@@ -70,8 +70,6 @@ func TestFileLimitUpload(t *testing.T) {
 		// A value above the site's ceiling cannot be set; one at it can.
 		setFileLimit(t, root, o.id, 11<<20).want(t, 409, "setting_restricted")
 		setFileLimit(t, root, o.id, 10<<20).want(t, 200, "")
-		// Lowering the ceiling later is not tested here (the flag): the value in
-		// effect is never above --max-upload, see TestFileLimitNeverAboveTheFlag.
 	})
 }
 
@@ -240,23 +238,97 @@ func TestFileLimitIsPerTenant(t *testing.T) {
 	})
 }
 
-// The value in effect is never above --max-upload, whatever the layers say: a
-// site that lifts the restriction does not let a tenant past the ceiling, and
-// the site's own value is the flag's (it cannot be written).
-func TestFileLimitNeverAboveTheFlag(t *testing.T) {
+// The site's value starts at --max-upload and is an administrator's to set;
+// an organisation that has none of its own follows it, and one that has is held
+// to it while the site says nothing else.
+func TestFileLimitOfTheSite(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		root := a.setup("root", pw)
 		o := newOrgFx(t, a, root, "initech")
-		c := o.mem
-		root.do("PUT", "/api/admin/settings/files.maxBytes", map[string]any{"value": 1000}).want(t, 409, "conflict")
-		root.do("PUT", "/api/admin/settings/files.maxBytes", map[string]any{"lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
-		setFileLimit(t, root, o.id, 100<<20).want(t, 200, "")
-		if got := c.do("GET", "/api/meta", nil).want(t, 200, "").body["maxUpload"]; got != float64(10<<20) {
-			t.Fatalf("maxUpload %v, want the flag's 10 MiB", got)
+		site := func(v any) result {
+			return root.do("PUT", "/api/admin/settings/files.maxBytes", map[string]any{"value": v})
+		}
+		limit := func(c *client, want int) {
+			t.Helper()
+			if got := c.do("GET", "/api/meta", nil).want(t, 200, "").body["maxUpload"]; got != float64(want) {
+				t.Fatalf("maxUpload %v, want %d", got, want)
+			}
 		}
 		base := "/api/spaces/" + o.sid
-		id := c.do("POST", base+"/pages", map[string]any{"meta": map[string]any{"title": "P"}, "body": "x"}).want(t, 201, "").body["id"].(string)
-		c.upload(base, id, "big.bin", bytes.Repeat([]byte("x"), 10<<20+1)).want(t, 413, "file_too_large")
+		id := o.mem.do("POST", base+"/pages", map[string]any{"meta": map[string]any{"title": "P"}, "body": "x"}).want(t, 201, "").body["id"].(string)
+		o.mem.upload(base, id, "big.bin", bytes.Repeat([]byte("x"), 10<<20+1)).want(t, 413, "file_too_large")
+
+		// Raised above what the server was started with.
+		site(20<<20).want(t, 200, "")
+		limit(o.mem, 20<<20)
+		o.mem.upload(base, id, "big.bin", bytes.Repeat([]byte("x"), 10<<20+1)).want(t, 201, "")
+		// In a zip too.
+		z := zipOf(t, map[string]string{"n.md": "# n\n\n![](img.png)\n", "img.png": strings.Repeat("p", 10<<20+1)})
+		o.mem.do("POST", base+"/import?name=y.zip", string(z), "Content-Type", "application/octet-stream").want(t, 200, "")
+		setFileLimit(t, root, o.id, 21<<20).want(t, 409, "setting_restricted")
+		setFileLimit(t, root, o.id, 15<<20).want(t, 200, "")
+		limit(o.mem, 15<<20)
+
+		// Lowered: the organisation's own value is above it, and does not count.
+		site(1000).want(t, 200, "")
+		limit(o.mem, 1000)
+		limit(a.newClient(""), 1000)
+		o.mem.upload(base, id, "over.bin", bytes.Repeat([]byte("x"), 1001)).want(t, 413, "file_too_large")
+
+		// Never above what one file may be at all.
+		site(256<<20+1).want(t, 400, "invalid")
+		site(0).want(t, 400, "invalid")
+
+		// Only where the site lifts its rule may an organisation go above it.
+		root.do("PUT", "/api/admin/settings/files.maxBytes", map[string]any{"lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
+		limit(o.mem, 15<<20)
+	})
+}
+
+// A person's own limit: it follows the organisation's, and is held to what is
+// forced above it, wherever the person writes.
+func TestFileLimitOfAPerson(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		o := newOrgFx(t, a, root, "initech")
+		uid := o.mem.do("GET", "/api/session", nil).want(t, 200, "").body["user"].(map[string]any)["id"].(string)
+		own := func(v any) result {
+			return root.do("PATCH", "/api/users/"+uid, map[string]any{"quota": map[string]any{"fileBytes": v}})
+		}
+		base := "/api/spaces/" + o.sid
+		pg := o.mem.do("POST", base+"/pages", map[string]any{"meta": map[string]any{"title": "P"}, "body": "x"}).want(t, 201, "")
+		id := pg.body["id"].(string)
+		put := func(n int) result { return o.mem.upload(base, id, "f.bin", bytes.Repeat([]byte("x"), n)) }
+
+		setFileLimit(t, root, o.id, 3000).want(t, 200, "")
+		r := own(2000).want(t, 200, "")
+		if q := r.body["user"].(map[string]any)["quota"].(map[string]any); q["fileBytes"] != float64(2000) {
+			t.Fatal(r.raw)
+		}
+		if r := put(2001).want(t, 413, "file_too_large"); r.body["limit"] != float64(2000) {
+			t.Fatal(r.raw)
+		}
+		put(2000).want(t, 201, "")
+		if got := o.mem.do("GET", "/api/meta", nil).body["maxUpload"]; got != float64(2000) {
+			t.Fatalf("maxUpload %v", got)
+		}
+		o.mem.do("PUT", base+"/pages/"+id+"/draft", draftBody(pg.body["rev"].(string), "P", strings.Repeat("d", 2100))).want(t, 413, "file_too_large")
+		// Only theirs.
+		theirs := "/api/spaces/" + o.adm.do("POST", "/api/spaces", map[string]any{"name": "A"}).want(t, 201, "").body["id"].(string)
+		tid := o.adm.do("POST", theirs+"/pages", map[string]any{"meta": map[string]any{"title": "T"}, "body": "x"}).want(t, 201, "").body["id"].(string)
+		o.adm.upload(theirs, tid, "g.bin", bytes.Repeat([]byte("x"), 2900)).want(t, 201, "")
+
+		// A rule above it, made later, holds it; nothing of it is lost.
+		root.do("PUT", "/api/admin/settings/files.maxBytes", map[string]any{"value": 1000}).want(t, 200, "")
+		put(1001).want(t, 413, "file_too_large")
+		own(1500).want(t, 409, "setting_restricted")
+		root.do("PUT", "/api/admin/settings/files.maxBytes", map[string]any{"value": 5000}).want(t, 200, "")
+		put(1999).want(t, 201, "")
+
+		own(0).want(t, 400, "invalid")
+		own(nil).want(t, 200, "")
+		put(2999).want(t, 201, "")
 	})
 }

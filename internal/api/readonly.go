@@ -100,6 +100,7 @@ var allowedOverQuota = map[string]bool{
 	"DELETE /api/spaces/{space}/members/{user}":                    true,
 	"POST /api/spaces/{space}/remote/key":                          true,
 	"PUT /api/spaces/{space}/remote":                               true, // to storage that is not counted is a way out
+	"POST /api/spaces/{space}/remote/job/retry":                    true, // the same connection again
 	"DELETE /api/spaces/{space}/remote":                            true,
 	"POST /api/spaces/{space}/publishing/github-pages/publish":     true, // reads the space and writes to GitHub, not into the space
 	"POST /api/spaces/{space}/remote/sync":                         true, // what arrives from outside is kept: the copy does not drift from its remote
