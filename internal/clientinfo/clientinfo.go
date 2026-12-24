@@ -1,7 +1,8 @@
 // Package clientinfo reads what a client says it is (the PetalBook-Client
 // header) and works out the browser from its User-Agent. Anybody can write
-// both: what is read here is for diagnosis and counts, never for a permission,
-// a lifetime or a limit.
+// both: what is read here is for diagnosis, for counts and for which of the
+// site's announcements a device is shown, never for a permission, a lifetime or
+// a limit.
 package clientinfo
 
 import (

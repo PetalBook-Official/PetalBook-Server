@@ -247,6 +247,9 @@ type server struct {
 	viewsAs *viewAsTable
 	// announced holds the live announcements (announcements.go); nil in single-user mode.
 	announced *announce.Live
+	// census counts whom an announcement would reach, and tryouts are the drafts administrators show to themselves.
+	census  *announce.Census
+	tryouts announce.Tryouts
 	// drops is what the drop area keeps in memory: its live streams and the uploads running (drop.go).
 	drops *dropState
 	// consoles throttles the record of entering a tenant's scope (scope.go).

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -32,9 +33,12 @@ var announcementRoutes = []route{
 	{"GET", "/api/admin/announcements", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminListAnnouncements},
 	{"POST", "/api/admin/announcements", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminCreateAnnouncement},
 	{"POST", "/api/admin/announcements/preview", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminPreviewAnnouncement},
+	{"GET", "/api/admin/announcements/devices", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminAnnouncementDevices},
+	{"POST", "/api/admin/announcements/audience", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminAnnouncementAudience},
 	{"GET", "/api/admin/announcements/{id}", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminGetAnnouncement},
 	{"PUT", "/api/admin/announcements/{id}", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminPutAnnouncement},
 	{"DELETE", "/api/admin/announcements/{id}", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminDeleteAnnouncement},
+	{"POST", "/api/admin/announcements/{id}/show-me", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminShowAnnouncement},
 	{"POST", "/api/admin/announcements/{id}/send", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminSendAnnouncement},
 	{"PATCH", "/api/admin/announcements/{id}/bar", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminSetAnnouncementBar},
 	{"POST", "/api/admin/announcements/{id}/withdraw", needs(authz.SiteAnnouncementsManage).always(), true, false, false, (*server).adminWithdrawAnnouncement},
@@ -67,7 +71,7 @@ func (s *server) initAnnouncements() {
 		return
 	}
 	live := announce.NewLive(s.opt.Store, s.now, s.log)
-	s.announced = live
+	s.announced, s.census = live, announce.NewCensus(s.opt.Store, s.now)
 	if s.auth != nil {
 		st := s.opt.Store
 		s.auth.SetAnnouncementMarks(func(ctx context.Context, userID string) (map[string]bool, error) {
@@ -84,32 +88,42 @@ func (s *server) initAnnouncements() {
 
 // announcementsFor are the announcements that apply to who asks, newest first.
 // A view as a person and a token are given none. No query is made but once for
-// each copy of the account the sign-in service loads. While the announcements
+// each copy of the account the sign-in service loads. Conditions on the device
+// go by what the request says of its client. While the announcements
 // or what the person read cannot be read there is an error: none may be shown
 // then, or a closed bar would come back.
 func (s *server) announcementsFor(c *call) ([]announce.Entry, error) {
 	if s.announced == nil || s.auth == nil || c.p == nil || c.self == nil || c.viewAs != nil || c.p.Grant != nil || c.p.Restricted || s.emergencyHolds(c, c.scope.tenant) {
 		return nil, nil
 	}
-	ctx := c.r.Context()
+	ctx, u, now := c.r.Context(), c.self.User, s.now()
 	items, err := s.announced.Items(ctx)
-	if len(items) == 0 {
+	if len(items) == 0 && err != nil {
 		return nil, err
 	}
-	u := c.self.User
+	var own []announce.Entry
+	if t, ok := s.tryouts.Of(u.ID, now); ok {
+		own = append(own, t.Entry())
+	}
+	if len(items) == 0 {
+		return own, nil
+	}
 	p := announce.Person{ID: u.ID, Created: u.Created, Only: auth.ScopedTo(c.self), Members: map[string]announce.Membership{}}
 	for t, m := range c.self.Access.Members {
-		p.Members[t] = announce.Membership{Active: m.State == authz.MemberActive, Joined: m.Joined}
+		p.Members[t] = announce.Membership{Active: m.State == authz.MemberActive, Admin: m.Role == "admin", Joined: m.Joined}
 	}
 	marks, err := s.auth.AnnouncementMarks(ctx, u.ID)
 	if err != nil {
 		return nil, err
 	}
-	lang := u.Lang
-	if lang == "" {
-		lang = locale.ResolveAcceptLanguage(c.r.Header.Get("Accept-Language"))
-	}
-	return announce.For(items, p, marks, lang, s.now()), nil
+	p.Lang, p.Device, p.OrgAdmin = readerLanguage(c), announce.DeviceOf(auth.ClientInfoFrom(ctx)), announce.AdministersOne(p.Members, p.Only)
+	return append(own, announce.For(items, p, marks, now)...), nil
+}
+
+// readerLanguage is the language the caller reads: their account's, else the
+// request's, else "".
+func readerLanguage(c *call) string {
+	return cmp.Or(c.user().Lang, locale.ResolveAcceptLanguage(c.r.Header.Get("Accept-Language")))
 }
 
 // Announcements are the caller's, for the shared handlers of the
@@ -127,11 +141,11 @@ func (h serverHost) Announcements(lc *localapi.Call) (localapi.Announcements, er
 	var out localapi.Announcements
 	for _, e := range entries {
 		out.Items = append(out.Items, localapi.Announcement{ID: e.Item.ID, Place: e.Item.NoticeID, Level: e.Item.Kind, Color: e.Item.Color,
-			Title: e.Title, Lang: e.Lang, At: e.Item.Published, Read: e.Read})
+			Title: e.Title, Lang: e.Lang, At: e.Item.Published, Read: e.Read, Test: e.Test != nil})
 	}
 	slices.SortFunc(out.Items, func(a, b localapi.Announcement) int { return strings.Compare(b.Place, a.Place) })
 	for _, e := range announce.Bars(entries, h.s.now()) {
-		out.Bars = append(out.Bars, localapi.AnnouncementBar{ID: e.Item.ID, Level: e.Item.Kind, Color: e.Item.Color, Title: e.Title, Lang: e.Lang, Until: rfc3339(e.Item.BarUntil)})
+		out.Bars = append(out.Bars, localapi.AnnouncementBar{ID: e.Item.ID, Level: e.Item.Kind, Color: e.Item.Color, Title: e.Title, Lang: e.Lang, Until: rfc3339(e.Item.BarUntil), Test: e.Test != nil})
 	}
 	out.MarkRead = func(ids []string) error {
 		return h.s.markAnnouncements(c.r.Context(), c.user().ID, ids, false)
@@ -140,6 +154,11 @@ func (h serverHost) Announcements(lc *localapi.Call) (localapi.Announcements, er
 }
 
 func (s *server) markAnnouncements(ctx context.Context, userID string, ids []string, close bool) error {
+	// A draft its writer shows to themselves leaves no mark.
+	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return s.tryouts.Mark(userID, id, close) })
+	if len(ids) == 0 {
+		return nil
+	}
 	now := s.now()
 	err := s.opt.Store.Tx(ctx, func(q store.Q) error {
 		for _, id := range ids {
@@ -181,7 +200,14 @@ func (s *server) readAnnouncement(c *call) {
 	}
 	// A client that reads ahead of the person opening it asks to peek.
 	peek := c.r.URL.Query().Get("peek") == "1"
-	a, err := store.GetAnnouncement(c.r.Context(), s.opt.Store.Q(), e.Item.ID)
+	body, err := "", error(nil)
+	if e.Test != nil {
+		body = e.Test.Body
+	} else {
+		var a store.Announcement
+		a, err = store.GetAnnouncement(c.r.Context(), s.opt.Store.Q(), e.Item.ID)
+		body = a.Texts[e.Lang].Body
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		noAnnouncement(c)
 		return
@@ -191,7 +217,7 @@ func (s *server) readAnnouncement(c *call) {
 		return
 	}
 	if !e.Read && !peek {
-		if err := s.markAnnouncements(c.r.Context(), c.user().ID, []string{a.ID}, false); err != nil {
+		if err := s.markAnnouncements(c.r.Context(), c.user().ID, []string{e.Item.ID}, false); err != nil {
 			s.fail(c.w, err)
 			return
 		}
@@ -204,7 +230,8 @@ func (s *server) readAnnouncement(c *call) {
 		HTML  string `json:"html"`
 		Lang  string `json:"lang"`
 		At    string `json:"at"`
-	}{a.ID, a.Kind, a.Color, a.Texts[e.Lang].Title, publish.Notice(a.Texts[e.Lang].Body, publish.NoticeOptions{}).HTML, e.Lang, rfc3339(a.Published)})
+		Test  bool   `json:"test,omitempty"`
+	}{e.Item.ID, e.Item.Kind, e.Item.Color, e.Title, publish.Notice(body, publish.NoticeOptions{}).HTML, e.Lang, rfc3339(e.Item.Published), e.Test != nil})
 }
 
 func (s *server) closeAnnouncement(c *call) {
@@ -243,6 +270,8 @@ type announcementBody struct {
 	Starts   *string                     `json:"starts"`
 	Ends     *string                     `json:"ends"`
 	Zone     string                      `json:"zone"`
+	// Conditions left out stay as they are; a null is refused.
+	Conditions json.RawMessage `json:"conditions"`
 }
 
 // barDaysOf is how long the bar of a level runs unless the draft says.
@@ -347,7 +376,26 @@ func (b announcementBody) draft(a *store.Announcement) string {
 		}
 	}
 	a.Zone = b.Zone
+	if b.Conditions != nil {
+		w, err := announce.ParseConditions(b.Conditions)
+		if err != nil {
+			return badConditions
+		}
+		a.Conditions = w.String()
+	}
 	return ""
+}
+
+const badConditions = "The conditions cannot be read."
+
+// conditionsOf are those of a, nil when they cannot be read.
+func conditionsOf(a store.Announcement) *announce.Conditions {
+	w, _ := announce.ParseConditions([]byte(a.Conditions))
+	return w
+}
+
+func problemsOf(a store.Announcement) []announce.Problem {
+	return announce.Check(a.Texts, a.Lang, conditionsOf(a))
 }
 
 // bodyOf is a draft as a request would write it, to be copied from.
@@ -397,6 +445,11 @@ type announcementHead struct {
 	SentBy    *namedID `json:"sentBy"`
 	Created   string   `json:"created"`
 	Updated   string   `json:"updated"`
+	// Conditions are null when they cannot be read.
+	Conditions *announce.Conditions     `json:"conditions"`
+	Reach      *store.AnnouncementReach `json:"reach"`
+	Reads      int64                    `json:"reads"`
+	ShowsUntil *string                  `json:"showsUntil"`
 }
 
 type announcementItem struct {
@@ -409,17 +462,23 @@ type announcementResp struct {
 	Tenants []namedID                   `json:"tenants"`
 	People  []namedID                   `json:"people"`
 	Texts   map[string]announcementText `json:"texts"`
-	Reads   int64                       `json:"reads"`
 }
 
 // announcementHeads are rows as the console gives them, with one read for who
-// sent them.
+// sent them and one for how many read them.
 func (s *server) announcementHeads(ctx context.Context, rows []store.Announcement) ([]announcementHead, error) {
-	var ids []string
+	var ids, sent []string
 	for _, a := range rows {
 		ids = append(ids, a.SentBy)
+		if !a.Published.IsZero() {
+			sent = append(sent, a.ID)
+		}
 	}
 	people, err := store.ReportPeople(ctx, s.opt.Store.Q(), ids)
+	if err != nil {
+		return nil, err
+	}
+	reads, err := store.CountAnnouncementReads(ctx, s.opt.Store.Q(), sent...)
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +486,8 @@ func (s *server) announcementHeads(ctx context.Context, rows []store.Announcemen
 	for i, a := range rows {
 		h := announcementHead{ID: a.ID, State: a.State, Kind: a.Kind, Color: a.Color, Audience: a.Audience, Bar: a.Bar, BarDays: a.BarDays, BarUntil: optionalTime(a.BarUntil),
 			Mail: a.Mail, Lang: a.Lang, Starts: optionalTime(a.Starts), Ends: optionalTime(a.Ends), Zone: a.Zone, Rev: a.Rev,
-			Published: optionalTime(a.Published), Withdrawn: optionalTime(a.Withdrawn), Created: rfc3339(a.Created), Updated: rfc3339(a.Updated)}
+			Published: optionalTime(a.Published), Withdrawn: optionalTime(a.Withdrawn), Created: rfc3339(a.Created), Updated: rfc3339(a.Updated),
+			Conditions: conditionsOf(a), Reach: a.Reach, Reads: reads[a.ID], ShowsUntil: optionalTime(a.ShowsUntil())}
 		if p, ok := people[a.SentBy]; ok {
 			name := p.Name
 			if name == "" {
@@ -452,12 +512,7 @@ func (s *server) answerAnnouncement(c *call, status int, id string) {
 		s.fail(c.w, err)
 		return
 	}
-	reads, err := store.CountAnnouncementReads(ctx, s.opt.Store.Q(), a.ID)
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	out := announcementResp{announcementHead: heads[0], Tenants: []namedID{}, People: []namedID{}, Texts: map[string]announcementText{}, Reads: reads}
+	out := announcementResp{announcementHead: heads[0], Tenants: []namedID{}, People: []namedID{}, Texts: map[string]announcementText{}}
 	for l, t := range a.Texts {
 		out.Texts[l] = announcementText{t.Title, t.Body}
 	}
@@ -483,9 +538,9 @@ func announcementState(w http.ResponseWriter, state, message string) {
 
 func (s *server) adminListAnnouncements(c *call) {
 	q := c.r.URL.Query()
-	f := store.AnnouncementFilter{State: q.Get("state"), Q: strings.TrimSpace(q.Get("q")), Limit: 50}
+	f := store.AnnouncementFilter{State: q.Get("state"), Q: strings.TrimSpace(q.Get("q")), Now: s.now(), Limit: 50}
 	switch f.State {
-	case "", store.AnnouncementDraft, store.AnnouncementScheduled, store.AnnouncementLive, store.AnnouncementWithdrawn, store.AnnouncementTemplate:
+	case "", store.GroupShowing, store.GroupEnded, store.AnnouncementDraft, store.AnnouncementScheduled, store.AnnouncementLive, store.AnnouncementWithdrawn, store.AnnouncementTemplate:
 	default:
 		writeError(c.w, http.StatusBadRequest, "invalid", "That is not a state of an announcement.")
 		return
@@ -503,14 +558,11 @@ func (s *server) adminListAnnouncements(c *call) {
 		f.Limit = n
 	}
 	if v := q.Get("cursor"); v != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(v)
-		at, id, found := strings.Cut(string(raw), ":")
-		n, err2 := strconv.ParseInt(at, 10, 64)
-		if err != nil || err2 != nil || !found {
+		var ok bool
+		if f.Now, f.After, ok = readAnnouncementCursor(v); !ok {
 			writeError(c.w, http.StatusBadRequest, "invalid", "That is not a cursor.")
 			return
 		}
-		f.Before, f.BeforeID = time.UnixMilli(n).UTC(), id
 	}
 	rows, err := store.ListAnnouncements(c.r.Context(), s.opt.Store.Q(), f)
 	if err != nil {
@@ -520,8 +572,12 @@ func (s *server) adminListAnnouncements(c *call) {
 	next := ""
 	if len(rows) > f.Limit {
 		rows = rows[:f.Limit]
-		last := rows[f.Limit-1]
-		next = base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(last.Updated.UnixMilli(), 10) + ":" + last.ID))
+		next = announcementCursor(f.Now, rows[f.Limit-1].PlaceAt(f.Now))
+	}
+	counts, err := store.CountAnnouncements(c.r.Context(), s.opt.Store.Q(), f)
+	if err != nil {
+		s.fail(c.w, err)
+		return
 	}
 	heads, err := s.announcementHeads(c.r.Context(), rows)
 	if err != nil {
@@ -533,9 +589,39 @@ func (s *server) adminListAnnouncements(c *call) {
 		items[i] = announcementItem{heads[i], a.Texts[a.Lang].Title}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
-		Items []announcementItem `json:"items"`
-		Next  string             `json:"next"`
-	}{items, next})
+		Items  []announcementItem `json:"items"`
+		Next   string             `json:"next"`
+		Counts any                `json:"counts"`
+	}{items, next, struct {
+		Showing int64 `json:"showing"`
+		Draft   int64 `json:"draft"`
+		Ended   int64 `json:"ended"`
+	}{counts[store.GroupShowing], counts[store.GroupDraft], counts[store.GroupEnded]}})
+}
+
+// A cursor of the list is the time of its first page, for which every page
+// works out what is shown (else one whose bar ends meanwhile would be listed
+// twice), and the place of the last row.
+func announcementCursor(now time.Time, p store.AnnouncementPlace) string {
+	return base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d:%d:%d:%s", now.UnixMilli(), p.Group, p.At.UnixMilli(), p.ID))
+}
+
+func readAnnouncementCursor(v string) (now time.Time, p *store.AnnouncementPlace, ok bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(v)
+	parts := strings.SplitN(string(raw), ":", 4)
+	if err != nil || len(parts) != 4 {
+		return now, nil, false
+	}
+	var n [3]int64
+	for i := range n {
+		if n[i], err = strconv.ParseInt(parts[i], 10, 64); err != nil {
+			return now, nil, false
+		}
+	}
+	if n[1] < 0 || n[1] > 2 {
+		return now, nil, false
+	}
+	return time.UnixMilli(n[0]).UTC(), &store.AnnouncementPlace{Group: int(n[1]), At: time.UnixMilli(n[2]).UTC(), ID: parts[3]}, true
 }
 
 // creatorLanguage is the language a new draft is written in: the
@@ -558,12 +644,16 @@ func (s *server) adminCreateAnnouncement(c *call) {
 		return
 	}
 	b := req.announcementBody
+	conditions := announce.NoConditions().String()
 	if req.From != "" {
 		source, ok := s.announcement(c, req.From)
 		if !ok {
 			return
 		}
 		from := bodyOf(source)
+		// As they are kept: those that cannot be read stay so.
+		conditions = source.Conditions
+		from.Conditions = b.Conditions
 		if b.Kind != "" && b.Kind != from.Kind {
 			from.Kind, from.Color, from.Bar, from.BarDays = b.Kind, "", nil, nil
 		}
@@ -592,7 +682,7 @@ func (s *server) adminCreateAnnouncement(c *call) {
 		b.Lang = creatorLanguage(c)
 	}
 	now := s.now()
-	a := store.Announcement{ID: "an_" + store.NewRowID(now), State: store.AnnouncementDraft, Rev: 1, MadeBy: c.user().ID, Created: now, Updated: now}
+	a := store.Announcement{ID: "an_" + store.NewRowID(now), State: store.AnnouncementDraft, Rev: 1, MadeBy: c.user().ID, Created: now, Updated: now, Conditions: conditions}
 	if why := b.draft(&a); why != "" {
 		writeError(c.w, http.StatusBadRequest, "invalid", why)
 		return
@@ -649,6 +739,7 @@ func (s *server) adminDeleteAnnouncement(c *call) {
 		return
 	}
 	err := store.DeleteAnnouncementDraft(c.r.Context(), s.opt.Store.Q(), a.ID)
+	s.tryouts.End(a.ID)
 	if errors.Is(err, store.ErrAnnouncementChanged) {
 		announcementState(c.w, a.State, "Only a draft can be deleted.")
 		return
@@ -668,7 +759,7 @@ func (s *server) adminPreviewAnnouncement(c *call) {
 	if !s.readJSON(c.w, c.r, &req, false) {
 		return
 	}
-	var a store.Announcement
+	a := store.Announcement{Conditions: announce.NoConditions().String()}
 	if why := req.draft(&a); why != "" {
 		writeError(c.w, http.StatusBadRequest, "invalid", why)
 		return
@@ -686,7 +777,7 @@ func (s *server) adminPreviewAnnouncement(c *call) {
 		Languages map[string]language `json:"languages"`
 		Problems  []announce.Problem  `json:"problems"`
 		Hosts     []string            `json:"hosts"`
-	}{a.Color, languages, announce.Check(a.Texts, a.Lang), announce.Hosts(a.Texts)})
+	}{a.Color, languages, problemsOf(a), announce.Hosts(a.Texts)})
 }
 
 // announcementProblems answers 400 for a draft that cannot be sent.
@@ -709,7 +800,7 @@ func (s *server) sendable(c *call, id string, rev int64) (store.Announcement, bo
 		writeError(c.w, http.StatusConflict, "conflict", "The draft was changed since it was opened.")
 		return a, false
 	}
-	if p := announce.Check(a.Texts, a.Lang); len(p) > 0 {
+	if p := problemsOf(a); len(p) > 0 {
 		announcementProblems(c.w, p)
 		return a, false
 	}
@@ -732,7 +823,8 @@ func (s *server) planAnnouncement(c *call, req confirmRequest) (confirmPlan, boo
 	if !ok {
 		return confirmPlan{}, false
 	}
-	langs, err := store.AccountLanguages(c.r.Context(), s.opt.Store.Q())
+	conditions := conditionsOf(a)
+	reach, err := s.census.Audience(c.r.Context(), conditions)
 	if err != nil {
 		s.fail(c.w, err)
 		return confirmPlan{}, false
@@ -742,21 +834,23 @@ func (s *server) planAnnouncement(c *call, req confirmRequest) (confirmPlan, boo
 		People int64  `json:"people"`
 		Gets   string `json:"gets"`
 	}
-	var people, disabled int64
 	languages := []language{}
-	for _, l := range langs {
-		people, disabled = people+l.People, disabled+l.Disabled
+	for _, l := range reach.Langs {
 		languages = append(languages, language{l.Lang, l.People, announce.Choose(a.Texts, l.Lang, a.Lang)})
 	}
-	line := map[string]any{"people": people, "mails": 0, "noAddress": 0, "newsOff": 0, "disabled": disabled,
+	count := int(reach.People)
+	line := map[string]any{"people": count, "devices": reach.Devices, "estimate": conditions.Any(),
+		// Only what interrupts everyone asks for the number to be typed.
+		"typeCount": a.Kind == store.AnnouncementUrgent && !conditions.Any(),
+		"mails":     0, "noAddress": 0, "newsOff": 0, "disabled": reach.Disabled,
 		"languages": languages, "hosts": announce.Hosts(a.Texts), "minutes": 0}
-	return confirmPlan{Plan: []any{line}, Count: int(people), Hash: hashOf(a.ID, strconv.FormatInt(a.Rev, 10))}, true
+	return confirmPlan{Plan: []any{line}, Count: &count, Hash: hashOf(a.ID, strconv.FormatInt(a.Rev, 10))}, true
 }
 
 // auditAnnouncement writes what was done with one: for the site only, no
 // address in it.
 func (s *server) auditAnnouncement(c *call, ev auth.AuditEvent, a store.Announcement, more map[string]any) {
-	detail := map[string]any{"id": a.ID, "kind": a.Kind, "audience": a.Audience, "title": a.Texts[a.Lang].Title}
+	detail := map[string]any{"id": a.ID, "kind": a.Kind, "audience": a.Audience, "conditions": conditionsOf(a), "title": a.Texts[a.Lang].Title}
 	for k, v := range more {
 		detail[k] = v
 	}
@@ -811,30 +905,102 @@ func (s *server) adminSendAnnouncement(c *call) {
 	if !s.useConfirm(c, req.Confirm, confirmRequest{Action: confirmSendAnnouncement, Announcement: a.ID, Rev: a.Rev}) {
 		return
 	}
+	reach, err := s.census.Audience(ctx, conditionsOf(a))
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	now := s.now()
+	a.Reach = &store.AnnouncementReach{People: reach.People, Devices: reach.Devices}
 	a.Published, a.NoticeID, a.SentBy = now, store.NewNotificationID(now), c.user().ID
 	if a.Bar {
 		a.BarUntil = now.AddDate(0, 0, a.BarDays)
 	}
-	err := s.opt.Store.Tx(ctx, func(q store.Q) error {
+	err = s.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := tooMany(q); err != nil {
 			return err
 		}
 		return store.PublishAnnouncement(ctx, q, a)
 	})
 	s.announced.Changed()
+	s.tryouts.End(a.ID)
 	if err != nil {
 		refused(err)
 		return
 	}
-	people := int64(0)
-	if langs, err := store.AccountLanguages(ctx, s.opt.Store.Q()); err == nil {
-		for _, l := range langs {
-			people += l.People
-		}
-	}
-	s.auditAnnouncement(c, auth.AuditEvent{Kind: "announcement_sent"}, a, map[string]any{"people": people})
+	s.auditAnnouncement(c, auth.AuditEvent{Kind: "announcement_sent"}, a, map[string]any{"people": reach.People, "devices": reach.Devices})
 	s.answerAnnouncement(c, http.StatusOK, a.ID)
+}
+
+// adminAnnouncementDevices are the versions in use, to choose conditions from.
+func (s *server) adminAnnouncementDevices(c *call) {
+	platforms, err := s.census.Devices(c.r.Context())
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Days      int                    `json:"days"`
+		Platforms []announce.PlatformUse `json:"platforms"`
+	}{store.AudienceDays, platforms})
+}
+
+// adminAnnouncementAudience counts whom conditions reach; nothing is stored.
+func (s *server) adminAnnouncementAudience(c *call) {
+	var req struct {
+		Conditions json.RawMessage `json:"conditions"`
+	}
+	if !s.readJSON(c.w, c.r, &req, false) {
+		return
+	}
+	w, err := announce.ParseConditions(req.Conditions)
+	if err != nil {
+		writeError(c.w, http.StatusBadRequest, "invalid", badConditions)
+		return
+	}
+	reach, err := s.census.Audience(c.r.Context(), w)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		People   int64 `json:"people"`
+		Devices  int64 `json:"devices"`
+		Everyone int64 `json:"everyone"`
+		Estimate bool  `json:"estimate"`
+	}{reach.People, reach.Devices, reach.Everyone, w.Any()})
+}
+
+// adminShowAnnouncement shows a draft to its writer alone, on all their
+// devices.
+func (s *server) adminShowAnnouncement(c *call) {
+	var req struct {
+		Rev  int64  `json:"rev"`
+		Lang string `json:"lang"`
+	}
+	if !s.readJSON(c.w, c.r, &req, false) {
+		return
+	}
+	if req.Rev == 0 {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Name the revision of the draft that is to be shown.")
+		return
+	}
+	a, ok := s.sendable(c, c.r.PathValue("id"), req.Rev)
+	if !ok {
+		return
+	}
+	lang := cmp.Or(req.Lang, announce.Choose(a.Texts, readerLanguage(c), a.Lang))
+	if _, ok := a.Texts[lang]; !ok {
+		writeError(c.w, http.StatusBadRequest, "invalid", "The announcement has no text in that language.")
+		return
+	}
+	now := s.now()
+	t := announce.NewTryout(a, lang, now)
+	s.tryouts.Show(c.user().ID, t, now)
+	writeJSON(c.w, http.StatusOK, struct {
+		ID    string `json:"id"`
+		Until string `json:"until"`
+	}{t.Item.ID, rfc3339(t.Item.BarUntil)})
 }
 
 func (s *server) adminSetAnnouncementBar(c *call) {
@@ -888,6 +1054,6 @@ func (s *server) adminWithdrawAnnouncement(c *call) {
 	if err != nil {
 		s.log.Warn("could not count who read an announcement", "error", err)
 	}
-	s.auditAnnouncement(c, auth.AuditEvent{Kind: "announcement_withdrawn"}, a, map[string]any{"reads": reads})
+	s.auditAnnouncement(c, auth.AuditEvent{Kind: "announcement_withdrawn"}, a, map[string]any{"reads": reads[a.ID]})
 	s.answerAnnouncement(c, http.StatusOK, a.ID)
 }

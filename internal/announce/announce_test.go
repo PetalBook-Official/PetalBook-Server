@@ -35,21 +35,25 @@ func TestWhichApply(t *testing.T) {
 		at   time.Duration // after it was sent
 		want bool
 	}{
-		"to everyone":                                 {all, old, day, true},
-		"older than 180 days":                         {all, old, 180 * day, false},
-		"just under 180 days":                         {all, old, 180*day - time.Second, true},
-		"joined later, no bar":                        {all, late, 2 * day, false},
-		"joined later, the bar runs":                  {barred, late, 2 * day, true},
-		"joined later, the bar has ended":             {barred, late, 7 * day, false},
-		"there when sent, the bar has ended":          {barred, old, 30 * day, true},
-		"made at the moment it was sent":              {all, Person{ID: "u1", Created: sent}, day, true},
-		"a member of a chosen organization":           {orgs, in(old, before, true, "B"), day, true},
-		"a member of none of them":                    {orgs, in(old, before, true, "C"), day, false},
-		"left the organization":                       {orgs, old, day, false},
-		"membership suspended":                        {orgs, in(old, before, false, "A"), day, false},
-		"joined the organization later, no bar":       {orgs, in(old, after, true, "A"), 2 * day, false},
-		"joined the organization later, the bar":      {orgsBar, in(old, after, true, "A"), 2 * day, true},
-		"one of two memberships is old enough":        {orgs, func() Person { p := in(old, after, true, "A"); p.Members["B"] = Membership{true, before}; return p }(), 2 * day, true},
+		"to everyone":                            {all, old, day, true},
+		"older than 180 days":                    {all, old, 180 * day, false},
+		"just under 180 days":                    {all, old, 180*day - time.Second, true},
+		"joined later, no bar":                   {all, late, 2 * day, false},
+		"joined later, the bar runs":             {barred, late, 2 * day, true},
+		"joined later, the bar has ended":        {barred, late, 7 * day, false},
+		"there when sent, the bar has ended":     {barred, old, 30 * day, true},
+		"made at the moment it was sent":         {all, Person{ID: "u1", Created: sent}, day, true},
+		"a member of a chosen organization":      {orgs, in(old, before, true, "B"), day, true},
+		"a member of none of them":               {orgs, in(old, before, true, "C"), day, false},
+		"left the organization":                  {orgs, old, day, false},
+		"membership suspended":                   {orgs, in(old, before, false, "A"), day, false},
+		"joined the organization later, no bar":  {orgs, in(old, after, true, "A"), 2 * day, false},
+		"joined the organization later, the bar": {orgsBar, in(old, after, true, "A"), 2 * day, true},
+		"one of two memberships is old enough": {orgs, func() Person {
+			p := in(old, after, true, "A")
+			p.Members["B"] = Membership{Active: true, Joined: before}
+			return p
+		}(), 2 * day, true},
 		"the chosen organizations are all deleted":    {gone, in(old, before, true, "A"), day, false},
 		"a chosen person":                             {named, old, day, true},
 		"not a chosen person":                         {named, Person{ID: "u2", Created: before}, day, false},
@@ -80,11 +84,11 @@ func TestBarsAreTheUrgentFirstThenTheNewestAtMostThree(t *testing.T) {
 	mk := func(id, kind string, day int) *Item {
 		at := time.Date(2026, 12, day, 0, 0, 0, 0, time.UTC)
 		return &Item{ID: id, Kind: kind, Audience: "all", Lang: "en-US", Titles: map[string]string{"en-US": id}, Published: at, NoticeID: id,
-			Bar: kind != "general", BarUntil: at.Add(30 * 24 * time.Hour)}
+			Conditions: NoConditions(), Bar: kind != "general", BarUntil: at.Add(30 * 24 * time.Hour)}
 	}
 	// Newest first, as the list is loaded.
 	items := []*Item{mk("g", "general", 9), mk("i2", "warning", 8), mk("closed", "urgent", 7), mk("c1", "urgent", 6), mk("i1", "warning", 5), mk("c0", "urgent", 4), mk("i0", "warning", 3)}
-	entries := For(items, Person{ID: "u", Created: items[len(items)-1].Published.Add(-time.Hour)}, map[string]bool{"closed": true, "i2": false}, "en-US", now)
+	entries := For(items, Person{ID: "u", Created: items[len(items)-1].Published.Add(-time.Hour)}, map[string]bool{"closed": true, "i2": false}, now)
 	var bars []string
 	for _, b := range Bars(entries, now) {
 		bars = append(bars, b.Item.ID)

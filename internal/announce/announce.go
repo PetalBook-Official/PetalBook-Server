@@ -33,11 +33,15 @@ type Item struct {
 	Published, BarUntil time.Time
 	NoticeID            string
 	Tenants, Users      map[string]bool
+	// Conditions are nil when they cannot be read: nobody meets them.
+	Conditions *Conditions
 }
 
 // Membership is a person's standing in one organization.
 type Membership struct {
 	Active bool
+	// Admin: they administer it.
+	Admin  bool
 	Joined time.Time
 }
 
@@ -49,9 +53,27 @@ type Person struct {
 	Members map[string]Membership
 	// Only is the one organization of a session that is for one only.
 	Only string
+	// Lang is the language they read, "" when it is not known.
+	Lang string
+	// OrgAdmin is AdministersOne of Members and Only.
+	OrgAdmin bool
+	// Device is the one that asks.
+	Device Device
 }
 
-// Applies reports whether it applies to p now: it was sent less than 180 days
+// AdministersOne reports whether the person actively administers an
+// organization: the one of a session that is for one only, any otherwise. The
+// personal home is none.
+func AdministersOne(members map[string]Membership, only string) bool {
+	for t, m := range members {
+		if m.Active && m.Admin && t != store.DefaultTenantID && (only == "" || only == t) {
+			return true
+		}
+	}
+	return false
+}
+
+// Applies reports whether p is one it was sent to, whatever its conditions: it was sent less than 180 days
 // ago, p is in its audience now, and either was when it was sent or its bar is
 // still running (so that tonight's maintenance reaches who joins before it).
 func Applies(it *Item, p Person, now time.Time) bool {
@@ -91,17 +113,20 @@ type Entry struct {
 	Item         *Item
 	Title, Lang  string
 	Read, Closed bool
+	// Test is set for a draft its writer shows to themselves.
+	Test *Tryout
 }
 
 // For are the items that apply to p, in the order of items. marks say what the
-// person read, and by true whose bar they closed.
-func For(items []*Item, p Person, marks map[string]bool, lang string, now time.Time) []Entry {
+// person read, and by true whose bar they closed. Conditions are asked last and
+// for the device that asks: an announcement without any costs nothing more.
+func For(items []*Item, p Person, marks map[string]bool, now time.Time) []Entry {
 	var out []Entry
 	for _, it := range items {
-		if !Applies(it, p, now) {
+		if !Applies(it, p, now) || !it.Conditions.Meet(p) {
 			continue
 		}
-		l := Choose(it.Titles, lang, it.Lang)
+		l := Choose(it.Titles, p.Lang, it.Lang)
 		closed, read := marks[it.ID]
 		out = append(out, Entry{Item: it, Title: it.Titles[l], Lang: l, Read: read, Closed: closed})
 	}
@@ -109,7 +134,8 @@ func For(items []*Item, p Person, marks map[string]bool, lang string, now time.T
 }
 
 // Bars are the entries whose bar is to be shown: it runs at now and is not
-// closed; the urgent ones first, then the newest, at most MaxBars.
+// closed; the writer's own test first, then the urgent ones, then the newest, at
+// most MaxBars.
 func Bars(entries []Entry, now time.Time) []Entry {
 	var out []Entry
 	for _, e := range entries {
@@ -118,10 +144,13 @@ func Bars(entries []Entry, now time.Time) []Entry {
 		}
 	}
 	rank := func(e Entry) int {
-		if e.Item.Kind == store.AnnouncementUrgent {
+		switch {
+		case e.Test != nil:
 			return 0
+		case e.Item.Kind == store.AnnouncementUrgent:
+			return 1
 		}
-		return 1
+		return 2
 	}
 	slices.SortStableFunc(out, func(a, b Entry) int {
 		return cmp.Or(cmp.Compare(rank(a), rank(b)), b.Item.Published.Compare(a.Item.Published))
@@ -178,6 +207,9 @@ func (l *Live) Items(ctx context.Context) ([]*Item, error) {
 	for i, a := range rows {
 		it := &Item{ID: a.ID, Kind: a.Kind, Color: a.Color, Audience: a.Audience, Lang: a.Lang, Titles: map[string]string{}, Bar: a.Bar,
 			Published: a.Published, BarUntil: a.BarUntil, NoticeID: a.NoticeID, Tenants: map[string]bool{}, Users: map[string]bool{}}
+		if it.Conditions, err = ParseConditions([]byte(a.Conditions)); err != nil {
+			l.log.Warn("an announcement is shown to nobody: its conditions cannot be read", "announcement", a.ID)
+		}
 		for lang, t := range a.Texts {
 			it.Titles[lang] = t.Title
 		}

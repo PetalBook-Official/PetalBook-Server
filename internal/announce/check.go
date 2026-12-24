@@ -18,15 +18,17 @@ const (
 // Problem is something that keeps a draft from being sent.
 type Problem struct {
 	Lang string `json:"lang"`
-	// Code is text_missing, title_long, body_long, markup or link.
+	// Code is text_missing, title_long, body_long, markup or link, or conditions
+	// (with no Lang).
 	Code string `json:"code"`
 	Text string `json:"text"`
 }
 
-// Check is what keeps the texts from being sent, in the order of the
+// Check is what keeps an announcement from being sent, its texts in the order of the
 // languages: the default one must have its text, and a language that has a
-// title or a body has both.
-func Check(texts map[string]store.AnnouncementText, def string) []Problem {
+// title or a body has both. Its conditions can be read and leave no range of
+// versions empty.
+func Check(texts map[string]store.AnnouncementText, def string, conditions *Conditions) []Problem {
 	out := []Problem{}
 	langs := []string{def}
 	for l := range texts {
@@ -50,6 +52,13 @@ func Check(texts map[string]store.AnnouncementText, def string) []Problem {
 		for _, p := range publish.Notice(t.Body, publish.NoticeOptions{}).Problems {
 			add(p.Code, p.Text)
 		}
+	}
+	if !conditions.possible() {
+		text := "The conditions cannot be read: choose them again."
+		if conditions != nil {
+			text = "A range of versions ends before it starts."
+		}
+		out = append(out, Problem{Code: "conditions", Text: text})
 	}
 	return out
 }

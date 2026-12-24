@@ -81,6 +81,7 @@ func TestAnnouncementsAreTheSiteAdministratorsAlone(t *testing.T) {
 		id := announceDraft(t, f.root, "warning", "Maintenance")
 		routes := [][2]string{
 			{"GET", "/api/admin/announcements"}, {"POST", "/api/admin/announcements"}, {"POST", "/api/admin/announcements/preview"},
+			{"GET", "/api/admin/announcements/devices"}, {"POST", "/api/admin/announcements/audience"}, {"POST", "/api/admin/announcements/" + id + "/show-me"},
 			{"GET", "/api/admin/announcements/" + id}, {"PUT", "/api/admin/announcements/" + id}, {"DELETE", "/api/admin/announcements/" + id},
 			{"POST", "/api/admin/announcements/" + id + "/send"}, {"PATCH", "/api/admin/announcements/" + id + "/bar"}, {"POST", "/api/admin/announcements/" + id + "/withdraw"},
 		}
@@ -560,26 +561,26 @@ func TestAPollMakesNoQueryForAnnouncements(t *testing.T) {
 		mem := a.addUser("mem", pw, "member")
 		poll := func() []string {
 			// Twice: the first reads what the second finds in memory.
-			mem.do("GET", "/api/notifications/unread", nil).want(t, 200, "")
+			mem.do("GET", "/api/notifications/unread", nil, clientHeader, "web/1").want(t, 200, "")
 			var mu sync.Mutex
 			var seen []string
 			a.st.ObserveQueries(func(q string) { mu.Lock(); defer mu.Unlock(); seen = append(seen, q) })
 			defer a.st.ObserveQueries(nil)
-			mem.do("GET", "/api/notifications/unread", nil).want(t, 200, "")
+			mem.do("GET", "/api/notifications/unread", nil, clientHeader, "web/1").want(t, 200, "")
 			mu.Lock()
 			defer mu.Unlock()
 			return slices.Clone(seen)
 		}
 		before := poll()
 		for _, title := range []string{"One", "Two", "Three"} {
-			publishAnnouncement(t, a, root, "warning", title)
+			sendAnnouncement(t, root, announceDraft(t, root, "warning", title, map[string]any{"conditions": map[string]any{"platforms": []any{map[string]any{"platform": "web"}}}}))
 		}
 		mem.do("GET", "/api/notifications/unread", nil).want(t, 200, "")
 		after := poll()
 		if len(after) > len(before) || slices.ContainsFunc(after, func(q string) bool { return strings.Contains(q, "announcement") }) {
 			t.Errorf("%d queries before, %d after:\n%s", len(before), len(after), strings.Join(after, "\n"))
 		}
-		if _, bars := shown(t, mem); len(bars) != 3 {
+		if bars := barsFrom(t, mem, "web/1"); len(bars) != 3 {
 			t.Errorf("bars %v", bars)
 		}
 	})

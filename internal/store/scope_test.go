@@ -54,7 +54,7 @@ var scopeAllowlist = map[string]string{
 	"SCIMMembersOf":       "bound to the tenant of the token that is its argument; an administrator of the server is left out",
 	"SCIMSetGroupMembers": "puts in only a person with a membership of the group's own tenant, joined in the statement",
 	// --- announcements: the site's, to every account ---
-	"AccountLanguages": "counts every account of the server by language, for the site's administrator who is about to send to everyone; no names",
+	"AudienceGroups": "counts every account of the server by language, standing and devices, for the site's administrator who writes an announcement; no names",
 	// --- the welcome pages (Core's docs/api.md, "Welcome pages"): a person's own row, named by id by the job or the sign-in that
 	// found the account, and a space looked up by the id the setting names ---
 	"GetWelcome":       "one account's welcome columns, by the id the job or the sign-in was started with",

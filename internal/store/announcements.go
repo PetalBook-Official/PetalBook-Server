@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"petalbook.app/server/internal/clientinfo"
 )
 
 // The site's announcements (Core's docs/api.md, "Announcements"; which of them
@@ -73,30 +77,65 @@ type Announcement struct {
 	Created, Updated               time.Time
 	Texts                          map[string]AnnouncementText
 	Tenants, Users                 []string
+	// Conditions are JSON as it is kept (internal/announce reads it): "" is
+	// not "none" but unreadable, which nobody meets.
+	Conditions string
+	// Reach is who met them when it was sent; nil before.
+	Reach *AnnouncementReach
 }
 
-const announcementCols = `id, tenant_id, state, kind, color, audience, bar, mail, bar_days, lang, starts, ends, zone, published, bar_until, withdrawn, notice_id, rev, made_by, sent_by, created, updated`
+// AnnouncementReach is a number of people and of their devices.
+type AnnouncementReach struct {
+	People  int64 `json:"people"`
+	Devices int64 `json:"devices"`
+}
+
+// showingWhere is true of an announcement "a" that is shown at a time: it is
+// live, in the notification center, and its bar, where it has one, still runs.
+// It takes the arguments showingArgs gives.
+const showingWhere = `a.state = 'live' AND a.published > ? AND (a.bar = 0 OR a.bar_until > ?)`
+
+func showingArgs(now time.Time) []any { return []any{ms(now.Add(-AnnouncementShown)), ms(now)} }
+
+// ShowsUntil is when a live announcement stops being shown: with its bar where
+// it has one, and in any case when it leaves the notification center. It is
+// zero for one that is not live.
+func (a Announcement) ShowsUntil() time.Time {
+	if a.State != AnnouncementLive {
+		return time.Time{}
+	}
+	end := a.Published.Add(AnnouncementShown)
+	if a.Bar && a.BarUntil.Before(end) {
+		return a.BarUntil
+	}
+	return end
+}
+
+const announcementCols = `id, tenant_id, state, kind, color, audience, bar, mail, bar_days, lang, starts, ends, zone, published, bar_until, withdrawn, notice_id, rev, made_by, sent_by, created, updated, conditions, reach_people, reach_devices`
 
 func scanAnnouncement(sc interface{ Scan(...any) error }) (Announcement, error) {
 	var a Announcement
 	var bar, mail, days, created, updated int64
-	var starts, ends, published, barUntil, withdrawn sql.NullInt64
+	var starts, ends, published, barUntil, withdrawn, people, devices sql.NullInt64
 	err := sc.Scan(&a.ID, &a.Tenant, &a.State, &a.Kind, &a.Color, &a.Audience, &bar, &mail, &days, &a.Lang, &starts, &ends, &a.Zone,
-		&published, &barUntil, &withdrawn, &a.NoticeID, &a.Rev, &a.MadeBy, &a.SentBy, &created, &updated)
+		&published, &barUntil, &withdrawn, &a.NoticeID, &a.Rev, &a.MadeBy, &a.SentBy, &created, &updated, &a.Conditions, &people, &devices)
 	if err != nil {
 		return a, mapNoRows(err)
 	}
 	a.Bar, a.Mail, a.BarDays = bar != 0, mail != 0, int(days)
 	a.Starts, a.Ends, a.Published, a.BarUntil, a.Withdrawn = nullTime(starts), nullTime(ends), nullTime(published), nullTime(barUntil), nullTime(withdrawn)
 	a.Created, a.Updated = fromMS(created), fromMS(updated)
+	if people.Valid {
+		a.Reach = &AnnouncementReach{people.Int64, devices.Int64}
+	}
 	return a, nil
 }
 
 // InsertAnnouncement adds a draft with its texts and targets. Call it inside Tx.
 func InsertAnnouncement(ctx context.Context, q Q, a Announcement) error {
-	if _, err := q.Exec(ctx, `INSERT INTO announcements (`+announcementCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', ?, ?, '', ?, ?)`,
+	if _, err := q.Exec(ctx, `INSERT INTO announcements (`+announcementCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', ?, ?, '', ?, ?, ?, NULL, NULL)`,
 		a.ID, a.Tenant, a.State, a.Kind, a.Color, a.Audience, b2i(a.Bar), b2i(a.Mail), a.BarDays, a.Lang, nullMS(a.Starts), nullMS(a.Ends), a.Zone,
-		a.Rev, a.MadeBy, ms(a.Created), ms(a.Updated)); err != nil {
+		a.Rev, a.MadeBy, ms(a.Created), ms(a.Updated), a.Conditions); err != nil {
 		return err
 	}
 	return putAnnouncementParts(ctx, q, a)
@@ -122,9 +161,9 @@ func putAnnouncementParts(ctx context.Context, q Q, a Announcement) error {
 // of revision a.Rev, and moves it to the next one: ErrAnnouncementChanged
 // otherwise. Call it inside Tx.
 func SaveAnnouncementDraft(ctx context.Context, q Q, a Announcement) error {
-	res, err := q.Exec(ctx, `UPDATE announcements SET kind = ?, color = ?, audience = ?, bar = ?, mail = ?, bar_days = ?, lang = ?, starts = ?, ends = ?, zone = ?,
+	res, err := q.Exec(ctx, `UPDATE announcements SET kind = ?, color = ?, audience = ?, bar = ?, mail = ?, bar_days = ?, lang = ?, starts = ?, ends = ?, zone = ?, conditions = ?,
 		rev = rev + 1, updated = ? WHERE id = ? AND state = ? AND rev = ?`,
-		a.Kind, a.Color, a.Audience, b2i(a.Bar), b2i(a.Mail), a.BarDays, a.Lang, nullMS(a.Starts), nullMS(a.Ends), a.Zone, ms(a.Updated), a.ID, AnnouncementDraft, a.Rev)
+		a.Kind, a.Color, a.Audience, b2i(a.Bar), b2i(a.Mail), a.BarDays, a.Lang, nullMS(a.Starts), nullMS(a.Ends), a.Zone, a.Conditions, ms(a.Updated), a.ID, AnnouncementDraft, a.Rev)
 	if err != nil {
 		return err
 	}
@@ -190,37 +229,103 @@ func GetAnnouncement(ctx context.Context, q Q, id string) (Announcement, error) 
 	return a, targets.Err()
 }
 
-// AnnouncementFilter narrows the administration's list.
-type AnnouncementFilter struct {
-	State string // "" for every state but template
-	Q     string // part of a title, in any language
-	// Before is where the previous page ended: its last row's Updated (zero for the first page) and id.
-	Before   time.Time
-	BeforeID string
-	Limit    int
+// The groups of the administration's list, in their order.
+const (
+	GroupShowing = "showing"
+	GroupDraft   = "draft"
+	GroupEnded   = "ended"
+)
+
+var announcementGroups = []string{GroupShowing, GroupDraft, GroupEnded}
+
+// groupCol works out the place of the group of a row "a"; it takes showingArgs.
+const groupCol = `CASE WHEN ` + showingWhere + ` THEN 0 WHEN a.state = 'draft' THEN 1 ELSE 2 END`
+
+// AnnouncementPlace is where a row stands in the administration's list.
+type AnnouncementPlace struct {
+	Group int
+	At    time.Time
+	ID    string
 }
 
-// ListAnnouncements returns the site's announcements, the last changed first,
-// one more than Limit at most. The texts hold the title of the default
-// language only.
-func ListAnnouncements(ctx context.Context, q Q, f AnnouncementFilter) ([]Announcement, error) {
-	conds, args := []string{`a.tenant_id = ''`}, []any{}
-	if f.State != "" {
-		conds, args = append(conds, `a.state = ?`), append(args, f.State)
-	} else {
-		conds = append(conds, `a.state <> 'template'`)
+// PlaceAt is where a stood in the list at now.
+func (a Announcement) PlaceAt(now time.Time) AnnouncementPlace {
+	switch {
+	case a.State == AnnouncementLive && now.Before(a.ShowsUntil()):
+		return AnnouncementPlace{0, a.Published, a.ID}
+	case a.State == AnnouncementDraft:
+		return AnnouncementPlace{1, a.Updated, a.ID}
+	}
+	return AnnouncementPlace{2, a.Updated, a.ID}
+}
+
+// AnnouncementFilter narrows the administration's list.
+type AnnouncementFilter struct {
+	State string // a state or a group, "" for every one but the templates
+	Q     string // part of a title, in any language
+	// Now is the time the groups are worked out for: every page of one walk
+	// through the list has the same.
+	Now time.Time
+	// After is the place of the last row of the previous page; nil for the first.
+	After *AnnouncementPlace
+	Limit int
+}
+
+func (f AnnouncementFilter) where() (string, []any) {
+	cond, args := `a.tenant_id = ''`, []any(nil)
+	if f.State != AnnouncementTemplate {
+		cond += ` AND a.state <> 'template'`
 	}
 	if f.Q != "" {
-		conds = append(conds, `EXISTS (SELECT 1 FROM announcement_texts t WHERE t.announcement_id = a.id AND lower(t.title) LIKE ? ESCAPE '\')`)
+		cond += ` AND EXISTS (SELECT 1 FROM announcement_texts t WHERE t.announcement_id = a.id AND lower(t.title) LIKE ? ESCAPE '\')`
 		args = append(args, "%"+likeEscape(strings.ToLower(f.Q))+"%")
 	}
-	if !f.Before.IsZero() {
-		conds = append(conds, `(a.updated < ? OR (a.updated = ? AND a.id > ?))`)
-		args = append(args, ms(f.Before), ms(f.Before), f.BeforeID)
+	return cond, args
+}
+
+// ListAnnouncements returns the site's announcements: those shown at f.Now,
+// the last sent first, then the drafts and then the ended ones, the last
+// changed first; one more than Limit at most. The texts hold the title of the
+// default language only.
+func ListAnnouncements(ctx context.Context, q Q, f AnnouncementFilter) ([]Announcement, error) {
+	where, more := f.where()
+	args := append(showingArgs(f.Now), more...)
+	conds := []string{"1 = 1"}
+	if i := slices.Index(announcementGroups, f.State); i >= 0 {
+		conds, args = append(conds, `a.grp = ?`), append(args, i)
+	} else if f.State != "" {
+		conds, args = append(conds, `a.state = ?`), append(args, f.State)
 	}
-	cols := "a." + strings.ReplaceAll(announcementCols, ", ", ", a.")
-	return announcementRows(ctx, q, `SELECT `+cols+` FROM announcements a WHERE `+strings.Join(conds, " AND ")+
-		` ORDER BY a.updated DESC, a.id LIMIT ?`, append(args, f.Limit+1), false)
+	const placed = `CASE WHEN a.grp = 0 THEN a.published ELSE a.updated END`
+	if p := f.After; p != nil {
+		conds = append(conds, `(a.grp > ? OR a.grp = ? AND (`+placed+` < ? OR `+placed+` = ? AND a.id > ?))`)
+		args = append(args, p.Group, p.Group, ms(p.At), ms(p.At), p.ID)
+	}
+	return announcementRows(ctx, q, `SELECT `+announcementCols+` FROM (SELECT a.*, `+groupCol+` AS grp FROM announcements a WHERE `+where+`) a
+		WHERE `+strings.Join(conds, " AND ")+` ORDER BY a.grp, `+placed+` DESC, a.id LIMIT ?`, append(args, f.Limit+1), false)
+}
+
+// CountAnnouncements is how many there are in each group with f's search,
+// whatever its state and page.
+func CountAnnouncements(ctx context.Context, q Q, f AnnouncementFilter) (map[string]int64, error) {
+	f.State = ""
+	where, more := f.where()
+	rows, err := q.Query(ctx, `SELECT grp, COUNT(*) FROM (SELECT `+groupCol+` AS grp FROM announcements a WHERE `+where+`) g GROUP BY grp`,
+		append(showingArgs(f.Now), more...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var grp int
+		var n int64
+		if err := rows.Scan(&grp, &n); err != nil {
+			return nil, err
+		}
+		out[announcementGroups[grp]] = n
+	}
+	return out, rows.Err()
 }
 
 // LiveAnnouncements are the live announcements sent since then, with their
@@ -251,11 +356,11 @@ func announcementRows(ctx context.Context, q Q, query string, args []any, all bo
 	if err := rows.Err(); err != nil || len(out) == 0 {
 		return out, err
 	}
-	ids := make([]any, len(out))
+	names := make([]string, len(out))
 	for i, a := range out {
-		ids[i] = a.ID
+		names[i] = a.ID
 	}
-	in := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ") + ")"
+	in, ids := idList(names)
 	texts, err := q.Query(ctx, `SELECT announcement_id, lang, title FROM announcement_texts WHERE announcement_id IN `+in, ids...)
 	if err != nil {
 		return nil, err
@@ -311,11 +416,15 @@ func CountLiveAnnouncements(ctx context.Context, q Q, since time.Time) (int, err
 }
 
 // PublishAnnouncement makes the draft of revision a.Rev live, as a's
-// Published, BarUntil, NoticeID and SentBy say.
+// Published, BarUntil, NoticeID, SentBy and Reach say.
 func PublishAnnouncement(ctx context.Context, q Q, a Announcement) error {
-	res, err := q.Exec(ctx, `UPDATE announcements SET state = ?, published = ?, bar_until = ?, notice_id = ?, sent_by = ?, updated = ?
+	var people, devices any
+	if a.Reach != nil {
+		people, devices = a.Reach.People, a.Reach.Devices
+	}
+	res, err := q.Exec(ctx, `UPDATE announcements SET state = ?, published = ?, bar_until = ?, notice_id = ?, sent_by = ?, updated = ?, reach_people = ?, reach_devices = ?
 		WHERE id = ? AND state = ? AND rev = ?`,
-		AnnouncementLive, ms(a.Published), nullMS(a.BarUntil), a.NoticeID, a.SentBy, ms(a.Published), a.ID, AnnouncementDraft, a.Rev)
+		AnnouncementLive, ms(a.Published), nullMS(a.BarUntil), a.NoticeID, a.SentBy, ms(a.Published), people, devices, a.ID, AnnouncementDraft, a.Rev)
 	if err != nil {
 		return err
 	}
@@ -378,37 +487,139 @@ func MarkAnnouncementRead(ctx context.Context, q Q, userID, id string, close boo
 	return err
 }
 
-// CountAnnouncementReads is how many people read one.
-func CountAnnouncementReads(ctx context.Context, q Q, id string) (int64, error) {
-	var n int64
-	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM announcement_reads WHERE announcement_id = ?`, id).Scan(&n)
-	return n, err
-}
-
-// AccountsOfLanguage is the accounts of the server that are not deleted and
-// have one language ("" for none known).
-type AccountsOfLanguage struct {
-	Lang             string
-	People, Disabled int64
-}
-
-// AccountLanguages counts every account that is not deleted by language: who an
-// announcement to everyone reaches.
-func AccountLanguages(ctx context.Context, q Q) ([]AccountsOfLanguage, error) {
-	rows, err := q.Query(ctx, `SELECT lang, COUNT(*), SUM(CASE WHEN disabled <> 0 THEN 1 ELSE 0 END) FROM users WHERE deleted_at IS NULL GROUP BY lang ORDER BY lang`)
+// CountAnnouncementReads is how many people read each of these.
+func CountAnnouncementReads(ctx context.Context, q Q, ids ...string) (map[string]int64, error) {
+	out := map[string]int64{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	in, args := idList(ids)
+	rows, err := q.Query(ctx, `SELECT announcement_id, COUNT(*) FROM announcement_reads WHERE announcement_id IN `+in+` GROUP BY announcement_id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []AccountsOfLanguage
 	for rows.Next() {
-		var l AccountsOfLanguage
-		if err := rows.Scan(&l.Lang, &l.People, &l.Disabled); err != nil {
+		var id string
+		var n int64
+		if err := rows.Scan(&id, &n); err != nil {
 			return nil, err
 		}
-		out = append(out, l)
+		out[id] = n
 	}
 	return out, rows.Err()
+}
+
+func idList(ids []string) (in string, args []any) {
+	args = make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return "(" + strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ") + ")", args
+}
+
+// AudienceDays is how recently a device was used to be counted.
+const AudienceDays = 30
+
+// AudienceGroup is people an announcement cannot tell apart: the same language
+// ("" for none known), the same standing and the same devices.
+type AudienceGroup struct {
+	Lang string
+	// OrgAdmin: an active administrator of an organisation, the personal home not being one.
+	OrgAdmin bool
+	// Devices are what the clients of one of these people said last. The web's have no version.
+	Devices []clientinfo.Client
+	People  int64
+	// Disabled are the disabled accounts, not among People; they are counted in the group without devices.
+	Disabled int64
+}
+
+// AudienceGroups counts every account of the server that is not deleted, with
+// the devices it used since: a device is a sign-in. It reads each account and
+// each of these sign-ins once; what it returns grows with the kinds of people,
+// not with their number.
+func AudienceGroups(ctx context.Context, q Q, since time.Time) ([]AudienceGroup, error) {
+	const orgAdmin = `CASE WHEN u.id IN (SELECT user_id FROM tenant_members WHERE role = 'admin' AND state = 'active' AND tenant_id <> '` + DefaultTenantID + `') THEN 1 ELSE 0 END`
+	groups := map[string]*AudienceGroup{}
+	group := func(lang string, admin int, devices []string) *AudienceGroup {
+		key := lang + "\n" + strconv.Itoa(admin) + "\n" + strings.Join(devices, "\n")
+		g := groups[key]
+		if g == nil {
+			g = &AudienceGroup{Lang: lang, OrgAdmin: admin == 1}
+			for _, d := range devices {
+				p := strings.SplitN(d, "\t", 3)
+				g.Devices = append(g.Devices, clientinfo.Client{Platform: p[0], OS: p[1], Version: p[2]})
+			}
+			groups[key] = g
+		}
+		return g
+	}
+	accounts, err := q.Query(ctx, `SELECT lang, org_admin, COUNT(*), SUM(disabled) FROM (SELECT u.lang AS lang, `+orgAdmin+` AS org_admin,
+		CASE WHEN u.disabled <> 0 THEN 1 ELSE 0 END AS disabled FROM users u WHERE u.deleted_at IS NULL) p GROUP BY lang, org_admin`)
+	if err != nil {
+		return nil, err
+	}
+	defer accounts.Close()
+	for accounts.Next() {
+		var lang string
+		var admin int
+		var all, disabled int64
+		if err := accounts.Scan(&lang, &admin, &all, &disabled); err != nil {
+			return nil, err
+		}
+		g := group(lang, admin, nil)
+		g.People, g.Disabled = all-disabled, disabled
+	}
+	if err := accounts.Err(); err != nil {
+		return nil, err
+	}
+
+	rows, err := q.Query(ctx, `SELECT s.user_id, u.lang, `+orgAdmin+`, s.platform, s.os, s.app_version FROM sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.last_used >= ? AND s.method NOT LIKE 'restricted:%' AND u.deleted_at IS NULL AND u.disabled = 0 ORDER BY s.user_id`, ms(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var user, lang string
+	var admin int
+	var devices []string
+	// One person's sign-ins come together: with the last of them the person is
+	// moved from those without a device.
+	flush := func() {
+		if len(devices) == 0 {
+			return
+		}
+		slices.Sort(devices)
+		group(lang, admin, devices).People++
+		none := group(lang, admin, nil)
+		none.People = max(none.People-1, 0) // an account made between the two reads
+		devices = devices[:0]
+	}
+	for rows.Next() {
+		var id, l string
+		var a int
+		var c clientinfo.Client
+		if err := rows.Scan(&id, &l, &a, &c.Platform, &c.OS, &c.Version); err != nil {
+			return nil, err
+		}
+		if id != user {
+			flush()
+			user, lang, admin = id, l, a
+		}
+		if !c.App() {
+			c.OS, c.Version = "", ""
+		}
+		devices = append(devices, c.Platform+"\t"+c.OS+"\t"+c.Version)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	flush()
+	out := make([]AudienceGroup, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, *g)
+	}
+	return out, nil
 }
 
 // How long announcements are kept after they were sent: the marks of reading

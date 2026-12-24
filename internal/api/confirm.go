@@ -177,8 +177,8 @@ type confirmPlan struct {
 	Blockers  []any
 	// Hash covers what the plan was made from.
 	Hash string
-	// Count is how many the action reaches, where that is not the number of ids named (0).
-	Count int
+	// Count is how many the action reaches, where that is not the number of ids named (nil).
+	Count *int
 }
 
 type confirmResp struct {
@@ -296,8 +296,8 @@ func (s *server) adminConfirm(c *call) {
 		pl = []any{}
 	}
 	count := len(ids)
-	if plan.Count > 0 {
-		count = plan.Count
+	if plan.Count != nil {
+		count = *plan.Count
 	}
 	writeJSON(c.w, http.StatusOK, confirmResp{Confirm: tok, Expires: rfc3339(s.now().Add(confirmTTL)), Count: count, Plan: pl, Bytes: plan.Bytes, NeedsHeir: nh, Blockers: bl})
 }

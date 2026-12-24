@@ -237,7 +237,7 @@ CREATE TABLE sessions (
   proofs         TEXT COLLATE "C" NOT NULL DEFAULT '{}',
   client         TEXT COLLATE "C" NOT NULL DEFAULT 'web',
   -- What the client said it is (the PetalBook-Client header; '' when not known) and, for a browser, its name
-  -- worked out from the User-Agent. For diagnosis and counts only: anybody can write it. client_day is the last
+  -- worked out from the User-Agent. For diagnosis and counts, never a permission: anybody can write it. client_day is the last
   -- UTC day ('YYYY-MM-DD') the session was counted in site_client_daily.
   platform       TEXT COLLATE "C" NOT NULL DEFAULT '',
   os             TEXT COLLATE "C" NOT NULL DEFAULT '',
@@ -2413,6 +2413,12 @@ CREATE TABLE announcements (
   -- The level's color; blue or white for general.
   color      TEXT COLLATE "C" NOT NULL CHECK (color IN ('blue', 'white', 'amber', 'red')),
   audience   TEXT COLLATE "C" NOT NULL CHECK (audience IN ('all', 'tenants', 'people')),
+  -- Who of the audience it is for: JSON as the contract's "Conditions", checked by the server. What cannot be read,
+  -- '' too, is met by nobody.
+  conditions TEXT COLLATE "C" NOT NULL,
+  -- How many people and devices met them when it was sent; NULL before.
+  reach_people  BIGINT,
+  reach_devices BIGINT,
   bar        BIGINT NOT NULL DEFAULT 0 CHECK (bar IN (0, 1)),
   mail       BIGINT NOT NULL DEFAULT 0 CHECK (mail IN (0, 1)),
   -- Becomes bar_until when it is sent.
