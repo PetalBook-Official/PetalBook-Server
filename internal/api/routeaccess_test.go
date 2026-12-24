@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -66,6 +67,11 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// Of devices with offline copies: a token and no session (device_test.go).
+	"GET /api/app/spaces/{space}/changes": {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"POST /api/app/spaces/{space}/apply":  {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"PUT /api/app/blobs/{sha256}":         {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"HEAD /api/app/blobs/{sha256}":        {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
 	// A person's own sign-ins (clientinfo_test.go).
 	"GET /api/account/sessions":         {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/account/sessions":      {"ok", "ok", "ok", "403 token_scope"},
@@ -77,12 +83,47 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/spaces/{space}/publishing/traffic": {"ok", "ok", "403 no_permission", "403 token_scope"},
 	// Opening a space to everyone in its organisation (sharing_test.go): one space and its sharing are read by those who read it,
 	// changing it takes the members permission (an administrator of the organisation may narrow), one's own list is a session's.
-	"GET /api/spaces/open":             {"ok", "ok", "ok", "403 token_scope"},
-	"GET /api/spaces/{space}":          {"403 no_permission", "403 no_permission", "ok", "ok"},
-	"GET /api/spaces/{space}/sharing":  {"ok", "ok", "ok", "403 token_scope"},
-	"PUT /api/spaces/{space}/sharing":  {"ok", "ok", "403 no_permission", "403 token_scope"},
-	"PUT /api/spaces/{space}/added":    {"403 no_permission", "403 no_permission", "ok", "403 token_scope"},
-	"DELETE /api/spaces/{space}/added": {"404 not_found", "404 not_found", "ok", "403 token_scope"},
+	"GET /api/spaces/open":            {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/spaces/{space}":         {"403 no_permission", "403 no_permission", "ok", "ok"},
+	"GET /api/spaces/{space}/sharing": {"ok", "ok", "ok", "403 token_scope"},
+	// A connection's job: who started it reads it, and trying again is the owner's, as connecting is.
+	"GET /api/spaces/{space}/remote/job":        {"403 no_permission", "403 no_permission", "ok", "ok"},
+	"POST /api/spaces/{space}/remote/job/retry": {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},
+	"PUT /api/spaces/{space}/sharing":           {"ok", "ok", "403 no_permission", "403 token_scope"},
+	// One page's sharing and its link (pagesharing_test.go); an administrator who is not a member reaches the
+	// handler, which lets them only narrow it.
+	"GET /api/spaces/{space}/pages/{id}/sharing":             {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/spaces/{space}/pages/{id}/sharing":             {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"PATCH /api/spaces/{space}/pages/{id}/sharing/link":      {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"POST /api/spaces/{space}/pages/{id}/sharing/link/renew": {"ok", "ok", "403 no_permission", "403 token_scope"},
+	// People added by name and addresses invited (pagepeople_test.go): with the members permission too.
+	"GET /api/spaces/{space}/pages/{id}/sharing/find":                         {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"POST /api/spaces/{space}/pages/{id}/sharing/people":                      {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"PATCH /api/spaces/{space}/pages/{id}/sharing/people/{user}":              {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"DELETE /api/spaces/{space}/pages/{id}/sharing/people/{user}":             {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"PATCH /api/spaces/{space}/pages/{id}/sharing/invited/{invitation}":       {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"DELETE /api/spaces/{space}/pages/{id}/sharing/invited/{invitation}":      {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"POST /api/spaces/{space}/pages/{id}/sharing/invited/{invitation}/resend": {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"GET /api/spaces/{space}/pages/{id}/sharing/opened":                       {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"PUT /api/spaces/{space}/pages/{id}/sharing/blocked/{user}":               {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"DELETE /api/spaces/{space}/pages/{id}/sharing/blocked/{user}":            {"ok", "ok", "403 no_permission", "403 token_scope"},
+	// A page read by its sharing: decided by the handler, for everybody (TestEveryRouteForAPersonWithALink).
+	"POST /api/links/{link}/open":                  {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/shared":                              {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/shared/{space}/{id}":                 {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/shared/{space}/{id}/state":           {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/shared/{space}/{id}/files/{path...}": {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/shared/{space}/{id}/me":           {"ok", "ok", "ok", "403 token_scope"},
+	// Editing it (sharededit_test.go): what the page gives decides, which the handler asks at every request.
+	"PUT /api/shared/{space}/{id}":           {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/shared/{space}/{id}/draft":     {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/shared/{space}/{id}/draft":  {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/shared/{space}/{id}/commit":   {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/shared/{space}/{id}/assets":   {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/shared/{space}/{id}/accept":   {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/shared/{space}/{id}/accept": {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/spaces/{space}/added":          {"403 no_permission", "403 no_permission", "ok", "403 token_scope"},
+	"DELETE /api/spaces/{space}/added":       {"404 not_found", "404 not_found", "ok", "403 token_scope"},
 	// Traffic of public sites: whoever may list the spaces (traffic_test.go).
 	"GET /api/admin/publishing/traffic":         {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"GET /api/admin/publishing/traffic/{space}": {"ok", "ok", "403 forbidden", "403 token_scope"},
@@ -465,6 +506,21 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/account/emails/verify":    {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/account/emails/primary":   {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/account/emails/{email}": {"ok", "ok", "ok", "403 token_scope"},
+	// The site's announcements (announcements_test.go): everybody reads their own; the site's administrator writes them.
+	"GET /api/announcements/{id}":                 {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/announcements/{id}/close":          {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/admin/announcements":                {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements":               {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/preview":       {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/announcements/devices":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/audience":      {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/{id}/show-me":  {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/announcements/{id}":           {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/announcements/{id}":           {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/announcements/{id}":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/{id}/send":     {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PATCH /api/admin/announcements/{id}/bar":     {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/announcements/{id}/withdraw": {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 }
 
 type routeAccessFx struct {
@@ -519,7 +575,12 @@ func (f *routeAccessFx) decide(t *testing.T, c *client, rt api.RouteInfo) string
 		}
 		segs = append(segs, s)
 	}
-	req := httptest.NewRequest(rt.Method, strings.Join(segs, "/"), nil)
+	var sent io.Reader
+	if rt.Pattern == "/api/app/spaces/{space}/apply" { // its body is read before the space is opened
+		sent = strings.NewReader(`{"form":1,"change":"c","files":[]}`)
+	}
+	req := httptest.NewRequest(rt.Method, strings.Join(segs, "/"), sent)
+	req.Header.Set("Content-Type", "application/json")
 	req.Host = "notes.example.test"
 	req.RemoteAddr = c.ip + ":4321"
 	for k, v := range values {

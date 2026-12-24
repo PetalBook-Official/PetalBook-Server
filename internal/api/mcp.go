@@ -353,7 +353,7 @@ type mcpCall struct {
 func (c *mcpCall) author() space.Author {
 	a := c.s.spaces.AuthorOf(c.p.User)
 	a.Via = space.ViaMCP
-	a.MaxFile = c.s.fileLimitFor(c.ctx, c.tenant())
+	a.MaxFile = c.s.fileLimitFor(c.ctx, c.tenant(), &c.p.User)
 	return a
 }
 
@@ -443,7 +443,7 @@ func addToolWith[In any](t *mcpTools, name, desc string, write bool, hints toolH
 		if p == nil {
 			return t.errorResult(mcpErr("internal", "the request has no credential")), nil, nil
 		}
-		c := &mcpCall{t: t, s: t.s, ctx: space.ContextWithMaxFile(space.ContextWithVia(ctx, space.ViaMCP), t.s.fileLimitFor(ctx, boundTenant(p))), p: p, req: req}
+		c := &mcpCall{t: t, s: t.s, ctx: space.ContextWithMaxFile(space.ContextWithVia(ctx, space.ViaMCP), t.s.fileLimitFor(ctx, boundTenant(p), &p.User)), p: p, req: req}
 		out, err := fn(c, in)
 		if err != nil {
 			return t.errorResult(t.s.toolError(err)), nil, nil

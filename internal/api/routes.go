@@ -52,6 +52,11 @@ type access struct {
 	feature  string
 	also     string
 	alwaysOn bool
+	// device: the route takes a credential from the Authorization header and nothing
+	// else (forDevices, device.go).
+	device bool
+	// body: the body is read before the space is opened (bodyFirst, device.go).
+	body bool
 }
 
 // on is the access of a route that belongs to a feature: while the caller's
@@ -191,13 +196,17 @@ func inSpace(need perm.Perm) access {
 type call struct {
 	// quotaChecked: the quota's room for the upload was judged already (withinQuota).
 	quotaChecked bool
-	w            http.ResponseWriter
-	r            *http.Request
+	// deleted are the pages the request deleted (localapi.Call.Deleted).
+	deleted []string
+	w       http.ResponseWriter
+	r       *http.Request
 	// p is the signed-in user; nil only on public routes, where it is also nil
 	// for a visitor who is not signed in.
 	p *auth.Principal
 	// sp is the space of {space} on member routes.
 	sp *spaces.Handle
+	// sent is the body of a route that asks for it before the space (bodyFirst).
+	sent *sentChange
 	// ended is why the session of the request's cookie ended, on a public
 	// route reached with such a cookie ("" otherwise).
 	ended string
@@ -224,6 +233,11 @@ type call struct {
 	emergencyOK bool
 	// termsFree is set for a route a person who has not agreed to changed terms may still use (termsFree).
 	termsFree bool
+	// due is, on a route of guestRoutes, the refusal of the session that was left out of the request for not being
+	// full (nil otherwise).
+	due func()
+	// pageEdit is set when the page, and not their role in the space, lets the caller change it (sharededit.go).
+	pageEdit *spaces.PageGrounds
 	// notify: the change of a setting asked to tell the people it concerns (a new legal.version, terms.go).
 	notify bool
 }
@@ -471,6 +485,39 @@ var routeTable = []route{
 	{"GET", "/api/spaces/{space}", inSpace(perm.Read).always(), true, false, false, (*server).getSpace},
 	{"GET", "/api/spaces/{space}/sharing", inSpace(perm.Read).always(), true, false, false, (*server).getSharing},
 	{"PUT", "/api/spaces/{space}/sharing", inSpace(perm.Members).always(), true, false, false, (*server).putSharing},
+	// One page open to more than its space, and its link (pagesharing.go; "Sharing one page, and links"). The
+	// steps by a link and the link itself need manage, which the change of the page's sharing checks itself.
+	{"GET", "/api/spaces/{space}/pages/{id}/sharing", inSpace(perm.Read).always(), true, false, false, (*server).getPageSharing},
+	{"PUT", "/api/spaces/{space}/pages/{id}/sharing", inSpace(perm.Members).always(), true, false, false, (*server).putPageSharing},
+	{"PATCH", "/api/spaces/{space}/pages/{id}/sharing/link", inSpace(perm.Manage).always(), true, false, false, (*server).patchPageLink},
+	{"POST", "/api/spaces/{space}/pages/{id}/sharing/link/renew", inSpace(perm.Manage).always(), true, false, false, (*server).renewPageLink},
+	{"GET", "/api/spaces/{space}/pages/{id}/sharing/opened", inSpace(perm.Manage).always(), true, false, false, (*server).listPageOpened},
+	// People by name, and the addresses that were invited (pagepeople.go).
+	{"GET", "/api/spaces/{space}/pages/{id}/sharing/find", inSpace(perm.Members).always(), true, false, false, (*server).findPagePeople},
+	{"POST", "/api/spaces/{space}/pages/{id}/sharing/people", inSpace(perm.Members).always(), true, false, false, (*server).addPagePeople},
+	{"PATCH", "/api/spaces/{space}/pages/{id}/sharing/people/{user}", inSpace(perm.Members).always(), true, false, false, (*server).patchPagePerson},
+	{"DELETE", "/api/spaces/{space}/pages/{id}/sharing/people/{user}", inSpace(perm.Members).always(), true, false, false, (*server).deletePagePerson},
+	{"PATCH", "/api/spaces/{space}/pages/{id}/sharing/invited/{invitation}", inSpace(perm.Members).always(), true, false, false, (*server).patchPageInvite},
+	{"DELETE", "/api/spaces/{space}/pages/{id}/sharing/invited/{invitation}", inSpace(perm.Members).always(), true, false, false, (*server).deletePageInvite},
+	{"POST", "/api/spaces/{space}/pages/{id}/sharing/invited/{invitation}/resend", inSpace(perm.Members).always(), true, false, false, (*server).resendPageInvite},
+	{"PUT", "/api/spaces/{space}/pages/{id}/sharing/blocked/{user}", inSpace(perm.Manage).always(), true, false, false, (*server).blockPageOpener},
+	{"DELETE", "/api/spaces/{space}/pages/{id}/sharing/blocked/{user}", inSpace(perm.Manage).always(), true, false, false, (*server).unblockPageOpener},
+	// The page as those read it who have it and not the space (sharedpage.go): the only content of a space that is
+	// given outside it. A new route here goes into guestRoutes or needs a session, and into the table of its test.
+	{"POST", "/api/links/{link}/open", public.always(), true, true, false, (*server).openPageLink},
+	{"GET", "/api/shared", signedIn.always(), true, false, false, (*server).listShared},
+	{"GET", "/api/shared/{space}/{id}", public.always(), true, true, false, (*server).getSharedPage},
+	{"GET", "/api/shared/{space}/{id}/state", public.always(), true, true, false, (*server).getSharedPageState},
+	{"GET", "/api/shared/{space}/{id}/files/{path...}", public.always(), true, true, false, (*server).getSharedFile},
+	// Changing it (sharededit.go): asked again by each what the page lets them do.
+	{"PUT", "/api/shared/{space}/{id}", public.always(), true, true, false, (*server).putSharedPage},
+	{"PUT", "/api/shared/{space}/{id}/draft", public.always(), true, true, false, (*server).putSharedDraft},
+	{"DELETE", "/api/shared/{space}/{id}/draft", public.always(), true, true, false, (*server).deleteSharedDraft},
+	{"POST", "/api/shared/{space}/{id}/commit", public.always(), true, true, false, (*server).commitSharedDraft},
+	{"POST", "/api/shared/{space}/{id}/assets", public.always(), true, true, true, unlessCritical("upload_attachment", (*server).postSharedAsset)},
+	{"POST", "/api/shared/{space}/{id}/accept", signedIn.always(), true, false, false, (*server).acceptPageInvite},
+	{"DELETE", "/api/shared/{space}/{id}/accept", signedIn.always(), true, false, false, (*server).declinePageInvite},
+	{"DELETE", "/api/shared/{space}/{id}/me", signedIn.always(), true, false, false, (*server).leaveSharedPage},
 	{"PUT", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).always(), true, false, false, (*server).addToList},
 	{"DELETE", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).always(), true, false, false, (*server).removeFromList},
 	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, unlessCritical("create_space", (*server).createSpace)},
@@ -486,9 +533,9 @@ var routeTable = []route{
 	{"PUT", "/api/spaces/{space}/views", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PutViews)},
 	{"POST", "/api/spaces/{space}/pages", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).CreatePage)},
 	{"GET", "/api/spaces/{space}/pages/{id}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetPage)},
-	{"PUT", "/api/spaces/{space}/pages/{id}", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).SavePage)},
+	{"PUT", "/api/spaces/{space}/pages/{id}", inSpace(perm.Write).always(), false, false, false, pageEditing(shared((*localapi.Handlers).SavePage))},
 	{"DELETE", "/api/spaces/{space}/pages/{id}", inSpace(perm.Write).always(), false, false, false, freesRoom(shared((*localapi.Handlers).DeletePage))},
-	{"PUT", "/api/spaces/{space}/pages/{id}/draft", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PutDraft)},
+	{"PUT", "/api/spaces/{space}/pages/{id}/draft", inSpace(perm.Write).always(), false, false, false, pageEditing(shared((*localapi.Handlers).PutDraft))},
 	{"DELETE", "/api/spaces/{space}/pages/{id}/draft", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).DeleteDraft)},
 	{"POST", "/api/spaces/{space}/pages/{id}/commit", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).CommitDraft)},
 	{"PATCH", "/api/spaces/{space}/pages/{id}/props", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PatchProps)},
@@ -558,7 +605,7 @@ var routeTable = []route{
 	{"PUT", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutAutoCleanup)},
 
 	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset)))},
-	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetFile)},
+	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, (*server).getFile},
 	// Exports (Core's docs/api.md, "Exports and downloads"): whoever reads the space, unless exports.members says otherwise
 	// (the host decides). Not viewable: a view as a person never takes a file out.
 	{"GET", "/api/spaces/{space}/export/plan", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).PlanExport)},
@@ -595,6 +642,8 @@ var routeTable = []route{
 	{"POST", "/api/spaces/{space}/remote/key", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).remoteKey},
 	{"PUT", "/api/spaces/{space}/remote", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).putRemote},
 	{"DELETE", "/api/spaces/{space}/remote", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).deleteRemote},
+	{"GET", "/api/spaces/{space}/remote/job", inSpace(perm.Read).always(), true, false, false, (*server).getConnectJob},
+	{"POST", "/api/spaces/{space}/remote/job/retry", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).retryConnectJob},
 	{"POST", "/api/spaces/{space}/remote/sync", inSpace(perm.Manage).always(), true, false, false, (*server).syncRemote},
 	{"POST", "/api/spaces/{space}/remote/accept", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).acceptRemote},
 	{"GET", "/api/spaces/{space}/remote/assets", inSpace(perm.Manage).always(), true, false, false, (*server).getAssetsRemote},
@@ -646,6 +695,8 @@ type RouteInfo struct {
 	// OverQuota: for a route of a space that is not a read, how it is treated while the space is read only over a
 	// quota (readonly.go): "refused" or "allowed"; "" for a read.
 	OverQuota string
+	// Device: it takes a token and no session (forDevices).
+	Device bool `json:",omitempty"`
 }
 
 // Routes lists every endpoint with its access.
@@ -655,7 +706,7 @@ func Routes() []RouteInfo {
 		a := r.access
 		out[i] = RouteInfo{Method: r.method, Pattern: r.pattern, Feature: a.feature, AlsoFeature: a.also, AlwaysOn: a.alwaysOn, Public: a.kind == kindPublic, Space: a.kind == kindSpace, Perm: a.need, OrSelf: a.orSelf,
 			MemberOnly: a.memberOnly, AccountsOnly: r.accountsOnly, Upload: r.upload, Form: formRoute(r.method + " " + r.pattern), Viewable: viewableRoutes[r.method+" "+r.pattern], ProofFree: proofFree[r.method+" "+r.pattern], Emergency: emergencyRoutes[r.method+" "+r.pattern], RestrictedOK: restrictedAllowed[r.method+" "+r.pattern],
-			Session: a.kind != kindPublic || r.optionalUser}
+			Session: a.kind != kindPublic && !a.device || r.optionalUser, Device: a.device}
 		if a.kind == kindSpace {
 			out[i].OverQuota = overQuotaClass(r.method, r.pattern)
 		}
@@ -695,6 +746,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			s.passkeyAppHost(w)
 			return
 		}
+		if ofSharedPages(rt.pattern) {
+			sharedHeaders(w.Header())
+		}
 		viewing := viewAsRequested(r)
 		if viewing && !viewable {
 			writeError(w, http.StatusForbidden, "view_as_read_only", "A view as a person is read only.")
@@ -731,6 +785,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 			p, err := s.tokenPrincipal(r, secret)
+			if err != nil && s.deviceOfDisabled(w, r, rt, err) {
+				return
+			}
 			if err != nil {
 				s.fail(w, err)
 				return
@@ -751,6 +808,10 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				c.w = w
 				defer done()
 			}
+		} else if rt.access.device {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "Send a token in the Authorization header.")
+			return
 		} else if rt.access.kind != kindPublic || rt.optionalUser {
 			p, err := s.principal(r)
 			switch {
@@ -769,6 +830,10 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 		}
+		// A shared page is read as by nobody signed in with a session that is not full (sharedpage.go).
+		if guestRoutes[rt.method+" "+rt.pattern] {
+			s.guestInstead(c)
+		}
 		if c.p != nil && c.p.Held && !heldAllowed(c.p.HeldBy, rt.method+" "+rt.pattern) {
 			if c.p.HeldBy == auth.HoldPassword {
 				writeError(w, http.StatusForbidden, "password_change_required", "Choose a new password to continue.")
@@ -785,7 +850,7 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		}
 		// A session made by an organisation's single sign-on by the domain rule is for that organisation only
 		// (3.7): it does not reach the account itself. What acts in a tenant is judged by the gate below.
-		if c.p != nil && auth.ScopedTo(c.p) != "" && !scopedRouteAllowed(rt) {
+		if c.p != nil && auth.ScopedTo(c.p) != "" && !scopedRouteAllowed(rt) && !guestRoutes[rt.method+" "+rt.pattern] {
 			e := auth.Gate{Code: auth.GateScoped}.Error()
 			writeError(w, e.Status, e.Code, e.Msg)
 			return
@@ -845,6 +910,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 		}
+		if !s.deviceMayAsk(c, rt) {
+			return
+		}
 		// The route's feature comes before the space is opened: an evicted space is not restored for a request that
 		// is refused anyway, and the answer is the same for every space. A route that names a space acts on the
 		// space's tenant, whatever organisation the caller says they are in: for a space the caller is a member of
@@ -865,7 +933,18 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		}
 		s.consoleOpened(c)
 		if rt.access.kind != kindPublic {
-			localapi.PatientBody(w, c.r, s.opt.BodyTimes)
+			times := s.opt.BodyTimes
+			if rt.access.device {
+				times = s.deviceTimes()
+			}
+			localapi.PatientBody(w, c.r, times)
+		}
+		if rt.access.body {
+			done, ok := s.changeArrives(c, rt)
+			if !ok {
+				return
+			}
+			defer done()
 		}
 		if rt.access.kind == kindSpace {
 			if !s.openSpace(c, rt) {
@@ -930,6 +1009,9 @@ var indexOnlyRoutes = map[string]bool{
 	"GET /api/spaces/{space}/pages/{id}/links":     true,
 	"GET /api/spaces/{space}/pages/{id}/headings":  true,
 	"GET /api/spaces/{space}/checks":               true,
+	// Who a page is open to, and who opened it: rows of the state database.
+	"GET /api/spaces/{space}/pages/{id}/sharing":        true,
+	"GET /api/spaces/{space}/pages/{id}/sharing/opened": true,
 	// The people search of a space's dialog of members reads no content.
 	"GET /api/spaces/{space}/people": true,
 }
@@ -1071,7 +1153,7 @@ func (s *server) openSpace(c *call, rt route) bool {
 	if self {
 		need = perm.Read
 	}
-	if !h.Info.Perms.Has(need) {
+	if !h.Info.Perms.Has(need) && !s.pageLetsEdit(c, rt) {
 		h.Release()
 		c.sp = nil
 		writeError(w, http.StatusForbidden, "no_permission", "Your role in this space does not allow that; it needs the "+need.String()+" permission.")

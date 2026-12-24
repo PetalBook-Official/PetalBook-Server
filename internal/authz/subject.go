@@ -3,6 +3,7 @@ package authz
 import (
 	"context"
 	"sync"
+	"time"
 
 	"petalbook.app/server/internal/perm"
 )
@@ -35,7 +36,14 @@ type Member struct {
 	Role      string
 	State     string
 	Emergency bool
+	// Joined is when the membership began (zero where it was not read).
+	Joined time.Time
 }
+
+// Administers reports whether this is an active membership with the built-in
+// administrator role. It says who somebody is, for what is addressed to
+// administrators; what a caller may do is asked with Can.
+func (m Member) Administers() bool { return m.State == MemberActive && m.Role == "admin" }
 
 // Membership is a membership as SubjectOf takes it: the tenant, and the
 // person's role and standing there.
@@ -44,6 +52,7 @@ type Membership struct {
 	Role      string
 	State     string
 	Emergency bool
+	Joined    time.Time
 }
 
 // Active reports whether the subject stands in tenant: it has an active
@@ -313,7 +322,7 @@ func SubjectOf(siteAdmin bool, ms []Membership) Subject {
 	}
 	sub.Members = make(map[string]Member, len(ms))
 	for _, m := range ms {
-		sub.Members[m.Tenant] = Member{Role: m.Role, State: m.State, Emergency: m.Emergency}
+		sub.Members[m.Tenant] = Member{Role: m.Role, State: m.State, Emergency: m.Emergency, Joined: m.Joined}
 		if siteAdmin || m.State != MemberActive {
 			continue
 		}

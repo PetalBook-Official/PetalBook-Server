@@ -191,6 +191,19 @@ var registered = []Kind{
 	// self, move, merge); in the organisation the space belongs to (5.10 part 4).
 	{Name: "space_member_added", Category: Admin},
 	{Name: "space_sharing_changed", Category: Admin},
+	{Name: "page_sharing_changed", Category: Admin},
+	{Name: "link_created", Category: Admin},
+	{Name: "link_ended", Category: Admin},
+	{Name: "link_renewed", Category: Admin},
+	{Name: "link_end_changed", Category: Admin},
+	{Name: "link_person_blocked", Category: Admin},
+	{Name: "link_person_unblocked", Category: Admin},
+	{Name: "page_person_added", Category: Admin},
+	{Name: "page_person_changed", Category: Admin},
+	{Name: "page_person_removed", Category: Admin},
+	{Name: "page_invited", Category: Admin},
+	{Name: "page_invitation_removed", Category: Admin},
+	{Name: "page_invitation_accepted", Category: Admin},
 	{Name: "space_member_role_changed", Category: Admin},
 	{Name: "space_member_removed", Category: Admin},
 	{Name: "token_created", Category: Admin},
@@ -299,4 +312,9 @@ var registered = []Kind{
 
 	// api: a request made with an API token or through MCP.
 	{Name: "api_call", Category: API},
+
+	// The site's announcements (Core's docs/api.md, "Announcements"): one sent to everyone, and one withdrawn.
+	{Name: "announcement_bar_changed", Category: Admin, Visibility: Site},
+	{Name: "announcement_sent", Sensitive: true, Category: Admin, Visibility: Site},
+	{Name: "announcement_withdrawn", Category: Admin, Visibility: Site},
 }

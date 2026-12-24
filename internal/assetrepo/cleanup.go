@@ -39,6 +39,9 @@ func (r *Repo) sizeOf(e entry) int64 {
 	if e.size >= 0 {
 		return e.size
 	}
+	if n, ok := r.sizes.Load(e.id); ok {
+		return n.(int64)
+	}
 	if n, ok := r.o.Cache.Size(r.o.Space, e.id); ok {
 		return n
 	}

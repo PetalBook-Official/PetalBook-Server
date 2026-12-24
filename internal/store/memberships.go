@@ -804,6 +804,13 @@ func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdm
 		if _, err = q.Exec(ctx, `DELETE FROM group_members WHERE user_id = ? AND group_id IN (SELECT id FROM groups WHERE tenant_id = ?)`, user, tenant); err != nil {
 			return err
 		}
+		// Their name comes off its pages, and what they opened by a link stops working with the place; a link they still have opens it again, as for any outsider.
+		if err := dropSharesIn(ctx, q, tenant, user); err != nil {
+			return err
+		}
+		if err := dropOpenedIn(ctx, q, tenant, user); err != nil {
+			return err
+		}
 		// What their sessions proved to the tenant: a membership made again
 		// starts with no proof.
 		if err := dropProofs(ctx, q, user, tenant); err != nil {
@@ -963,7 +970,7 @@ func MembershipsOf(u User, ms []Membership) []authz.Membership {
 	out := make([]authz.Membership, 0, len(ms)+1)
 	home := false
 	for _, m := range ms {
-		out = append(out, authz.Membership{Tenant: m.TenantID, Role: m.Role, State: m.State, Emergency: m.Emergency})
+		out = append(out, authz.Membership{Tenant: m.TenantID, Role: m.Role, State: m.State, Emergency: m.Emergency, Joined: m.Joined})
 		home = home || m.TenantID == DefaultTenantID
 	}
 	if !home && u.Role != "" {

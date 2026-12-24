@@ -13,6 +13,7 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/jobs"
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -167,6 +168,9 @@ func (s *server) adminBulk(c *call) {
 		return
 	}
 	switch confirmActions[e.req.Action] {
+	case "announcement":
+		writeError(c.w, http.StatusBadRequest, "invalid", "This confirmation is of an announcement: send it as confirm with the announcement.")
+		return
 	case "key":
 		writeError(c.w, http.StatusBadRequest, "invalid", "This confirmation is of a setting's change: send it as confirm with the change.")
 		return
@@ -336,9 +340,8 @@ func (s *server) bulkItem(ctx context.Context, req confirmRequest, id string, ac
 		defer cancel()
 		return s.spaces.Evict(ectx, id, spaces.EvictOptions{AdminRequest: true})
 	case "move_storage":
-		// As the single move: the administrators of the space's organisation. The move runs here, in the bulk job
-		// (which is one per tenant and two on the server, as moves are), and survives nothing: an interrupted
-		// job leaves the space it was on where it was.
+		// As the single move: the administrators of the space's organisation. Each space gets a job of its own
+		// (storage.move), which waits its turn and goes on after a restart; the bulk job only queues them.
 		if !can(authz.TenantSpacesManage) {
 			return &auth.Error{Kind: auth.Forbidden, Msg: "Moving spaces to another storage place is for the administrators of their organization."}
 		}
@@ -350,7 +353,14 @@ func (s *server) bulkItem(ctx context.Context, req confirmRequest, id string, ac
 		if capacity == "" {
 			capacity = capacityIn(access, authz.TenantSpacesManage, row.TenantID)
 		}
-		return s.spaces.RunMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: actor.ID, ByName: actor.Username, Capacity: capacity}, job, nil)
+		if row.Personal && !access.SiteWide(authz.TenantSpacesManage) {
+			return mapNotFound(store.ErrNotFound)
+		}
+		role, member := s.spaces.MemberRole(ctx, actor.ID, id)
+		owns := member && role == perm.Owner
+		_, err = s.spaces.StartStorageMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: actor.ID, ByName: actor.Username, Capacity: capacity, SiteOnly: access.SiteWide(authz.TenantSpacesManage),
+			Exempt: !owns})
+		return err
 	case "pin", "unpin":
 		if !can(authz.SiteStorageManage) {
 			return &auth.Error{Kind: auth.Forbidden, Msg: "Only an administrator of the whole server may do that."}

@@ -43,6 +43,7 @@ import (
 
 	"petalbook.app/core/client/ghpages/ghtest"
 	"petalbook.app/core/engine/gitstore"
+	"petalbook.app/server/internal/connections/conntest"
 )
 
 // Clocker is a source of time; tests give the fake the one the service under
@@ -331,6 +332,9 @@ type Fake struct {
 	// refuses to touch.
 	ReachAll bool
 
+	// Files are the contents the raw blob endpoint serves.
+	Files *conntest.Files
+
 	mu        sync.Mutex
 	nextID    int64
 	accounts  map[string]*Account // lower login
@@ -369,7 +373,7 @@ func New(t testing.TB, clock Clocker) *Fake {
 		WebhookSecret: "fake-webhook-secret-0123456789", AppEvents: []string{"push"},
 		accounts: map[string]*Account{}, installs: map[int64]*Install{}, repos: map[string]*Repo{},
 		inst: map[string]*instToken{}, users: map[string]*userToken{}, refresh: map[string]*refreshToken{}, codes: map[string]*code{}, mcodes: map[string]*manifestCode{}, devices: map[string]*device{},
-		gitRoot: t.TempDir()}
+		gitRoot: t.TempDir(), Files: conntest.NewFiles()}
 	if gitBin, err := gitstore.Path(); err == nil {
 		f.git = &cgi.Handler{Path: gitBin, Args: []string{"http-backend"}, Root: "/", InheritEnv: []string{"PATH"},
 			Env: []string{"GIT_PROJECT_ROOT=" + f.gitRoot, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}}
@@ -1066,6 +1070,9 @@ func (f *Fake) serveAPI(w http.ResponseWriter, r *http.Request) {
 	// A manifest's code is the only credential of its conversion.
 	if r.Method == "POST" && strings.HasPrefix(path, "/app-manifests/") && strings.HasSuffix(path, "/conversions") {
 		f.convertManifest(w, strings.Split(path, "/")[2])
+		return
+	}
+	if f.blobRaw(w, r, path) {
 		return
 	}
 	if f.limited(w) {

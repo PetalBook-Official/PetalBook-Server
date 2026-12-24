@@ -40,6 +40,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"petalbook.app/core/engine/gitstore"
@@ -66,13 +67,18 @@ type assetMoveParams struct {
 	// Via is "bucket" for a move to or from the site's bucket (bucket_move.go);
 	// empty for an attachment repository.
 	Via string `json:"via,omitempty"`
+	// Exempt and CooldownHours: see CooldownError.
+	Exempt        bool  `json:"exempt,omitempty"`
+	CooldownHours int64 `json:"cooldownHours,omitempty"`
 }
 
-func assetMoveParamsOf(direction string) json.RawMessage { return assetMoveParamsOfVia(direction, "") }
-
-func assetMoveParamsOfVia(direction, via string) json.RawMessage {
-	b, _ := json.Marshal(assetMoveParams{Direction: direction, Via: via})
-	return b
+// assetMoveParamsOf are the params of a new move; via is ViaBucket or "".
+func (m *Manager) assetMoveParamsOf(ctx context.Context, direction, via string, opts ...MoveOption) (json.RawMessage, error) {
+	hours, err := m.cooldownHours(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(assetMoveParams{Direction: direction, Via: via, Exempt: slices.Contains(opts, ExemptFromCooldown), CooldownHours: hours})
 }
 
 func paramsOf(j *store.Job) (p assetMoveParams) {
@@ -117,7 +123,7 @@ func (m *Manager) assetsHook(step string) error {
 // startMoveRepository starts moving the attachments of the space into its attachment
 // repository, as a job made by the given person. started is false (and nothing
 // is done) when assets/ has no files.
-func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byName string) (v *AssetsView, started bool, err error) {
+func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byName string, opts ...MoveOption) (v *AssetsView, started bool, err error) {
 	if m.single != nil {
 		return nil, false, ErrNotFound
 	}
@@ -129,8 +135,9 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, false, err
 	}
-	m.remoteMu.Lock()
-	defer m.remoteMu.Unlock()
+	lk := m.remoteLock(id)
+	lk.Lock()
+	defer lk.Unlock()
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
 		return nil, false, ErrNoAssets
@@ -162,13 +169,17 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	}
 	// The row names the job before it exists, so that the job is never without
 	// it; an enqueue that fails puts the old name back.
+	params, err := m.assetMoveParamsOf(ctx, MoveIn, "", opts...)
+	if err != nil {
+		return nil, false, err
+	}
 	jobID := store.NewJobID(m.opt.Now())
 	if err := store.SetAssetsMoveJob(ctx, m.opt.Store.Q(), id, jobID); err != nil {
 		return nil, false, err
 	}
 	// Uploads go into assets/ of the space from now on, until the switch.
 	m.setMoving(id, MoveCopying)
-	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: assetMoveParamsOf(MoveIn),
+	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: params,
 		MadeBy: byID, MadeByName: byName, Total: int64(len(files)), BytesTotal: bytes})
 	if err != nil {
 		m.clearMoving(id)
@@ -200,6 +211,12 @@ func (m *Manager) clearMoving(id string) {
 	delete(m.as.moving, id)
 	delete(m.as.phase, id)
 	m.as.mu.Unlock()
+}
+
+func (m *Manager) phaseOf(id string) string {
+	m.as.mu.Lock()
+	defer m.as.mu.Unlock()
+	return m.as.phase[id]
 }
 
 func (m *Manager) setPhase(id, phase string) {
@@ -270,6 +287,9 @@ func (m *Manager) moveView(ctx context.Context, row *store.Remote) *MoveView {
 		v.State, v.FilesDone, v.BytesDone = MoveDone, v.Files, v.Bytes
 	default:
 		v.State, v.Error = MoveFailed, j.Error
+		if n := len(j.Failed); n > 0 {
+			v.Code = j.Failed[n-1].Code
+		}
 		if v.Error == "" {
 			v.Error = "The move was " + j.State + "."
 		}
@@ -339,6 +359,10 @@ type moveKind struct{ m *Manager }
 
 func (moveKind) Class() jobs.Class { return jobs.IO }
 
+// Turn: the moves of attachments take their turns with the storage moves, which
+// share their places.
+func (moveKind) Turn(j *store.Job) string { return j.MadeBy }
+
 // Recover takes a move up again: it goes on from what the attachment
 // repository has. Until it runs, the space's uploads go into assets/.
 // EndedInQueue: a move cancelled or broken before it ran holds no uploads.
@@ -378,6 +402,8 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 	defer stopCtx()
 	// The uploads are held in assets/ since the enqueue (or the start's
 	// Recover), unless the space was found past the switch when it was opened.
+	// A space found past its switch when it was opened only has to be settled.
+	switched := m.phaseOf(id) == MoveSwitching
 	m.setPhase(id, MoveCopying)
 	back := directionOf(j) == MoveBack
 	if back {
@@ -386,9 +412,17 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 		defer m.clearMoving(id)
 	}
 	err := m.assetsHook("started")
+	var refused error
+	// A move in asks for itself, once it knows its switch has not landed: what
+	// has landed is finished, whoever may do what by now.
+	if err == nil && !switched && back {
+		refused = m.stillMayMove(ctx, j)
+	}
 	switch {
 	case err != nil:
 		err = errCrash{err}
+	case refused != nil:
+		err = refused
 	case back && viaBucket(j):
 		err = m.doMoveBackBucket(ctx, id, j, p)
 	case back:
@@ -421,8 +455,8 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 		m.log.Warn("moving the attachments of a space was cut short; it goes on at the next start", "space", id, "error", err)
 		return ctx.Err()
 	default:
-		m.log.Warn("moving the attachments of a space failed", "space", id, "error", err)
-		return errors.New(errText(err))
+		m.log.Warn("moving the attachments of a space failed", "space", id, "error", gitstore.Scrub(err.Error()))
+		return moveFailed(p, id, err)
 	}
 }
 
@@ -491,7 +525,7 @@ func (m *Manager) doMove(ctx context.Context, id string, j *store.Job, p *jobs.P
 		return err
 	}
 	if repo == nil {
-		return errors.New("the space has no attachment repository any more")
+		return said(codeSpaceChanged, nil, "The space has no attachment repository any more.")
 	}
 	svc := m.serviceIdentity()
 	// A switch the server was stopped in the middle of: the work tree is put in
@@ -501,8 +535,15 @@ func (m *Manager) doMove(ctx context.Context, id string, j *store.Job, p *jobs.P
 	} else if recovered {
 		m.log.Info("finished a switch of attachments a stop of the server cut short", "space", id)
 	}
+	switched := false
 	if ok, err := sp.AssetsSwitched(ctx); err == nil && ok {
+		switched = true
 		m.releaseUploads(id) // past the switch: nothing goes into assets/ any more
+	}
+	if !switched {
+		if err := m.stillMayMove(ctx, j); err != nil {
+			return err
+		}
 	}
 	prog := &moveProgress{p: p, stepped: j.Done, stepByte: j.BytesDone}
 	// copyMissing pushes the files the repository does not have, in commits of
@@ -519,7 +560,7 @@ func (m *Manager) doMove(ctx context.Context, id string, j *store.Job, p *jobs.P
 			totalBytes += f.Size
 			if cur, ok := have[f.Rel]; ok {
 				if cur != f.ID {
-					return fmt.Errorf("the attachment repository has a different file at %s", f.Rel)
+					return said(codeAttachmentsDiffer, nil, "The attachment repository has a different file at %s.", f.Rel)
 				}
 				done++
 				doneBytes += f.Size
@@ -561,6 +602,11 @@ func (m *Manager) doMove(ctx context.Context, id string, j *store.Job, p *jobs.P
 	if err := m.assetsHook("copied-all"); err != nil {
 		return errCrash{err}
 	}
+	if !switched {
+		if err := m.stillMayMove(ctx, j); err != nil {
+			return err
+		}
+	}
 	m.setPhase(id, MoveSwitching)
 	if err := m.assetsHook("switching"); err != nil {
 		return errCrash{err}
@@ -580,7 +626,7 @@ func (m *Manager) doMove(ctx context.Context, id string, j *store.Job, p *jobs.P
 			return err
 		}
 		if len(miss) > 0 {
-			return fmt.Errorf("%d attachments are not in the attachment repository on its remote (the first is %s)", len(miss), miss[0])
+			return said(codeAttachmentsDiffer, nil, "%d attachments are not in the attachment repository on its remote (the first is %s).", len(miss), miss[0])
 		}
 		return nil
 	}
@@ -616,7 +662,7 @@ func (m *Manager) doMove(ctx context.Context, id string, j *store.Job, p *jobs.P
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("the switch landed but could not be recorded: %w", err)
+		return said("", err, "The switch landed but could not be recorded.")
 	}
 	prog.add(prog.files-prog.filesDone, prog.bytes-prog.bytesDone)
 	return nil

@@ -26,6 +26,11 @@ var scopeAllowlist = map[string]string{
 	"ListOpenSpaces":  "the open spaces of every organisation, kept by the manager, which answers each person only for the organisations they stand in",
 	"ListOrgSpaces":   "the open spaces of the one organisation named in its filter, which the caller stands in",
 	"SetSpaceOrgRole": "a space already opened by the caller, by id",
+	"GetPageStanding": "one page of one space by id; the answer carries the space's tenant, which the manager compares with the person's",
+	"ListOpeners":     "the people who opened one page by its link, for those who manage the page's space, which the caller has opened",
+	"ListPageShares":  "the people one page is shared with by name, for those who manage the page's space, which the caller has opened",
+	"ListSharedWith":  "one person's own rows, by their user id: the pages shared with them, which the manager checks one by one",
+	"EmailHolder":     "who holds an invited address, only to notify them after the answer: nobody is told whether there is one",
 	"SpaceOrgRole":    "one space by id; the answer carries its tenant, which the manager compares with the person's",
 	// --- reports: the handler's scope is ReportViewer (who handles, and which organisation) ---
 	"AnyPublicSpace": "whether any space of the server is served publicly, for the site's administrators: one row, no content",
@@ -51,6 +56,8 @@ var scopeAllowlist = map[string]string{
 	"SCIMGroupMembers":    "reads the people of a group the caller found in its own tenant",
 	"SCIMMembersOf":       "bound to the tenant of the token that is its argument; an administrator of the server is left out",
 	"SCIMSetGroupMembers": "puts in only a person with a membership of the group's own tenant, joined in the statement",
+	// --- announcements: the site's, to every account ---
+	"AudienceGroups": "counts every account of the server by language, standing and devices, for the site's administrator who writes an announcement; no names",
 	// --- the welcome pages (Core's docs/api.md, "Welcome pages"): a person's own row, named by id by the job or the sign-in that
 	// found the account, and a space looked up by the id the setting names ---
 	"GetWelcome":       "one account's welcome columns, by the id the job or the sign-in was started with",

@@ -40,6 +40,9 @@ var (
 
 // Store is safe for concurrent use.
 type Store struct {
+	// observe is told of every statement, for tests (ObserveQueries).
+	observe atomic.Pointer[func(string)]
+
 	db *sql.DB
 	// rdb is SQLite's pool of read-only connections (nil on PostgreSQL), which
 	// the reads outside a transaction use (see Q).
@@ -126,13 +129,32 @@ func noteTouched(ctx context.Context, q Q, spaceID string) error {
 }
 
 func (b bound) Exec(ctx context.Context, q string, a ...any) (sql.Result, error) {
+	b.s.observed(q)
 	return b.r.ExecContext(ctx, b.s.rebind(q), a...)
 }
 func (b bound) Query(ctx context.Context, q string, a ...any) (*sql.Rows, error) {
+	b.s.observed(q)
 	return b.reader(q).QueryContext(ctx, b.s.rebind(q), a...)
 }
 func (b bound) QueryRow(ctx context.Context, q string, a ...any) *sql.Row {
+	b.s.observed(q)
 	return b.reader(q).QueryRowContext(ctx, b.s.rebind(q), a...)
+}
+
+// ObserveQueries has f told of every statement run from here on, for tests that
+// count them; nil stops it.
+func (s *Store) ObserveQueries(f func(query string)) {
+	if f == nil {
+		s.observe.Store(nil)
+		return
+	}
+	s.observe.Store(&f)
+}
+
+func (s *Store) observed(q string) {
+	if f := s.observe.Load(); f != nil {
+		(*f)(q)
+	}
 }
 
 // reader is where a query runs: a plain SELECT on the read pool when there is

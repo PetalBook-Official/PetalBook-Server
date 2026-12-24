@@ -114,7 +114,11 @@ CREATE TABLE users (
   -- The person's language (docs/api.md, "Languages"): a tag of the language
   -- registry, or '' while it is not known (an account an administrator made
   -- without one; the first sign-in fills it from the request).
-  lang              TEXT COLLATE "C" NOT NULL DEFAULT ''
+  lang              TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Product news by e-mail (announcements of kind general): NULL follows the
+  -- site's default, 0 off, 1 on; and when it was last chosen.
+  news_mail         BIGINT CHECK (news_mail IN (0, 1)),
+  news_mail_at      BIGINT
 );
 CREATE INDEX users_created ON users(created);
 -- The lists of people read this partial index, which holds only those who are
@@ -233,7 +237,7 @@ CREATE TABLE sessions (
   proofs         TEXT COLLATE "C" NOT NULL DEFAULT '{}',
   client         TEXT COLLATE "C" NOT NULL DEFAULT 'web',
   -- What the client said it is (the PetalBook-Client header; '' when not known) and, for a browser, its name
-  -- worked out from the User-Agent. For diagnosis and counts only: anybody can write it. client_day is the last
+  -- worked out from the User-Agent. For diagnosis and counts, never a permission: anybody can write it. client_day is the last
   -- UTC day ('YYYY-MM-DD') the session was counted in site_client_daily.
   platform       TEXT COLLATE "C" NOT NULL DEFAULT '',
   os             TEXT COLLATE "C" NOT NULL DEFAULT '',
@@ -492,6 +496,16 @@ CREATE INDEX remotes_target ON remotes(target_id) WHERE target_id <> '';
 -- The spaces whose content was set aside (error_kind 'rescued'): rare, and they
 -- stay until an owner syncs; the home lists them.
 CREATE INDEX remotes_rescued ON remotes(space_id) WHERE role = 'content' AND error_kind = 'rescued';
+
+-- The last connection of a space to a repository (kind remote.connect) while it
+-- is under way or has failed: the token it was given, sealed, which its job
+-- does not hold. Deleted when it succeeds or is cancelled, and a week after.
+CREATE TABLE remote_attempts (
+  space_id  TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  job_id    TEXT COLLATE "C" NOT NULL,
+  token_enc TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created   BIGINT NOT NULL
+);
 
 -- What is known of a remote host (3.6, "Partial sync is automatic"): whether it
 -- can filter a fetch (Git protocol v2 "fetch" advertising "filter"), found the
@@ -899,6 +913,90 @@ CREATE TABLE space_prefs (
 );
 CREATE INDEX space_prefs_space ON space_prefs(space_id);
 CREATE INDEX space_prefs_added ON space_prefs(user_id) WHERE added_at IS NOT NULL;
+
+-- One page open to more than its space, and links (Core's docs/api.md, "Sharing one page, and links").
+-- open_to is the page's own choice ('' for the people of its space only) and open_role what it gives. A row also
+-- stays for a page that is open to nobody while somebody is blocked from its links, or was added to it by name. title
+-- is the last known one, for "Shared with me". gone_at is when the page was found missing; the daily sweep deletes the
+-- row 30 days later.
+CREATE TABLE page_sharing (
+  space_id  TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id   TEXT COLLATE "C" NOT NULL,
+  title     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  open_to   TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_to IN ('', 'organization', 'signedIn', 'anyone')),
+  open_role TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_role IN ('', 'viewer', 'editor')),
+  gone_at   BIGINT,
+  updated   BIGINT NOT NULL,
+  PRIMARY KEY (space_id, page_id),
+  CHECK ((open_to = '') = (open_role = ''))
+);
+CREATE INDEX page_sharing_gone ON page_sharing(gone_at) WHERE gone_at IS NOT NULL;
+
+-- The link of an item; page_id '' is reserved for a whole space. key_hash is the SHA-256 (hex) of the key and
+-- key_sealed the key itself sealed with the server's secret box, to show the link again. ends is NULL for a link
+-- without an end. used is when it was last opened, written at most once a day: it keeps the space on the server.
+CREATE TABLE share_links (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  key_hash   TEXT COLLATE "C" NOT NULL,
+  key_sealed TEXT COLLATE "C" NOT NULL,
+  ends       BIGINT,
+  used       BIGINT NOT NULL DEFAULT 0,
+  created    BIGINT NOT NULL,
+  created_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  UNIQUE (space_id, page_id)
+);
+
+-- Who with an account opened a page by a link. The row opens the page while link_id is the page's link; blocked
+-- keeps the person from every link of the page.
+CREATE TABLE page_openers (
+  space_id TEXT COLLATE "C" NOT NULL,
+  page_id  TEXT COLLATE "C" NOT NULL,
+  user_id  TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  link_id  TEXT COLLATE "C" NOT NULL,
+  opened   BIGINT NOT NULL,
+  blocked  BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (space_id, page_id, user_id),
+  FOREIGN KEY (space_id, page_id) REFERENCES page_sharing(space_id, page_id) ON DELETE CASCADE
+);
+CREATE INDEX page_openers_page ON page_openers(space_id, page_id, opened, user_id);
+CREATE INDEX page_openers_user ON page_openers(user_id, opened);
+
+-- The people a page is shared with by name. shared_by is who added them ('' once that account is gone).
+CREATE TABLE page_shares (
+  space_id  TEXT COLLATE "C" NOT NULL,
+  page_id   TEXT COLLATE "C" NOT NULL,
+  user_id   TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role      TEXT COLLATE "C" NOT NULL CHECK (role IN ('viewer', 'editor')),
+  shared_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created   BIGINT NOT NULL,
+  PRIMARY KEY (space_id, page_id, user_id),
+  FOREIGN KEY (space_id, page_id) REFERENCES page_sharing(space_id, page_id) ON DELETE CASCADE
+);
+CREATE INDEX page_shares_user ON page_shares(user_id, created);
+
+-- The addresses that were invited to a page and have not accepted: the right is made for the account that holds the
+-- address when it accepts, never before. An ended row stays for as long again and is then deleted. page_id '' is
+-- reserved for a whole space. declined hides it from the invited person and from nobody else. sent and sends are of
+-- the mail.
+CREATE TABLE share_invites (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  email      TEXT COLLATE "C" NOT NULL,
+  email_key  TEXT COLLATE "C" NOT NULL,
+  role       TEXT COLLATE "C" NOT NULL CHECK (role IN ('viewer', 'editor')),
+  invited_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created    BIGINT NOT NULL,
+  expires    BIGINT NOT NULL,
+  sent       BIGINT NOT NULL DEFAULT 0,
+  sends      BIGINT NOT NULL DEFAULT 0,
+  declined   BIGINT NOT NULL DEFAULT 0,
+  UNIQUE (space_id, page_id, email_key)
+);
+CREATE INDEX share_invites_email ON share_invites(email_key, expires);
+CREATE INDEX share_invites_expires ON share_invites(expires);
 
 -- The notification centre (3.10 part 4). A row is something that happened to one
 -- person: kind says what (see store/notifications.go for the registry), ref the
@@ -1947,13 +2045,20 @@ CREATE TABLE jobs (
   updated      BIGINT NOT NULL,
   expires      BIGINT NOT NULL DEFAULT 0,
   -- When the progress of a running job was last written (0 until it is claimed).
-  progressed   BIGINT NOT NULL DEFAULT 0
+  progressed   BIGINT NOT NULL DEFAULT 0,
+  -- Where a running job is; a queued job that waits is not started before
+  -- not_before; stalled counts the claims since the last progress.
+  step         TEXT COLLATE "C" NOT NULL DEFAULT '',
+  not_before   BIGINT NOT NULL DEFAULT 0,
+  stalled      BIGINT NOT NULL DEFAULT 0
 );
 -- The runner's scans (at start, and when it is woken) read the active jobs only.
 CREATE INDEX jobs_active ON jobs(state, created, id) WHERE state IN ('queued', 'running');
 CREATE UNIQUE INDEX jobs_lock ON jobs(lock_key) WHERE lock_key <> '' AND state IN ('queued', 'running');
 CREATE INDEX jobs_tenant ON jobs(tenant_id, kind, created DESC, id DESC);
 CREATE INDEX jobs_expires ON jobs(expires) WHERE expires > 0;
+-- The latest job of a kind on one thing (LastJobOf).
+CREATE INDEX jobs_subject ON jobs(subject, kind, created DESC) WHERE subject <> '';
 -- A person's own exports (MemberExportUseOf, ListMemberExports): what they have queued, kept and stored.
 CREATE INDEX jobs_made_by ON jobs(made_by, kind, created DESC);
 -- The daily pass deletes the jobs that ended long ago (PruneJobs).
@@ -2366,3 +2471,113 @@ CREATE TABLE report_copies (
   created   BIGINT NOT NULL,
   PRIMARY KEY (report_id, n)
 );
+
+-- Announcements (Core's docs/api.md, "Announcements"): one row however many people see it. A row for a person is
+-- written only when they read or close one (announcement_reads).
+CREATE TABLE announcements (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  -- '' is the site's; room for announcements of an organisation.
+  tenant_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  state      TEXT COLLATE "C" NOT NULL CHECK (state IN ('draft', 'scheduled', 'live', 'withdrawn', 'template')),
+  -- A template's name; '' otherwise.
+  name       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  name_key   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  kind       TEXT COLLATE "C" NOT NULL CHECK (kind IN ('general', 'warning', 'urgent')),
+  -- The level's color; blue or white for general.
+  color      TEXT COLLATE "C" NOT NULL CHECK (color IN ('blue', 'white', 'amber', 'red')),
+  audience   TEXT COLLATE "C" NOT NULL CHECK (audience IN ('all', 'tenants', 'people')),
+  -- Who of the audience it is for: JSON as the contract's "Conditions", checked by the server. What cannot be read,
+  -- '' too, is met by nobody.
+  conditions TEXT COLLATE "C" NOT NULL,
+  -- How many people and devices met them when it was sent; NULL before.
+  reach_people  BIGINT,
+  reach_devices BIGINT,
+  bar        BIGINT NOT NULL DEFAULT 0 CHECK (bar IN (0, 1)),
+  mail       BIGINT NOT NULL DEFAULT 0 CHECK (mail IN (0, 1)),
+  -- Becomes bar_until when it is sent.
+  bar_days   BIGINT NOT NULL DEFAULT 0,
+  -- The default language: its text must exist to be sent.
+  lang       TEXT COLLATE "C" NOT NULL,
+  -- The event it is about, and the IANA zone both times are written in.
+  starts     BIGINT,
+  ends       BIGINT,
+  zone       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Set while scheduled.
+  publish_at BIGINT,
+  published  BIGINT,
+  bar_until  BIGINT,
+  withdrawn  BIGINT,
+  -- Its place among the notifications: an id of theirs for the time it was sent.
+  notice_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Goes up with every change of a draft.
+  rev        BIGINT NOT NULL DEFAULT 1,
+  made_by    TEXT COLLATE "C" NOT NULL,
+  sent_by    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created    BIGINT NOT NULL,
+  updated    BIGINT NOT NULL
+);
+CREATE INDEX announcements_list ON announcements(tenant_id, state, updated DESC, id);
+CREATE INDEX announcements_live ON announcements(published) WHERE state = 'live';
+CREATE INDEX announcements_due ON announcements(publish_at) WHERE state = 'scheduled';
+CREATE UNIQUE INDEX announcements_template ON announcements(tenant_id, name_key) WHERE state = 'template';
+
+CREATE TABLE announcement_texts (
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  lang            TEXT COLLATE "C" NOT NULL,
+  title           TEXT COLLATE "C" NOT NULL,
+  body            TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (announcement_id, lang)
+);
+
+CREATE TABLE announcement_targets (
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  kind            TEXT COLLATE "C" NOT NULL CHECK (kind IN ('tenant', 'user')),
+  target_id       TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (announcement_id, kind, target_id)
+);
+CREATE INDEX announcement_targets_of ON announcement_targets(kind, target_id);
+
+-- Written when a person reads or closes one, never when it is sent.
+CREATE TABLE announcement_reads (
+  user_id         TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  read_at         BIGINT NOT NULL,
+  closed_at       BIGINT,
+  PRIMARY KEY (user_id, announcement_id)
+);
+CREATE INDEX announcement_reads_of ON announcement_reads(announcement_id);
+
+-- Where the e-mail of one announcement stands. One small row, rewritten per message.
+CREATE TABLE announcement_mail (
+  announcement_id TEXT COLLATE "C" PRIMARY KEY REFERENCES announcements(id) ON DELETE CASCADE,
+  state           TEXT COLLATE "C" NOT NULL CHECK (state IN ('sending', 'stopped', 'done')),
+  -- Why it waits: '', mail_off, mail_server.
+  reason          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- The last person dealt with, by id, and the one whose mail is being handed over.
+  cursor          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  inflight        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  total           BIGINT NOT NULL DEFAULT 0,
+  sent            BIGINT NOT NULL DEFAULT 0,
+  failed          BIGINT NOT NULL DEFAULT 0,
+  skipped         BIGINT NOT NULL DEFAULT 0,
+  started         BIGINT NOT NULL,
+  updated         BIGINT NOT NULL,
+  ended           BIGINT
+);
+
+CREATE TABLE announcement_failures (
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  user_id         TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- refused, busy, unknown.
+  reason          TEXT COLLATE "C" NOT NULL,
+  -- The mail server's answer, cut short, without the address.
+  detail          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  tries           BIGINT NOT NULL DEFAULT 1,
+  again_at        BIGINT,
+  at              BIGINT NOT NULL,
+  PRIMARY KEY (announcement_id, user_id)
+);
+CREATE INDEX announcement_failures_again ON announcement_failures(announcement_id, again_at) WHERE again_at IS NOT NULL;
+
+-- dialect: postgres
+ALTER TABLE announcement_mail SET (fillfactor = 85);

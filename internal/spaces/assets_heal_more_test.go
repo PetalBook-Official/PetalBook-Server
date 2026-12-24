@@ -270,7 +270,7 @@ func exportAttachments(t *testing.T, a *assetFixture) (notes string, files int) 
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	notes = strings.Join(a.m.zipAssets(ctx, zw, a.in.ID, "space"), "\n")
+	notes = strings.Join(a.m.zipAssets(ctx, zw, nil, a.in.ID, "space"), "\n")
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}

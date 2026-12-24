@@ -128,6 +128,7 @@ func TestTheSitesBucketThroughTheAPI(t *testing.T) {
 func TestAttachmentsInTheBucketThroughTheAPI(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, bucketOpts(), func(t *testing.T, a *acc) {
+		noCooldown(t, a.st)
 		fake := s3fake.New()
 		defer fake.Close()
 		root := a.setup("kazuha", pw)

@@ -66,13 +66,23 @@ const (
 	PublishingSite        = "publishing.site"
 	PublishingGithubPages = "publishing.githubPages"
 
-	// SharingMaxOpen and SharingMaxEdit are the widest a space may be opened and
-	// edited, and SharingSpaceDefault what a space of an organisation is open to
+	// SharingMaxOpen is the widest step a page may be opened to (for a space every
+	// value but members is the same), SharingMaxEdit who may be given
+	// more than reading (in a space and on a page), and SharingSpaceDefault what a space of an organisation is open to
 	// when it is made (Core's docs/api.md, "Sharing"). See sharing.go.
 	SharingMaxOpen      = "sharing.maxOpen"
 	SharingMaxEdit      = "sharing.maxEdit"
 	SharingSpaceDefault = "sharing.spaceDefault"
+	// SharingNewPeoplePerHour is how many new people and addresses one person may
+	// share pages with in an hour, SharingPeoplePerPage how many a page has at most,
+	// and PeopleShowEmails whether the people of an organisation see each other's
+	// addresses.
+	SharingNewPeoplePerHour = "sharing.newPeoplePerHour"
+	SharingPeoplePerPage    = "sharing.peoplePerPage"
+	PeopleShowEmails        = "people.showEmails"
 
+	SharingAnyone           = "anyone"
+	SharingSignedIn         = "signedIn"
 	SharingOrganization     = "organization"
 	SharingMembers          = "members"
 	SharingOrganizationRead = "organizationRead"
@@ -196,6 +206,10 @@ const (
 	// their organisation's administrators or the site's (item 7). On unless an
 	// organisation, or the site for it, turns it off; what was sent stays readable.
 	FeatureFeedback = "features.feedback"
+	// FeatureOffline is whether devices may take in what changed in an
+	// organisation's spaces, to keep copies of them. Off, what they wrote before
+	// is still accepted (POST /api/app/spaces/{space}/apply).
+	FeatureOffline = "features.offline"
 	// FeedbackPublicURL is the address of the project's public discussion site,
 	// which the feedback dialog offers for ideas and votes ("" for none).
 	FeedbackPublicURL = "feedback.publicUrl"
@@ -215,8 +229,11 @@ const (
 	StorageMode = "storage.mode"
 	// StoragePinnedBytes is what the tenant's administrators may pin.
 	StoragePinnedBytes = "storage.pinnedBytes"
+	// StorageMoveCooldownHours is how long after a move of a space the next one
+	// of the same kind waits (0: not at all).
+	StorageMoveCooldownHours = "storage.moveCooldownHours"
 	// StorageTargetCreatesPerHour is how many repositories a tenant's spaces
-	// may make at its storage target in an hour (a burst of 5 at most): the
+	// may make at its storage target in an hour (a burst of 20 at most): the
 	// site's value, which a rule for one tenant may replace.
 	StorageTargetCreatesPerHour = "storage.target.createsPerHour"
 
@@ -331,6 +348,9 @@ const (
 	StorageAdvHysteresis           = "hysteresis"
 	StorageAdvReserveBytes         = "reserveBytes"
 	StorageAdvAttachmentCacheBytes = "attachmentCacheBytes"
+	StorageAdvAttachmentCacheMode  = "attachmentCacheMode"
+	StorageAdvAttachmentCacheMax   = "attachmentCacheMaxFileBytes"
+	StorageAdvAttachmentCacheDays  = "attachmentCacheDays"
 	StorageAdvEvictDays            = "evictDays"
 	StorageAdvEvictDaysElevated    = "evictDaysElevated"
 	StorageAdvArchiveDays          = "archiveDays"
@@ -453,19 +473,22 @@ func baseDefinitions() []*Def {
 		{Key: PublishingSite, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: PublishingGithubPages, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		// Sharing: what a space may be open to (limits) and what a new space gets (Core's docs/api.md, "Sharing").
-		{Key: SharingMaxOpen, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingOrganization, Choices: []string{SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
-		{Key: SharingMaxEdit, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingOrganization, Choices: []string{SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: SharingMaxOpen, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingAnyone, Choices: []string{SharingAnyone, SharingSignedIn, SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: SharingMaxEdit, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingSignedIn, Choices: []string{SharingSignedIn, SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
 		{Key: SharingSpaceDefault, Kind: Choice, Layers: []Layer{Site, Tenant, Space}, Default: SharingMembers, Choices: []string{SharingOrganizationEdit, SharingOrganizationRead, SharingMembers}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
+		{Key: SharingNewPeoplePerHour, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(50), Min: 1, Max: 1000, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: SharingPeoplePerPage, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(100), Min: 1, Max: 1000, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: PeopleShowEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: AttachmentsAutoCleanup, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: AttachmentsAutoCleanupDays, Kind: Limit, Layers: []Layer{Site, Tenant, Space}, Default: int64(30), Min: 7, Max: 365, Lower: Lower{Mode: Allow}},
 		// The default of the daily text: the shape of /api/admin/daily's default;
 		// the tenant's comes between the space's and the site's. Validated by
 		// the daily text's code (see Service.Bind, Check).
 		{Key: DailyDefault, Kind: Doc, Layers: []Layer{Site, Tenant}, Default: nil, Lower: Lower{Mode: Allow}},
-		// The size of one file (3.5). The default and the site's lower rule are the
-		// site's --max-upload, which the server sets (SetFileCeiling).
+		// The size of one file (3.5). The server's --max-upload is the default
+		// (SetDefault); a layer below may only be lower until the site says else.
 		{Key: FilesMaxBytes, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(10 << 20), Min: 1, Max: 256 << 20,
-			Lower: Lower{Mode: Restrict, Max: i64(10 << 20)}, Strict: StrictLower},
+			Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		// Attachments are separate by default. The space layer is the owner's
 		// request when the space is made, read by AssetsRule, not a stored
 		// setting. A site administrator may also lock the value for one tenant.
@@ -516,6 +539,7 @@ func baseDefinitions() []*Def {
 		{Key: FeatureMCP, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}, Outward: true},
 		{Key: FeatureSCIM, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: FeatureFeedback, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
+		{Key: FeatureOffline, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeedbackPublicURL, Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS,
 			ServerWide: "the project's discussion site is the server's"},
 		{Key: ModerationRespondHours, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(72), Min: 1, Max: 720, Lower: Lower{Mode: Allow}},
@@ -644,7 +668,9 @@ func baseDefinitions() []*Def {
 
 		// Where new spaces may sync; restrict is the modes allowed.
 		{Key: StorageMode, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "server", Choices: []string{"server", "own", "tenant", "site"}, Lower: Lower{Mode: Allow}},
-		{Key: StorageTargetCreatesPerHour, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(20), Min: 0, Max: 100000, Lower: Lower{Mode: Allow}},
+		{Key: StorageMoveCooldownHours, Kind: Limit, Layers: []Layer{Site}, Default: int64(24), Min: 0, Max: 720, Lower: Lower{Mode: Allow},
+			ServerWide: "how often spaces move is for the site's administrators, who bear what a move costs the platform"},
+		{Key: StorageTargetCreatesPerHour, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(100), Min: 0, Max: 100000, Lower: Lower{Mode: Allow}},
 		{Key: StoragePinnedBytes, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(0), Min: 0, Max: 1 << 50, Lower: Lower{Mode: Allow}},
 
 		// The tenant's totals: the site's, for each tenant by a rule (manual,

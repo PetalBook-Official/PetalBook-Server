@@ -686,7 +686,8 @@ func (s *server) dropToInbox(c *call) {
 		return
 	}
 	author := s.spaces.AuthorOf(c.user())
-	limit := s.fileLimitFor(ctx, h.Info.TenantID)
+	u := c.user()
+	limit := s.fileLimitFor(ctx, h.Info.TenantID, &u)
 	author.MaxFile = limit
 	var p *space.Page
 	switch it.Kind {

@@ -451,11 +451,11 @@ func TestSweptDraftsFollowGroupRoles(t *testing.T) {
 		eng := admin.mkGroup(t, "Engineering", "local")
 		admin.groupAdd(t, eng, annID).want(t, 200, "")
 		tm.owner.do("POST", spacePath(tm.sid)+"/groups", map[string]any{"groupId": eng, "role": "editor"}).want(t, 201, "")
-		if ok, err := a.mgr.MayWrite(t.Context(), annID, tm.sid); err != nil || !ok {
+		if ok, err := a.mgr.MayWrite(t.Context(), annID, tm.sid, ""); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		tm.owner.do("PATCH", spacePath(tm.sid)+"/groups/"+eng, map[string]any{"role": "viewer"}).want(t, 200, "")
-		if ok, _ := a.mgr.MayWrite(t.Context(), annID, tm.sid); ok {
+		if ok, _ := a.mgr.MayWrite(t.Context(), annID, tm.sid, ""); ok {
 			t.Fatal("a viewer through a group may write")
 		}
 	})

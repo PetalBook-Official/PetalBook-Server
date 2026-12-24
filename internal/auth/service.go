@@ -145,6 +145,9 @@ type Config struct {
 
 // Service is safe for concurrent use.
 type Service struct {
+	// marksOf reads what a person has read of the announcements.
+	marksOf atomic.Pointer[MarksLoader]
+
 	cfg    Config
 	st     *store.Store
 	log    *slog.Logger
@@ -296,8 +299,13 @@ type cachedUser struct {
 	access authz.Subject
 	// terms is what the person agreed to, by layer (version), read when the entry is
 	// loaded (store.TermsAcceptedBy); the map is shared and never changed.
-	terms  map[string]string
-	loaded time.Time
+	terms map[string]string
+	// marks is what the person read of the live announcements
+	// (SetAnnouncementMarks); shared and never changed.
+	marks map[string]bool
+	// marksErr: they could not be read (such a copy is not cached).
+	marksErr error
+	loaded   time.Time
 }
 
 // Principal is who a request is from.
@@ -580,6 +588,12 @@ func (s *Service) FlowCookie(base, value string, ttl time.Duration) *http.Cookie
 // ClearFlowCookie tells the browser to drop it.
 func (s *Service) ClearFlowCookie(base string) *http.Cookie {
 	return s.newCookie(s.cookieName(base), "", -1)
+}
+
+// PathCookie is a cookie for one path of the server only, which no other site's
+// page can make a browser send.
+func (s *Service) PathCookie(name, value, path string, ttl time.Duration) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value, Path: path, MaxAge: int(ttl / time.Second), HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteStrictMode}
 }
 
 // SessionCookie carries a new session token to the browser, for as long as

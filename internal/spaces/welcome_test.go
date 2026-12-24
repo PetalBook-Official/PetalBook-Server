@@ -541,7 +541,7 @@ func TestWelcomeRespectsTheReadOnlyMarkAndTheRoomOfThePerson(t *testing.T) {
 				}
 				return nil
 			},
-			Room: func(_ context.Context, _, _ string, extra int64, _ bool) (*ReadOnly, error) {
+			Room: func(_ context.Context, _, _ string, extra int64, _ bool, _ int64) (*ReadOnly, error) {
 				asked.Add(1)
 				if extra > 10 {
 					return &ReadOnly{Quota: "bytes", Scope: "person", Limit: 10, Used: 0}, nil

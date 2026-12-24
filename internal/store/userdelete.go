@@ -801,6 +801,10 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM email_tokens WHERE user_id = ?`,
 		`DELETE FROM favorites WHERE user_id = ?`,
 		`DELETE FROM space_prefs WHERE user_id = ?`,
+		`DELETE FROM page_openers WHERE user_id = ?`,
+		`DELETE FROM page_shares WHERE user_id = ?`,
+		`UPDATE page_shares SET shared_by = '' WHERE shared_by = ?`,
+		`UPDATE share_invites SET invited_by = '' WHERE invited_by = ?`,
 		`DELETE FROM notifications WHERE user_id = ?`,
 		`DELETE FROM notification_seen WHERE user_id = ?`,
 		`DELETE FROM drafts WHERE user_id = ?`,
@@ -826,6 +830,9 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM user_emails WHERE user_id = ?`,
 		`DELETE FROM awaiting_sso WHERE user_id = ?`,
 		`DELETE FROM terms_acceptances WHERE user_id = ?`,
+		`DELETE FROM announcement_reads WHERE user_id = ?`,
+		`DELETE FROM announcement_failures WHERE user_id = ?`,
+		`DELETE FROM announcement_targets WHERE kind = 'user' AND target_id = ?`,
 	} {
 		if _, err := q.Exec(ctx, stmt, userID); err != nil {
 			return err

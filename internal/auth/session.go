@@ -19,7 +19,13 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	if token == "" || len(token) > 256 {
 		return nil, errf(Unauthenticated, "Sign in to continue.")
 	}
-	id := hashToken(token)
+	return s.authenticateID(ctx, hashToken(token))
+}
+
+// authenticateID is Authenticate by the session's id, for an attempt that kept
+// the id of the session that began it and is finished by a request without the
+// session's cookie (a SAML answer).
+func (s *Service) authenticateID(ctx context.Context, id string) (*Principal, error) {
 	now := s.now()
 	ttl := s.cfg.CacheTTL
 
@@ -284,11 +290,13 @@ func (s *Service) entry(ctx context.Context, id string) (cachedUser, error) {
 	if err != nil {
 		return cachedUser{}, err
 	}
-	c := cachedUser{u: *u, access: access, terms: terms, loaded: now}
+	marks, marksErr := s.loadMarks(ctx, id)
+	c := cachedUser{u: *u, access: access, terms: terms, marks: marks, marksErr: marksErr, loaded: now}
 	s.cmu.Lock()
 	// If the user changed while we read, what we read may be the old row:
 	// use it for this request only.
-	if s.gen == gen {
+	// Without the marks of announcements the copy is not kept: they are read again.
+	if s.gen == gen && marksErr == nil {
 		if len(s.users) >= maxCachedSessions {
 			for k := range s.users {
 				delete(s.users, k)

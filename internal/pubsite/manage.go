@@ -399,6 +399,7 @@ func (s *Service) Takedown(ctx context.Context, spaceID, by, reason, layer strin
 	if err != nil || !ok {
 		return ok, err
 	}
+	s.opt.Spaces.PageSharingChanged(spaceID) // its links stop too
 	s.forgetSites()
 	s.removeStore(spaceID) // unreachable now, and nothing stays to be served
 	s.Request(spaceID)
@@ -412,6 +413,7 @@ func (s *Service) Lift(ctx context.Context, spaceID, layer string) (bool, error)
 	if err != nil || !ok {
 		return ok, err
 	}
+	s.opt.Spaces.PageSharingChanged(spaceID)
 	s.forgetSites()
 	s.Request(spaceID)
 	s.PagesTouch(ctx, spaceID)
@@ -512,6 +514,47 @@ func (s *Service) Lookup(ctx context.Context, tenant, spaceID string) func(id st
 		}
 		return strings.TrimRight(base, "/") + "/" + (&url.URL{Path: slug}).EscapedPath() + "/", true
 	}
+}
+
+// PageSite is a page's place on the public site of its space.
+type PageSite struct {
+	// Offered: the space serves its pages or sends them to GitHub Pages, so the
+	// page can be put there; or it is there.
+	Offered bool
+	// On: the page is public, also while the space's site is off.
+	On        bool
+	Slug, URL string
+}
+
+// PageSiteOf is the place of a page on its space's public site.
+func (s *Service) PageSiteOf(ctx context.Context, tenant, spaceID, pageID string) (PageSite, error) {
+	q := s.opt.Store.Q()
+	var out PageSite
+	slug, err := store.PublicSlugOf(ctx, q, spaceID, pageID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return out, err
+	}
+	out.On = err == nil
+	if !strings.HasPrefix(slug, "\x01") { // one that has no address yet
+		out.Slug = slug
+	}
+	out.Offered = out.On
+	site, err := store.PublishOfSpace(ctx, q, spaceID)
+	if errors.Is(err, store.ErrNotFound) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	serving := s.serves(ctx, tenant, site.PublishRow, site.Off)
+	if !serving && !s.pushes(ctx, tenant, site.PublishRow, site.Off) {
+		return out, nil
+	}
+	out.Offered = true
+	if out.Slug != "" {
+		out.URL = s.pageAddress(ctx, tenant, site.PublishRow, serving, out.Slug)
+	}
+	return out, nil
 }
 
 // Reconcile renders the space's public pages now, for a change that may have

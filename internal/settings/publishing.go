@@ -45,6 +45,14 @@ func (s *Service) PublishingRule(ctx context.Context, tenant, key string) (Publi
 	r.Default, _ = e.Value.(bool)
 	r.Locked = e.Below.Mode == Lock
 	r.OnlyOff = e.Below.Mode == Restrict && len(e.Below.Options) == 1 && e.Below.Options[0] == false
+	// A public page is one that anyone can open: where pages may not be opened that far, the target is off.
+	max, _, err := s.PageLimit(ctx, tenant)
+	if err != nil {
+		return PublishingRule{}, err
+	}
+	if max < StepAnyone {
+		r.Locked, r.Default = true, false
+	}
 	return r, nil
 }
 

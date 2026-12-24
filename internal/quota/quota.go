@@ -35,11 +35,14 @@ const (
 	Bytes  = "bytes"
 	Pages  = "pages"
 	People = "people"
+	// FileBytes is the largest file the person may write (files.maxBytes), a
+	// limit of each write and not of what is used in all: it has no usage.
+	FileBytes = "fileBytes"
 )
 
 // Person is what one person may use; nil is no limit.
 type Person struct {
-	Spaces, Bytes, Pages *int64
+	Spaces, Bytes, Pages, FileBytes *int64
 }
 
 // Tenant is what a tenant may use in all; nil is no limit.
@@ -56,12 +59,16 @@ type Own struct {
 	Bytes  *int64 `json:"bytes,omitempty"`
 	Pages  *int64 `json:"pages,omitempty"`
 
+	FileBytes *int64 `json:"fileBytes,omitempty"`
+
 	SpacesBySite bool `json:"spacesBySite,omitempty"`
 	BytesBySite  bool `json:"bytesBySite,omitempty"`
 	PagesBySite  bool `json:"pagesBySite,omitempty"`
+
+	FileBytesBySite bool `json:"fileBytesBySite,omitempty"`
 }
 
-// Set sets one field (spaces, bytes or pages; nil follows the tenant again) and
+// Set sets one field (spaces, bytes, pages or fileBytes; nil follows the tenant again) and
 // remembers who set it.
 func (o *Own) Set(k string, v *int64, bySite bool) {
 	bySite = bySite && v != nil
@@ -72,6 +79,8 @@ func (o *Own) Set(k string, v *int64, bySite bool) {
 		o.Bytes, o.BytesBySite = v, bySite
 	case Pages:
 		o.Pages, o.PagesBySite = v, bySite
+	case FileBytes:
+		o.FileBytes, o.FileBytesBySite = v, bySite
 	}
 }
 
@@ -82,6 +91,8 @@ type OwnInEffect struct {
 	Spaces bool `json:"spaces"`
 	Bytes  bool `json:"bytes"`
 	Pages  bool `json:"pages"`
+
+	FileBytes bool `json:"fileBytes"`
 }
 
 // ParseOwn reads a person's stored limits ("" is none).
@@ -201,7 +212,7 @@ func (s *Service) Limits(ctx context.Context, tenant string, own Own) (Person, e
 // site administrator's, the stricter of the site's and the tenant's for a tenant
 // administrator's): under a lock it is not in effect and the tenant's value
 // applies; under a restriction it counts up to the restriction's max (no limit,
-// 0 for spaces, is above any max).
+// 0 for spaces, is above any max); under tighten, up to the value above it.
 func (s *Service) Layered(ctx context.Context, tenant string, own Own) (Person, OwnInEffect, error) {
 	eff, err := s.set.For(ctx, tenant)
 	if err != nil {
@@ -225,6 +236,10 @@ func (s *Service) Layered(ctx context.Context, tenant string, own Own) (Person, 
 			case rule.Mode == settings.Restrict && rule.Max != nil && (zeroIsNone && *o == 0 || *o > *rule.Max):
 				m := *rule.Max
 				o, in = &m, false
+			case rule.Mode == settings.Tighten:
+				if n, ok := asInt(HeldTo(e, bySite)); ok && *o > n {
+					o, in = &n, false
+				}
 			}
 		}
 		if o == nil {
@@ -240,7 +255,18 @@ func (s *Service) Layered(ctx context.Context, tenant string, own Own) (Person, 
 	p.Spaces, in.Spaces = pick(settings.QuotaSpacesPerPerson, own.Spaces, own.SpacesBySite, true)
 	p.Bytes, in.Bytes = pick(settings.QuotaBytesPerPerson, own.Bytes, own.BytesBySite, false)
 	p.Pages, in.Pages = pick(settings.QuotaPagesPerPerson, own.Pages, own.PagesBySite, false)
+	p.FileBytes, in.FileBytes = pick(settings.FilesMaxBytes, own.FileBytes, own.FileBytesBySite, false)
 	return p, in, nil
+}
+
+// HeldTo is the value a person's own limit may not be above while the setting
+// is only to be tightened: the site's for one a site administrator sets, the
+// tenant's for one a tenant administrator does.
+func HeldTo(e *settings.Effective, bySite bool) any {
+	if bySite {
+		return e.Site.Value
+	}
+	return e.Value
 }
 
 // SpaceLimits is what the space manager asks when someone makes a space in a

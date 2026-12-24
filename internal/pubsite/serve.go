@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,8 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/publish"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/assetpass"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -239,6 +242,17 @@ func (s *Service) siteOf(ctx context.Context, name string) (store.PublishSite, b
 	if !e.ok || !s.serves(ctx, e.site.Tenant, e.site.PublishRow, e.site.Off) {
 		return store.PublishSite{}, false
 	}
+	// The layers above turned serving off for a while, and a pass in between removed the files: they are made
+	// again, asked for once in the life of the entry.
+	if _, err := os.Stat(s.storeDir(e.site.SpaceID)); err != nil && errors.Is(err, fs.ErrNotExist) && !e.asked {
+		e.asked = true
+		s.mu.Lock()
+		if cur, ok := s.sites[name]; ok && cur.at.Equal(e.at) {
+			s.sites[name] = e
+		}
+		s.mu.Unlock()
+		s.Request(e.site.SpaceID)
+	}
 	return e.site, true
 }
 
@@ -334,8 +348,22 @@ func (s *Service) serveAsset(w http.ResponseWriter, r *http.Request, site store.
 		notFound(w)
 		return
 	}
+	name := path.Base(rel)
+	// Counted as what it is, whichever way it is sent.
+	if c, ok := w.(*counted); ok {
+		c.kind = kindOf(name)
+	}
+	if s.passAsset(w, r, site.SpaceID, rel) {
+		return
+	}
 	f, size, tag, err := s.opt.Spaces.OpenPublicAsset(r.Context(), site.SpaceID, rel)
 	if err != nil {
+		if r.Context().Err() != nil {
+			panic(http.ErrAbortHandler) // the reader left
+		}
+		if assetLater(w, err) {
+			return
+		}
 		if !errors.Is(err, spaces.ErrNotFound) {
 			s.log.Warn("could not read an attachment of a public page", "space", site.SpaceID, "error", err)
 		}
@@ -344,20 +372,7 @@ func (s *Service) serveAsset(w http.ResponseWriter, r *http.Request, site store.
 	}
 	defer f.Close()
 	h := w.Header()
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-	h.Set("Content-Security-Policy", assetCSP)
-	name := path.Base(rel)
-	if c, ok := w.(*counted); ok {
-		c.kind = kindOf(name)
-	}
-	ct, inline := inlineTypes[strings.ToLower(path.Ext(name))]
-	if !inline {
-		ct = "application/octet-stream"
-		h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(space.GivenName(rel)))
-	}
-	h.Set("Content-Type", ct)
-	h.Set("Cache-Control", cacheControl)
+	assetHeaders(h, rel)
 	st, _ := f.Stat()
 	modTime := time.Time{}
 	if tag != "" {
@@ -367,4 +382,90 @@ func (s *Service) serveAsset(w http.ResponseWriter, r *http.Request, site store.
 		modTime = st.ModTime()
 	}
 	http.ServeContent(w, r, "", modTime, f)
+}
+
+// passAsset answers with a file that the space's storage passes through, or
+// that the reader has already; false when it is read from the disk.
+func (s *Service) passAsset(w http.ResponseWriter, r *http.Request, id, rel string) bool {
+	from, below, tag, err := s.opt.Spaces.PublicPasser(r.Context(), id, rel)
+	if err != nil {
+		return false // OpenPublicAsset answers
+	}
+	if match(r.Header.Get("If-None-Match"), `"`+tag+`"`) {
+		h := w.Header()
+		h.Set("ETag", `"`+tag+`"`)
+		h.Set("Cache-Control", cacheControl)
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+	key := ""
+	if s.opt.Addr != nil {
+		key = "address " + s.opt.Addr(r)
+	}
+	r = r.WithContext(assetpass.WithReader(r.Context(), key, true))
+	err = localapi.ServePassed(w, r, localapi.Passing{From: from, Rel: below, ID: tag,
+		Headers: func(h http.Header, status int) {
+			switch status {
+			case http.StatusOK, http.StatusPartialContent:
+				assetHeaders(h, rel)
+			case http.StatusRequestedRangeNotSatisfiable:
+				h.Set("Cache-Control", "no-store")
+			default:
+				h.Set("Cache-Control", cacheControl)
+			}
+		},
+		Report: func(err error) {
+			s.log.Warn("could not pass an attachment of a public page through", "space", id, "error", err, "cause", errors.Unwrap(err))
+		},
+	})
+	switch {
+	case errors.Is(err, space.ErrNotPassed):
+		return false
+	case err != nil && !assetLater(w, err):
+		notFound(w)
+	}
+	return true
+}
+
+// assetLater answers 503 when an attachment is there and cannot be had now.
+func assetLater(w http.ResponseWriter, err error) bool {
+	var (
+		nc *space.NotCachedError
+		ue *space.UnavailableError
+	)
+	wait := time.Minute
+	switch {
+	case errors.As(err, &nc):
+		if nc.RetryAfter > 0 {
+			wait = nc.RetryAfter
+		} else if nc.Fetching {
+			wait = 5 * time.Second
+		}
+	case !errors.As(err, &ue):
+		return false
+	}
+	h := w.Header()
+	setSecurityHeaders(h)
+	h.Set("Retry-After", strconv.Itoa(int((wait-1)/time.Second)+1))
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = io.WriteString(w, "This file cannot be read at the moment. Try again shortly.\n")
+	return true
+}
+
+// assetHeaders are the headers of an attachment that is sent: made here, from
+// our own lists and its path.
+func assetHeaders(h http.Header, rel string) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	h.Set("Content-Security-Policy", assetCSP)
+	name := path.Base(rel)
+	ct, inline := inlineTypes[strings.ToLower(path.Ext(name))]
+	if !inline {
+		ct = "application/octet-stream"
+		h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(space.GivenName(rel)))
+	}
+	h.Set("Content-Type", ct)
+	h.Set("Cache-Control", cacheControl)
 }

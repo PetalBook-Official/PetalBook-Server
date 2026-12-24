@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -63,9 +64,10 @@ func TestMovesAreOnePerSpaceAndOnePerTenantAtATime(t *testing.T) {
 	})
 }
 
-// A move that the server's stop cut short reads interrupted; the space is
-// where it was (a clean stop puts the engine back, and nothing was recorded).
-func TestAMoveStoppedWithTheServerReadsInterrupted(t *testing.T) {
+// A move that the server's stop cut short goes on after it: until the switch is
+// recorded the space is where it was, and then everything is at the target, in
+// the repository made before the stop.
+func TestAMoveStoppedWithTheServerGoesOnAfterIt(t *testing.T) {
 	t.Parallel()
 	p := &moveProbe{}
 	eachAccounts(t, moveOpts(p), func(t *testing.T, a *acc) {
@@ -73,10 +75,21 @@ func TestAMoveStoppedWithTheServerReadsInterrupted(t *testing.T) {
 		sid := mkServerSpace(t, f.memB, "Stopped")
 		pid := addPage(t, f.memB, sid, "One", "one\n")
 		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		// The run after the restart waits at the same step until it is let go.
+		var runs atomic.Int32
 		p.at("before-switch", func(ctx context.Context, space string) error {
-			entered <- struct{}{}
-			<-ctx.Done()
-			return ctx.Err()
+			if runs.Add(1) == 1 {
+				entered <- struct{}{}
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		})
 		j := startMove(f.memB, sid, "tenant").want(t, 202, "").body["job"].(map[string]any)["id"].(string)
 		select {
@@ -85,20 +98,23 @@ func TestAMoveStoppedWithTheServerReadsInterrupted(t *testing.T) {
 			t.Fatal("the move did not start")
 		}
 		a.restart(t)
-		got := waitJob(t, f.admB, j)
-		if got["state"] != "interrupted" {
+		f.memB.do("GET", "/api/spaces/"+sid+"/remote", nil).want(t, 404, "not_found")
+		f.memB.do("GET", "/api/spaces/"+sid+"/storage/move", nil).want(t, 200, "")
+		addPage(t, f.memB, sid, "Two", "two\n")
+		close(release)
+		if got := waitJob(t, f.admB, j); got["state"] != "done" {
 			t.Fatalf("%v", got)
 		}
-		f.memB.do("GET", "/api/spaces/"+sid+"/remote", nil).want(t, 404, "not_found")
+		f.memB.do("GET", "/api/spaces/"+sid+"/remote", nil).want(t, 200, "")
 		if b := f.memB.do("GET", "/api/spaces/"+sid+"/pages/"+pid, nil).want(t, 200, "").body["body"].(string); !strings.Contains(b, "one") {
 			t.Fatalf("%q", b)
 		}
-		addPage(t, f.memB, sid, "Two", "two\n")
-		// The history was not pushed yet: the repository made is empty and was deleted again.
-		if a.fake.RepoByName("acme-gh/stopped") != nil {
-			if g := targetOf(t, f.admB.do("GET", tpath(f.tenB), nil).want(t, 200, "")); g["spaces"] != float64(0) {
-				t.Fatalf("%v", g)
-			}
+		bare := a.fake.BareDir("acme-gh/stopped")
+		if got := rg(t, bare, "ls-tree", "-r", "--name-only", "main"); !strings.Contains(got, "Two") || !strings.Contains(got, "One") {
+			t.Fatalf("the new repository has %s", got)
+		}
+		if g := targetOf(t, f.admB.do("GET", tpath(f.tenB), nil).want(t, 200, "")); g["spaces"] != float64(1) {
+			t.Fatalf("%v", g)
 		}
 	})
 }
@@ -182,7 +198,12 @@ func TestSpacesMoveInBulkWithAConfirmation(t *testing.T) {
 		if j["state"] != "done" || j["done"] != float64(2) || len(failed) != 1 || failed[0].(map[string]any)["id"] != at || failed[0].(map[string]any)["code"] != "conflict" {
 			t.Fatalf("%v", j)
 		}
+		// The bulk job has queued them: each is a job of its own.
 		for _, s := range []string{s1, s2} {
+			eventually(t, "the move of "+s, func() bool {
+				j, ok := f.memB.do("GET", "/api/spaces/"+s+"/storage/move", nil).body["job"].(map[string]any)
+				return ok && j["state"] == "done"
+			})
 			rm := f.memB.do("GET", "/api/spaces/"+s+"/remote", nil).want(t, 200, "")
 			if rm.body["credential"].(map[string]any)["via"] != "tenant" {
 				t.Fatalf("%s", rm.raw)

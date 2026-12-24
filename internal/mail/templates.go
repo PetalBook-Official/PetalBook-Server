@@ -78,13 +78,17 @@ const (
 	// organisation they are in (Vars.Org), changed and must be agreed to again
 	// (5.14). A notice with no link.
 	KindTermsChanged = "terms_changed"
+	// KindPageInvite tells an address that a page was shared with it (Vars.Name and
+	// Username of who did, Vars.Title, Vars.Email). Its link is the page's address,
+	// which opens nothing by itself.
+	KindPageInvite = "page_invite"
 )
 
 // Kinds is every kind of message, for the code that classifies them.
 var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
-	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindSignInCode, KindSignUpCode, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged}
+	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindSignInCode, KindSignUpCode, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged, KindPageInvite}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -93,6 +97,8 @@ type Vars struct {
 	Username string
 	Org      string // the name of the organisation a registration makes or joins
 	Email    string
+	Title    string // page_invite: the page's
+	Edit     bool   // page_invite: to edit it, not only to read
 	Link     string
 	Links    []Link // reset: one per account sharing the address
 	Provider string // "sign in with {provider}"
@@ -290,6 +296,9 @@ func en(kind string, v Vars) body {
 			NoticeTokenCreated:    "An API token was created for your account.",
 			NoticeGrantApproved:   "An application was given access to your account.",
 		}[v.What]
+		if v.What == NoticeSignInLinked && v.Email != "" {
+			what = fmt.Sprintf("A sign-in provider was linked to your account, and its email address, %s, is now a verified address of the account. The address stays when the provider is unlinked, until it is removed.", v.Email)
+		}
 		return body{subject: "A security change was made to your account", paras: []string{fmt.Sprintf("%s This happened on %s. If this was not you, change your password and tell an administrator.", what, v.Site)}}
 	case KindStorageAlert:
 		return body{subject: "The storage of " + v.Site + " is nearly full", paras: []string{fmt.Sprintf("The storage of %s is %d%% used. New attachments and new spaces are paused until it falls again, and the server is reclaiming what idle spaces and caches hold; saving text still works. Raise the site's storage budget or add disk. The page \"Storage and sync\" in the administration shows the top tenants and spaces by size. This message is sent at most once a day.", v.Site, v.Percent)}}
@@ -303,6 +312,18 @@ func en(kind string, v Vars) body {
 			of = "the terms of the organization " + v.Org + " on " + v.Site
 		}
 		return body{subject: "The terms changed on " + v.Site, paras: []string{fmt.Sprintf("%s changed. The next time you open %s you will be asked to read them and agree again before you go on. Nothing else is needed now.", capitalize(of), v.Site)}}
+	case KindPageInvite:
+		title, what := v.Title, "read"
+		if title == "" {
+			title = "Untitled"
+		}
+		if v.Edit {
+			what = "read and edit"
+		}
+		return body{subject: fmt.Sprintf("%s shared %q with you", v.Name, title), paras: []string{
+			fmt.Sprintf("%s shared the page %q on %s with you. You can %s it.", account(v), title, v.Site, what),
+			fmt.Sprintf("To open it, sign in with an account that has the address %s.", v.Email)}, link: v.Link, linkLabel: "Open the page",
+			foot: "If you were not expecting this, you can ignore this message."}
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
 	case KindEmailAdded:
@@ -392,6 +413,9 @@ func zh(kind string, v Vars) body {
 			NoticeTokenCreated:    "你的账号创建了一个 API 令牌。",
 			NoticeGrantApproved:   "一个应用获得了访问你账号的授权。",
 		}[v.What]
+		if v.What == NoticeSignInLinked && v.Email != "" {
+			what = fmt.Sprintf("你的账号关联了一个登录方式，它的邮箱 %s 已成为账号的已验证邮箱。解除关联后，该邮箱仍会保留，直到将其删除。", v.Email)
+		}
 		return body{subject: "你的账号有安全相关的改动", paras: []string{fmt.Sprintf("%s 这发生在 %s。如果不是你本人，请修改密码并告诉管理员。", what, v.Site)}}
 	case KindStorageAlert:
 		return body{subject: v.Site + " 的存储快满了", paras: []string{fmt.Sprintf("%s 的存储已用 %d%%。在它降下来之前，新附件和新空间暂停，服务器正在回收闲置空间和缓存占用的部分；保存文字不受影响。请调高站点的存储预算或增加磁盘。管理后台的「存储与同步」页列出占用最多的组织和空间。这封信一天最多发一次。", v.Site, v.Percent)}}
@@ -405,6 +429,18 @@ func zh(kind string, v Vars) body {
 			of = v.Site + " 上组织「" + v.Org + "」的服务条款"
 		}
 		return body{subject: v.Site + " 的条款有变更", paras: []string{fmt.Sprintf("%s有变更。下次打开 %s 时，需要先阅读并重新同意才能继续使用。现在不需要做别的。", of, v.Site)}}
+	case KindPageInvite:
+		title, what := v.Title, "阅读"
+		if title == "" {
+			title = "无标题"
+		}
+		if v.Edit {
+			what = "阅读和编辑"
+		}
+		return body{subject: fmt.Sprintf("%s 与你共享了「%s」", v.Name, title), paras: []string{
+			fmt.Sprintf("%s 与你共享了 %s 上的页面「%s」，你可以%s。", account(v), v.Site, title, what),
+			fmt.Sprintf("打开页面需要登录持有邮箱地址 %s 的账号。", v.Email)}, link: v.Link, linkLabel: "打开页面",
+			foot: "如果你没有预期这封邮件，忽略即可。"}
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}
 	case KindEmailAdded:

@@ -719,7 +719,7 @@ func (s *server) accountLinkStart(c *call) {
 			return
 		}
 		u := c.user()
-		res, err := s.auth.LinkBegin(c.r.Context(), id, &u, req.Return, s.auth.ClientAddr(c.r))
+		res, err := s.auth.LinkBegin(c.r.Context(), id, &u, c.p.SessionID, req.Return, s.auth.ClientAddr(c.r))
 		if err != nil {
 			s.fail(c.w, err)
 			return

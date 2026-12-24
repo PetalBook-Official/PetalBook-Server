@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/authz"
@@ -542,7 +543,12 @@ func (s *server) afterSpaceMoved(ctx context.Context, j *store.Job, p *jobs.Prog
 	case need.Needed && need.To == "":
 		serr = &jobError{"no_storage_target", errors.New("the organization allows no storage place the space could go to; it stays where it is and keeps working")}
 	case need.Needed:
-		serr = s.spaces.RunMove(ctx, spaces.MoveRequest{SpaceID: space, To: need.To, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity}, j.ID, nil)
+		if err := s.spaces.RunMove(ctx, spaces.MoveRequest{SpaceID: space, To: need.To, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity}, j.ID, nil); err != nil {
+			// The job says what people may read; the rest is logged.
+			s.log.Warn("moving a space after its organization changed failed", "space", space, "error", gitstore.Scrub(err.Error()))
+			f := spaces.MoveFailure(err)
+			serr = &jobError{f.Code, f}
+		}
 	}
 	if serr != nil {
 		if !single || ctx.Err() != nil {

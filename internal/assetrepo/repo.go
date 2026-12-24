@@ -113,6 +113,9 @@ type entry struct {
 type Repo struct {
 	o    Options
 	meta *gitstore.Repo
+	// slow is meta for the fetches of a Patient caller: they end when the
+	// remote goes silent, not after NetTimeout.
+	slow *gitstore.Repo
 	log  *slog.Logger
 	ctx  context.Context
 	stop context.CancelFunc
@@ -124,7 +127,8 @@ type Repo struct {
 
 	mu    sync.RWMutex
 	table map[string]entry
-	tip   string // the commit the table is of
+	sizes sync.Map // content id to size (int64), as it becomes known
+	tip   string   // the commit the table is of
 	st    space.RemoteStatus
 
 	fmu      sync.Mutex
@@ -171,7 +175,9 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	meta := gitstore.New(gitstore.Options{Dir: o.Dir, Runner: o.Runner, Cred: o.Cred, NetTimeout: o.NetTimeout, AllowUnsafe: o.AllowUnsafe})
+	gopt := gitstore.Options{Dir: o.Dir, Runner: o.Runner, Cred: o.Cred, NetTimeout: o.NetTimeout, AllowUnsafe: o.AllowUnsafe}
+	meta := gitstore.New(gopt)
+	gopt.StallTimeout = stallTimeout
 	if o.ClearStaleLocks {
 		// The meta repository's own Git directory (isOwnRepo), before
 		// anything here takes a lock.
@@ -216,7 +222,7 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 			return nil, err
 		}
 	}
-	r := &Repo{o: o, meta: meta, log: o.Logger, table: map[string]entry{}, flights: map[string]*flight{}, slots: make(chan struct{}, fetchesPerSpace), alone: make(chan struct{}, 1), st: o.Status}
+	r := &Repo{o: o, meta: meta, slow: gitstore.New(gopt), log: o.Logger, table: map[string]entry{}, flights: map[string]*flight{}, slots: make(chan struct{}, fetchesPerSpace), alone: make(chan struct{}, 1), st: o.Status}
 	if r.st.State == "" {
 		r.st.State = space.RemoteOK
 	}
@@ -287,7 +293,11 @@ func (r *Repo) newScratch(ctx context.Context) (*gitstore.Repo, string, error) {
 	if err := os.MkdirAll(r.scratchDir(), 0o755); err != nil {
 		return nil, "", err
 	}
-	s, err := r.meta.Scratch(ctx, dir)
+	from := r.meta
+	if patient(ctx) {
+		from = r.slow
+	}
+	s, err := from.Scratch(ctx, dir)
 	if err != nil {
 		os.RemoveAll(dir)
 		return nil, "", err
@@ -338,6 +348,43 @@ func (r *Repo) Lookup(rel string) (space.AssetInfo, bool) {
 		}
 	}
 	return space.AssetInfo{ID: e.id, Size: e.size}, ok
+}
+
+// Learn records the size of the contents with an id: the table has none.
+func (r *Repo) Learn(id string, size int64) { r.sizes.Store(id, size) }
+
+// Forget takes back what Learn was told of the contents with an id.
+func (r *Repo) Forget(id string) {
+	r.sizes.Delete(id)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for rel, e := range r.table {
+		if e.id == id {
+			e.size = -1
+			r.table[rel] = e
+		}
+	}
+}
+
+// Ref is the file at rel as a host's interface names it: its content id and
+// size (-1 when not known), and the commit the table is of.
+func (r *Repo) Ref(rel string) (id string, size int64, commit string, ok bool) {
+	r.mu.RLock()
+	e, ok := r.table[rel]
+	commit = r.tip
+	r.mu.RUnlock()
+	if !ok {
+		return "", -1, "", false
+	}
+	return e.id, r.sizeOf(e), commit, true
+}
+
+// Mismatch records that the repository's host gave other contents than the
+// table's id names.
+func (r *Repo) Mismatch() {
+	r.setStatus(func(st *space.RemoteStatus) {
+		st.State, st.Kind, st.Error = space.RemoteError, "", "the host of the attachment repository sent a file with other contents than the repository has"
+	})
 }
 
 // Count is how many files the table has.
@@ -557,6 +604,14 @@ func (r *Repo) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo,
 		info.Size = fi.Size()
 		return f, info, nil
 	}
+	if patient(ctx) {
+		f, fi, err := r.openAlone(ctx, e.id)
+		if err != nil {
+			return nil, info, err
+		}
+		info.Size = fi.Size()
+		return f, info, nil
+	}
 	shared, err := r.ensure(ctx, e.id, e.size)
 	if err != nil {
 		return nil, info, err
@@ -570,14 +625,23 @@ func (r *Repo) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo,
 		}
 	}
 	if err != nil {
-		// Fetched and trimmed away at once: the budget is smaller than the file.
-		if errors.Is(err, fs.ErrNotExist) {
-			err = fmt.Errorf("%w (%v)", ErrOverBudget, err)
-		}
-		return nil, info, &space.NotCachedError{Err: err}
+		return nil, info, notCached(err)
 	}
 	info.Size = fi.Size()
 	return f, info, nil
+}
+
+// notCached is the answer when the contents could not be had.
+func notCached(err error) error {
+	if errors.Is(err, assetcache.ErrNoRoom) {
+		return NoRoom(err)
+	}
+	return &space.NotCachedError{Err: err}
+}
+
+// NoRoom is the answer when the disk has no room to hold a file.
+func NoRoom(err error) error {
+	return &space.NotCachedError{Err: err, RetryAfter: time.Minute, Msg: "The server has no room to hold this attachment at the moment. Try again shortly."}
 }
 
 // errWaitOver ends a fetch whose reader has no time left to wait.
@@ -585,22 +649,30 @@ var errWaitOver = errors.New("assetrepo: the reader's wait is over")
 
 // openAlone fetches one file's contents on its own and opens them, one such
 // read of the space at a time, so that reads that push each other out of a
-// cache too small for them together are each served in turn.
+// cache too small for them together are each served in turn. A Patient caller,
+// whose fetch may take long, does not hold the readers up: it takes no turn.
 func (r *Repo) openAlone(caller context.Context, id string) (*os.File, fs.FileInfo, error) {
 	// The wait for its turn is part of the wait.
 	wait, waited := FetchWait(caller, batchLimit)
 	defer waited()
+	if at, ok := caller.Deadline(); ok {
+		// A little before the caller's own end, which would read as a remote
+		// that does not answer.
+		wait = min(wait, time.Until(at)-50*time.Millisecond)
+	}
 	ctx, cancel := context.WithTimeoutCause(caller, wait, errWaitOver)
 	defer cancel()
-	select {
-	case r.alone <- struct{}{}:
-	case <-ctx.Done():
-		if err := caller.Err(); err != nil {
-			return nil, nil, err
+	if !patient(caller) {
+		select {
+		case r.alone <- struct{}{}:
+		case <-ctx.Done():
+			if err := caller.Err(); err != nil {
+				return nil, nil, err
+			}
+			return nil, nil, &space.NotCachedError{Fetching: true}
 		}
-		return nil, nil, &space.NotCachedError{Fetching: true}
+		defer func() { <-r.alone }()
 	}
-	defer func() { <-r.alone }()
 	if f, fi, err := r.o.Cache.Open(r.o.Space, id); err == nil {
 		return f, fi, nil
 	}
@@ -610,12 +682,11 @@ func (r *Repo) openAlone(caller context.Context, id string) (*os.File, fs.FileIn
 		if context.Cause(ctx) == errWaitOver {
 			return nil, nil, &space.NotCachedError{Fetching: true}
 		}
-		return nil, nil, &space.NotCachedError{Err: err}
+		return nil, nil, notCached(err)
 	}
 	f, fi, err := r.o.Cache.Open(r.o.Space, id)
 	if err != nil {
-		// Fetched and trimmed away at once: the budget is smaller than the file.
-		return nil, nil, &space.NotCachedError{Err: err}
+		return nil, nil, notCached(err)
 	}
 	return f, fi, nil
 }
@@ -650,7 +721,7 @@ func (r *Repo) ensure(ctx context.Context, id string, size int64) (shared bool, 
 	select {
 	case <-f.done:
 		if f.err != nil {
-			return false, &space.NotCachedError{Err: f.err}
+			return false, notCached(f.err)
 		}
 		return f.shared, nil
 	case <-timer.C:
@@ -805,9 +876,10 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 	cache := func(id string) error {
 		pr, pw := io.Pipe()
 		go func() { pw.CloseWithError(s.CatBlob(ctx, id, pw)) }()
-		_, err := r.o.Cache.Put(r.o.Space, id, pr)
+		n, err := r.o.Cache.Put(r.o.Space, id, pr)
 		pr.CloseWithError(err)
 		if err == nil {
+			r.Learn(id, n)
 			ok = true
 		}
 		return err
@@ -1040,6 +1112,7 @@ func (r *Repo) putOnce(ctx context.Context, files []File, author, committer gits
 	for i, f := range todo {
 		switch {
 		case f.Data != nil:
+			r.Learn(ids[i], int64(len(f.Data)))
 			if _, err := r.o.Cache.Put(r.o.Space, ids[i], bytesReader(f.Data)); err != nil {
 				r.log.Warn("could not cache an uploaded attachment", "error", err)
 			}
@@ -1162,7 +1235,10 @@ func (r *Repo) cacheFile(id, path string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = r.o.Cache.Put(r.o.Space, id, f)
+	n, err := r.o.Cache.Put(r.o.Space, id, f)
+	if err == nil {
+		r.Learn(id, n)
+	}
 	return err
 }
 
@@ -1172,6 +1248,3 @@ func NotOurRef(err error) bool {
 	var ge *gitstore.GitError
 	return errors.As(err, &ge) && strings.Contains(ge.Stderr, "not our ref")
 }
-
-// ErrOverBudget: the file was fetched and the cache could not keep it.
-var ErrOverBudget = errors.New("the file is larger than the cache may hold")

@@ -633,6 +633,10 @@ func deleteTenantRows(ctx context.Context, q Q, id string) error {
 	if _, err := q.Exec(ctx, `DELETE FROM storage_targets WHERE owner = ?`, id); err != nil {
 		return err
 	}
+	// No announcement is for it any more (one for chosen organisations never widens to everyone).
+	if _, err := q.Exec(ctx, `DELETE FROM announcement_targets WHERE kind = 'tenant' AND target_id = ?`, id); err != nil {
+		return err
+	}
 	// Its custom roles, and the grants of any role held in it, go with it.
 	if _, err := q.Exec(ctx, `DELETE FROM role_grants WHERE tenant_id = ?`, id); err != nil {
 		return err

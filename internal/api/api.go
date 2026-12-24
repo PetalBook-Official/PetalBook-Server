@@ -17,6 +17,8 @@ import (
 
 	"petalbook.app/core/client/drafts"
 	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/engine/export"
+	"petalbook.app/server/internal/announce"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/avatar"
@@ -63,6 +65,9 @@ type Options struct {
 	// shows it instead of the commit's time.
 	BuildTime string
 	MaxBody   int64 // bytes; DefaultMaxBody when 0
+	// ConnectAnswer is how long PUT …/remote waits for the connection before it
+	// answers 202 with its job; DefaultConnectAnswer when 0.
+	ConnectAnswer time.Duration
 	// BodyTimes are how long a signed-in caller's JSON body may take (localapi.PatientBody).
 	BodyTimes localapi.BodyTimes
 	// DropRecheck is how often an open drop-area stream asks again whether its session and person are still good
@@ -231,6 +236,9 @@ type server struct {
 	// shared are the handlers the server shares with the engine (Core's client/localapi),
 	// run with serverHost.
 	shared *localapi.Handlers
+	// sharedPages is what reading a page by its sharing needs (sharedpage.go), sharing the locks of changing it.
+	sharedPages *sharedPages
+	sharing     sharingLocks
 	// identity marks every answer under /api/, writes makes a write once however often it is sent (unanswered.go).
 	identity *localapi.Identity
 	writes   *localapi.Writes
@@ -241,6 +249,11 @@ type server struct {
 	views    *viewTable
 	// viewsAs are the views as a person that administrators opened (viewas.go).
 	viewsAs *viewAsTable
+	// announced holds the live announcements (announcements.go); nil in single-user mode.
+	announced *announce.Live
+	// census counts whom an announcement would reach, and tryouts are the drafts administrators show to themselves.
+	census  *announce.Census
+	tryouts announce.Tryouts
 	// drops is what the drop area keeps in memory: its live streams and the uploads running (drop.go).
 	drops *dropState
 	// consoles throttles the record of entering a tenant's scope (scope.go).
@@ -282,6 +295,8 @@ type server struct {
 	// hookPool and appPool bound the bodies of the hooks and of the App's push
 	// events read at once (hooks.go).
 	hookPool, appPool chan struct{}
+	// device is what the routes of devices with offline copies keep in memory (device.go).
+	device *deviceState
 	// credGate holds each API token and OAuth grant to limits.credentialPerMinute (limits.go).
 	credGate *ratelimit.Bucket
 	// Background work (the bulk jobs) is started with goBg: it runs with bgCtx,
@@ -485,7 +500,8 @@ func New(opt Options) *Handler {
 	}
 	s.searches.now, s.searches.budget, s.searches.parallel = opt.SearchNow, opt.SearchBudget, opt.SearchParallel
 	now := func() time.Time { return s.now() }
-	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
+	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger, LongWrite: pubsite.Paced})
+	s.initAnnouncements()
 	if opt.Spaces != nil {
 		// The daily cleanup of the drop area tells the streams of the people whose items it deleted.
 		opt.Spaces.SetDropSwept(s.drops.hub.resyncUsers)
@@ -502,6 +518,11 @@ func New(opt Options) *Handler {
 	s.todoWrites = ratelimit.NewBucket(maxGateKeys, todoWritesPerMinute, todoWritesPerMinute, now)
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.pingGate = ratelimit.NewBucket(maxGateKeys, pingPerMinute, pingPerMinute, now).OnFull(ratelimit.Overflow)
+	s.device = newDeviceState(now)
+	s.sharedPages = newSharedPages(opt, now)
+	if !s.single && opt.Spaces != nil && opt.Drafts != nil {
+		opt.Drafts.SetGuard(s.guardDraft)
+	}
 	s.identity = localapi.NewIdentity()
 	s.writes = localapi.NewWrites(localapi.WriteLimits{}, now)
 	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)
@@ -564,7 +585,7 @@ func New(opt Options) *Handler {
 		})
 	}
 	s.vault = secrets.Of(opt.Store, boxOf(opt))
-	s.settings.SetFileCeiling(opt.MaxUpload)
+	s.settings.SetDefault(settings.FilesMaxBytes, opt.MaxUpload)
 	s.bindRecycle()
 	s.bindDraftFileLimit()
 	s.jobs = jobs.New(jobs.Options{Store: opt.Store, Logger: s.log, Now: now, WriteFault: jobWriteFault,
@@ -580,6 +601,9 @@ func New(opt Options) *Handler {
 		// attachments run on the same runner.
 		opt.Spaces.UseJobs(s.jobs)
 		opt.Spaces.SetRecycleEnded(s.purgeEnded)
+		if !s.single {
+			opt.Spaces.SetMoverCheck(s.mayStillMove)
+		}
 		// The daily cleanup of attachments no page refers to asks what the layers above a tenant's spaces decide.
 		opt.Spaces.SetAutoCleanRule(s.autoCleanRule)
 	}
@@ -774,6 +798,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var riu *spaces.RepoInUseError
 	var hie *spaces.HistoryIncompleteError
 	var rle *spaces.RateLimitedError
+	var cde *spaces.CooldownError
 	var full *spaces.SpaceFullError
 	var setErr *settings.Error
 	var secErr *secrets.Error
@@ -781,7 +806,13 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var rf *spaces.RestoreFailed
 	var efe *exportForbiddenError
 	var ale *spaces.AccountExportLimitError
+	var lle *linkLimitError
 	switch {
+	case errors.As(err, &lle):
+		w.Header().Set("Retry-After", retrySeconds(lle.wait))
+		writeError(w, http.StatusTooManyRequests, "link_limit", "This page takes no more changes from you for now; try again later.")
+	case errors.Is(err, export.ErrReference):
+		writeError(w, http.StatusConflict, "share_reference", "The text refers to something that is not in this page.")
 	case errors.As(err, &efe):
 		msg := "Your organization does not allow downloading exports from this space."
 		if efe.managersOnly {
@@ -791,6 +822,12 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, store.ErrProviderGone):
 		// A write that names a provider deleted meanwhile: look again and retry.
 		writeError(w, http.StatusConflict, "conflict", "The GitHub provider was removed while this was being saved: look again and retry.")
+	case errors.As(err, &cde):
+		w.Header().Set("Retry-After", retrySeconds(cde.Until.Sub(s.now())))
+		writeJSON(w, http.StatusConflict, struct {
+			errorBody
+			RetryAt time.Time `json:"retryAt"`
+		}{errorBody{Error: "move_cooldown", Message: cde.Error()}, retryAt(cde.Until)})
 	case errors.Is(err, store.ErrSiteDecision):
 		writeError(w, http.StatusConflict, "site_decision", "The site's administrators decided this: only they change it.")
 	case errors.Is(err, store.ErrOutranked):
@@ -837,6 +874,10 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "conflict", "A personal space is restored with its person: restore the person.")
 	case errors.As(err, &nrs):
 		writeError(w, http.StatusConflict, "conflict", nrs.Error())
+	case errors.Is(err, spaces.ErrNoConnect):
+		writeError(w, http.StatusNotFound, "no_connect", "This space has not been connected to a repository by a job.")
+	case errors.Is(err, spaces.ErrCredentialNeeded):
+		writeError(w, http.StatusConflict, "credential_needed", "The credential of that connection is no longer kept: connect again and enter it.")
 	case errors.As(err, &hie):
 		writeError(w, http.StatusConflict, "history_incomplete", hie.Error())
 	case errors.As(err, &riu):

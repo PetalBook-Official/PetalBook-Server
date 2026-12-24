@@ -163,6 +163,21 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if _, err := q.Exec(ctx, `INSERT INTO space_prefs(user_id, space_id, pinned_at, visited_at) VALUES (?, ?, ?, NULL)`, editor, info.ID, f.clock().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SetPageOpenTo(ctx, q, info.ID, pg.ID, "Hello", store.OpenToAnyone, false, f.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertShareLink(ctx, q, store.ShareLink{ID: pg.ID, SpaceID: info.ID, PageID: pg.ID, KeyHash: "hash", KeySealed: "sealed", CreatedBy: editor}, f.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.NoteOpener(ctx, q, info.ID, pg.ID, editor, pg.ID, f.clock()); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if err := store.PutPageShare(ctx, q, info.ID, pg.ID, editor, true, owner, f.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := store.PutPageInvite(ctx, q, store.ShareInvite{ID: "INV" + info.ID, SpaceID: info.ID, PageID: pg.ID, Email: "sam@example.test", EmailKey: "sam@example.test"}, f.clock()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.PutDraft(ctx, q, store.Draft{SpaceID: info.ID, PageID: pg.ID, UserID: editor, BaseRev: pg.Rev, Meta: `{"title":"Hello"}`, Body: "unsaved words", Created: f.clock(), Updated: f.clock(), Due: f.clock().Add(time.Hour)}, "", time.Minute, time.Hour); err != nil {
 		t.Fatal(err)
 	}
@@ -452,6 +467,7 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 			"reports":              "a report outlives the space it is about, its copy kept (no foreign key); it goes with its days",
 			"publish_takedowns":    "an administrator's takedown, kept on purpose with no foreign key and apart from space_publish: it survives the bin and a restore, and only the administrator lifts it",
 			"role_grants":          "a custom role held in a space names it with no foreign key, and is kept while the space is in the bin",
+			"remote_attempts":      "the sealed token of a connection under way or just failed: it goes with the space's row, and a restored space is connected again by hand",
 			"tenant_move_after":    "what is left to do after a move between organisations: the job that moved the space does it, and a space in the bin needs none of it"}
 		for rows.Next() {
 			var n string

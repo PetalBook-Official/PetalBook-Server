@@ -115,9 +115,18 @@ func scanKinds(t *testing.T, root string) map[string]string {
 						if len(n.Args) > i {
 							add(n.Args[i], n.Pos())
 						}
-					case "auditGroup":
+					case "auditOwn":
+						if len(n.Args) > 3 {
+							add(n.Args[3], n.Pos())
+						}
+					case "auditGroup", "auditPage", "auditPublished":
 						if len(n.Args) > 2 {
 							add(n.Args[2], n.Pos())
+							if id, ok := n.Args[2].(*ast.Ident); ok && fn != nil && fn.Body != nil {
+								for _, s := range assignedLiterals(fn, id.Name) {
+									found[s] = fset.Position(n.Pos()).String()
+								}
+							}
 						}
 					}
 				case *ast.AssignStmt:

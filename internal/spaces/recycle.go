@@ -185,7 +185,8 @@ type RecycleOptions struct {
 // RecycleSpace deletes a space: it goes into the recycle bin, whole, and can be
 // restored until it is purged. It closes the space first (committing what it
 // holds) and refuses with ErrBusy if requests still hold it, or if its pending
-// changes cannot be committed: nothing is lost then, the space is as it was. A
+// changes cannot be committed: nothing is lost then, the space is as it was, but
+// a connection that was running may have ended. A
 // personal space cannot be deleted by itself (it goes with its person).
 func (m *Manager) RecycleSpace(ctx context.Context, sc store.Scope, id string, o RecycleOptions) (*store.RecycleItem, error) {
 	sp, err := m.adminSpace(ctx, sc, id)
@@ -208,6 +209,9 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 	// delete so a request that was already on its way cannot reopen the
 	// directory while it is being moved.
 	was := m.markDisabled(id, true)
+	// A connection that runs holds the space, and ends before it can be closed;
+	// one that waits is ended only once the space is known to close.
+	m.cancelConnect(ctx, id, true)
 	// A restore of its clone from the remote (3.1) is stopped and waited for,
 	// and its index-only handle closed, so nothing is written at its live place
 	// after the move.
@@ -221,6 +225,8 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 		m.markDisabled(id, was)
 		return nil, err
 	}
+	m.cancelConnect(ctx, id, false)
+	m.cancelWaitingMove(ctx, id)
 	// Its hook at the forge goes with it (best effort, while the credential
 	// that made it can still be had); a restored space makes another when it is next pulled.
 	if old, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); err == nil && old.Connected() {
@@ -1114,8 +1120,14 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	} else if n > 0 {
 		m.log.Info("deleted the jobs that ended long ago", "count", n)
 	}
+	if _, err := store.PruneRemoteAttempts(ctx, m.opt.Store.Q(), m.opt.Now().Add(-store.RemoteAttemptKeep)); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not delete the credentials of connections that failed long ago", "error", err)
+	}
 	if _, err := store.PrunePublishTraffic(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the old days of the public sites' traffic", "error", err)
+	}
+	if err := m.sweepPageSharing(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up the sharing of pages", "error", err)
 	}
 	if _, err := store.PruneClientUsage(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the old days of the usage overview", "error", err)
@@ -1129,6 +1141,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	if err := m.SweepDrop(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up the drop area", "error", err)
 	}
+	if err := m.SweepStagedBlobs(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up what devices staged", "error", err)
+	}
 	if err := m.SweepTodos(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up the to-dos", "error", err)
 	}
@@ -1136,6 +1151,11 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 		m.log.Warn("could not trim the notifications", "error", err)
 	} else if n > 0 {
 		m.log.Info("deleted old notifications", "count", n)
+	}
+	if n, err := store.TrimAnnouncements(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up announcements", "error", err)
+	} else if n > 0 {
+		m.log.Info("deleted old announcements and marks of reading", "count", n)
 	}
 }
 

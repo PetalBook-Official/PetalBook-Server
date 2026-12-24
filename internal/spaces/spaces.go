@@ -319,11 +319,15 @@ type Options struct {
 	// PushRetry are the waits between the tries of the first push of a space
 	// made with a new repository (default 1 s, 3 s, 7 s: four tries in 15 s).
 	PushRetry []time.Duration
+	// AttachmentRetry are the waits between the tries for an attachment that an
+	// export or a move needs and cannot be had (default 5 s, 20 s, 60 s: four
+	// tries); each try may take as long as the file needs.
+	AttachmentRetry []time.Duration
 	// PushDeadline bounds the first push of such a space, tries, waits and
 	// each push itself together (default 15 s).
 	PushDeadline time.Duration
-	// ConnectDeadline bounds the upload of a space's history and the switch to
-	// the repository it is connected to, all tries together (default 30 min).
+	// ConnectDeadline bounds one run of a connection's job: the upload of a
+	// space's history and the switch to the repository (default 30 min).
 	ConnectDeadline time.Duration
 	// SyncHook, if set, is told the steps of making a space with a provider's
 	// repository ("repo-created", "connected"), before the next one (tests).
@@ -393,6 +397,7 @@ type Manager struct {
 	// their organisation by id (guarded by mu; nil until first needed). See
 	// sharing.go.
 	openMu  sync.Mutex
+	staged  stagedBlobs // see stagedblobs.go
 	orgOpen map[string]openSpace
 	// onMembers is told of MembershipChanged (see OnMembershipChanged).
 	onMembers func(userIDs ...string)
@@ -435,12 +440,21 @@ type Manager struct {
 	sizeSem  chan struct{}   // one directory walk at a time (see Resize)
 	walks    atomic.Int64    // directory walks made (Resize), for the tests
 	room     roomState       // the uploads' view of the sizes of spaces near their limit (sizes.go)
-	remoteMu sync.Mutex      // one connect, disconnect or key change at a time
-	pullWake chan struct{}   // a space with a remote was just opened: pull it now
+	// pushTimeout replaces moveNetTimeout (tests).
+	pushTimeout time.Duration
+	// remotes has a lock for each space: one connect, disconnect or key change
+	// of it at a time, held over the network. claimMu is held only to see that a
+	// repository is nobody's and to take it.
+	remotes  sync.Map // space id -> *waitLock
+	claimMu  waitLock
+	keyMu    sync.Mutex    // a space's first SSH key is made once; held for no network
+	pullWake chan struct{} // a space with a remote was just opened: pull it now
 	// hookTried is when a space's hook was last tried (push.go; guarded by mu).
 	hookTried map[string]time.Time
 	// hookWG counts the hooks being made in the background (push.go).
 	hookWG sync.WaitGroup
+
+	pages *pageCache // who single pages are open to (pagesharing.go)
 
 	st      storageState   // the storage policy (storage.go) and its caches
 	ev      evictState     // eviction and restoring (evict.go)
@@ -451,6 +465,9 @@ type Manager struct {
 	sm      storageMoves   // the moves between storage modes under way here (storagemove.go)
 	recycle recycleState   // the recycle bin (recycle.go)
 	auto    autoCleanState // the daily cleanup of attachments no page refers to (autoclean.go)
+
+	// moverMay: see SetMoverCheck.
+	moverMay func(ctx context.Context, person, space string, attachments bool) (bool, error)
 
 	// The welcome pages (welcome.go): the rule that names the template, and what tests set: the byte cap, a fault
 	// at a step of a try, and the wait between tries.
@@ -514,6 +531,8 @@ type Manager struct {
 	testID func() string
 	// testOpened, set by tests only, is called with a space openSpace has just opened.
 	testOpened func(*space.Space)
+	// pieceBytes is the size of a piece of a push (pushpieces.go); 0: the default.
+	pieceBytes int64
 }
 
 // at runs the test hook, if any, at a named point.
@@ -571,8 +590,8 @@ func NewAccounts(opt Options) (*Manager, error) {
 			m.log.Info("removed spaces a crash left half made", "count", n)
 		}
 		// No request is in progress at a start: every repository still "made"
-		// belongs to one that ended without finishing.
-		if n, err := store.SweepTargetRepos(context.Background(), m.opt.Store.Q(), m.opt.Now().Add(time.Hour)); err != nil {
+		// belongs to one that ended without finishing, unless a move goes on.
+		if n, err := m.sweepMadeBefore(context.Background(), m.opt.Now().Add(time.Hour)); err != nil {
 			m.log.Warn("could not list the repositories a crash left at storage targets", "error", err)
 		} else if n > 0 {
 			m.log.Info("listed repositories a crash left at storage targets", "count", n)
@@ -630,7 +649,7 @@ func newManager(opt Options, single *space.Space) *Manager {
 	if opt.ConnectDeadline <= 0 {
 		opt.ConnectDeadline = 30 * time.Minute
 	}
-	m := &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pullWake: make(chan struct{}, 1), vs: visitState{noted: map[visitKey]time.Time{}, pending: map[visitKey]time.Time{}, wake: make(chan struct{}, 1)}, sizeSem: make(chan struct{}, 1)}
+	m := &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pages: newPageCache(), pullWake: make(chan struct{}, 1), vs: visitState{noted: map[visitKey]time.Time{}, pending: map[visitKey]time.Time{}, wake: make(chan struct{}, 1)}, sizeSem: make(chan struct{}, 1)}
 	if single != nil {
 		m.bindDraftRefs(SingleID, single)
 	}
@@ -1226,21 +1245,25 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	if owner != nil {
 		author = IdentityOf(*owner).String()
 	}
-	var rem *space.RemoteOptions
+	opt := space.Options{
+		Root: root, Name: name, StateDir: state, Committer: m.opt.Committer, Author: author,
+		CommitIdle: m.opt.CommitIdle, CommitMax: m.opt.CommitMax, Logger: m.log.With("space", id),
+		OnRebuild: onRebuild, SlotContext: m.closedCtx(),
+		// The server holds serve.lock: no other PetalBook process uses the clone.
+		ClearStaleGitLocks: m.opt.Serve,
+	}
 	switch r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); {
 	case err == nil && r.Connected():
-		rem = m.remoteOptions(id, r)
-		m.resetLastGood(ctx, id, root, r)
+		if err := m.readyClone(ctx, id, root, r, opt); err != nil {
+			return nil, err
+		}
+		opt.Remote = m.remoteOptions(id, r)
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		return nil, err
 	}
-	sp, err := space.Open(space.Options{
-		Root: root, Name: name, StateDir: state, Committer: m.opt.Committer, Author: author,
-		CommitIdle: m.opt.CommitIdle, CommitMax: m.opt.CommitMax, Logger: m.log.With("space", id), Remote: rem,
-		WriteGate: func() error { return m.CheckWritable(id) }, OnRebuild: onRebuild, SlotContext: m.closedCtx(),
-		// The server holds serve.lock: no other PetalBook process uses the clone.
-		ClearStaleGitLocks: m.opt.Serve,
-	})
+	rem := opt.Remote
+	opt.WriteGate = func() error { return m.CheckWritable(id) }
+	sp, err := space.Open(opt)
 	if err != nil {
 		return nil, err
 	}
@@ -1766,6 +1789,7 @@ func (m *Manager) dropListsLocked(userIDs ...string) {
 	m.listGen++
 	for _, id := range userIDs {
 		m.cache.drop(id)
+		m.pages.dropUser(id)
 	}
 }
 
@@ -2168,4 +2192,35 @@ func holdsInSomeTenant(access authz.Subject, k authz.Key) bool {
 		}
 	}
 	return false
+}
+
+// waitLock is a mutex whose wait can be given up with a context: a job that is
+// cancelled while it waits ends at once.
+type waitLock struct {
+	once sync.Once
+	ch   chan struct{}
+}
+
+func (l *waitLock) slot() chan struct{} {
+	l.once.Do(func() { l.ch = make(chan struct{}, 1) })
+	return l.ch
+}
+
+func (l *waitLock) Lock()   { l.slot() <- struct{}{} }
+func (l *waitLock) Unlock() { <-l.slot() }
+
+// LockContext is Lock, given up when ctx ends.
+func (l *waitLock) LockContext(ctx context.Context) error {
+	select {
+	case l.slot() <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// remoteLock is the lock of the space's remotes.
+func (m *Manager) remoteLock(id string) *waitLock {
+	l, _ := m.remotes.LoadOrStore(id, &waitLock{})
+	return l.(*waitLock)
 }

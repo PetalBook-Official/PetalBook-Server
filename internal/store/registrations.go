@@ -246,6 +246,40 @@ func DeleteEmailTokensFor(ctx context.Context, q Q, userID, email string) error 
 	return err
 }
 
+// DropEmailClaims withdraws a person's claims of an address, in any spelling of
+// it: the links that would confirm it or make it their primary address.
+func DropEmailClaims(ctx context.Context, q Q, userID, email string) error {
+	key, ok := EmailKey(email)
+	if !ok {
+		return nil
+	}
+	rows, err := q.Query(ctx, `SELECT DISTINCT email FROM email_tokens WHERE user_id = ? AND kind IN (?, ?)`, userID, TokenVerify, TokenPrimaryClaim)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var same []string
+	for rows.Next() {
+		var e string
+		if err := rows.Scan(&e); err != nil {
+			return err
+		}
+		if k, ok := EmailKey(e); ok && k == key {
+			same = append(same, e)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	for _, e := range same {
+		if _, err := q.Exec(ctx, `DELETE FROM email_tokens WHERE user_id = ? AND email = ? AND kind IN (?, ?)`, userID, e, TokenVerify, TokenPrimaryClaim); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CountEmailTokens is how many unused, unexpired tokens of a kind a person has
 // (the claims of addresses another account holds unverified wait as tokens).
 func CountEmailTokens(ctx context.Context, q Q, userID, kind string, now time.Time) (int, error) {

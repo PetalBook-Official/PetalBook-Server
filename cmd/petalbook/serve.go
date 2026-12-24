@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -55,6 +56,8 @@ type serveConfig struct {
 	// profile is --profile: the site values to seed when the database is empty.
 	profile   string
 	publicURL string
+	// web is the web app to serve in place of the one built in (tests).
+	web fs.FS
 	// publishURL is --publish-url: the address that serves public pages alone.
 	publishURL string
 	// interfaceDir is --interface-dir, the folder of the interface updates for
@@ -624,7 +627,11 @@ func runServe(ctx context.Context, c serveConfig) error {
 		// The page's policy lets the widget of every captcha provider in force load (the site's and the organisations').
 		webOpts = append(webOpts, webui.WithCaptcha(func(r *http.Request) []string { return svc.CaptchaProviders(r.Context()) }))
 	}
-	webApp := webui.New(webFS(log), webOpts...)
+	web := c.web
+	if web == nil {
+		web = webFS(log)
+	}
+	webApp := webui.New(web, webOpts...)
 	// Before the server answers: the files fit the list, or nothing is offered.
 	interfaces := appui.New(appui.Options{Dir: c.interfaceDir, Keys: cfg.interfaceKeys, Store: st, ClientAddr: handler.ClientAddr, Log: log})
 	interfaces.Check(ctx)
@@ -805,6 +812,10 @@ func withPublicPages(h *api.Handler, rest http.Handler) http.Handler {
 		}
 		if h.ServesPublic(r) {
 			h.ServeHTTP(w, r)
+			return
+		}
+		// The address of a link to a page: the web app, with headers of its own.
+		if h.LinkPage(w, r) {
 			return
 		}
 		rest.ServeHTTP(w, r)

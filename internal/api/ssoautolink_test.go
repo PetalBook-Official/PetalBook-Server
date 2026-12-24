@@ -388,6 +388,10 @@ func calledFrom(suffix string) bool {
 // organisation needs, signing out, reading the session, and starting a sign-in
 // or a verification. Every other one answers 403 session_scoped, a new one too.
 var scopedAllowed = map[string]bool{
+	// A page by its link: the session is nobody's outside its organisation (TestASessionOfOneOrganisationIsAGuestElsewhere).
+	"POST /api/links/{link}/open": true, "GET /api/shared/{space}/{id}": true, "GET /api/shared/{space}/{id}/state": true, "GET /api/shared/{space}/{id}/files/{path...}": true,
+	// The same for a save there: it is refused as nobody's where the reading is.
+	"PUT /api/shared/{space}/{id}": true, "PUT /api/shared/{space}/{id}/draft": true, "DELETE /api/shared/{space}/{id}/draft": true, "POST /api/shared/{space}/{id}/commit": true, "POST /api/shared/{space}/{id}/assets": true,
 	// What is read in the organisation is reported from there.
 	"POST /api/reports": true,
 
@@ -403,6 +407,7 @@ var scopedAllowed = map[string]bool{
 	"POST /api/auth/saml/{slug}/acs": true, "GET /api/auth/saml/{slug}/metadata": true,
 	"POST /api/auth/passkey/begin": true, "POST /api/auth/passkey/finish": true,
 	"POST /api/session/verify/passkey/begin": true, "POST /api/session/verify/passkey/finish": true,
+	"GET /api/announcements/{id}": true, "POST /api/announcements/{id}/close": true,
 }
 
 // scopedMayUse is whether a scoped session may use the route: the space routes
