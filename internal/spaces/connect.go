@@ -52,6 +52,12 @@ func (m *Manager) stillOurs(ctx context.Context, id, pushed string) error {
 	return err
 }
 
+// headOf is the commit the space's clone is at, "" for none.
+func (m *Manager) headOf(ctx context.Context, id string) string {
+	root, _ := m.paths(id)
+	return gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe}).Head(ctx)
+}
+
 // onlyOurs refuses a repository whose tip is not a part of what was pushed:
 // somebody else wrote to it.
 func (m *Manager) onlyOurs(ctx context.Context, id, tip, pushed string) error {

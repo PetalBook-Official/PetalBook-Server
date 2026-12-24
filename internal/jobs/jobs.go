@@ -73,6 +73,11 @@ type Class struct {
 	Name                 string
 	PerTenant, PerServer int
 	Own                  int
+	// OwnPerPerson and OwnPerOrg are how many of the Own slots the jobs of one
+	// person (MadeBy), and of one organization, take at most (0: no limit). The
+	// default organization has none: it holds the spaces of people who have
+	// nothing to do with one another.
+	OwnPerPerson, OwnPerOrg int
 	// Behind: a job of the class starts only while no job of the classes that
 	// have limits (bulk actions, exports of the administration and moves) is
 	// running: it waits its turn behind them, and they never wait for it.
@@ -121,8 +126,9 @@ var (
 	// of sign-ups neither waits behind an export nor holds one up.
 	Welcome = Class{Name: "welcome", Own: 2}
 	// Connect: a space's connection to a repository, which a person waits for:
-	// slots of its own, so that it never waits behind exports and moves.
-	Connect = Class{Name: "connect", Own: 8}
+	// slots of its own, so that it never waits behind exports and moves. A run may
+	// last half an hour, so nobody takes all of them.
+	Connect = Class{Name: "connect", Own: 8, OwnPerPerson: 2, OwnPerOrg: 4}
 	// ExportLow: a person's export, made in the background. One at a time on the
 	// server, and only while the jobs of the limited classes have nothing running:
 	// the server's lowest priority.
@@ -175,7 +181,7 @@ type Result struct {
 }
 
 // Turner is a Handler whose queued jobs go to the persons in turn: Turn names
-// whose turn a job takes ("" for no one's), and among these jobs whoever was
+// whose turn a job takes ("" for no one's), and among the jobs of its class whoever was
 // served longest ago comes first, however many another asked for before.
 type Turner interface {
 	Turn(j *store.Job) string
@@ -304,7 +310,7 @@ type Runner struct {
 	// Close the ones still queued get their kind's restart outcome.
 	mine map[string]bool
 	// server and tenant count the running jobs per class, and per class and
-	// tenant.
+	// tenant (or person, see share).
 	server map[string]int
 	tenant map[string]map[string]int
 	// claiming are the jobs being claimed and not yet running: a Cancel then is
@@ -317,8 +323,8 @@ type Runner struct {
 	// dueStop ends that timer when an earlier one replaces it.
 	due     time.Time
 	dueStop chan struct{}
-	// served orders the turns (Turner): when each person last had a job
-	// claimed, as a count of the claims.
+	// served orders the turns (Turner): when each person last had a job of a
+	// class claimed (turnOf), as a count of the claims.
 	served map[string]uint64
 	turns  uint64
 	// watch are the jobs somebody waits for (EnqueueWait), each channel
@@ -829,7 +835,8 @@ func (r *Runner) dispatch() error {
 			}
 			continue
 		}
-		if !r.take(cl, queues) {
+		shares := r.sharesOf(cl, j, queues)
+		if !r.take(cl, shares) {
 			continue
 		}
 		r.mu.Lock()
@@ -848,7 +855,7 @@ func (r *Runner) dispatch() error {
 			r.mu.Lock()
 			delete(r.claiming, j.ID)
 			r.mu.Unlock()
-			r.release(cl, queues)
+			r.release(cl, shares)
 			if !ok && err == nil {
 				r.wentIdle() // lost to a cancel or another runner: it may have ended
 			}
@@ -860,7 +867,7 @@ func (r *Runner) dispatch() error {
 		j.State, j.Runner, j.Attempt, j.Started, j.Updated, j.Progressed = store.JobRunning, r.opt.ID, j.Attempt+1, now, now, now
 		j.Stalled, j.NotBefore = j.Stalled+1, time.Time{}
 		r.serve(h, j)
-		r.start(h, j, cl, queues)
+		r.start(h, j, cl, shares)
 	}
 	if !next.IsZero() {
 		r.wakeAt(next)
@@ -868,57 +875,78 @@ func (r *Runner) dispatch() error {
 	return failed
 }
 
-// takeTurns puts the queued jobs of the Turner kinds, among the places they
-// hold in act, in the order of the turns: one of each person a round, whoever
-// was served longest ago first.
+// takeTurns puts the queued jobs of the Turner kinds, those of each class among
+// the places they hold in act, in the order of the turns: one of each person a
+// round, whoever was served longest ago first.
 func (r *Runner) takeTurns(act []*store.Job) {
-	var at []int
-	var persons []string
-	queued := map[string][]*store.Job{}
+	classes := map[string]*classTurns{}
 	for i, j := range act {
-		t, ok := r.handler(j.Kind).(Turner)
-		if !ok || j.State != store.JobQueued {
+		if j.State != store.JobQueued {
 			continue
 		}
-		who := ""
-		if !r.guard(j, "Turn", func() { who = t.Turn(j) }) || who == "" {
+		class, who := r.turnOf(r.handler(j.Kind), j)
+		if who == "" {
 			continue
 		}
-		if queued[who] == nil {
-			persons = append(persons, who)
+		k := classes[class]
+		if k == nil {
+			k = &classTurns{queued: map[string][]*store.Job{}}
+			classes[class] = k
 		}
-		queued[who] = append(queued[who], j)
-		at = append(at, i)
-	}
-	if len(persons) < 2 {
-		return
-	}
-	r.mu.Lock()
-	slices.SortStableFunc(persons, func(a, b string) int {
-		if c := cmp.Compare(r.served[a], r.served[b]); c != 0 {
-			return c
+		if k.queued[who] == nil {
+			k.persons = append(k.persons, who)
 		}
-		return queued[a][0].Created.Compare(queued[b][0].Created)
-	})
-	r.mu.Unlock()
-	for round, n := 0, 0; n < len(at); round++ {
-		for _, who := range persons {
-			if round < len(queued[who]) {
-				act[at[n]] = queued[who][round]
-				n++
+		k.queued[who] = append(k.queued[who], j)
+		k.at = append(k.at, i)
+	}
+	for _, k := range classes {
+		if len(k.persons) < 2 {
+			continue
+		}
+		r.mu.Lock()
+		slices.SortStableFunc(k.persons, func(a, b string) int {
+			if c := cmp.Compare(r.served[a], r.served[b]); c != 0 {
+				return c
+			}
+			return k.queued[a][0].Created.Compare(k.queued[b][0].Created)
+		})
+		r.mu.Unlock()
+		for round, n := 0, 0; n < len(k.at); round++ {
+			for _, who := range k.persons {
+				if round < len(k.queued[who]) {
+					act[k.at[n]] = k.queued[who][round]
+					n++
+				}
 			}
 		}
 	}
 }
 
-// serve notes that a person's job was claimed (Turner).
-func (r *Runner) serve(h Handler, j *store.Job) {
+// classTurns are the queued jobs of one class: those of each person, and the
+// places in the queue they hold together.
+type classTurns struct {
+	persons []string
+	queued  map[string][]*store.Job
+	at      []int
+}
+
+// turnOf is whose turn a job takes, among the jobs of its class ("" for no
+// one's): what the classes give out is apart, so the turns are.
+func (r *Runner) turnOf(h Handler, j *store.Job) (class, who string) {
 	t, ok := h.(Turner)
 	if !ok {
-		return
+		return "", ""
 	}
-	who := ""
-	if r.guard(j, "Turn", func() { who = t.Turn(j) }); who == "" {
+	if !r.guard(j, "Turn", func() { class, who = classOf(h, j).Name, t.Turn(j) }) || who == "" {
+		return "", ""
+	}
+	return class, class + ":" + who
+}
+
+// serve notes that a person's job was claimed (Turner).
+func (r *Runner) serve(h Handler, j *store.Job) {
+	_, who := r.turnOf(h, j)
+	if who == "" {
 		return
 	}
 	r.mu.Lock()
@@ -1013,20 +1041,38 @@ func queuesOf(h Handler, j *store.Job) []string {
 	return []string{j.TenantID}
 }
 
-// take takes a slot of the class on the server and for each tenant, all or
+// share is somebody a class's running jobs are counted for, and how many of them
+// run at most (0: no limit).
+type share struct {
+	of  string
+	max int
+}
+
+// sharesOf is who a job of the class is counted for: the tenants of its queues,
+// and the person and the organization that a class limits within its Own slots.
+func (r *Runner) sharesOf(cl Class, j *store.Job, tenants []string) []share {
+	out := make([]share, 0, len(tenants)+1)
+	for _, t := range tenants {
+		n := cl.PerTenant
+		switch {
+		case n > 0 && r.opt.PerTenant != nil:
+			n = max(1, r.opt.PerTenant(t))
+		case n == 0 && t != store.DefaultTenantID:
+			n = cl.OwnPerOrg
+		}
+		out = append(out, share{t, n})
+	}
+	if cl.OwnPerPerson > 0 && j.MadeBy != "" {
+		out = append(out, share{"person:" + j.MadeBy, cl.OwnPerPerson})
+	}
+	return out
+}
+
+// take takes a slot of the class on the server and for each share, all or
 // none. Each class counts its own jobs per tenant (a long bulk action does not
 // hold a tenant's exports); the classes with limits share the server's count.
-func (r *Runner) take(cl Class, tenants []string) bool {
+func (r *Runner) take(cl Class, shares []share) bool {
 	group, perServer := r.limited(cl)
-	perTenant := make(map[string]int, len(tenants))
-	if cl.PerTenant > 0 {
-		for _, t := range tenants {
-			perTenant[t] = cl.PerTenant
-			if r.opt.PerTenant != nil {
-				perTenant[t] = max(1, r.opt.PerTenant(t))
-			}
-		}
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if perServer > 0 && r.server[group] >= perServer {
@@ -1036,8 +1082,8 @@ func (r *Runner) take(cl Class, tenants []string) bool {
 		return false
 	}
 	per := r.tenant[cl.Name]
-	for _, t := range tenants {
-		if cl.PerTenant > 0 && per[t] >= perTenant[t] {
+	for _, s := range shares {
+		if s.max > 0 && per[s.of] >= s.max {
 			return false
 		}
 	}
@@ -1045,8 +1091,8 @@ func (r *Runner) take(cl Class, tenants []string) bool {
 		per = map[string]int{}
 		r.tenant[cl.Name] = per
 	}
-	for _, t := range tenants {
-		per[t]++
+	for _, s := range shares {
+		per[s.of]++
 	}
 	r.server[group]++
 	return true
@@ -1068,20 +1114,20 @@ func (r *Runner) limited(cl Class) (string, int) {
 	return limitedName, cl.PerServer
 }
 
-func (r *Runner) release(cl Class, tenants []string) {
+func (r *Runner) release(cl Class, shares []share) {
 	group, _ := r.limited(cl)
 	r.mu.Lock()
 	per := r.tenant[cl.Name]
-	for _, t := range tenants {
-		if per[t]--; per[t] <= 0 {
-			delete(per, t)
+	for _, s := range shares {
+		if per[s.of]--; per[s.of] <= 0 {
+			delete(per, s.of)
 		}
 	}
 	r.server[group]--
 	r.mu.Unlock()
 }
 
-func (r *Runner) start(h Handler, j *store.Job, cl Class, queues []string) {
+func (r *Runner) start(h Handler, j *store.Job, cl Class, shares []share) {
 	ctx, stop := context.WithCancel(r.ctx)
 	p := &Progress{r: r, job: *j, stop: stop}
 	p.job.Failed = append([]store.JobFailure(nil), j.Failed...)
@@ -1105,7 +1151,7 @@ func (r *Runner) start(h Handler, j *store.Job, cl Class, queues []string) {
 		defer r.wg.Done()
 		defer stop()
 		r.run(ctx, h, j, p)
-		r.release(cl, queues)
+		r.release(cl, shares)
 		r.Wake()
 		r.mu.Lock()
 		r.running--

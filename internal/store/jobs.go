@@ -165,6 +165,27 @@ func ActiveJobs(ctx context.Context, q Q) ([]*Job, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanJobs(rows)
+}
+
+// JobsUnderWay returns the queued and running jobs of the kinds that have
+// recorded something of what they did (JobCheckpoint). The many that may wait
+// without having run are left out by the database: ten thousand of them
+// would take a good part of a second to read.
+func JobsUnderWay(ctx context.Context, q Q, kinds ...string) ([]*Job, error) {
+	args := make([]any, len(kinds))
+	for i, k := range kinds {
+		args[i] = k
+	}
+	rows, err := q.Query(ctx, `SELECT `+jobCols+` FROM jobs WHERE state IN ('queued', 'running') AND result <> '{}'
+		AND kind IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(kinds)), ", ")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanJobs(rows)
+}
+
+func scanJobs(rows *sql.Rows) ([]*Job, error) {
 	defer rows.Close()
 	var out []*Job
 	for rows.Next() {

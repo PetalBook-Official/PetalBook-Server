@@ -90,7 +90,8 @@ func (m *Manager) releaseRepo(spaceID, url string) {
 // made it. It is that space's until the job ends, over its waits and over a
 // restart.
 func (m *Manager) claimedByConnection(ctx context.Context, spaceID, provider string, repoID int64, url string) (bool, error) {
-	active, err := store.ActiveJobs(ctx, m.opt.Store.Q())
+	// Neither kind has a repository before it has recorded something.
+	active, err := store.JobsUnderWay(ctx, m.opt.Store.Q(), store.JobRemoteConnect, StorageMoveKind)
 	if err != nil {
 		return false, err
 	}

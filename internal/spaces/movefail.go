@@ -108,6 +108,9 @@ func MoveFailure(err error) *ConnectError {
 	case codeRepoInUse, codeSpaceGone, codeNoRight:
 		return of(c.Code, c.Message)
 	case codeRemoteRefused, codeConnectionRefused:
+		if errors.As(err, &target) && target.Reason == connections.CodeNameTaken {
+			return of(codeConnectionRefused, "Every name the space's repository can have at the storage target is taken. Delete or rename the repositories the space left there, then move it again.")
+		}
 		if errors.As(err, &target) && c.Code == codeConnectionRefused {
 			return of(c.Code, "The storage target could not make the repository.")
 		}

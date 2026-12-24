@@ -313,6 +313,9 @@ type connectKind struct{ m *Manager }
 
 func (connectKind) Class() jobs.Class { return jobs.Connect }
 
+// Turn: each person's connections go in turn with those of the others.
+func (connectKind) Turn(j *store.Job) string { return j.MadeBy }
+
 func (connectKind) Recover(context.Context, *store.Job) jobs.Outcome { return jobs.Resume }
 
 func (k connectKind) Ended(ctx context.Context, j *store.Job) { k.over(ctx, j) }
@@ -692,11 +695,15 @@ func (r *connectRun) connect(ctx context.Context) (*RemoteView, error) {
 	if tip, err = m.remoteTip(ctx, id, &again.row, m.credentialAt(id, &again.row, hosts)); err != nil {
 		return nil, m.plainConnectError(id, asConnectFailure(err))
 	}
-	if err := m.onlyOurs(ctx, id, tip, pushed); err != nil {
-		return nil, err
-	}
 	if err := m.stillOurs(ctx, id, pushed); err != nil {
 		return nil, err
+	}
+	// A run before that was cut in its switch sent the head of then, which may be
+	// newer than what this one took for settled.
+	if pushed != "" {
+		if err := m.onlyOurs(ctx, id, tip, m.headOf(ctx, id)); err != nil {
+			return nil, err
+		}
 	}
 	return r.finish(ctx, h, again, hosts)
 }

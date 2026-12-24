@@ -782,9 +782,10 @@ func (r *moveRun) toServer(ctx context.Context) error {
 		files = repo.Files()
 	}
 	// The changes waiting for their push go out first, to the old remote. From
-	// here the space is local, so the attachments written into it are in no
-	// remote until the move is done.
-	if err := sp.Disconnect(); err != nil {
+	// here the space is local, so the attachments written into it, and what people
+	// save, are in no remote until the move is done; readyClone keeps them when the
+	// server is killed before the row says so.
+	if err := m.disconnectClone(id, sp); err != nil {
 		reattach()
 		return err
 	}
@@ -1141,7 +1142,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		}
 		created = append(created, repo)
 	} else {
-		if repo, err = makeOne(spec, tgt.alts(name, id), store.RoleContent); err != nil {
+		if repo, err = makeOne(spec, tgt.moveAlts(name, id), store.RoleContent); err != nil {
 			return err
 		}
 		var ref **moveRepoRef
@@ -1152,7 +1153,6 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	contentSuffixed := repo.Name != name
 	switch {
 	case keep.Assets != nil:
 		if arepo, err = r.keptRepo(ctx, gh, tgt, store.RoleAssets, keep.Assets); err != nil {
@@ -1162,8 +1162,10 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	case hasAssets:
 		aname := repo.Name + "-assets"
 		var alts []string
-		if !contentSuffixed {
-			alts = tgt.assetsAlts(name, id)
+		for _, alt := range tgt.moveAlts(name, id) {
+			if alt != repo.Name {
+				alts = append(alts, alt+"-assets")
+			}
 		}
 		aspec := connections.NewRepoSpec{Name: aname, Private: true, Description: tgt.describeAssets(pl.Name, id, pl.TenantID), Topics: targetTopics}
 		if arepo, err = makeOne(aspec, alts, store.RoleAssets); err != nil {

@@ -217,3 +217,29 @@ func TestDeferCheckpointAndTheLastJobOfASubject(t *testing.T) {
 		})
 	})
 }
+
+func TestJobsUnderWay(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Now()
+		did := []byte(`{"pushing":"abc"}`)
+		for i, j := range []store.Job{
+			{Kind: "a", State: "queued", Result: did}, {Kind: "b", State: "running", Result: did},
+			{Kind: "a", State: "queued"}, {Kind: "a", State: "done", Result: did}, {Kind: "c", State: "running", Result: did},
+		} {
+			j.ID, j.Created = fmt.Sprintf("J%d", i), now
+			insertJob(t, st, j)
+		}
+		l, err := store.JobsUnderWay(ctx, st.Q(), "a", "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, j := range l {
+			got[j.ID] = string(j.Result)
+		}
+		if len(got) != 2 || got["J0"] != string(did) || got["J1"] != string(did) {
+			t.Fatalf("%v", got)
+		}
+	})
+}

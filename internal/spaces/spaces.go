@@ -1240,21 +1240,25 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	if owner != nil {
 		author = IdentityOf(*owner).String()
 	}
-	var rem *space.RemoteOptions
+	opt := space.Options{
+		Root: root, Name: name, StateDir: state, Committer: m.opt.Committer, Author: author,
+		CommitIdle: m.opt.CommitIdle, CommitMax: m.opt.CommitMax, Logger: m.log.With("space", id),
+		OnRebuild: onRebuild, SlotContext: m.closedCtx(),
+		// The server holds serve.lock: no other PetalBook process uses the clone.
+		ClearStaleGitLocks: m.opt.Serve,
+	}
 	switch r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); {
 	case err == nil && r.Connected():
-		rem = m.remoteOptions(id, r)
-		m.resetLastGood(ctx, id, root, r)
+		if err := m.readyClone(ctx, id, root, r, opt); err != nil {
+			return nil, err
+		}
+		opt.Remote = m.remoteOptions(id, r)
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		return nil, err
 	}
-	sp, err := space.Open(space.Options{
-		Root: root, Name: name, StateDir: state, Committer: m.opt.Committer, Author: author,
-		CommitIdle: m.opt.CommitIdle, CommitMax: m.opt.CommitMax, Logger: m.log.With("space", id), Remote: rem,
-		WriteGate: func() error { return m.CheckWritable(id) }, OnRebuild: onRebuild, SlotContext: m.closedCtx(),
-		// The server holds serve.lock: no other PetalBook process uses the clone.
-		ClearStaleGitLocks: m.opt.Serve,
-	})
+	rem := opt.Remote
+	opt.WriteGate = func() error { return m.CheckWritable(id) }
+	sp, err := space.Open(opt)
 	if err != nil {
 		return nil, err
 	}

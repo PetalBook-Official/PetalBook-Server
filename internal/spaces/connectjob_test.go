@@ -3,6 +3,7 @@ package spaces
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -544,6 +545,62 @@ func TestTheProgressOfAnUploadTakenUpDoesNotStartAgain(t *testing.T) {
 		if first.BytesDone <= 0 || end.BytesTotal != first.BytesTotal || end.BytesDone != end.BytesTotal || end.Done != end.Total || end.Total <= first.Done {
 			t.Fatalf("after one piece %d/%d bytes, %d/%d; at the end %d/%d, %d/%d", first.BytesDone, first.BytesTotal, first.Done, first.Total,
 				end.BytesDone, end.BytesTotal, end.Done, end.Total)
+		}
+	})
+}
+
+// Somebody who connects many spaces to a host that does not answer does not
+// keep the others waiting.
+func TestOnePersonsManyConnectionsLeaveRoomForOthers(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var stuck sync.Map
+		hold := make(chan struct{})
+		f := remoteManager(t, st, func(o *Options) {
+			o.MoveHook = func(c context.Context, id, step string) error {
+				if _, ok := stuck.Load(id); !ok || step != "connect:check" {
+					return nil
+				}
+				select {
+				case <-hold:
+				case <-c.Done():
+				}
+				return errors.New("no")
+			}
+		})
+		t.Cleanup(func() { close(hold) })
+		for i := range 10 {
+			in, h := f.space(fmt.Sprintf("Many %d", i))
+			stuck.Store(in.ID, true)
+			req := fileTokenReq(bare(t))
+			req.UserID = f.user.ID
+			if _, _, err := f.m.StartConnect(ctx, h, req); err != nil {
+				t.Fatal(err)
+			}
+		}
+		other := addUser(t, st, "U2", "other")
+		in, err := f.m.Create(ctx, other.ID, "One")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := f.m.Open(ctx, other, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		req := fileTokenReq(bare(t))
+		req.UserID = other.ID
+		_, done, err := f.m.StartConnect(ctx, h, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case res := <-done:
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("the other person's connection waits")
 		}
 	})
 }

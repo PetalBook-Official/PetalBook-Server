@@ -100,6 +100,19 @@ func (a *atTarget) alts(name, spaceID string) []string {
 	return out
 }
 
+// moveAlts are alts and then numbered names, for a move: the repositories the
+// space left at the target before still have the first ones.
+func (a *atTarget) moveAlts(name, spaceID string) []string {
+	out := a.alts(name, spaceID)
+	if n := maxTargetName - len("-9"); len(name) > n {
+		name = strings.TrimRight(name[:n], "-")
+	}
+	for i := 2; i <= 9; i++ {
+		out = append(out, suffixed(name, spaceID)+"-"+strconv.Itoa(i))
+	}
+	return out
+}
+
 // assetsAlts are the names tried for the attachment repository when its name
 // (the content repository's with -assets) is taken.
 func (a *atTarget) assetsAlts(name, spaceID string) []string {
@@ -623,14 +636,14 @@ func (m *Manager) SweepTargetRepos(ctx context.Context) (int, error) {
 // when the move goes on.
 func (m *Manager) sweepMadeBefore(ctx context.Context, before time.Time) (int, error) {
 	q := m.opt.Store.Q()
-	active, err := store.ActiveJobs(ctx, q)
+	active, err := store.JobsUnderWay(ctx, q, StorageMoveKind)
 	if err != nil {
 		return 0, err
 	}
 	keep := m.heldRepoIDs()
 	for _, j := range active {
 		var cp moveCheckpoint
-		if j.Kind != StorageMoveKind || json.Unmarshal(j.Result, &cp) != nil {
+		if json.Unmarshal(j.Result, &cp) != nil {
 			continue
 		}
 		for _, ref := range []*moveRepoRef{cp.Repo, cp.Assets} {

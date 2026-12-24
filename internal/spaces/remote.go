@@ -202,20 +202,76 @@ func (m *Manager) connectionGitUser(prov string) string {
 	return ""
 }
 
-// resetLastGood runs before a space is opened: a clone whose origin is not the
-// row's address (a connection that was not undone) keeps another remote's last
-// accepted commit, which would read as a rewritten history. The row's replaces it.
-func (m *Manager) resetLastGood(ctx context.Context, id, root string, r *store.Remote) {
-	if r.LastGood == "" {
-		return
+// readyClone runs before a space that follows the remote of r is opened, and
+// settles what a kill left of a change of its remote: the row says which one it
+// follows, and the clone may not be there yet or no longer.
+//
+// A clone whose origin is not the row's address (a connection that was not
+// undone) keeps another remote's last accepted commit, which would read as a
+// rewritten history: the row's replaces it.
+//
+// A clone with no origin was local (it was being disconnected, or moved to the
+// server). What was saved in it counts as saved once it is in the journal, and
+// opened as one that follows a remote the space would take that back as a change
+// that was never pushed. So it is opened as the local space it was first, which
+// commits it; the first sync sends the commits to the remote.
+func (m *Manager) readyClone(ctx context.Context, id, root string, r *store.Remote, opt space.Options) error {
+	out, stderr, err := m.gitRunner().Run(ctx, gitstore.Cmd{Dir: root, Args: []string{"remote", "get-url", "origin"}, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
+	none := err != nil && strings.Contains(stderr, "No such remote")
+	if err != nil && !none {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		m.log.Warn("could not read which remote a space's clone has", "space", id, "error", err, "stderr", gitstore.Scrub(stderr))
+		return nil // the open says what is wrong with it
+	}
+	if none {
+		local := opt
+		local.NoServiceWrites = true // only what people saved is committed
+		sp, err := space.Open(local)
+		if err != nil {
+			return err
+		}
+		err = sp.Flush()
+		if cerr := sp.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fmt.Errorf("what was saved before the space's remote was recorded could not be committed: %w", err)
+		}
+		m.log.Info("a space whose clone had no remote yet was settled before it follows its remote", "space", id)
+		return nil
+	}
+	if r.LastGood == "" || strings.TrimSpace(out) == r.URL {
+		return nil
 	}
 	repo := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
-	if url := repo.RemoteURL(ctx); url == "" || url == r.URL {
-		return
-	}
 	if err := repo.WriteLastGood(ctx, r.Branch, r.LastGood); err != nil {
 		m.log.Warn("could not restore the last good commit of a space's remote", "space", id, "error", err)
 	}
+	return nil
+}
+
+// disconnectClone makes an open space local while its row still names a remote,
+// and puts that on the disk: it is what readyClone goes by after a crash.
+func (m *Manager) disconnectClone(id string, sp *space.Space) error {
+	if err := sp.Disconnect(); err != nil {
+		return err
+	}
+	root, _ := m.paths(id)
+	git := filepath.Join(root, ".git")
+	if err := errors.Join(syncDir(git), syncFile(filepath.Join(git, "config"))); err != nil {
+		m.log.Warn("could not flush the configuration of a space's clone", "space", id, "error", err)
+	}
+	return nil
+}
+
+func syncFile(name string) error {
+	f, err := os.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
 }
 
 func statusOf(r *store.Remote) space.RemoteStatus {
@@ -907,7 +963,7 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	if err := h.Space.MakeFull(ctx); err != nil {
 		return err
 	}
-	if err := h.Space.Disconnect(); err != nil {
+	if err := m.disconnectClone(id, h.Space); err != nil {
 		return err
 	}
 	if old, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); err == nil {

@@ -650,3 +650,53 @@ func TestAnAttachmentMoveTakesItsTurnAmongStorageMoves(t *testing.T) {
 		}
 	})
 }
+
+// The repositories a space leaves at the target stay there under its names: a
+// later move finds another name.
+func TestASpaceMovesToTheSameTargetAgainAndAgain(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newResumeEnv(t, st, false, nil)
+		move := func(to string) error {
+			return e.m.RunMove(ctx, MoveRequest{SpaceID: e.in.ID, To: to, By: e.user.ID}, "", nil)
+		}
+		seen := map[string]bool{}
+		for i := range 4 {
+			if err := move(ModeTenant); err != nil {
+				t.Fatalf("move %d to the target: %v", i+1, err)
+			}
+			r, err := store.GetRemote(ctx, st.Q(), e.in.ID, store.RoleContent)
+			if err != nil || seen[r.URL] {
+				t.Fatalf("move %d: %+v %v", i+1, r, err)
+			}
+			seen[r.URL] = true
+			if err := move(ModeServer); err != nil {
+				t.Fatalf("move %d to the server: %v", i+1, err)
+			}
+		}
+		e.whole(e.m)
+	})
+}
+
+func TestTheNamesOfAMoveFitThePlatform(t *testing.T) {
+	t.Parallel()
+	const id = "SPACE00001"
+	long := targetRepoName(strings.Repeat("n", 200), id, "")
+	for _, site := range []bool{false, true} {
+		a := &atTarget{site: site}
+		names := a.moveAlts(long, id)
+		if want := a.alts(long, id); !slices.Equal(names[:len(want)], want) {
+			t.Fatalf("the names of a new space are tried first: %v", names)
+		}
+		seen := map[string]bool{long: true}
+		for _, n := range names {
+			if seen[n] || len(n+"-assets") > 100 {
+				t.Fatalf("%q (%d characters) in %v", n, len(n), names)
+			}
+			seen[n] = true
+		}
+	}
+	if got := MoveFailure(targetFailure(&connections.Error{Code: connections.CodeNameTaken})); got.Code != codeConnectionRefused || !strings.Contains(got.Message, "taken") {
+		t.Fatalf("%+v", got)
+	}
+}
