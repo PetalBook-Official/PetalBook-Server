@@ -383,8 +383,9 @@ func TestTheListOfAnnouncementsByWhatIsShown(t *testing.T) {
 
 		_, r := list("state=showing")
 		first, last := r.body["items"].([]any)[0].(map[string]any), r.body["items"].([]any)[1].(map[string]any)
-		if first["showsUntil"] != first["barUntil"] || last["reads"] != float64(1) || last["reach"] == nil ||
-			last["showsUntil"] != a.clock.Now().Add(180*24*time.Hour-2*time.Second).UTC().Format(time.RFC3339) {
+		sent, err := time.Parse(time.RFC3339, last["published"].(string))
+		if err != nil || first["showsUntil"] != first["barUntil"] || last["reads"] != float64(1) || last["reach"] == nil ||
+			last["showsUntil"] != sent.Add(180*24*time.Hour).Format(time.RFC3339) {
 			t.Errorf("%s", r.raw)
 		}
 

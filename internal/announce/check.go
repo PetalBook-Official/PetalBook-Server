@@ -30,6 +30,7 @@ type Problem struct {
 // versions empty.
 func Check(texts map[string]store.AnnouncementText, def string, conditions *Conditions) []Problem {
 	out := []Problem{}
+	problem := func(lang, code, text string) { out = append(out, Problem{Lang: lang, Code: code, Text: text}) }
 	langs := []string{def}
 	for l := range texts {
 		if l != def {
@@ -39,7 +40,7 @@ func Check(texts map[string]store.AnnouncementText, def string, conditions *Cond
 	slices.Sort(langs[1:])
 	for _, l := range langs {
 		t := texts[l]
-		add := func(code, text string) { out = append(out, Problem{Lang: l, Code: code, Text: text}) }
+		add := func(code, text string) { problem(l, code, text) }
 		if strings.TrimSpace(t.Title) == "" || strings.TrimSpace(t.Body) == "" {
 			add("text_missing", "A title and a text are needed.")
 		}
@@ -58,7 +59,7 @@ func Check(texts map[string]store.AnnouncementText, def string, conditions *Cond
 		if conditions != nil {
 			text = "A range of versions ends before it starts."
 		}
-		out = append(out, Problem{Code: "conditions", Text: text})
+		problem("", "conditions", text)
 	}
 	return out
 }

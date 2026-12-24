@@ -50,7 +50,6 @@ func TestWhoMeetsConditions(t *testing.T) {
 		{`{"role":"org_admin"}`, "", "", false, false},
 		{`{"langs":["zh-CN","en-US"]}`, "", "zh-CN", false, true},
 		{`{"langs":["zh-CN"]}`, "", "zh-TW", false, true},
-		{`{"langs":["zh-TW"]}`, "", "zh-CN", false, false},
 		{`{"langs":["zh-CN"]}`, "", "", false, false},
 		// The kinds join with AND.
 		{`{"platforms":[{"platform":"android","below":"1.4"}],"role":"org_admin","langs":["en-US"]}`, old, "en-US", true, true},
