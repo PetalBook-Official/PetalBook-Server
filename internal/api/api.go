@@ -564,7 +564,7 @@ func New(opt Options) *Handler {
 		})
 	}
 	s.vault = secrets.Of(opt.Store, boxOf(opt))
-	s.settings.SetFileCeiling(opt.MaxUpload)
+	s.settings.SetDefault(settings.FilesMaxBytes, opt.MaxUpload)
 	s.bindRecycle()
 	s.bindDraftFileLimit()
 	s.jobs = jobs.New(jobs.Options{Store: opt.Store, Logger: s.log, Now: now, WriteFault: jobWriteFault,

@@ -194,6 +194,8 @@ type limits struct {
 	Spaces limitJSON `json:"spaces"`
 	Bytes  limitJSON `json:"bytes"`
 	Pages  limitJSON `json:"pages"`
+	// FileBytes is the largest file the person may write in the tenant.
+	FileBytes limitJSON `json:"fileBytes"`
 }
 
 // adminUsage is GET /api/admin/usage: people by usage, the most bytes first.
@@ -242,7 +244,7 @@ func (s *server) adminUsage(c *call) {
 			s.fail(c.w, err)
 			return
 		}
-		it := personUsageResp{Tenant: r.TenantID, Spaces: r.Spaces, Bytes: r.Bytes, Pages: r.Pages, Limits: limits{l.Spaces, l.Bytes, l.Pages}, Own: toOwnQuota(r.Quota), OwnInEffect: in,
+		it := personUsageResp{Tenant: r.TenantID, Spaces: r.Spaces, Bytes: r.Bytes, Pages: r.Pages, Limits: limits{l.Spaces, l.Bytes, l.Pages, l.FileBytes}, Own: toOwnQuota(r.Quota), OwnInEffect: in,
 			Over: r.Over, Near: r.Near, MeasuredAt: measuredAt(r.Measured)}
 		if it.Over == nil {
 			it.Over = []string{}
@@ -265,11 +267,13 @@ type ownQuotaResp struct {
 	Spaces limitJSON `json:"spaces"`
 	Bytes  limitJSON `json:"bytes"`
 	Pages  limitJSON `json:"pages"`
+	// FileBytes is the largest file the person may write.
+	FileBytes limitJSON `json:"fileBytes"`
 }
 
 func toOwnQuota(raw string) *ownQuotaResp {
 	o := quota.ParseOwn(raw)
-	return &ownQuotaResp{o.Spaces, o.Bytes, o.Pages}
+	return &ownQuotaResp{o.Spaces, o.Bytes, o.Pages, o.FileBytes}
 }
 
 // rank orders limits for "may not be above the tenant's": no limit is the
@@ -289,7 +293,7 @@ func rank(v *int64, zeroIsNone bool) int64 {
 func (s *server) mergeOwnQuota(c *call, target store.User, raw json.RawMessage, cur string) (string, bool) {
 	var in map[string]json.RawMessage
 	if json.Unmarshal(raw, &in) != nil || in == nil {
-		writeError(c.w, http.StatusBadRequest, "invalid", "Quota is an object with spaces, bytes and pages.")
+		writeError(c.w, http.StatusBadRequest, "invalid", "Quota is an object with spaces, bytes, pages and fileBytes.")
 		return "", false
 	}
 	own := quota.ParseOwn(cur)
@@ -308,8 +312,10 @@ func (s *server) mergeOwnQuota(c *call, target store.User, raw json.RawMessage, 
 			key = settings.QuotaBytesPerPerson
 		case "pages":
 			key = settings.QuotaPagesPerPerson
+		case quota.FileBytes:
+			key = settings.FilesMaxBytes
 		default:
-			writeError(c.w, http.StatusBadRequest, "invalid", "Quota has spaces, bytes and pages.")
+			writeError(c.w, http.StatusBadRequest, "invalid", "Quota has spaces, bytes, pages and fileBytes.")
 			return "", false
 		}
 		var n *int64
@@ -335,7 +341,7 @@ func (s *server) mergeOwnQuota(c *call, target store.User, raw json.RawMessage, 
 		case below.Mode == settings.Lock:
 			writeError(c.w, http.StatusConflict, settings.CodeLocked, key+" is locked: nobody below it may change it.")
 			return "", false
-		case !below.Allows(d, *n):
+		case !below.AllowsOver(d, *n, quota.HeldTo(e, site)):
 			writeError(c.w, http.StatusConflict, settings.CodeRestricted, key+": above what the layer above allows.")
 			return "", false
 		}
@@ -388,6 +394,7 @@ func (s *server) checkQuotaPatch(c *call, id string, raw json.RawMessage) (apply
 		}
 		s.audit(c, auth.AuditEvent{Kind: "user_changed", Actor: c.user().ID, User: id, Tenant: store.DefaultTenantID,
 			Detail: map[string]any{"quota": toOwnQuota(next)}})
+		s.auth.UserChanged(id) // the cached account carries the limits
 		_ = s.quota.Evaluate(ctx, []store.Touched{{UserID: id}})
 		return true
 	}, true
