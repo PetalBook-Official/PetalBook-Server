@@ -14,21 +14,25 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/sync/semaphore"
+
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
+	"petalbook.app/server/internal/tokens"
 )
 
 // What a device without Git asks for that keeps a copy of a space (Core's
@@ -45,7 +49,7 @@ func init() { routeTable = append(routeTable, deviceRoutes...) }
 var deviceRoutes = []route{
 	{"GET", "/api/app/spaces/{space}/changes", inSpace(perm.Read).on(settings.FeatureOffline).forDevices(), false, false, false, (*server).deviceChanges},
 	// Not of the feature: what was written while it was on is still taken.
-	{"POST", "/api/app/spaces/{space}/apply", inSpace(perm.Write).always().forDevices(), false, false, false, freesRoom((*server).deviceApply)},
+	{"POST", "/api/app/spaces/{space}/apply", inSpace(perm.Write).always().forDevices().bodyFirst(), false, false, false, freesRoom((*server).deviceApply)},
 	{"PUT", "/api/app/blobs/{sha256}", signedIn.always().forDevices(), false, false, true, unlessCritical("upload_attachment", (*server).stageBlob)},
 	{"HEAD", "/api/app/blobs/{sha256}", signedIn.always().forDevices(), false, false, false, (*server).stagedBlob},
 }
@@ -67,16 +71,28 @@ const (
 	// maxApplyBody is the JSON of a change: the text it may have (64 MiB) as JSON
 	// writes it, and what is said of the files.
 	maxApplyBody = 128 << 20
-	// Bodies above largeApplyBody are read at once only as far as applyMemory goes.
-	largeApplyBody = 8 << 20
-	applyMemory    = 512 << 20
-	applyAtOnce    = 64
+	// applyInMemory is as much of a body as is kept in memory while it arrives; the
+	// rest waits in a file. Only a body that is there takes of applyMemory, which all
+	// changes being made share: applyFactor times its size, which is what reading it and
+	// making it were measured to take at most, and applyLeast besides. It waits
+	// applyMemoryWait for its turn. Bodies that never left memory share applySmall
+	// instead, so that they do not wait behind large ones.
+	applyInMemory   = 1 << 20
+	applyMemory     = 512 << 20
+	applySmall      = 128 << 20
+	applyFactor     = 6
+	applyLeast      = 1 << 20
+	applyMemoryWait = 30 * time.Second
+	applyAtOnce     = 64
 	// deviceBodyTime is how long a body may take to arrive, applyTime how long the
 	// change may then take.
 	deviceBodyTime = 10 * time.Minute
 	applyTime      = 5 * time.Minute
 
-	stagedAtOnce    = 1 << 30 // bytes of a person
+	// movedAtOnce is about how many bytes of attachments kept apart that only moved are
+	// copied before they are stored and the copies removed.
+	movedAtOnce = 256 << 20
+
 	stagedPerDay    = 4 << 30
 	stagedUploads   = 4 // of a person
 	stagedUploadAll = 64
@@ -92,6 +108,14 @@ func (a access) forDevices() access {
 	return a
 }
 
+// bodyFirst is the access of a route whose handler gets the body whole (call.sent): who
+// may use the route is asked before the body is read and again when it is here, and the
+// space is not held open in between.
+func (a access) bodyFirst() access {
+	a.body = true
+	return a
+}
+
 // deviceState is what these routes keep in memory.
 type deviceState struct {
 	changes, apply *ratelimit.Bucket
@@ -101,10 +125,8 @@ type deviceState struct {
 	uploading      exportSlots
 	// work holds a place for each answer that is being worked out.
 	work chan struct{}
-
-	mu     sync.Mutex
-	memory int64            // of large bodies
-	coming map[string]int64 // bytes on their way to a person's staged ones
+	// memory and small are shared by the changes that are being made.
+	memory, small *semaphore.Weighted
 }
 
 func newDeviceState(now ratelimit.Clock) *deviceState {
@@ -113,26 +135,80 @@ func newDeviceState(now ratelimit.Clock) *deviceState {
 		apply:   ratelimit.NewBucket(maxGateKeys, applyPerMinute, applyPerMinute, now),
 		staged:  ratelimit.NewWindow(maxGateKeys, 24*time.Hour, ratelimit.KeepLive, now),
 		work:    make(chan struct{}, max(2, runtime.GOMAXPROCS(0)/2)),
-		coming:  map[string]int64{},
+		memory:  semaphore.NewWeighted(applyMemory),
+		small:   semaphore.NewWeighted(applySmall),
 	}
 }
 
 // deviceMayAsk answers a request that has no credential, or one that does not name
 // the space, before anything is said of the space: a space that is not there, one
-// of others and one the credential does not name are answered alike.
+// of others and one the credential does not name are answered alike. Only who reached
+// the space until they were suspended is told so: "not found" would have the device
+// give up its copy.
 func (s *server) deviceMayAsk(c *call, rt route) bool {
 	if !rt.access.device || rt.access.kind != kindSpace {
 		return true
 	}
-	id, g := c.r.PathValue("space"), c.p.Grant
-	ok := g != nil && g.Names(id)
-	if t, member := s.spaces.TenantOfMember(c.r.Context(), c.p.User.ID, id); ok && member && !s.single {
-		ok = g.InTenant(t)
-	}
-	if !ok {
+	named, _, shut, err := s.deviceKnows(c.r, c.p)
+	switch {
+	case err != nil:
+		s.fail(c.w, err)
+	case shut:
+		deviceShut(c.w)
+	case !named:
 		s.fail(c.w, spaces.ErrNotFound)
+	default:
+		return true
 	}
-	return ok
+	return false
+}
+
+// deviceKnows says of the space of the request: whether the credential names it, and in
+// the organisation it is bound to; whether its person reaches it; and whether they did
+// until they were suspended.
+func (s *server) deviceKnows(r *http.Request, p *auth.Principal) (named, theirs, shut bool, err error) {
+	id := r.PathValue("space")
+	if p.Grant == nil || !p.Grant.Names(id) {
+		return false, false, false, nil
+	}
+	if s.single {
+		return true, true, false, nil
+	}
+	if t, member := s.spaces.TenantOfMember(r.Context(), p.User.ID, id); member {
+		in := p.Grant.InTenant(t)
+		return in, in, false, nil
+	}
+	t, was, err := s.spaces.SuspendedFrom(r.Context(), p.User.ID, id)
+	return true, false, was && p.Grant.InTenant(t), err
+}
+
+func deviceShut(w http.ResponseWriter) {
+	writeError(w, http.StatusForbidden, "space_disabled", "The organization, or your membership of it, is suspended.")
+}
+
+// deviceOfDisabled answers a device whose token would hold if its organisation were not
+// disabled; false for every other refusal of a token. The token is not over, and the
+// spaces are not gone.
+func (s *server) deviceOfDisabled(w http.ResponseWriter, r *http.Request, rt route, err error) bool {
+	var te *tokens.Error
+	if !rt.access.device || !errors.As(err, &te) || te.Shut == nil {
+		return false
+	}
+	if !s.meterCredential(w, te.Shut) {
+		return true
+	}
+	if rt.access.kind == kindSpace {
+		_, theirs, shut, err := s.deviceKnows(r, te.Shut)
+		if err == nil && !theirs && !shut {
+			err = spaces.ErrNotFound
+		}
+		if err != nil {
+			s.fail(w, err)
+			return true
+		}
+	}
+	deviceShut(w)
+	return true
 }
 
 // deviceRefusal is the body of a refusal that is about files.
@@ -259,9 +335,9 @@ func (s *server) deviceFail(c *call, err error) {
 
 // sentChange is the body of an apply.
 type sentChange struct {
-	Form   int        `json:"form"`
-	Change string     `json:"change"`
-	Files  []sentFile `json:"files"`
+	Form   int       `json:"form"`
+	Change string    `json:"change"`
+	Files  sentFiles `json:"files"`
 }
 
 type sentFile struct {
@@ -311,109 +387,205 @@ type appliedFile struct {
 	Content *string `json:"content,omitempty"`
 }
 
-// deviceApply is POST /api/app/spaces/{space}/apply.
-func (s *server) deviceApply(c *call) {
-	d := s.device
-	if wait, ok := d.apply.Take(c.p.User.ID + " " + c.sp.Info.ID); !ok {
-		s.tooOften(c, wait)
-		return
+// changeArrives reads the body of an apply into c.sent, until done is called. It
+// answers and is false when the request is refused.
+func (s *server) changeArrives(c *call, rt route) (done func(), ok bool) {
+	// Who is refused is so before they send anything. The space is not held while the
+	// body arrives: an administrator may want to delete it.
+	if !s.openSpace(c, rt) {
+		return nil, false
 	}
-	release, ok := d.applying.take(c.p.User.ID, deviceAtOnce, applyAtOnce)
+	id := c.sp.Info.ID
+	c.sp.Release()
+	c.sp = nil
+	d := s.device
+	if wait, ok := d.apply.Take(c.p.User.ID + " " + id); !ok {
+		s.tooOften(c, wait)
+		return nil, false
+	}
+	place, ok := d.applying.take(c.p.User.ID, deviceAtOnce, applyAtOnce)
 	if !ok {
 		s.tooOften(c, 5*time.Second)
-		return
-	}
-	defer release()
-	// What a large body takes is kept until the change is made: its text is in memory.
-	if size := c.r.ContentLength; size < 0 || size > largeApplyBody {
-		if size < 0 {
-			size = maxApplyBody
-		}
-		if size = min(size, maxApplyBody); !d.hold(size) {
-			s.tooOften(c, 15*time.Second)
-			return
-		}
-		defer d.hold(-size)
+		return nil, false
 	}
 	// The server's own limit counts from the first byte of the request: a refusal of a
 	// body that takes long would not be sent.
 	rc := http.NewResponseController(c.w)
 	_ = rc.SetWriteDeadline(time.Now().Add(deviceBodyTime + time.Minute))
-	in, ok := s.readSentChange(c)
+	raw, memory, ok := s.changeBody(c)
 	if !ok {
-		return
+		place()
+		return nil, false
 	}
-	_ = rc.SetWriteDeadline(time.Now().Add(applyTime + 2*time.Minute))
-	ctx, cancel := context.WithTimeout(c.r.Context(), applyTime)
-	defer cancel()
-	a := &applying{s: s, c: c, ctx: ctx, in: in, by: s.author(c)}
-	defer a.close()
-	if a.prepare() && a.hasRoom() && a.store() {
-		a.apply()
+	done = func() {
+		c.sent = nil
+		memory()
+		place()
 	}
+	if c.sent, ok = readChange(c.w, raw); ok {
+		_ = rc.SetWriteDeadline(time.Now().Add(applyTime + 2*time.Minute))
+		// What was asked before is so no more, maybe: the token, and then the space.
+		secret, _ := bearerToken(c.r)
+		if _, err := s.tokenPrincipal(c.r, secret); err == nil {
+			ok = s.deviceMayAsk(c, rt)
+		} else if ok = false; !s.deviceOfDisabled(c.w, c.r, rt, err) {
+			s.fail(c.w, err)
+		}
+	}
+	if !ok {
+		done()
+		return nil, false
+	}
+	return done, true
 }
 
-// readSentChange reads the body, and refuses one that no change is.
-func (s *server) readSentChange(c *call) (in *sentChange, ok bool) {
-	tooLarge := func() (*sentChange, bool) {
-		refuseFile(c.w, http.StatusRequestEntityTooLarge, "change_too_large", "", "The change is too large: send it in parts.")
-		return nil, false
-	}
-	invalid := func(status int, msg string) (*sentChange, bool) {
-		writeError(c.w, status, "invalid", msg)
-		return nil, false
-	}
+func changeTooLarge(w http.ResponseWriter) {
+	refuseFile(w, http.StatusRequestEntityTooLarge, "change_too_large", "", "The change is too large: send it in parts.")
+}
+
+// changeBody reads the body of an apply, and takes the memory that the change needs
+// until release.
+func (s *server) changeBody(c *call) (raw []byte, release func(), ok bool) {
 	if c.r.ContentLength > maxApplyBody {
-		return tooLarge()
+		changeTooLarge(c.w)
+		return nil, nil, false
 	}
 	if mt, _, err := mime.ParseMediaType(c.r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-		return invalid(http.StatusUnsupportedMediaType, "Send the body as application/json.")
+		writeError(c.w, http.StatusUnsupportedMediaType, "invalid", "Send the body as application/json.")
+		return nil, nil, false
 	}
-	var raw bytes.Buffer
-	if c.r.ContentLength > 0 {
-		raw.Grow(int(c.r.ContentLength) + bytes.MinRead)
-	}
-	if _, err := raw.ReadFrom(http.MaxBytesReader(c.w, c.r.Body, maxApplyBody)); err != nil {
-		var big *http.MaxBytesError
-		if errors.As(err, &big) {
-			return tooLarge()
+	body := http.MaxBytesReader(c.w, c.r.Body, maxApplyBody)
+	var head bytes.Buffer
+	var rest *os.File
+	size, err := io.CopyN(&head, body, applyInMemory)
+	if err == nil {
+		if rest, err = s.spaces.StagingFile(c.p.User.ID); err != nil {
+			s.fail(c.w, err)
+			return nil, nil, false
 		}
-		localapi.BodyFailed(c.w, err)
+		defer os.Remove(rest.Name())
+		defer rest.Close()
+		var n int64
+		n, err = io.Copy(rest, body)
+		size += n
+	}
+	if err != nil && err != io.EOF {
+		var big *http.MaxBytesError
+		var write *os.PathError
+		switch {
+		case errors.As(err, &big):
+			changeTooLarge(c.w)
+		case errors.As(err, &write):
+			s.fail(c.w, err)
+		default:
+			localapi.BodyFailed(c.w, err)
+		}
+		return nil, nil, false
+	}
+	need, of := min(applyFactor*size+applyLeast, applyMemory), s.device.memory
+	if rest == nil {
+		of = s.device.small
+	}
+	ctx, cancel := context.WithTimeout(c.r.Context(), applyMemoryWait)
+	defer cancel()
+	if of.Acquire(ctx, need) != nil {
+		if c.r.Context().Err() == nil {
+			s.tooOften(c, 15*time.Second)
+		}
+		return nil, nil, false
+	}
+	release = func() { of.Release(need) }
+	if rest == nil {
+		return head.Bytes(), release, true
+	}
+	raw = make([]byte, size)
+	if _, err := rest.ReadAt(raw[copy(raw, head.Bytes()):], 0); err != nil {
+		release()
+		s.fail(c.w, err)
+		return nil, nil, false
+	}
+	return raw, release, true
+}
+
+var errChangeTooLarge = errors.New("the change is too large")
+
+// sentFiles are read one by one, and no further than a change may go: what is refused
+// for its size takes no more memory than what is taken.
+type sentFiles []sentFile
+
+func (l *sentFiles) UnmarshalJSON(b []byte) error {
+	*l = nil
+	if string(b) == "null" {
+		return nil
+	}
+	in := json.NewDecoder(bytes.NewReader(b))
+	if t, err := in.Token(); err != nil {
+		return err
+	} else if t != json.Delim('[') {
+		return errors.New("the files are no list")
+	}
+	text := 0
+	for in.More() {
+		if len(*l) == space.MaxApplyFiles {
+			return errChangeTooLarge
+		}
+		var f sentFile
+		if err := in.Decode(&f); err != nil {
+			return err
+		}
+		if f.Content != nil {
+			text += len(*f.Content)
+		}
+		if f.Base != nil {
+			text += len(f.Base.Content)
+		}
+		if text > space.MaxApplyText {
+			return errChangeTooLarge
+		}
+		*l = append(*l, f)
+	}
+	return nil
+}
+
+// readChange makes a change of a body, and refuses one that is none.
+func readChange(w http.ResponseWriter, raw []byte) (*sentChange, bool) {
+	invalid := func(msg string) (*sentChange, bool) {
+		writeError(w, http.StatusBadRequest, "invalid", msg)
 		return nil, false
 	}
-	if !utf8.Valid(raw.Bytes()) {
-		return invalid(http.StatusBadRequest, "The request body is not valid UTF-8.")
+	if !utf8.Valid(raw) {
+		return invalid("The request body is not valid UTF-8.")
 	}
 	// The form first: what another one has under the same names is not known here.
 	var form struct {
 		Form int `json:"form"`
 	}
-	if err := json.Unmarshal(raw.Bytes(), &form); err != nil {
-		return invalid(http.StatusBadRequest, "The request body is not valid JSON for this endpoint: "+err.Error()+".")
+	if err := json.Unmarshal(raw, &form); err != nil {
+		return invalid("The request body is not valid JSON for this endpoint: " + err.Error() + ".")
 	}
 	if form.Form != applyForm {
-		writeError(c.w, http.StatusBadRequest, "form_unknown", "This server does not know that form of a change.")
+		writeError(w, http.StatusBadRequest, "form_unknown", "This server does not know that form of a change.")
 		return nil, false
 	}
-	in = &sentChange{}
-	if err := json.Unmarshal(raw.Bytes(), in); err != nil {
-		return invalid(http.StatusBadRequest, "The request body is not valid JSON for this endpoint: "+err.Error()+".")
-	}
-	if len(in.Files) > space.MaxApplyFiles {
-		return tooLarge()
+	in := &sentChange{}
+	if err := json.Unmarshal(raw, in); errors.Is(err, errChangeTooLarge) {
+		changeTooLarge(w)
+		return nil, false
+	} else if err != nil {
+		return invalid("The request body is not valid JSON for this endpoint: " + err.Error() + ".")
 	}
 	return in, true
 }
 
-// hold takes n bytes of what large bodies may have together, or gives them back.
-func (d *deviceState) hold(n int64) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if n > 0 && d.memory+n > applyMemory {
-		return false
+// deviceApply is POST /api/app/spaces/{space}/apply.
+func (s *server) deviceApply(c *call) {
+	ctx, cancel := context.WithTimeout(c.r.Context(), applyTime)
+	defer cancel()
+	a := &applying{s: s, c: c, ctx: ctx, in: c.sent, by: s.author(c), staged: map[string]*stagedBytes{}, moves: map[int]string{}}
+	defer a.close()
+	if a.prepare() && a.hasRoom() && a.store() {
+		a.apply()
 	}
-	d.memory += n
-	return true
 }
 
 // applying is one change on its way into a space.
@@ -424,18 +596,39 @@ type applying struct {
 	in  *sentChange
 	by  space.Author
 
-	files []space.ApplyFile // for the engine
-	apart map[int]string    // the attachments kept apart, by their place in the request
-	put   []space.AssetFile // those of them that are to be stored
-	bytes int64             // of the attachments that are not there yet
-	temps []string
-	made  *bool
+	files  []space.ApplyFile // for the engine
+	staged map[string]*stagedBytes
+	apart  map[int]string    // the attachments kept apart, by their place in the request
+	put    []space.AssetFile // those of them that are to be stored
+	moves  map[int]string    // where those of put come from that only moved
+	bytes  int64             // of the attachments that are not there yet
+	made   *bool
+	done   bool // the change is in the space
+}
+
+// stagedBytes are staged bytes that the change names, once or more often.
+type stagedBytes struct {
+	*spaces.StagedBlob
+	id string // the one Git gives them, "" while it was not asked for
 }
 
 func (a *applying) close() {
-	for _, f := range a.temps {
-		_ = os.Remove(f)
+	for _, b := range a.staged {
+		b.Release(a.done)
 	}
+}
+
+// hold gives the staged bytes with that SHA-256, nil when they are not here.
+func (a *applying) hold(sum string) (*stagedBytes, error) {
+	if b := a.staged[sum]; b != nil {
+		return b, nil
+	}
+	b, err := a.s.spaces.HoldStaged(a.ctx, a.c.p.User.ID, sum)
+	if b == nil || err != nil {
+		return nil, err
+	}
+	a.staged[sum] = &stagedBytes{StagedBlob: b}
+	return a.staged[sum], nil
 }
 
 // invalid answers 400 invalid for a file.
@@ -457,18 +650,19 @@ func (a *applying) prepare() bool {
 	backend := a.c.sp.Space.Assets()
 	a.apart = map[int]string{}
 	var lost []pageAt
-	named := map[string]bool{}
+	named, from := map[string]bool{}, map[string]bool{}
+	sent := ""
 	for i := range a.in.Files {
 		f := &a.in.Files[i]
 		out := space.ApplyFile{Page: f.Page, Path: f.Path, Delete: f.Deleted}
 		if b := f.Base; b != nil {
 			out.Base = &space.ApplyBase{Commit: b.Commit, Path: b.Path, Blob: b.Blob, Change: b.Change}
 			if b.Change != "" {
-				out.Base.Content = []byte(b.Content)
+				out.Base.Content, b.Content = []byte(b.Content), ""
 			}
 		}
 		if f.Content != nil {
-			out.Data = []byte(*f.Content)
+			out.Data, f.Content = []byte(*f.Content), &sent // not twice in memory
 		}
 		at := f.place()
 		asset := strings.HasPrefix(at, space.AssetsDir+"/")
@@ -477,33 +671,35 @@ func (a *applying) prepare() bool {
 			return a.invalid(at, "No attachment can have that path.")
 		}
 		size := int64(len(out.Data))
+		id := func() (string, error) { return gitstore.BlobID(out.Data), nil }
 		if f.SHA256 != "" && !f.Deleted {
 			if f.Page != "" || f.Content != nil || !spaces.ValidBlobSum(f.SHA256) {
 				return a.invalid(f.Path, "Staged bytes are for a file that is no page, has no content, and are named by a SHA-256.")
 			}
-			file, n, ok := a.s.spaces.StagedBlob(a.c.p.User.ID, f.SHA256)
-			if !ok {
+			b, err := a.hold(f.SHA256)
+			if err != nil {
+				a.s.deviceFail(a.c, err)
+				return false
+			}
+			if b == nil {
 				refuseFile(a.c.w, http.StatusBadRequest, "blob_unknown", f.Path, "The bytes of an attachment are not here (any more): send them, and then the change again.")
 				return false
 			}
-			out.File, size = file, n
+			out.File, size, id = b.File, b.Size, b.gitID
 		}
 		if backend == nil || !asset {
 			if asset && !f.Deleted && f.Base == nil {
-				had, err := a.idAt(at)
+				had, err := a.infoAt(at)
+				mine := ""
+				if err == nil && had.ID != "" {
+					mine, err = id()
+				}
 				if err != nil {
 					a.s.deviceFail(a.c, err)
 					return false
 				}
-				id := ""
-				if had != "" {
-					if id, err = blobIDOf(space.AssetFile{Data: out.Data, Path: out.File, Size: size}); err != nil {
-						a.s.deviceFail(a.c, err)
-						return false
-					}
-				}
 				// The engine would keep both, and the pages of the change would show the other one.
-				if had != id && !a.wasMade() {
+				if had.ID != mine && !a.wasMade() {
 					return a.taken(at)
 				}
 			}
@@ -522,39 +718,54 @@ func (a *applying) prepare() bool {
 		}
 		named[at] = true
 		file := space.AssetFile{Rel: strings.TrimPrefix(at, space.AssetsDir+"/"), Data: out.Data, Path: out.File, Size: size}
-		if out.Data == nil && out.File == "" { // it only moved
+		var err error
+		moved := out.Data == nil && out.File == "" // only its place changed
+		if moved {
 			if f.Base == nil {
 				return a.invalid(at, "The file has neither bytes nor a base.")
 			}
-			from, id, n, err := a.copyOf(f.Base.Path)
-			if err != nil {
-				a.s.deviceFail(a.c, err)
-				return false
+			if from[f.Base.Path] {
+				return a.invalid(at, "Another file of the change comes from the same path.")
 			}
-			if id == "" || id != f.Base.Blob {
-				lost = append(lost, pageAt{f.Page, f.Path})
+			from[f.Base.Path] = true
+			var was space.AssetInfo
+			if space.ValidAssetPath(f.Base.Path) {
+				was, err = a.infoAt(f.Base.Path)
+			}
+			if err == nil && (was.ID == "" || was.ID != f.Base.Blob) {
+				// Made while the space kept it with its pages, the move took it from there.
+				if !a.wasMade() {
+					lost = append(lost, pageAt{f.Page, f.Path})
+				}
 				continue
 			}
-			file.Path, file.Size = from, n
+			if err == nil && was.Size < 0 {
+				was.Size, err = a.sizeAt(f.Base.Path)
+			}
+			file.ID, file.Size = was.ID, was.Size
+		} else {
+			file.ID, err = id()
+		}
+		if err != nil {
+			a.s.deviceFail(a.c, err)
+			return false
 		}
 		if limit := a.by.MaxFile; limit > 0 && file.Size > limit {
 			refuseFile(a.c.w, http.StatusRequestEntityTooLarge, "file_too_large", at, "The file is larger than a file may be here.")
 			return false
 		}
-		var err error
-		if file.ID, err = blobIDOf(file); err != nil {
-			a.s.deviceFail(a.c, err)
-			return false
-		}
-		had, err := a.idAt(at)
+		had, err := a.infoAt(at)
 		switch {
 		case err != nil:
 			a.s.deviceFail(a.c, err)
 			return false
-		case had == file.ID:
+		case had.ID == file.ID:
 			continue // it is there
-		case had != "":
+		case had.ID != "":
 			return a.taken(at)
+		}
+		if moved {
+			a.moves[len(a.put)] = f.Base.Path
 		}
 		a.put = append(a.put, file)
 		a.bytes += file.Size
@@ -570,17 +781,18 @@ func (a *applying) basesLost(files []pageAt) {
 	writeJSON(a.c.w, http.StatusConflict, deviceRefusal{Error: "base_unknown", Message: "Files of the change come from something this space does not have (any more).", Files: files})
 }
 
-// blobIDOf is the id Git gives the contents of a file that is to be stored.
-func blobIDOf(f space.AssetFile) (string, error) {
-	if f.Path == "" {
-		return gitstore.BlobID(f.Data), nil
+// gitID is the id Git gives the bytes.
+func (b *stagedBytes) gitID() (string, error) {
+	if b.id != "" {
+		return b.id, nil
 	}
-	in, err := os.Open(f.Path)
+	in, err := os.Open(b.File)
 	if err != nil {
 		return "", err
 	}
 	defer in.Close()
-	return blobIDFrom(in, f.Size)
+	b.id, err = blobIDFrom(in, b.Size)
+	return b.id, err
 }
 
 func blobIDFrom(in io.Reader, size int64) (string, error) {
@@ -593,54 +805,60 @@ func blobIDFrom(in io.Reader, size int64) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), err
 }
 
-// idAt is the id of the attachment at a path of a space that keeps them apart, ""
-// for none. One from before they were kept apart is in the space's own folder.
-func (a *applying) idAt(at string) (string, error) {
+// infoAt is the id and the size of the attachment at a path of a space that keeps them
+// apart, no id for none; the size is negative when it is not known here. One from
+// before they were kept apart is in the space's own folder.
+func (a *applying) infoAt(at string) (space.AssetInfo, error) {
 	sp := a.c.sp.Space
 	if b := sp.Assets(); b != nil {
 		if info, ok := b.Lookup(strings.TrimPrefix(at, space.AssetsDir+"/")); ok {
-			return info.ID, nil
+			return info, nil
 		}
 	}
 	f, fi, err := sp.OpenFile(at)
 	if errors.Is(err, space.ErrNotFound) {
-		return "", nil
+		return space.AssetInfo{}, nil
 	}
+	if err != nil {
+		return space.AssetInfo{}, err
+	}
+	defer f.Close()
+	id, err := blobIDFrom(f, fi.Size())
+	return space.AssetInfo{ID: id, Size: fi.Size()}, err
+}
+
+// sizeAt is the size of an attachment that is not at hand, which fetches it.
+func (a *applying) sizeAt(at string) (int64, error) {
+	f, fi, _, err := a.c.sp.Space.OpenFileTag(a.ctx, at)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	return fi.Size(), nil
+}
+
+// copyOf makes a copy of the attachment at a path, which has to be what was found there
+// before.
+func (a *applying) copyOf(at string, was space.AssetFile) (file string, err error) {
+	f, _, _, err := a.c.sp.Space.OpenFileTag(a.ctx, at)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	return blobIDFrom(f, fi.Size())
-}
-
-// copyOf makes a copy, which goes with the request, of the attachment at a path; id
-// is "" when there is none.
-func (a *applying) copyOf(at string) (file, id string, size int64, err error) {
-	if !space.ValidAssetPath(at) {
-		return "", "", 0, nil
-	}
-	f, _, _, err := a.c.sp.Space.OpenFileTag(a.ctx, at)
-	if errors.Is(err, space.ErrNotFound) {
-		return "", "", 0, nil
-	}
+	tmp, err := a.s.spaces.StagingFile(a.c.p.User.ID)
 	if err != nil {
-		return "", "", 0, err
+		return "", err
 	}
-	defer f.Close()
-	tmp, err := a.s.stagingFile(a.c.p.User.ID)
-	if err != nil {
-		return "", "", 0, err
+	defer func() {
+		if tmp.Close(); err != nil {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	id, err := blobIDFrom(io.TeeReader(io.LimitReader(f, was.Size+1), tmp), was.Size)
+	if err == nil && id != was.ID {
+		err = fmt.Errorf("%s is not what it was", at)
 	}
-	defer tmp.Close()
-	a.temps = append(a.temps, tmp.Name())
-	if size, err = io.Copy(tmp, f); err != nil {
-		return "", "", 0, err
-	}
-	if _, err = tmp.Seek(0, io.SeekStart); err != nil {
-		return "", "", 0, err
-	}
-	id, err = blobIDFrom(tmp, size)
-	return tmp.Name(), id, size, err
+	return tmp.Name(), err
 }
 
 // hasRoom refuses a change the space has no room for, as every save is refused; but
@@ -684,25 +902,55 @@ func (a *applying) wasMade() bool {
 }
 
 // store puts the attachments that are kept apart where they are kept, before the
-// pages: a page never shows one that is not there.
+// pages: a page never shows one that is not there. Those that only moved are copied for
+// it, some at a time.
 func (a *applying) store() bool {
-	if len(a.put) == 0 {
-		return true
-	}
-	err := a.c.sp.Space.StoreAssets(a.ctx, a.by, a.put)
-	if errors.Is(err, space.ErrExists) { // somebody else's came in between
-		for _, f := range a.put {
-			at := space.AssetsDir + "/" + f.Rel
-			if had, _ := a.idAt(at); had != "" && had != f.ID {
-				return a.taken(at)
+	var some []space.AssetFile
+	var copies []string
+	var copied int64
+	defer func() {
+		for _, f := range copies {
+			_ = os.Remove(f)
+		}
+	}()
+	flush := func() bool {
+		if len(some) == 0 {
+			return true
+		}
+		err := a.c.sp.Space.StoreAssets(a.ctx, a.by, some)
+		if errors.Is(err, space.ErrExists) { // somebody else's came in between
+			for _, f := range some {
+				at := space.AssetsDir + "/" + f.Rel
+				if had, _ := a.infoAt(at); had.ID != "" && had.ID != f.ID {
+					return a.taken(at)
+				}
 			}
 		}
+		if err != nil {
+			a.s.deviceFail(a.c, err)
+			return false
+		}
+		for _, f := range copies {
+			_ = os.Remove(f)
+		}
+		some, copies, copied = nil, nil, 0
+		return true
 	}
-	if err != nil {
-		a.s.deviceFail(a.c, err)
-		return false
+	for i, f := range a.put {
+		if at, moved := a.moves[i]; moved {
+			if copied > 0 && copied+f.Size > movedAtOnce && !flush() {
+				return false
+			}
+			name, err := a.copyOf(at, f)
+			if err != nil {
+				a.s.deviceFail(a.c, err)
+				return false
+			}
+			f.Path, copies, copied = name, append(copies, name), copied+f.Size
+		}
+		some = append(some, f)
 	}
-	return true
+	return flush()
 }
 
 func (a *applying) apply() {
@@ -711,6 +959,7 @@ func (a *applying) apply() {
 		a.failApply(err)
 		return
 	}
+	a.done = true
 	if !res.Repeated && (res.Written > 0 || len(a.put) > 0) {
 		a.s.countEdit(a.c.sp.Info.TenantID)
 	}
@@ -727,12 +976,12 @@ func (a *applying) apply() {
 	for i := range a.in.Files {
 		if at, ok := a.apart[i]; ok {
 			// As it is there: a deletion leaves it to the cleanup of what no page shows.
-			id, err := a.idAt(at)
+			is, err := a.infoAt(at)
 			if err != nil {
 				a.s.deviceFail(a.c, err)
 				return
 			}
-			out.Files = append(out.Files, appliedFile{Path: at, Blob: id, Deleted: id == ""})
+			out.Files = append(out.Files, appliedFile{Path: at, Blob: is.ID, Deleted: is.ID == ""})
 			continue
 		}
 		f := rest[0]
@@ -744,7 +993,31 @@ func (a *applying) apply() {
 		}
 		out.Files = append(out.Files, one)
 	}
-	writeJSON(a.c.w, http.StatusOK, out)
+	a.answer(out)
+}
+
+// answer sends what became of the change. It can be as large as the change, whose
+// memory is held until it is sent: a device that does not read is not waited for.
+func (a *applying) answer(out appliedResp) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(out); err != nil {
+		a.s.fail(a.c.w, err)
+		return
+	}
+	h := a.c.w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Length", strconv.Itoa(buf.Len()))
+	w := newGuardedResponse(a.c.w)
+	w.idle, w.min = changesIdle, changesMinRate
+	w.WriteHeader(http.StatusOK)
+	for part := range slices.Chunk(buf.Bytes(), 64<<10) {
+		if _, err := w.Write(part); err != nil {
+			return // it is shorter than its length says
+		}
+	}
 }
 
 // pathOf is the path of the file that is too large, of which the engine says the name.
@@ -816,25 +1089,12 @@ func (a *applying) afterDeletions(files []space.AppliedFile) {
 
 // --- staged bytes -------------------------------------------------------------
 
-// stagingFile makes a file in the folder of a person's staged bytes. One that is
-// left behind goes with the sweep, as its name is no SHA-256 and it gets old.
-func (s *server) stagingFile(userID string) (*os.File, error) {
-	dir := s.spaces.StagedDir(userID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.CreateTemp(dir, ".up-*")
-	if err != nil {
-		return nil, err
-	}
-	now := s.now()
-	_ = os.Chtimes(f.Name(), now, now)
-	return f, nil
-}
-
 // stagedBlob is HEAD /api/app/blobs/{sha256}.
 func (s *server) stagedBlob(c *call) {
-	if _, _, ok := s.spaces.StagedBlob(c.p.User.ID, c.r.PathValue("sha256")); !ok {
+	if ok, err := s.spaces.HasStaged(c.p.User.ID, c.r.PathValue("sha256")); err != nil {
+		s.fail(c.w, err)
+		return
+	} else if !ok {
 		writeError(c.w, http.StatusNotFound, "not_found", "Those bytes are not here.")
 		return
 	}
@@ -864,22 +1124,24 @@ func (s *server) stageBlob(c *call) {
 		return
 	}
 	defer release()
-	if room, err := s.holdStaging(user, size); err != nil {
+	room, err := s.spaces.StagedRoom(user, size)
+	if err != nil {
 		s.fail(c.w, err)
 		return
-	} else if !room {
+	}
+	if room == nil {
 		writeError(c.w, http.StatusInsufficientStorage, "staging_full", "What was sent ahead takes all the room it may: send the changes that use it first.")
 		return
 	}
-	defer s.dropStaging(user, size)
+	defer room()
 	if wait, ok, _ := d.staged.Take(user, int(size>>10)+1, stagedPerDay>>10); !ok {
 		s.tooOften(c, wait)
 		return
 	}
-	rc := http.NewResponseController(c.w)
-	_ = rc.SetReadDeadline(time.Now().Add(deviceBodyTime))
-	_ = rc.SetWriteDeadline(time.Now().Add(deviceBodyTime + time.Minute))
-	tmp, err := s.stagingFile(user)
+	// A phone that lost its line leaves the request open: it is noticed by its silence.
+	localapi.PatientFile(c.w, c.r, s.deviceTimes())
+	_ = http.NewResponseController(c.w).SetWriteDeadline(time.Now().Add(deviceBodyTime + time.Minute))
+	tmp, err := s.spaces.StagingFile(user)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -904,36 +1166,19 @@ func (s *server) stageBlob(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "The bytes that arrived have another SHA-256.")
 		return
 	}
-	now := s.now()
-	if err := errors.Join(tmp.Close(), os.Chtimes(tmp.Name(), now, now)); err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(filepath.Dir(tmp.Name()), sum)); err != nil {
+	if err := s.spaces.KeepStaged(user, sum, tmp); err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	c.w.WriteHeader(http.StatusOK)
 }
 
-// holdStaging keeps room for bytes on their way to a person's staged ones.
-func (s *server) holdStaging(user string, size int64) (bool, error) {
-	d := s.device
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	have, err := s.spaces.StagedBytes(user)
-	if err != nil || have+d.coming[user]+size > stagedAtOnce {
-		return false, err
+// deviceTimes are how long the body of a device may take: a whole change, or a film,
+// over a phone's line.
+func (s *server) deviceTimes() localapi.BodyTimes {
+	t := s.opt.BodyTimes
+	if t.Total == 0 {
+		t.Total = deviceBodyTime
 	}
-	d.coming[user] += size
-	return true, nil
-}
-
-func (s *server) dropStaging(user string, size int64) {
-	d := s.device
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.coming[user] -= size; d.coming[user] <= 0 {
-		delete(d.coming, user)
-	}
+	return t
 }

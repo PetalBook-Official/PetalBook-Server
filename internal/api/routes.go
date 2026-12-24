@@ -55,6 +55,8 @@ type access struct {
 	// device: the route takes a credential from the Authorization header and nothing
 	// else (forDevices, device.go).
 	device bool
+	// body: the body is read before the space is opened (bodyFirst, device.go).
+	body bool
 }
 
 // on is the access of a route that belongs to a feature: while the caller's
@@ -203,6 +205,8 @@ type call struct {
 	p *auth.Principal
 	// sp is the space of {space} on member routes.
 	sp *spaces.Handle
+	// sent is the body of a route that asks for it before the space (bodyFirst).
+	sent *sentChange
 	// ended is why the session of the request's cookie ended, on a public
 	// route reached with such a cookie ("" otherwise).
 	ended string
@@ -761,6 +765,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 			p, err := s.tokenPrincipal(r, secret)
+			if err != nil && s.deviceOfDisabled(w, r, rt, err) {
+				return
+			}
 			if err != nil {
 				s.fail(w, err)
 				return
@@ -907,10 +914,17 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		s.consoleOpened(c)
 		if rt.access.kind != kindPublic {
 			times := s.opt.BodyTimes
-			if rt.access.device && times.Total == 0 {
-				times.Total = deviceBodyTime // a whole change, over a phone's line
+			if rt.access.device {
+				times = s.deviceTimes()
 			}
 			localapi.PatientBody(w, c.r, times)
+		}
+		if rt.access.body {
+			done, ok := s.changeArrives(c, rt)
+			if !ok {
+				return
+			}
+			defer done()
 		}
 		if rt.access.kind == kindSpace {
 			if !s.openSpace(c, rt) {
