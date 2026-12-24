@@ -95,6 +95,7 @@ var scopeAllowlist = map[string]string{
 	"CopySizes":              "the sizes of spaces by id, which the caller found among those the person reaches",
 	"SweepOffline":           "background job: copies and endings of every tenant that nobody asks about any more",
 	"RemoteTips":             "where spaces stand, by ids the caller found among those the person reaches",
+	"StartAppSession":        "the session of an app's page: the person of its device, by id",
 	"SignInAppDevice":        "a sign-in of an app: the person who just signed in, by id",
 	"SweepAppDevices":        "background job: ended sign-ins of apps of every person that nobody asks about any more",
 	"LoseUserRemotesIn":      "the tenant and the person are named by the caller, who has just taken the person out of it",

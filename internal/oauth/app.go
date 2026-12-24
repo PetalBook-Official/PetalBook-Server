@@ -53,6 +53,8 @@ type Apps interface {
 	AppLifetimes(ctx context.Context, tenant string) (idle, max time.Duration)
 	IdleAppProofs(ctx context.Context, userID string, proofs map[string]store.Proof, gap time.Duration) (map[string]store.Proof, error)
 	AppPrincipal(ctx context.Context, userID string, g *auth.Grant, proofs map[string]store.Proof) (*auth.Principal, error)
+	// DropAppSessions forgets the cached sessions of the devices' pages.
+	DropAppSessions(devices ...string)
 }
 
 // AppEnded is a sign-in that ended here (OnAppEnded).
@@ -203,7 +205,7 @@ func (s *Service) KnownApp(ctx context.Context, raw, ip string) (*auth.Principal
 			return nil, err
 		}
 		if err == nil && d.Holds(hashToken(t.secret)) {
-			return &auth.Principal{User: store.User{ID: d.UserID}, Grant: auth.AppGrant(d.ID, d.Name, d.Platform)}, nil
+			return &auth.Principal{User: store.User{ID: d.UserID}, Grant: auth.AppGrant(d.ID, d.Name, d.Platform, d.RefreshFloor)}, nil
 		}
 	}
 	s.failLimit.Fail(ip)
@@ -226,7 +228,7 @@ func (s *Service) lookupApp(ctx context.Context, id string, now time.Time) (*app
 	if err != nil {
 		return nil, err
 	}
-	e := &appEntry{AppDevice: *d, loaded: now, grant: auth.AppGrant(d.ID, d.Name, d.Platform)}
+	e := &appEntry{AppDevice: *d, loaded: now, grant: auth.AppGrant(d.ID, d.Name, d.Platform, d.RefreshFloor)}
 	s.gmu.Lock()
 	defer s.gmu.Unlock()
 	if s.gen == gen {
@@ -252,6 +254,15 @@ func (s *Service) forgetApps(ids ...string) {
 	for _, id := range ids {
 		s.dropReplay(id)
 	}
+	s.cfg.Apps.DropAppSessions(ids...)
+}
+
+// AppChanged reads a device again at its next request: its proofs changed.
+func (s *Service) AppChanged(id string) {
+	s.gmu.Lock()
+	s.gen++
+	delete(s.apps, id)
+	s.gmu.Unlock()
 }
 
 // EndApps ends the sign-ins of a person's devices, or (ids nil) all of them, and gives

@@ -82,6 +82,7 @@ var routeAccessAdded = map[string][4]string{
 	// The sign-in of an app: anybody begins one, and only the session made in it finishes it (appsignin_test.go).
 	"POST /api/app/signin":        {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/app/signin/finish": {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/app/session":       {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
 	// The offline copies of an organisation's spaces: its administrators (copies_test.go).
 	"GET /api/admin/offline-copies":         {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/offline-copies/remove": {"ok", "ok", "403 forbidden", "403 token_scope"},

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"petalbook.app/core/engine/locale"
@@ -69,6 +70,7 @@ func (s *Service) authenticateID(ctx context.Context, id string) (*Principal, er
 			return nil, err
 		}
 		snap = cachedSession{userID: row.UserID, created: row.Created, lastUsed: row.LastUsed, persisted: row.LastUsed, loaded: now, held: row.Held, holdBy: holdOf(row.Method), restricted: restrictedMethod(row.Method), signIn: row.Client == ClientSignIn,
+			device: row.Device, platform: row.Platform,
 			currentTenant: row.CurrentTenant, proofs: row.Proofs, client: row.Info, clientDay: row.ClientDay}
 	}
 	u, access, err := s.cachedEntry(ctx, snap.userID)
@@ -95,6 +97,9 @@ func (s *Service) authenticateID(ctx context.Context, id string) (*Principal, er
 	}
 	if snap.signIn {
 		idle, max = min(idle, SignInLifetime), min(max, SignInLifetime)
+	}
+	if snap.device != "" {
+		idle, max = min(idle, AppSessionLifetime), min(max, AppSessionLifetime)
 	}
 	gap := now.Sub(snap.lastUsed)
 	if gap > idle || now.Sub(snap.created) > max {
@@ -183,7 +188,7 @@ func (s *Service) authenticateID(ctx context.Context, id string) (*Principal, er
 			s.log.Warn("could not record a person's last use", "error", err)
 		}
 	}
-	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy, Restricted: snap.restricted, SignIn: snap.signIn,
+	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy, Restricted: snap.restricted, SignIn: snap.signIn, Device: snap.device, Platform: snap.platform,
 		CurrentTenant: snap.currentTenant, Proofs: snap.proofs}, nil
 }
 
@@ -489,6 +494,19 @@ func (s *Service) Logout(ctx context.Context, token string) {
 		return
 	}
 	s.endSession(ctx, hashToken(token), "", "")
+}
+
+// DropAppSessions forgets the cached sessions of the pages in the apps on devices, whose
+// rows ended or changed with the devices'.
+func (s *Service) DropAppSessions(devices ...string) {
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	s.gen++
+	for id, cs := range s.sessions {
+		if cs.device != "" && slices.Contains(devices, cs.device) {
+			delete(s.sessions, id)
+		}
+	}
 }
 
 // SignOutEverywhere ends every session of the user but keep ("" keeps none),

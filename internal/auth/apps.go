@@ -14,6 +14,11 @@ import (
 // The sign-in of an app (native sign-in; internal/oauth/app.go). It is the person's, not
 // an organization's: what it proved is kept with it as a session keeps it, and GateOf
 // judges both, so that an organization's rules hold for an app as they do for a browser.
+//
+// The page of an app has a session of its own, made with the app's credential
+// (StartAppSession). It is the device's: it has the device's proofs, what is verified in
+// it is verified for the device (store.ChangeMemberProofs), and it ends with it.
+//
 // The lifetimes are its own (apps.idleDays, apps.maxDays). Those of sessions count for an
 // app where somebody set them, and not by their defaults, which would end the daily use
 // of an app every 90 days.
@@ -28,13 +33,79 @@ const (
 	SignInLifetime = 30 * time.Minute
 )
 
+// ClientApp is the client of the session of the page in an app, which lasts at most
+// AppSessionLifetime: the app makes the next one from its credential.
+const (
+	ClientApp          = "app"
+	AppSessionLifetime = 24 * time.Hour
+)
+
 // GateApp: the organization, or the site, does not let apps of the platform in.
 const GateApp = "app_refused"
 
 // AppGrant is what the sign-in of an app on a device may do: what the person may do as
 // a member of the spaces, whichever organizations they are in.
-func AppGrant(device, name, platform string) *Grant {
-	return &Grant{Kind: GrantApp, ID: device, Name: name, Write: true, Platform: platform, all: true}
+// floor is the sign-in of the device it stands for (store.AppDevice.RefreshFloor).
+func AppGrant(device, name, platform string, floor int64) *Grant {
+	return &Grant{Kind: GrantApp, ID: device, Name: name, Write: true, Platform: platform, floor: floor, all: true}
+}
+
+// AppPlatform is the platform of the app that asks, with its credential or in its page's
+// session; "" for anything else.
+func (p *Principal) AppPlatform() string {
+	switch {
+	case p == nil:
+		return ""
+	case p.Grant != nil && p.Grant.Kind == GrantApp:
+		return p.Grant.Platform
+	case p.Grant != nil:
+		return ""
+	}
+	return p.Platform
+}
+
+// StartAppSession makes the session of the page in the app whose credential p is, and
+// gives its cookie's value. Unauthenticated when the sign-in of the device has ended.
+func (s *Service) StartAppSession(ctx context.Context, p *Principal) (string, error) {
+	if p == nil || p.Grant == nil || p.Grant.Kind != GrantApp {
+		return "", errf(Forbidden, "Only an app has a session for its page.")
+	}
+	token, now, info := randomToken(), s.now().UTC(), ClientInfoFrom(ctx)
+	ua, _ := ctx.Value(userAgentKey{}).(string)
+	err := store.StartAppSession(ctx, s.st.Q(), store.Session{ID: hashToken(token), UserID: p.User.ID, Device: p.Grant.ID, Created: now, LastUsed: now, UserAgent: ua, Info: info},
+		p.Grant.floor, sessionMethod)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", errf(Unauthenticated, "This device was signed out.")
+	}
+	if err == nil && info.Known() {
+		s.cmu.Lock()
+		s.noteClientWritten(hashToken(token), now)
+		s.cmu.Unlock()
+	}
+	return token, err
+}
+
+// sessionMethod is the method of a session (see the sessions table) by the proof of its
+// sign-in: what ends the sessions made through a provider ends that of an app's page.
+func sessionMethod(home store.Proof) string {
+	switch home.Method {
+	case store.ProofSSO, store.ProofSocial:
+		return "sso:" + home.Provider
+	case store.ProofPasskey:
+		return "passkey"
+	}
+	return "password"
+}
+
+// OnAppChanged sets what is called when what a device proved changed in the session of
+// its page: whoever keeps the device in memory reads it again.
+func (s *Service) OnAppChanged(f func(device string)) { s.onAppChanged.Store(&f) }
+
+func (s *Service) deviceChanged(device string) {
+	s.DropAppSessions(device)
+	if f := s.onAppChanged.Load(); f != nil {
+		(*f)(device)
+	}
 }
 
 type signInRouteKey struct{}
@@ -97,7 +168,7 @@ func (s *Service) AppLifetimes(ctx context.Context, tenant string) (idle, max ti
 
 // proofAge is how old what the person proved to a tenant may be: 0 for any age.
 func (s *Service) proofAge(ctx context.Context, st *secState, p *Principal, tenant string, ssoOnly bool) time.Duration {
-	if p.Grant == nil {
+	if p.AppPlatform() == "" {
 		_, max := s.lifetimesOf(ctx, st, tenant)
 		return max
 	}

@@ -209,6 +209,9 @@ type Service struct {
 	// not one held for a new password); nil: nobody is told.
 	onSignIn func(ctx context.Context, userID string)
 
+	// onAppChanged is told of a device whose proofs changed (OnAppChanged).
+	onAppChanged atomic.Pointer[func(device string)]
+
 	// adminMu serialises changes that must keep one enabled administrator.
 	adminMu sync.Mutex
 	// credMu serialises changes that must keep one way to sign in, or the
@@ -283,7 +286,9 @@ type cachedSession struct {
 	// restricted: the session of a disabled account (restricted.go).
 	restricted bool
 	signIn     bool // of ClientSignIn
-	loaded     time.Time
+	// device and platform are those of the app whose page's session it is (ClientApp).
+	device, platform string
+	loaded           time.Time
 	// The organisation the session last chose and its proofs (3.7), as read
 	// with the session. The map is replaced whole, never changed in place: a
 	// request holds it without the lock.
@@ -326,6 +331,9 @@ type Principal struct {
 	// SignIn: the session is an app's sign-in on its way (apps.go). It reaches only what
 	// finishing that needs.
 	SignIn bool
+	// Device is the device of the app whose page's session it is (apps.go), and Platform
+	// that app's; "" for any other session.
+	Device, Platform string
 	// Access is what the person holds outside the content of spaces: their
 	// permission keys (internal/authz). A grant never widens it, and no route
 	// outside a space takes a grant.
@@ -364,8 +372,9 @@ type Grant struct {
 	Proof store.Proof
 	set   map[string]struct{}
 	// Platform is the platform of an app (GrantApp), and all says that the grant names
-	// every space its person reaches.
+	// every space its person reaches. floor is that of the app's access token.
 	Platform string
+	floor    int64
 	all      bool
 }
 
@@ -616,8 +625,11 @@ func (s *Service) SessionCookie(ctx context.Context, token string) *http.Cookie 
 				max = m
 			}
 		}
-		if restrictedMethod(row.Method) {
+		switch {
+		case restrictedMethod(row.Method):
 			max = min(max, RestrictedLifetime)
+		case row.Client == ClientApp:
+			max = min(max, AppSessionLifetime)
 		}
 	}
 	return s.newCookie(s.SessionCookieName(), token, int(max/time.Second))

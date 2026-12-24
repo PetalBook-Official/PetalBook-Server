@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/ratelimit"
@@ -37,6 +38,7 @@ const appFinishRoute = "POST /api/app/signin/finish"
 var appSignInRoutes = []route{
 	{"POST", "/api/app/signin", public.always(), true, false, false, (*server).appSignIn},
 	{"POST", "/api/app/signin/finish", public.always(), true, true, false, (*server).appSignInFinish},
+	{"POST", "/api/app/session", signedIn.always().forDevices(), true, false, false, (*server).appSession},
 }
 
 const (
@@ -49,6 +51,8 @@ const (
 	maxSignIns         = 10_000
 	finishesOfASignIn  = 10
 	finishRepeat       = time.Minute // a repeat of finish gets the same answer
+
+	pageSessionsPerMinute = 30 // of a device
 )
 
 // signInAlways are the routes that the session of an app's sign-in reaches. While it is
@@ -85,6 +89,7 @@ type appAttempt struct {
 
 type appAttempts struct {
 	begins *ratelimit.Bucket
+	pages  *ratelimit.Bucket
 	mu     sync.Mutex
 	m      map[attemptKey]*appAttempt
 	of     map[string]int // how many of m each address has
@@ -93,7 +98,8 @@ type appAttempts struct {
 type attemptKey = [sha256.Size]byte
 
 func newAppAttempts(now ratelimit.Clock) *appAttempts {
-	return &appAttempts{begins: ratelimit.NewBucket(maxGateKeys, signInsPerMinute, signInsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}}
+	return &appAttempts{begins: ratelimit.NewBucket(maxGateKeys, signInsPerMinute, signInsPerMinute, now),
+		pages: ratelimit.NewBucket(maxGateKeys, pageSessionsPerMinute, pageSessionsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}}
 }
 
 // put keeps an attempt. Anybody may begin one, so where there are too many, of its address
@@ -394,19 +400,98 @@ func (s *server) endApps(c *call, user, by string) error {
 	return s.endAppsOf(c.r.Context(), c.p.User.ID, s.auth.ClientAddr(c.r), user, by)
 }
 
+// endMyOtherApps is endApps for the person themself, but for the app they ask in.
+func (s *server) endMyOtherApps(c *call) error {
+	if c.p.Device == "" {
+		return s.endApps(c, c.p.User.ID, "self")
+	}
+	l, err := store.AppDevicesOf(c.r.Context(), s.opt.Store.Q(), c.p.User.ID)
+	if err != nil {
+		return err
+	}
+	ids := []string{}
+	for _, d := range l {
+		if d.ID != c.p.Device {
+			ids = append(ids, d.ID)
+		}
+	}
+	return s.endDevices(c.r.Context(), c.p.User.ID, s.auth.ClientAddr(c.r), c.p.User.ID, ids, "self")
+}
+
 // endAppsOf is endApps for actor at ip, without a request.
 func (s *server) endAppsOf(ctx context.Context, actor, ip, user, by string) error {
+	return s.endDevices(ctx, actor, ip, user, nil, by)
+}
+
+func (s *server) endDevices(ctx context.Context, actor, ip, user string, ids []string, by string) error {
 	var l []store.AppDevice
 	var err error
 	if s.oauth != nil {
-		l, err = s.oauth.EndApps(ctx, user, nil, by, store.AppSignedOut)
+		l, err = s.oauth.EndApps(ctx, user, ids, by, store.AppSignedOut)
 	} else {
-		l, err = store.EndAppDevices(ctx, s.opt.Store.Q(), user, nil, by, store.AppSignedOut, s.now())
+		l, err = store.EndAppDevices(ctx, s.opt.Store.Q(), user, ids, by, store.AppSignedOut, s.now())
 	}
 	for _, d := range l {
 		s.auditDevice(ctx, "device_signed_out", actor, ip, d, by)
 	}
 	return err
+}
+
+// --- the session of the page --------------------------------------------------------
+
+// appSession is POST /api/app/session: the session of the page in the app, for the
+// credential of the app itself. No page can ask for it: it takes a token and no cookie.
+func (s *server) appSession(c *call) {
+	if !isApp(c.p) {
+		writeError(c.w, http.StatusForbidden, "token_scope", "An API token cannot use this endpoint.")
+		return
+	}
+	if wait, ok := s.signIns.pages.Take(c.p.Grant.ID); !ok {
+		s.tooOften(c, wait)
+		return
+	}
+	token, err := s.auth.StartAppSession(auth.WithUserAgent(c.r.Context(), c.r.UserAgent()), c.p)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	http.SetCookie(c.w, s.auth.SessionCookie(c.r.Context(), token))
+	c.w.Header().Set("Cache-Control", "no-store")
+	c.w.WriteHeader(http.StatusNoContent)
+}
+
+// pageOfApp is what holds for a request of the page in an app beyond what holds for a
+// browser's. The session was made from what a phone keeps for months, so nothing is
+// administered with it: every such route is refused, and in the others the person holds
+// what a member holds, so a space they only administer is not there. false when the
+// request was answered.
+func (s *server) pageOfApp(c *call, rt route, viewing bool) bool {
+	if c.p == nil || c.p.Device == "" {
+		return true
+	}
+	if s.auth.AppRefused(c.r.Context(), "", c.p.Platform) {
+		s.refuseApps(c.w)
+		return false
+	}
+	name := rt.method + " " + rt.pattern
+	if viewing || strings.HasPrefix(rt.pattern, "/api/admin/") || len(c.r.Header.Values(ScopeHeader)) > 0 || notInApps[name] ||
+		rt.access.kind == kindKey && !slices.ContainsFunc(rt.access.keys(), func(k authz.Key) bool { return !administers(k) }) {
+		writeError(c.w, http.StatusForbidden, "app_session_scope", "Administration is not available in the app. Sign in to the website to do that.")
+		return false
+	}
+	p := *c.p
+	p.Access = p.Access.AsMember(store.DefaultTenantID)
+	c.p = &p
+	return true
+}
+
+// notInApps are the routes that the session of an app's page does not reach though they
+// administer nothing: an emergency entry, and carrying the session to another host, where
+// the app is not.
+var notInApps = map[string]bool{
+	"POST /api/session/emergency/begin":  true,
+	"POST /api/session/emergency/finish": true,
+	"POST /api/session/handoff":          true,
 }
 
 // --- the credential --------------------------------------------------------------

@@ -14,8 +14,10 @@ type AppDevice struct {
 	Platform, OS, Name, AppVersion string
 	Created, SignedIn, LastSeen    time.Time
 	Proofs                         map[string]Proof
-	RefreshHash, RefreshPrev       string
-	RefreshGen, RefreshFloor       int64
+	// CurrentTenant is the organization its page last chose.
+	CurrentTenant            string
+	RefreshHash, RefreshPrev string
+	RefreshGen, RefreshFloor int64
 	// Ended is zero while the sign-in holds. EndedBy is device, self, admin or system.
 	Ended                      time.Time
 	EndedBy, EndReason, Copies string
@@ -46,7 +48,7 @@ const (
 // ErrDeviceLimit: the person is signed in on as many devices as they may.
 var ErrDeviceLimit = errors.New("too many devices")
 
-const appDeviceCols = `id, user_id, platform, os, name, app_version, created, signed_in, last_seen, proofs, refresh_hash, refresh_prev, refresh_gen, refresh_floor, ended, ended_by, end_reason, end_copies`
+const appDeviceCols = `id, user_id, platform, os, name, app_version, created, signed_in, last_seen, proofs, refresh_hash, refresh_prev, refresh_gen, refresh_floor, ended, ended_by, end_reason, end_copies, current_tenant`
 
 func appDevices(ctx context.Context, q Q, query string, args ...any) ([]AppDevice, error) {
 	rows, err := q.Query(ctx, query, args...)
@@ -60,7 +62,7 @@ func appDevices(ctx context.Context, q Q, query string, args ...any) ([]AppDevic
 		var proofs string
 		var created, signedIn, seen, ended int64
 		if err := rows.Scan(&d.ID, &d.UserID, &d.Platform, &d.OS, &d.Name, &d.AppVersion, &created, &signedIn, &seen, &proofs,
-			&d.RefreshHash, &d.RefreshPrev, &d.RefreshGen, &d.RefreshFloor, &ended, &d.EndedBy, &d.EndReason, &d.Copies); err != nil {
+			&d.RefreshHash, &d.RefreshPrev, &d.RefreshGen, &d.RefreshFloor, &ended, &d.EndedBy, &d.EndReason, &d.Copies, &d.CurrentTenant); err != nil {
 			return nil, err
 		}
 		d.Created, d.SignedIn, d.LastSeen, d.Proofs = fromMS(created), fromMS(signedIn), fromMS(seen), decodeProofs(proofs)
@@ -91,7 +93,7 @@ func AppDevicesOf(ctx context.Context, q Q, user string) ([]AppDevice, error) {
 
 // SignInAppDevice stores a sign-in that was finished. With was, the id the app had, and
 // a device of the person's that is signed in under it, that device goes on with the new
-// sign-in, and the tokens of the one before are void (again). Else d is a new device:
+// sign-in, and the tokens of the one before are void, as are its page's sessions (again). Else d is a new device:
 // ErrDeviceLimit when the person has too many.
 func SignInAppDevice(ctx context.Context, q Q, d *AppDevice, was string) (again bool, err error) {
 	err = atomically(ctx, q, func(q Q) error {
@@ -113,7 +115,10 @@ func SignInAppDevice(ctx context.Context, q Q, d *AppDevice, was string) (again 
 				_, err := q.Exec(ctx, `UPDATE app_devices SET os = ?, name = ?, app_version = ?, signed_in = ?, last_seen = ?, proofs = ?,
 					refresh_hash = ?, refresh_prev = '', refresh_gen = ?, refresh_floor = ? WHERE id = ?`,
 					d.OS, d.Name, d.AppVersion, ms(d.SignedIn), ms(d.LastSeen), encodeProofs(d.Proofs), d.RefreshHash, d.RefreshGen, d.RefreshFloor, d.ID)
-				return err
+				if err != nil {
+					return err
+				}
+				return endDeviceSessions(ctx, q, d.ID, EndElsewhere, d.SignedIn)
 			}
 		}
 		var active, fresh int
@@ -129,6 +134,58 @@ func SignInAppDevice(ctx context.Context, q Q, d *AppDevice, was string) (again 
 		return err
 	})
 	return again, err
+}
+
+// MaxPageSessions is how many sessions the page of one device has at once: the one in
+// use, and the one before it, with which requests may still be on their way.
+const MaxPageSessions = 2
+
+// StartAppSession stores x, the session of the page in an app, whose device, proofs and
+// organization it takes from the device's row. ErrNotFound when the device's sign-in has
+// ended, its person is gone or disabled, or it signed in again since floor. The rows are
+// locked in the order of SignInAppDevice, so a session is never made beside an ending.
+func StartAppSession(ctx context.Context, q Q, x Session, floor int64, method func(home Proof) string) error {
+	return atomically(ctx, q, func(q Q) error {
+		share := ""
+		if isPostgres(q) {
+			share = " FOR SHARE"
+		}
+		var one int
+		if err := q.QueryRow(ctx, `SELECT 1 FROM users WHERE id = ? AND deleted_at IS NULL AND disabled = 0`+share, x.UserID).Scan(&one); err != nil {
+			return mapNoRows(err)
+		}
+		l, err := appDevices(ctx, q, `SELECT `+appDeviceCols+` FROM app_devices WHERE id = ? AND user_id = ? AND ended = 0 AND refresh_floor = ?`+forUpdate(q), x.Device, x.UserID, floor)
+		if err != nil {
+			return err
+		}
+		if len(l) == 0 {
+			return ErrNotFound
+		}
+		d := &l[0]
+		x.Client, x.Proofs, x.CurrentTenant, x.Method = "app", d.Proofs, d.CurrentTenant, method(d.Proofs[DefaultTenantID])
+		if only := d.Proofs[DefaultTenantID].Only; only != "" {
+			x.CurrentTenant = only
+		}
+		if _, err := q.Exec(ctx, `UPDATE app_devices SET last_seen = ? WHERE id = ? AND last_seen < ?`, ms(x.Created), d.ID, ms(x.Created)); err != nil {
+			return err
+		}
+		if err := InsertSession(ctx, q, x); err != nil {
+			return err
+		}
+		_, err = q.Exec(ctx, `DELETE FROM sessions WHERE device_id = ? AND id <> ? AND id NOT IN
+			(SELECT id FROM sessions WHERE device_id = ? AND id <> ? ORDER BY created DESC, id LIMIT ?)`, d.ID, x.ID, d.ID, x.ID, MaxPageSessions-1)
+		return err
+	})
+}
+
+// endDeviceSessions ends the sessions of the page of a device, recording why.
+func endDeviceSessions(ctx context.Context, q Q, device, reason string, at time.Time) error {
+	if _, err := q.Exec(ctx, `INSERT INTO session_ends(id, user_id, reason, ended) SELECT id, user_id, ?, ? FROM sessions WHERE device_id = ?
+		ON CONFLICT(id) DO UPDATE SET reason = excluded.reason, ended = excluded.ended`, reason, ms(at), device); err != nil {
+		return err
+	}
+	_, err := q.Exec(ctx, `DELETE FROM sessions WHERE device_id = ?`, device)
+	return err
 }
 
 // RotateAppRefresh gives a device its next refresh token, whose hash is hash: d is the
@@ -159,6 +216,8 @@ func EndAppDevices(ctx context.Context, q Q, user string, ids []string, by, reas
 	return endAppDevices(ctx, q, by, reason, now, cond, args...)
 }
 
+// endAppDevices is the one place where the sign-in of a device ends. The sessions of its
+// page end with it, in the same transaction.
 func endAppDevices(ctx context.Context, q Q, by, reason string, now time.Time, cond string, args ...any) (out []AppDevice, err error) {
 	err = atomically(ctx, q, func(q Q) error {
 		if out, err = appDevices(ctx, q, `SELECT `+appDeviceCols+` FROM app_devices WHERE `+cond+` ORDER BY id`+forUpdate(q), args...); err != nil || len(out) == 0 {
@@ -166,6 +225,13 @@ func endAppDevices(ctx context.Context, q Q, by, reason string, now time.Time, c
 		}
 		for _, d := range out {
 			if _, err := q.Exec(ctx, `UPDATE app_devices SET ended = ?, ended_by = ?, end_reason = ?, end_copies = '`+CopiesKeep+`', proofs = '{}' WHERE id = ? AND ended = 0`, ms(now), by, reason, d.ID); err != nil {
+				return err
+			}
+			why := EndElsewhere
+			if reason == AppExpired {
+				why = EndExpired
+			}
+			if err := endDeviceSessions(ctx, q, d.ID, why, now); err != nil {
 				return err
 			}
 		}

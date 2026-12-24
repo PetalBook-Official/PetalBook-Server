@@ -97,7 +97,8 @@ func (s *Service) EndOwnSession(ctx context.Context, p *Principal, id, ip string
 	return nil
 }
 
-// EndOtherSessions ends every session of the person but the one they use, and says how many there were.
+// EndOtherSessions ends every session of the person but the one they use, and says how many
+// there were. In an app the one they use is the device's, whose page keeps all of its own.
 func (s *Service) EndOtherSessions(ctx context.Context, p *Principal, ip string) (int, error) {
 	rows, err := store.ListUserSessions(ctx, s.st.Q(), p.User.ID)
 	if err != nil {
@@ -109,7 +110,13 @@ func (s *Service) EndOtherSessions(ctx context.Context, p *Principal, ip string)
 			n++
 		}
 	}
-	if err := s.SignOutEverywhere(ctx, p.User.ID, p.SessionID); err != nil {
+	if p.Device != "" {
+		err = store.DeleteSessionsBesideDevice(ctx, s.st.Q(), p.User.ID, p.Device, store.EndElsewhere, s.now())
+		s.evictUser(p.User.ID, "")
+	} else {
+		err = s.SignOutEverywhere(ctx, p.User.ID, p.SessionID)
+	}
+	if err != nil {
 		return 0, err
 	}
 	s.AuditIn(ctx, AuditEvent{Kind: "sessions_ended", Actor: p.User.ID, User: p.User.ID, Username: p.User.Username, IP: ip, Detail: map[string]any{"by": "self", "count": n}})

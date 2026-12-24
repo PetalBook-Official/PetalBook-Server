@@ -173,8 +173,8 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 	if only := ScopedTo(p); only != "" && tenant != only {
 		return Gate{Code: GateScoped, Tenant: tenant}
 	}
-	app := p != nil && p.Grant != nil && p.Grant.Kind == GrantApp
-	if p == nil || p.Grant != nil && !app || tenant == "" || tenant == store.DefaultTenantID || p.User.IsSiteAdmin() {
+	platform := p.AppPlatform()
+	if p == nil || p.Grant != nil && platform == "" || tenant == "" || tenant == store.DefaultTenantID || p.User.IsSiteAdmin() {
 		return Gate{}
 	}
 	m, ok := p.Access.Members[tenant]
@@ -184,7 +184,7 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 	if s.st.TenantDisabled(tenant) {
 		return Gate{Code: GateDisabled, Tenant: tenant}
 	}
-	if app && s.AppRefused(ctx, tenant, p.Grant.Platform) {
+	if platform != "" && s.AppRefused(ctx, tenant, platform) {
 		return Gate{Code: GateApp, Tenant: tenant}
 	}
 	st := s.sec(ctx)
@@ -214,8 +214,10 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 		return s.gate(ctx, st, GateExpired, tenant, !ssoOnly)
 	case ssoOnly:
 		g := s.gate(ctx, st, GateSSO, tenant, false)
-		g.Emergency = s.emergencyOffered(st, m, home)
-		g.EmergencyPassword = !g.Emergency && s.emergencyAccount(st, m)
+		if platform == "" { // an entry reaches administration, which no app has
+			g.Emergency = s.emergencyOffered(st, m, home)
+			g.EmergencyPassword = !g.Emergency && s.emergencyAccount(st, m)
+		}
 		return g
 	case s.verifierOf(ctx, tenant) != nil:
 		// The sign-in is not one this organisation takes (another's provider, a
@@ -361,7 +363,7 @@ func (s *Service) Started(ctx context.Context, token string) (*Principal, error)
 	if err != nil {
 		return nil, err
 	}
-	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: row.Created, Held: row.Held, HeldBy: holdOf(row.Method), Restricted: restrictedMethod(row.Method), SignIn: row.Client == ClientSignIn,
+	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: row.Created, Held: row.Held, HeldBy: holdOf(row.Method), Restricted: restrictedMethod(row.Method), SignIn: row.Client == ClientSignIn, Device: row.Device, Platform: row.Platform,
 		CurrentTenant: row.CurrentTenant, Proofs: row.Proofs}, nil
 }
 
@@ -471,11 +473,14 @@ func (s *Service) changeProofs(ctx context.Context, id string, change func(map[s
 // while the person is an active member of it (store.ChangeMemberProofs,
 // store.ErrNotMember otherwise).
 func (s *Service) changeProofsAsMember(ctx context.Context, id, tenant string, change func(map[string]store.Proof)) error {
-	_, err := store.ChangeMemberProofs(ctx, s.st.Q(), id, tenant, change)
+	_, device, err := store.ChangeMemberProofs(ctx, s.st.Q(), id, tenant, change)
 	s.cmu.Lock()
 	s.gen++
 	delete(s.sessions, id)
 	s.cmu.Unlock()
+	if device != "" {
+		s.deviceChanged(device)
+	}
 	return err
 }
 

@@ -873,6 +873,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			return
 		}
 		c.self = c.p
+		if !s.pageOfApp(c, rt, viewing) {
+			return
+		}
 		if viewing && (c.p != nil || rt.access.kind != kindPublic) && !s.enterViewAs(c) {
 			return
 		}
