@@ -332,6 +332,71 @@ func TestPeopleFromOutsideStopBeforeAQuota(t *testing.T) {
 	})
 }
 
+// The largest file of somebody from outside is what the organisation of the page allows: not what their own allows, and
+// a limit of their own only where it is lower.
+func TestTheLargestFileOfAPersonFromOutside(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		nina := f.editors(t)
+		site := func(m map[string]any) {
+			t.Helper()
+			f.root.do("PUT", "/api/admin/settings/files.maxBytes", m).want(t, 200, "")
+		}
+		own := func(v any) {
+			t.Helper()
+			f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "nina"), map[string]any{"quota": map[string]any{"fileBytes": v}}).want(t, 200, "")
+		}
+		n := 0
+		limit := func(c *client, want int) {
+			t.Helper()
+			if got := c.do("GET", f.shared(""), nil).want(t, 200, "").body["maxUpload"]; got != float64(want) {
+				t.Fatalf("maxUpload %v, want %d", got, want)
+			}
+			n++
+			put := func(size int) result {
+				return c.do("POST", f.shared(fmt.Sprintf("/assets?name=f%d-%d.bin", n, size)), strings.Repeat("x", size), "Content-Type", "application/octet-stream")
+			}
+			if r := put(want+1).want(t, 413, "file_too_large"); r.body["limit"] != float64(want) {
+				t.Fatal(r.raw)
+			}
+			put(want).want(t, 201, "")
+		}
+		site(map[string]any{"value": 8000})
+		limit(nina, 8000)
+		// The organisation's, below the site's, which is what holds in nina's own.
+		setFileLimit(t, f.root, f.id0(), 3000).want(t, 200, "")
+		limit(nina, 3000)
+		limit(f.otto, 3000)
+		// One of their own that is larger, by the site's administrator: for their own spaces, not for this one.
+		own(6000)
+		if got := nina.do("GET", "/api/meta", nil).want(t, 200, "").body["maxUpload"]; got != float64(6000) {
+			t.Fatalf("maxUpload in their own %v", got)
+		}
+		limit(nina, 3000)
+		own(2000)
+		limit(nina, 2000)
+		// The page itself is a file too, and so is a draft, also one that waits while the limit is lowered.
+		r := nina.do("GET", f.shared(""), nil).want(t, 200, "")
+		if r := nina.do("PUT", f.shared(""), edited(r, strings.Repeat("w", 2100))).want(t, 413, "file_too_large"); r.body["limit"] != float64(2000) {
+			t.Fatal(r.raw)
+		}
+		nina.do("PUT", f.shared("/draft"), edited(r, strings.Repeat("w", 2100))).want(t, 413, "file_too_large")
+		was := f.onDisk(t)
+		d := nina.do("PUT", f.shared("/draft"), edited(r, strings.Repeat("w", 1700))).want(t, 200, "")
+		setFileLimit(t, f.root, f.id0(), 1500).want(t, 200, "")
+		nina.do("POST", f.shared("/commit"), map[string]any{"version": d.body["version"]}).want(t, 413, "file_too_large")
+		if f.onDisk(t) != was {
+			t.Fatal("a draft over the limit was written")
+		}
+		// Who only reads is told no limit.
+		f.mem.do("PUT", f.sharing(f.id), pageGeneral("signedIn")).want(t, 200, "")
+		if got, there := f.otto.do("GET", f.shared(""), nil).want(t, 200, "").body["maxUpload"]; there {
+			t.Fatalf("maxUpload of a reader %v", got)
+		}
+	})
+}
+
 // A body that two readers take differently is refused by the first: what is saved is what was checked.
 func TestAReaderOfTheSpaceSavesNothingUnchecked(t *testing.T) {
 	t.Parallel()

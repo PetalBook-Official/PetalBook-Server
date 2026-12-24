@@ -296,6 +296,9 @@ func en(kind string, v Vars) body {
 			NoticeTokenCreated:    "An API token was created for your account.",
 			NoticeGrantApproved:   "An application was given access to your account.",
 		}[v.What]
+		if v.What == NoticeSignInLinked && v.Email != "" {
+			what = fmt.Sprintf("A sign-in provider was linked to your account, and its email address, %s, is now a verified address of the account. The address stays when the provider is unlinked, until it is removed.", v.Email)
+		}
 		return body{subject: "A security change was made to your account", paras: []string{fmt.Sprintf("%s This happened on %s. If this was not you, change your password and tell an administrator.", what, v.Site)}}
 	case KindStorageAlert:
 		return body{subject: "The storage of " + v.Site + " is nearly full", paras: []string{fmt.Sprintf("The storage of %s is %d%% used. New attachments and new spaces are paused until it falls again, and the server is reclaiming what idle spaces and caches hold; saving text still works. Raise the site's storage budget or add disk. The page \"Storage and sync\" in the administration shows the top tenants and spaces by size. This message is sent at most once a day.", v.Site, v.Percent)}}
@@ -410,6 +413,9 @@ func zh(kind string, v Vars) body {
 			NoticeTokenCreated:    "你的账号创建了一个 API 令牌。",
 			NoticeGrantApproved:   "一个应用获得了访问你账号的授权。",
 		}[v.What]
+		if v.What == NoticeSignInLinked && v.Email != "" {
+			what = fmt.Sprintf("你的账号关联了一个登录方式，它的邮箱 %s 已成为账号的已验证邮箱。解除关联后，该邮箱仍会保留，直到将其删除。", v.Email)
+		}
 		return body{subject: "你的账号有安全相关的改动", paras: []string{fmt.Sprintf("%s 这发生在 %s。如果不是你本人，请修改密码并告诉管理员。", what, v.Site)}}
 	case KindStorageAlert:
 		return body{subject: v.Site + " 的存储快满了", paras: []string{fmt.Sprintf("%s 的存储已用 %d%%。在它降下来之前，新附件和新空间暂停，服务器正在回收闲置空间和缓存占用的部分；保存文字不受影响。请调高站点的存储预算或增加磁盘。管理后台的「存储与同步」页列出占用最多的组织和空间。这封信一天最多发一次。", v.Site, v.Percent)}}

@@ -493,6 +493,16 @@ CREATE INDEX remotes_target ON remotes(target_id) WHERE target_id <> '';
 -- stay until an owner syncs; the home lists them.
 CREATE INDEX remotes_rescued ON remotes(space_id) WHERE role = 'content' AND error_kind = 'rescued';
 
+-- The last connection of a space to a repository (kind remote.connect) while it
+-- is under way or has failed: the token it was given, sealed, which its job
+-- does not hold. Deleted when it succeeds or is cancelled, and a week after.
+CREATE TABLE remote_attempts (
+  space_id  TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  job_id    TEXT COLLATE "C" NOT NULL,
+  token_enc TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created   BIGINT NOT NULL
+);
+
 -- What is known of a remote host (3.6, "Partial sync is automatic"): whether it
 -- can filter a fetch (Git protocol v2 "fetch" advertising "filter"), found the
 -- first time a space connects to it and again every 30 days. host is the host
@@ -2031,13 +2041,20 @@ CREATE TABLE jobs (
   updated      BIGINT NOT NULL,
   expires      BIGINT NOT NULL DEFAULT 0,
   -- When the progress of a running job was last written (0 until it is claimed).
-  progressed   BIGINT NOT NULL DEFAULT 0
+  progressed   BIGINT NOT NULL DEFAULT 0,
+  -- Where a running job is; a queued job that waits is not started before
+  -- not_before; stalled counts the claims since the last progress.
+  step         TEXT COLLATE "C" NOT NULL DEFAULT '',
+  not_before   BIGINT NOT NULL DEFAULT 0,
+  stalled      BIGINT NOT NULL DEFAULT 0
 );
 -- The runner's scans (at start, and when it is woken) read the active jobs only.
 CREATE INDEX jobs_active ON jobs(state, created, id) WHERE state IN ('queued', 'running');
 CREATE UNIQUE INDEX jobs_lock ON jobs(lock_key) WHERE lock_key <> '' AND state IN ('queued', 'running');
 CREATE INDEX jobs_tenant ON jobs(tenant_id, kind, created DESC, id DESC);
 CREATE INDEX jobs_expires ON jobs(expires) WHERE expires > 0;
+-- The latest job of a kind on one thing (LastJobOf).
+CREATE INDEX jobs_subject ON jobs(subject, kind, created DESC) WHERE subject <> '';
 -- A person's own exports (MemberExportUseOf, ListMemberExports): what they have queued, kept and stored.
 CREATE INDEX jobs_made_by ON jobs(made_by, kind, created DESC);
 -- The daily pass deletes the jobs that ended long ago (PruneJobs).

@@ -179,6 +179,7 @@ func TestMovingTheAttachmentsBackThroughTheAPI(t *testing.T) {
 	t.Parallel()
 	n := &netSwitch{}
 	eachAccounts(t, storageOpts(n, nil), func(t *testing.T, a *acc) {
+		noCooldown(t, a.st)
 		admin := a.setup("kazuha", pw)
 		remote := filterRemote(t)
 		pushVersions(t, remote, 1)

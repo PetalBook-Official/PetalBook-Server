@@ -169,7 +169,8 @@ func remoteManager(t *testing.T, st *store.Store, mod ...func(*Options)) *rm {
 	return f
 }
 
-func (f *rm) open(mod ...func(*Options)) *Manager {
+// openBare opens a manager with no jobs runner yet.
+func (f *rm) openBare(mod ...func(*Options)) *Manager {
 	opt := Options{Store: f.st, DataDir: f.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour,
 		Now: f.clk.Now, PullInterval: time.Minute, RemoteRunner: f.r, FetchFresh: time.Nanosecond, FailFast: time.Nanosecond,
 		RemotePolicy: gitstore.Policy{Hosts: []string{"*"}, AllowUnsafe: true}}
@@ -180,6 +181,11 @@ func (f *rm) open(mod ...func(*Options)) *Manager {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	return m
+}
+
+func (f *rm) open(mod ...func(*Options)) *Manager {
+	m := f.openBare(mod...)
 	// The server's jobs runner, as the API gives it: the moves of attachments
 	// run on it, and m.Close closes it.
 	r := jobs.New(jobs.Options{Store: f.st})

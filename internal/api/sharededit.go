@@ -182,6 +182,16 @@ func (s *server) guardDraft(ctx context.Context, sp *space.Space, d drafts.Apply
 	if err := checkHeader(sp, g, d.PageID, d.BaseRev, d.Meta); err != nil {
 		return err
 	}
+	if g.Outside {
+		// The sweeper judges by the person's own organisation alone.
+		u, err := s.auth.CachedUser(ctx, d.UserID)
+		if err != nil {
+			return err
+		}
+		if err := sp.CheckSaveSize(space.Author{MaxFile: s.pageFileLimit(ctx, g, u)}, d.PageID, d.Meta, d.Body); err != nil {
+			return err
+		}
+	}
 	err = s.spendEdit(ctx, g, d.UserID, d.SpaceID, d.PageID, 0, 1, 0, false)
 	var lle *linkLimitError
 	var qe *spaces.QuotaError
@@ -389,7 +399,8 @@ func (s *server) editShared(c *call) *sharedEdit {
 		return nil
 	}
 	e.sp, e.p, e.release = sp, p, release
-	limit := s.fileLimitFor(c.r.Context(), g.Tenant)
+	localapi.PatientBody(c.w, c.r, s.opt.BodyTimes)
+	limit := s.pageFileLimit(c.r.Context(), g, &c.p.User)
 	c.r = c.r.WithContext(space.ContextWithMaxFile(c.r.Context(), limit))
 	e.by = s.spaces.AuthorOf(c.user())
 	e.by.MaxFile = limit

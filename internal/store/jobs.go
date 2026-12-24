@@ -66,18 +66,23 @@ type Job struct {
 	// "no progress for N minutes" reads, which Updated cannot say (it is not touched by a progress write).
 	Progressed time.Time
 	LeaseUntil time.Time
+	// Step names where a running job is ("" for a kind with none). NotBefore is when a queued job that
+	// waits is started again; Stalled counts its claims since its last progress.
+	Step      string
+	NotBefore time.Time
+	Stalled   int
 }
 
 const jobCols = `id, tenant_id, kind, subject, lock_key, made_by, made_by_name, capacity, site_only, params, state, total, done, bytes_total, bytes_done,
-	failed, error, result, attempt, runner, lease_until, created, started, updated, expires, progressed`
+	failed, error, result, attempt, runner, lease_until, created, started, updated, expires, progressed, step, not_before, stalled`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var j Job
 	var params, failed, result string
 	var site int64
-	var lease, created, started, updated, expires, progressed int64
+	var lease, created, started, updated, expires, progressed, notBefore int64
 	if err := sc.Scan(&j.ID, &j.TenantID, &j.Kind, &j.Subject, &j.LockKey, &j.MadeBy, &j.MadeByName, &j.Capacity, &site, &params, &j.State,
-		&j.Total, &j.Done, &j.BytesTotal, &j.BytesDone, &failed, &j.Error, &result, &j.Attempt, &j.Runner, &lease, &created, &started, &updated, &expires, &progressed); err != nil {
+		&j.Total, &j.Done, &j.BytesTotal, &j.BytesDone, &failed, &j.Error, &result, &j.Attempt, &j.Runner, &lease, &created, &started, &updated, &expires, &progressed, &j.Step, &notBefore, &j.Stalled); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -87,7 +92,7 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	j.Params, j.Result = json.RawMessage(params), json.RawMessage(result)
 	_ = json.Unmarshal([]byte(failed), &j.Failed)
 	j.LeaseUntil, j.Created, j.Started, j.Updated, j.Expires = msOrZero(lease), fromMS(created), msOrZero(started), fromMS(updated), msOrZero(expires)
-	j.Progressed = msOrZero(progressed)
+	j.Progressed, j.NotBefore = msOrZero(progressed), msOrZero(notBefore)
 	return &j, nil
 }
 
@@ -124,10 +129,11 @@ func InsertJob(ctx context.Context, q Q, j Job) error {
 	if j.State == "" {
 		j.State = JobQueued
 	}
-	_, err := q.Exec(ctx, `INSERT INTO jobs(`+jobCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := q.Exec(ctx, `INSERT INTO jobs(`+jobCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		j.ID, j.TenantID, j.Kind, j.Subject, j.LockKey, j.MadeBy, j.MadeByName, j.Capacity, b2i(j.SiteOnly), jsonOr(j.Params, "{}"), j.State,
 		j.Total, j.Done, j.BytesTotal, j.BytesDone, failedJSON(j.Failed), j.Error, jsonOr(j.Result, "{}"), j.Attempt, j.Runner, msOrZeroOf(j.LeaseUntil),
-		ms(j.Created), msOrZeroOf(j.Started), ms(j.Created), msOrZeroOf(j.Expires), msOrZeroOf(j.Progressed))
+		ms(j.Created), msOrZeroOf(j.Started), ms(j.Created), msOrZeroOf(j.Expires), msOrZeroOf(j.Progressed),
+		j.Step, msOrZeroOf(j.NotBefore), j.Stalled)
 	if err != nil && j.LockKey != "" && IsUnique(err) {
 		return ErrJobLocked
 	}
@@ -159,6 +165,27 @@ func ActiveJobs(ctx context.Context, q Q) ([]*Job, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanJobs(rows)
+}
+
+// JobsUnderWay returns the queued and running jobs of the kinds that have
+// recorded something of what they did (JobCheckpoint). The many that may wait
+// without having run are left out by the database: ten thousand of them
+// would take a good part of a second to read.
+func JobsUnderWay(ctx context.Context, q Q, kinds ...string) ([]*Job, error) {
+	args := make([]any, len(kinds))
+	for i, k := range kinds {
+		args[i] = k
+	}
+	rows, err := q.Query(ctx, `SELECT `+jobCols+` FROM jobs WHERE state IN ('queued', 'running') AND result <> '{}'
+		AND kind IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(kinds)), ", ")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanJobs(rows)
+}
+
+func scanJobs(rows *sql.Rows) ([]*Job, error) {
 	defer rows.Close()
 	var out []*Job
 	for rows.Next() {
@@ -175,7 +202,7 @@ func ActiveJobs(ctx context.Context, q Q) ([]*Job, error) {
 // which only one of two runners asking at once wins (false for the other, and
 // for a job that is not queued any more).
 func ClaimJob(ctx context.Context, q Q, id, runner string, now time.Time) (bool, error) {
-	res, err := q.Exec(ctx, `UPDATE jobs SET state = 'running', runner = ?, attempt = attempt + 1, started = ?, updated = ?, progressed = ? WHERE id = ? AND state = 'queued'`,
+	res, err := q.Exec(ctx, `UPDATE jobs SET state = 'running', runner = ?, attempt = attempt + 1, started = ?, updated = ?, progressed = ?, stalled = stalled + 1, not_before = 0 WHERE id = ? AND state = 'queued'`,
 		runner, ms(now), ms(now), ms(now), id)
 	if err != nil {
 		return false, err
@@ -184,11 +211,37 @@ func ClaimJob(ctx context.Context, q Q, id, runner string, now time.Time) (bool,
 	return n == 1, err
 }
 
-// JobProgress records how far a running job is, and when (progressed). It changes no indexed
+// JobProgress records how far a running job is (its step and counts), and when (progressed);
+// advanced says it got further than any run before, which clears stalled. It changes no indexed
 // column (not even updated), so on PostgreSQL it is a HOT update.
-func JobProgress(ctx context.Context, q Q, id string, done, bytesDone int64, failed []JobFailure, now time.Time) error {
-	res, err := q.Exec(ctx, `UPDATE jobs SET done = ?, bytes_done = ?, failed = ?, progressed = ? WHERE id = ? AND state = 'running'`, done, bytesDone, failedJSON(failed), ms(now), id)
+func JobProgress(ctx context.Context, q Q, j Job, advanced bool, now time.Time) error {
+	res, err := q.Exec(ctx, `UPDATE jobs SET step = ?, done = ?, total = ?, bytes_done = ?, bytes_total = ?, failed = ?, progressed = ?,
+		stalled = CASE WHEN ? = 1 THEN 0 ELSE stalled END WHERE id = ? AND state = 'running'`,
+		j.Step, j.Done, j.Total, j.BytesDone, j.BytesTotal, failedJSON(j.Failed), ms(now), b2i(advanced), j.ID)
 	return oneRow(res, err)
+}
+
+// DeferJob puts a running job back in the queue with how far it is, not to be started before
+// notBefore. A wait that is not counted takes back the claim's count in stalled.
+func DeferJob(ctx context.Context, q Q, j Job, notBefore time.Time, counted bool, now time.Time) error {
+	res, err := q.Exec(ctx, `UPDATE jobs SET state = 'queued', runner = '', progressed = 0, updated = ?, not_before = ?,
+		stalled = CASE WHEN ? = 0 AND stalled > 0 THEN stalled - 1 ELSE stalled END,
+		step = ?, done = ?, total = ?, bytes_done = ?, bytes_total = ?, failed = ? WHERE id = ? AND state = 'running'`,
+		ms(now), msOrZeroOf(notBefore), b2i(counted), j.Step, j.Done, j.Total, j.BytesDone, j.BytesTotal, failedJSON(j.Failed), j.ID)
+	return oneRow(res, err)
+}
+
+// JobCheckpoint writes the result of a running job ahead of its end: what a later run reads of
+// where this one was.
+func JobCheckpoint(ctx context.Context, q Q, id string, result []byte) error {
+	res, err := q.Exec(ctx, `UPDATE jobs SET result = ? WHERE id = ? AND state = 'running'`, jsonOr(result, "{}"), id)
+	return oneRow(res, err)
+}
+
+// LastJobOf returns the newest job of a kind on the subject, whatever became of it (ErrNotFound
+// when there is none). It reads jobs_subject.
+func LastJobOf(ctx context.Context, q Q, kind, subject string) (*Job, error) {
+	return scanJob(q.QueryRow(ctx, `SELECT `+jobCols+` FROM jobs WHERE subject = ? AND subject <> '' AND kind = ? ORDER BY created DESC, id DESC LIMIT 1`, subject, kind))
 }
 
 // EndJob records how a job ended, from the state it was in (from): a job that
@@ -380,4 +433,33 @@ func JobLockHeld(ctx context.Context, q Q, key string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// LastMoveDone is when the newest job of the kind on the subject that ended well
+// ended, leaving out those marked "exempt" in their params; ErrNotFound when
+// there is none.
+func LastMoveDone(ctx context.Context, q Q, kind, subject string) (time.Time, error) {
+	rows, err := q.Query(ctx, `SELECT updated, params FROM jobs WHERE subject = ? AND subject <> '' AND kind = ? AND state = ? ORDER BY updated DESC`, subject, kind, JobDone)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var at int64
+		var params string
+		if err := rows.Scan(&at, &params); err != nil {
+			return time.Time{}, err
+		}
+		var p struct {
+			Exempt bool `json:"exempt"`
+		}
+		if json.Unmarshal([]byte(params), &p) == nil && p.Exempt {
+			continue
+		}
+		return time.UnixMilli(at).UTC(), nil
+	}
+	if err := rows.Err(); err != nil {
+		return time.Time{}, err
+	}
+	return time.Time{}, ErrNotFound
 }

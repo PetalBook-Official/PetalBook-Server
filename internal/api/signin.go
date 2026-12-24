@@ -238,7 +238,12 @@ func (s *server) ssoStartJSON(c *call, kind, slug string) {
 	bp.Scoped = c.self != nil && auth.ScopedTo(c.self) != ""
 	if c.p != nil {
 		u := c.user()
-		bp.User = &u
+		bp.User, bp.Session = &u, c.p.SessionID
+		// Linking asks for a fresh session here as on its own route (accountLinkStart); a session for one
+		// organisation only is refused by SSOBegin, whatever its age.
+		if req.Intent == "link" && !bp.Scoped && !s.requireFresh(c) {
+			return
+		}
 	}
 	if req.Intent == "verify" && c.self != nil && c.self.Grant == nil {
 		// The session that asks, for an organisation it is an active member of: anything else is answered by

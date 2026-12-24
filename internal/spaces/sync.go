@@ -284,7 +284,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		if assetsName != "" {
 			n = 2
 		}
-		took, err := m.takeCreates(ctx, tenantID, n, assetsOptional)
+		took, err := m.takeCreates(ctx, tgt, tenantID, n, assetsOptional)
 		if err != nil {
 			return Info{}, err
 		}
@@ -293,7 +293,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		}
 		// What was reserved for repositories that are not made is given back.
 		reserved := took
-		defer func() { m.refundCreates(ctx, tenantID, reserved-madeRepos) }()
+		defer func() { m.refundCreates(ctx, tgt, tenantID, reserved-madeRepos) }()
 		plan = tgt.plan
 	} else if g.Create {
 		if plan, err = planCreate(ctx, gh, sc, userID, g.Owner); err != nil {
@@ -480,6 +480,17 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	m.mu.Unlock()
 	endStaging := func() { m.mu.Lock(); delete(m.staging, id); m.mu.Unlock() }
 	defer endStaging()
+	// The repositories are this space's from before the first connection until
+	// its rows are stored.
+	defer m.releaseRepos(id)
+	if err := m.claim(ctx, id, store.RoleContent, g.Provider, repo.ID, gh.RepoURL(repo.Owner, repo.Name)); err != nil {
+		return Info{}, failed(claimFailure(err))
+	}
+	if arepo != nil {
+		if err := m.claim(ctx, id, store.RoleAssets, g.Provider, arepo.ID, gh.RepoURL(arepo.Owner, arepo.Name)); err != nil {
+			return Info{}, failed(claimFailure(err))
+		}
+	}
 	row := store.Remote{SpaceID: id, URL: gh.RepoURL(repo.Owner, repo.Name), Branch: "main", CredType: CredConnection, Provider: g.Provider, State: store.RemoteOK,
 		Via: cred.Via, InstallationID: cred.InstallationID, RepoID: cred.RepoID, CredUserID: cred.UserID, Updated: m.opt.Now()}
 	if tgt != nil {
@@ -814,6 +825,10 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		}
 	}()
 	id := stg.ID()
+	defer m.releaseRepos(id)
+	if err := m.claim(ctx, id, store.RoleContent, store.ProviderGit, 0, remote.URL); err != nil {
+		return Info{}, err
+	}
 	enc, err := box.Seal(id, "token", []byte(req.Token))
 	if err != nil {
 		return Info{}, err

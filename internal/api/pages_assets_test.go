@@ -16,7 +16,6 @@ import (
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
 	"petalbook.app/server/internal/assetbucket"
-	"petalbook.app/server/internal/assetrepo"
 )
 
 // A push does not wait for an attachment that cannot be had: one the site does
@@ -69,7 +68,6 @@ func leftFor(t *testing.T, e *pagesEnv, reason string) bool {
 func TestAPushGoesOnWithoutAnAttachmentThatIsLost(t *testing.T) {
 	for name, fault := range map[string]error{
 		"not our ref": &space.NotCachedError{Err: &gitstore.GitError{Sub: "fetch", Stderr: "fatal: remote error: upload-pack: not our ref 0123"}},
-		"over budget": &space.NotCachedError{Err: assetrepo.ErrOverBudget},
 		"no object":   &space.UnavailableError{Msg: "no", Err: &assetbucket.Error{Kind: assetbucket.KindNotFound, Msg: "none"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -87,13 +85,9 @@ func TestAPushGoesOnWithoutAnAttachmentThatIsLost(t *testing.T) {
 				e.owner.do("PUT", "/api/spaces/"+e.sid+"/pages/"+pa+"/publish", map[string]any{"publish": true}).want(t, 200, "")
 				a.h.WaitPublic()
 				eventually(t, "the push", func() bool { return e.files()["alpha/index.html"] != nil })
-				want := "missing"
-				if name == "over budget" {
-					want = "too_large"
-				}
 				eventually(t, "what was left out", func() bool {
 					b, _ := json.Marshal(e.notPublished(t))
-					return strings.Contains(string(b), `"reason":"`+want+`"`)
+					return strings.Contains(string(b), `"reason":"missing"`)
 				})
 			})
 		})

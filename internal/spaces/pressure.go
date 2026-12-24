@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"petalbook.app/server/internal/assetcache"
 	"petalbook.app/server/internal/store"
 )
 
@@ -267,6 +268,27 @@ func (m *Manager) attachmentCap() int64 {
 	return max(c, 1)
 }
 
+// attachmentRule is what the attachment cache keeps, by the settings.
+func (m *Manager) attachmentRule() assetcache.Rule {
+	a := m.Storage().Advanced
+	return assetcache.Rule{Mode: a.AttachmentCacheMode, MaxFile: a.AttachmentCacheMaxFileBytes, Days: a.AttachmentCacheDays}
+}
+
+// smallHold is a file so small that room for it is not asked: the pictures of a
+// page are shown also when the disk is down to its reserve.
+const smallHold = 8 << 20
+
+// attachmentRoom says whether the disk has room for a temporary file of an
+// attachment that will have file bytes, more being what all of them still need:
+// the emergency reserve is left alone.
+func (m *Manager) attachmentRoom(file, more int64) bool {
+	if file <= smallHold {
+		return true
+	}
+	_, free, ok := m.diskUsage()
+	return !ok || int64(free)-more >= m.ReserveBytes()
+}
+
 // ReserveBytes is the emergency reserve: advanced.reserveBytes, or the larger
 // of 5% of the budget and 2 GiB. Only text saves and restores someone asked
 // for may use it.
@@ -403,6 +425,10 @@ func (m *Manager) pressureRound(ctx context.Context, reclaim bool) error {
 	if err != nil {
 		return err
 	}
+	if c := m.AssetCache(); reclaim && c != nil {
+		// Its days and what it keeps are settings of their own, in either mode.
+		c.Sweep()
+	}
 	if reclaim && p.Mode == ModeAuto {
 		m.reclaim(ctx)
 	}
@@ -448,6 +474,7 @@ func (m *Manager) measure(ctx context.Context) (*Pressure, error) {
 	p.Used = PressureUsed{Clones: sums.CloneBytes, Indexes: sums.IndexBytes, Recycle: recycle, Exports: exports, Temp: m.tempBytes()}
 	if c := m.AssetCache(); c != nil {
 		p.Used.AttachmentCache = c.Total()
+		p.Used.Temp += c.HeldBytes()
 	}
 	total, free, ok := m.diskUsage()
 	if ok {

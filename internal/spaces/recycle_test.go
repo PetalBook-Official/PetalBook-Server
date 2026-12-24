@@ -467,6 +467,7 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 			"reports":              "a report outlives the space it is about, its copy kept (no foreign key); it goes with its days",
 			"publish_takedowns":    "an administrator's takedown, kept on purpose with no foreign key and apart from space_publish: it survives the bin and a restore, and only the administrator lifts it",
 			"role_grants":          "a custom role held in a space names it with no foreign key, and is kept while the space is in the bin",
+			"remote_attempts":      "the sealed token of a connection under way or just failed: it goes with the space's row, and a restored space is connected again by hand",
 			"tenant_move_after":    "what is left to do after a move between organisations: the job that moved the space does it, and a space in the bin needs none of it"}
 		for rows.Next() {
 			var n string

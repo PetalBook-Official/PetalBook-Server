@@ -21,6 +21,7 @@ import (
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/hostname"
+	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
@@ -357,6 +358,7 @@ type sharedPageResp struct {
 	ReadOnly   string                  `json:"readOnly,omitempty"`
 	EditTitle  *bool                   `json:"editTitle,omitempty"`
 	StoreAfter int                     `json:"storeAfter,omitempty"`
+	MaxUpload  int64                   `json:"maxUpload,omitempty"`
 	Draft      *sharedDraftResp        `json:"draft,omitempty"`
 	Committed  *localapi.CommittedResp `json:"committed,omitempty"`
 	TextRev    string                  `json:"textRev,omitempty"`
@@ -480,6 +482,7 @@ func (s *server) sharedTextOf(c *call, g spaces.PageGrounds, sp *space.Space, p 
 	if access == "edit" {
 		s.sharedPages.given.add(editorKey(c.user().ID, spaceID, p.ID), t.shown.Given())
 		out.EditTitle, out.StoreAfter = &g.Title, sharedStoreAfter
+		out.MaxUpload = s.pageFileLimit(c.r.Context(), g, &c.p.User)
 		if g.Budget {
 			out.StoreAfter = linkStoreAfter
 		}
@@ -660,7 +663,15 @@ func (s *server) getSharedFile(c *call) {
 		noSuchShared(c.w)
 		return
 	}
-	if err := localapi.ServeFile(c.w, c.r, sp, rel); err != nil {
+	s.nameReader(c)
+	err = localapi.ServeFile(pubsite.Paced(c.w), c.r, sp, rel, func(err error) {
+		s.log.Warn("could not pass an attachment of a shared page through", "space", spaceID, "error", err, "cause", errors.Unwrap(err))
+	})
+	switch {
+	case err == nil:
+	case c.r.Context().Err() != nil:
+		panic(http.ErrAbortHandler) // the reader left
+	default:
 		s.failShared(c, err)
 	}
 }
