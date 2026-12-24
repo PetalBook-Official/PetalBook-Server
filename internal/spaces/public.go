@@ -179,7 +179,12 @@ func openFrom(b space.AssetBackend, ctx context.Context, below string) (*os.File
 // hasPublicPages says whether the space has made a page public: it is then not
 // evicted, so what its public pages show stays on the server.
 func (m *Manager) hasPublicPages(ctx context.Context, id string) (bool, error) {
-	return store.HasPublicPages(ctx, m.opt.Store.Q(), id)
+	has, err := store.HasPublicPages(ctx, m.opt.Store.Q(), id)
+	if err != nil || has {
+		return has, err
+	}
+	// Nor is one with a page that anyone opened by a link lately: strangers must not make the server restore it.
+	return store.HasOpenedPages(ctx, m.opt.Store.Q(), id, m.opt.Now().AddDate(0, 0, -linkHoldDays))
 }
 
 // CloseSpace flushes and closes the space if it is open and nobody holds it

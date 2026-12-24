@@ -122,7 +122,7 @@ func (s *Service) SharingRule(ctx context.Context, tenant string) (SharingRule, 
 	if def == nil || open == nil || edit == nil {
 		return SharingRule{}, &Error{Code: CodeNotFound, Msg: "no such setting"}
 	}
-	r := SharingRule{open: open.Value == SharingOrganization, edit: edit.Value == SharingOrganization, value: accessOfSetting(def.Value)}
+	r := SharingRule{open: StepOf(open.Value) >= StepOrganization, edit: edit.Value == SharingOrganization, value: accessOfSetting(def.Value)}
 	r.may[AccessNone] = true
 	if def.Below.Mode == Lock {
 		r.Forced, r.forced = true, r.value
@@ -146,6 +146,63 @@ func (s *Service) SharingRule(ctx context.Context, tenant string) (SharingRule, 
 		r.reason = &SharingReason{Key: SharingSpaceDefault, By: by, Mode: def.Below.Mode, Note: def.Below.Note}
 	}
 	return r, nil
+}
+
+// Step is who may read one page beside the people of its space (Core's
+// docs/api.md, "Sharing one page, and links"). A larger one is wider and
+// includes the narrower.
+type Step int8
+
+const (
+	StepMembers Step = iota
+	StepOrganization
+	StepSignedIn
+	StepAnyone
+)
+
+// String is the word the API and SharingMaxOpen say.
+func (s Step) String() string {
+	switch s {
+	case StepOrganization:
+		return SharingOrganization
+	case StepSignedIn:
+		return SharingSignedIn
+	case StepAnyone:
+		return SharingAnyone
+	}
+	return SharingMembers
+}
+
+// StepOf is the step a word names; one that is none of them names the narrowest.
+func StepOf(v any) Step {
+	switch v {
+	case SharingOrganization:
+		return StepOrganization
+	case SharingSignedIn:
+		return StepSignedIn
+	case SharingAnyone:
+		return StepAnyone
+	}
+	return StepMembers
+}
+
+// PageLimit is the widest step the settings allow for the pages of the tenant's
+// spaces (the personal home has the site's), and the setting that says so, nil
+// when every step is allowed. It reads the cached settings: no query.
+func (s *Service) PageLimit(ctx context.Context, tenant string) (Step, *SharingReason, error) {
+	m, err := s.For(ctx, tenant)
+	if err != nil {
+		return StepMembers, nil, err
+	}
+	open := m[SharingMaxOpen]
+	if open == nil {
+		return StepMembers, nil, &Error{Code: CodeNotFound, Msg: "no such setting"}
+	}
+	max := StepOf(open.Value)
+	if max == StepAnyone {
+		return max, nil, nil
+	}
+	return max, limitReason(open), nil
 }
 
 func byLayer(l Layer) Layer {

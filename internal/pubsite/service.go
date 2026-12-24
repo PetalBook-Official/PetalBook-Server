@@ -156,6 +156,8 @@ type siteEntry struct {
 	site store.PublishSite
 	ok   bool
 	at   time.Time
+	// asked: the files are missing and were asked for.
+	asked bool
 }
 
 // New makes the service. Nothing runs until Start.

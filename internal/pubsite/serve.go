@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -238,6 +239,17 @@ func (s *Service) siteOf(ctx context.Context, name string) (store.PublishSite, b
 	}
 	if !e.ok || !s.serves(ctx, e.site.Tenant, e.site.PublishRow, e.site.Off) {
 		return store.PublishSite{}, false
+	}
+	// The layers above turned serving off for a while, and a pass in between removed the files: they are made
+	// again, asked for once in the life of the entry.
+	if _, err := os.Stat(s.storeDir(e.site.SpaceID)); err != nil && errors.Is(err, fs.ErrNotExist) && !e.asked {
+		e.asked = true
+		s.mu.Lock()
+		if cur, ok := s.sites[name]; ok && cur.at.Equal(e.at) {
+			s.sites[name] = e
+		}
+		s.mu.Unlock()
+		s.Request(e.site.SpaceID)
 	}
 	return e.site, true
 }
