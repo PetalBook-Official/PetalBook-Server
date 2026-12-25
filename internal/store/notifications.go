@@ -57,7 +57,7 @@ const (
 	NotifyModerationNotice       = userstate.NotifyModerationNotice
 	NotifyAnnouncement           = userstate.NotifyAnnouncement
 	NotifyPageShared             = userstate.NotifyPageShared
-	NotifyOfflineCopyRemoval     = "offline_copy_removal"
+	NotifyOfflineCopyRemoval     = userstate.NotifyOfflineCopyRemoval
 )
 
 // NotifyKind is one entry of the registry.
