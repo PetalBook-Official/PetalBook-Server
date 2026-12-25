@@ -33,6 +33,8 @@ var scopeAllowlist = map[string]string{
 	// --- blocks and invitations: a person's own rows, or a space's they opened (blocks.go, spaceinvites.go) ---
 	"BlockPerson":      "one person's own block of an account anywhere on the server; it answers the name their own list shows",
 	"LockPeopleShared": "locks the rows of people already found, by id, for the transaction that reaches them",
+	"PagesSharedBy":    "the pages one person shared with another by name, asked by the one they are shared with",
+	"ViewerCannotOwn":  "one space and one person by id, joined on the space's own tenant",
 	"CommonSpaces":     "the spaces of the personal home two people are direct members of, asked by one of the two",
 	"StandingByEmail":  "one person of the personal home by a whole address they hold verified (moderation.md, 15, decision 3)",
 	"InviteToSpace":    "INSERT ... SELECT joining the space and the person of the personal home",

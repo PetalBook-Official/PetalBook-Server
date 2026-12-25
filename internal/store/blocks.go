@@ -174,6 +174,7 @@ func UnblockPerson(ctx context.Context, q Q, userID, blocked string) error {
 type CommonSpace struct {
 	ID, Name        string
 	MyRole, TheirAs string
+	Disabled        bool
 	// OwnedWithoutMe and OwnedWithoutThem say whether an owner who can sign in stays
 	// when the one or the other goes.
 	OwnedWithoutMe, OwnedWithoutThem bool
@@ -184,7 +185,7 @@ type CommonSpace struct {
 func CommonSpaces(ctx context.Context, q Q, me, other string, limit int) ([]CommonSpace, error) {
 	const stays = `CASE WHEN EXISTS (SELECT 1 FROM space_members x JOIN users u ON u.id = x.user_id AND u.deleted_at IS NULL
 		WHERE x.space_id = s.id AND x.role = 'owner' AND x.user_id <> ? AND u.disabled = 0) THEN 1 ELSE 0 END`
-	rows, err := q.Query(ctx, `SELECT s.id, s.name, m.role, o.role, `+stays+`, `+stays+`
+	rows, err := q.Query(ctx, `SELECT s.id, s.name, m.role, o.role, s.disabled, `+stays+`, `+stays+`
 		FROM space_members m JOIN space_members o ON o.space_id = m.space_id AND o.user_id = ? JOIN spaces s ON s.id = m.space_id
 		WHERE m.user_id = ? AND s.tenant_id = '`+DefaultTenantID+`' AND s.personal_of IS NULL ORDER BY s.name_key, s.id LIMIT ?`, me, other, other, me, limit)
 	if err != nil {
@@ -194,23 +195,31 @@ func CommonSpaces(ctx context.Context, q Q, me, other string, limit int) ([]Comm
 	var out []CommonSpace
 	for rows.Next() {
 		var c CommonSpace
-		var a, b int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.MyRole, &c.TheirAs, &a, &b); err != nil {
+		var off, a, b int64
+		if err := rows.Scan(&c.ID, &c.Name, &c.MyRole, &c.TheirAs, &off, &a, &b); err != nil {
 			return nil, err
 		}
+		c.Disabled = off != 0
 		c.OwnedWithoutMe, c.OwnedWithoutThem = a != 0, b != 0
 		out = append(out, c)
 	}
 	return out, rows.Err()
 }
 
-// SharedPageRef is a page somebody shared with a person by name.
-type SharedPageRef struct{ SpaceID, PageID, Title string }
+// SharedPageRef is a page somebody shared with a person by name, and where its
+// space is.
+type SharedPageRef struct {
+	SpaceID, PageID, Title string
+	Tenant                 string
+	Personal               bool
+}
 
 // PagesSharedBy are the pages by shared with the person by name, the last first, at
-// most limit.
+// most limit; none that is gone or of a disabled space. Whether the settings let the
+// person read one still is the caller's to ask.
 func PagesSharedBy(ctx context.Context, q Q, userID, by string, limit int) ([]SharedPageRef, error) {
-	rows, err := q.Query(ctx, `SELECT n.space_id, n.page_id, p.title FROM page_shares n JOIN page_sharing p ON p.space_id = n.space_id AND p.page_id = n.page_id
+	rows, err := q.Query(ctx, `SELECT n.space_id, n.page_id, p.title, s.tenant_id, CASE WHEN s.personal_of IS NULL THEN 0 ELSE 1 END
+		FROM page_shares n JOIN page_sharing p ON p.space_id = n.space_id AND p.page_id = n.page_id JOIN spaces s ON s.id = n.space_id AND s.disabled = 0
 		WHERE n.user_id = ? AND n.shared_by = ? AND p.gone_at IS NULL ORDER BY n.created DESC, n.space_id DESC, n.page_id DESC LIMIT ?`, userID, by, limit)
 	if err != nil {
 		return nil, err
@@ -219,9 +228,11 @@ func PagesSharedBy(ctx context.Context, q Q, userID, by string, limit int) ([]Sh
 	var out []SharedPageRef
 	for rows.Next() {
 		var p SharedPageRef
-		if err := rows.Scan(&p.SpaceID, &p.PageID, &p.Title); err != nil {
+		var own int64
+		if err := rows.Scan(&p.SpaceID, &p.PageID, &p.Title, &p.Tenant, &own); err != nil {
 			return nil, err
 		}
+		p.Personal = own != 0
 		out = append(out, p)
 	}
 	return out, rows.Err()

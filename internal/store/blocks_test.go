@@ -538,14 +538,14 @@ func TestWhatTwoPeopleStillShare(t *testing.T) {
 		homeSpace(t, st, "HOME3", "b", "a")
 		homeSpace(t, st, "HOME4", "b", "c")
 		l, err := store.CommonSpaces(ctx, q, "a", "b", 200)
-		if err != nil || fmt.Sprintf("%+v", l) != "[{ID:HOME2 Name:HOME2 MyRole:owner TheirAs:editor OwnedWithoutMe:false OwnedWithoutThem:true} {ID:HOME3 Name:HOME3 MyRole:editor TheirAs:owner OwnedWithoutMe:true OwnedWithoutThem:false}]" {
+		if err != nil || fmt.Sprintf("%+v", l) != "[{ID:HOME2 Name:HOME2 MyRole:owner TheirAs:editor Disabled:false OwnedWithoutMe:false OwnedWithoutThem:true} {ID:HOME3 Name:HOME3 MyRole:editor TheirAs:owner Disabled:false OwnedWithoutMe:true OwnedWithoutThem:false}]" {
 			t.Fatalf("%+v %v", l, err)
 		}
 		for i, p := range []string{"P1", "P2", "P3"} {
 			noErr(t, store.KeepPage(ctx, q, "HOME", p, "Title "+p, blockT0))
 			noErr(t, store.PutPageShare(ctx, q, "HOME", p, "a", false, []string{"b", "b", "c"}[i], blockT0.Add(time.Duration(i)*time.Minute)))
 		}
-		if l, err := store.PagesSharedBy(ctx, q, "a", "b", 200); err != nil || fmt.Sprint(l) != "[{HOME P2 Title P2} {HOME P1 Title P1}]" {
+		if l, err := store.PagesSharedBy(ctx, q, "a", "b", 200); err != nil || fmt.Sprint(l) != "[{HOME P2 Title P2 0000000000 false} {HOME P1 Title P1 0000000000 false}]" {
 			t.Fatal(l, err)
 		}
 	})
