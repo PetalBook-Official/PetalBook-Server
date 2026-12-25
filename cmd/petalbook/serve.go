@@ -29,6 +29,7 @@ import (
 	"petalbook.app/core/engine/index"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/appui"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/avatar"
@@ -64,7 +65,10 @@ type serveConfig struct {
 	// the apps; interfaceKey and interfaceReserve are the public keys of the lists.
 	interfaceDir, interfaceKey, interfaceReserve string
 	// tenantHostBase is --tenant-host-base: {slug}.<base> serves each organisation.
-	tenantHostBase                             string
+	tenantHostBase string
+	// appleApp and androidApps are --apple-app-id and --android-app.
+	appleApp                                   string
+	androidApps                                []string
 	trustedProxies                             []string
 	commitIdle, commitMax, draftIdle, draftMax time.Duration
 	// maxSpaces is how many spaces one user may own (0: no limit); spaceIdle
@@ -183,6 +187,8 @@ password, prefer PETALBOOK_DATABASE and note that the URL is never logged.`,
 	f.StringVar(&c.publicURL, "public-url", "", "accounts mode: the address people use, e.g. https://notes.example.com (decides whether cookies are Secure, and is accepted as the server's own origin; required for providers)")
 	f.StringVar(&c.publishURL, "publish-url", "", "accounts mode: serve public pages only on this host, e.g. https://pub.example.com (the app's host then sends /p/ there, and the app's cookies never go with a public page; needs --public-url)")
 	f.StringVar(&c.tenantHostBase, "tenant-host-base", "", "accounts mode: serve every organisation also at {slug}.<this host>, e.g. notes.example.com (a wildcard DNS name and certificate the operator provides; needs --public-url); an organisation's administrators may add hosts of their own, which a reverse proxy asks GET /api/tls/allowed?domain= about")
+	f.StringVar(&c.appleApp, "apple-app-id", "", "accounts mode: the PetalBook app for iPhone and iPad that belongs to this server, as TEAMID.bundle.id (without it that app cannot sign in with a provider or a passkey here; needs an https --public-url)")
+	f.StringArrayVar(&c.androidApps, "android-app", nil, "accounts mode: the PetalBook app for Android that belongs to this server, as package:sha256[,sha256] with the fingerprints of its signing certificates (repeatable; without it that app cannot sign in with a provider or a passkey here; needs an https --public-url)")
 	f.StringVar(&c.interfaceDir, "interface-dir", "", "accounts mode: the folder of the signed interface updates for the apps, <platform>.list and <platform>/<version>.zip as Core's scripts/interface makes them; served at /app/ui/ (without it no updates are offered; needs --interface-key)")
 	f.StringVar(&c.interfaceKey, "interface-key", "", "accounts mode: the public key in use for the lists in --interface-dir, 64 hex digits (never the private key: the server does not need it)")
 	f.StringVar(&c.interfaceReserve, "interface-reserve-key", "", "accounts mode: the public key in reserve for the lists in --interface-dir, 64 hex digits; once a list signed with it was offered, lists of --interface-key are refused")
@@ -235,6 +241,7 @@ type checked struct {
 	publishURL string
 	// tenantHostBase is --tenant-host-base, normalised (host[:port]); "" if none.
 	tenantHostBase string
+	apps           apphost.Apps
 	interfaceKeys  appui.Keys
 	proxies        []netip.Prefix
 	accounts       bool
@@ -316,6 +323,9 @@ func (c serveConfig) check() (*checked, error) {
 		if c.interfaceDir != "" || c.interfaceKey != "" || c.interfaceReserve != "" {
 			return nil, errors.New("--interface-dir, --interface-key and --interface-reserve-key are for accounts mode (--data)")
 		}
+		if c.appleApp != "" || len(c.androidApps) > 0 {
+			return nil, errors.New("--apple-app-id and --android-app are for accounts mode (--data)")
+		}
 		return &out, nil
 	}
 	if (c.interfaceDir == "") != (c.interfaceKey == "") || c.interfaceDir == "" && c.interfaceReserve != "" {
@@ -330,6 +340,12 @@ func (c serveConfig) check() (*checked, error) {
 		if out.publicURL, err = parsePublicURL(c.publicURL); err != nil {
 			return nil, err
 		}
+	}
+	if out.apps, err = apphost.Parse(c.appleApp, c.androidApps); err != nil {
+		return nil, err
+	}
+	if (c.appleApp != "" || len(c.androidApps) > 0) && !strings.HasPrefix(out.publicURL, "https://") {
+		return nil, errors.New("--apple-app-id and --android-app need an https --public-url: phones tie an app to no other")
 	}
 	if c.publishURL != "" {
 		if out.publishURL, err = parsePublicURL(c.publishURL); err != nil {
@@ -558,7 +574,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		fgs.SetHostAllowed(mgr.HostAllowed)
 		ghm.SetHostAllowed(mgr.HostAllowed)
 		conns.OnChange(func(_, userID string) { mgr.ConnectionFixed(userID) })
-		if svc, err = auth.New(ctx, auth.Config{Store: st, Spaces: mgr, PublicURL: cfg.publicURL, URLFor: hosts.URLFor, ServesHost: hosts.Serves, TrustedProxies: cfg.proxies,
+		if svc, err = auth.New(ctx, auth.Config{Store: st, Spaces: mgr, PublicURL: cfg.publicURL, PasskeyOrigins: cfg.apps.PasskeyOrigins(), URLFor: hosts.URLFor, ServesHost: hosts.Serves, TrustedProxies: cfg.proxies,
 			HTTPClient: c.oidcHTTPClient, RemoteUnsafe: c.remoteUnsafe, Password: passwordParams, Logger: log, OrgDomains: dom.OfTenant, ManagedDomain: dom.Managed,
 			RouteDomain: dom.Route, RoutedProviders: dom.RoutedProviders, JoinDomain: dom.Join, JoiningTenants: dom.JoiningTenants}); err != nil {
 			return err
@@ -620,7 +636,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		todoSched = todos.New(todos.Config{Store: st, Spaces: mgr, Mail: todos.FromAuth(svc), Critical: mgr.Critical, Log: log})
 		mgr.SetTodosWake(func() { todoSched.Wake(time.Time{}) })
 	}
-	handler := api.New(api.Options{Todos: todoSched, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
+	handler := api.New(api.Options{Todos: todoSched, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, Apps: cfg.apps, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
 		RestrictHost: loopback, AllowOrigins: cfg.origins, Logger: log, Domains: dom, Avatars: avatar.NewFetcher(c.remoteUnsafe)})
 	var webOpts []webui.Option
 	if svc != nil {

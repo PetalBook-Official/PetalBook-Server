@@ -407,6 +407,8 @@ var scopedAllowed = map[string]bool{
 	"POST /api/auth/saml/{slug}/acs": true, "GET /api/auth/saml/{slug}/metadata": true,
 	"POST /api/auth/passkey/begin": true, "POST /api/auth/passkey/finish": true,
 	"POST /api/session/verify/passkey/begin": true, "POST /api/session/verify/passkey/finish": true,
+	// An app signs in with it, and is for that organisation too (appproofs_test.go).
+	"POST /api/app/signin": true, "POST /api/app/signin/finish": true,
 	"GET /api/announcements/{id}": true, "POST /api/announcements/{id}/close": true,
 }
 

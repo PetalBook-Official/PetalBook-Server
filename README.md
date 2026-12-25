@@ -97,6 +97,20 @@ mount a host directory on `/data`, pass `--user` with a user that can write it.
 The binaries and image of a release are built when a `v*` tag is pushed
 (`.github/workflows/release.yml`).
 
+**The apps for phones.** An app signs in through a provider (Google, GitHub, an
+organization's single sign-on) or with a passkey only on a server that names it. Take the
+team and bundle id from the Apple developer account, and the package and the SHA-256
+fingerprints of its signing certificates from the Android build or the store's console:
+
+```bash
+./petalbook serve --data ~/petalbook-data --public-url https://notes.example.com \
+  --apple-app-id <TEAMID.bundle.id> --android-app <package>:<sha256>[,<sha256>]
+```
+
+`--android-app` can be repeated; the environment variables are `PETALBOOK_APPLE_APP_ID` and
+`PETALBOOK_ANDROID_APP`. The address has to be https and reachable from the internet, as
+Apple and Google read the files at `/.well-known/` from it.
+
 **Interface updates for the apps.** Only the server the apps are built for needs
 this; without it `/app/ui/` answers that nothing is offered. The files are made
 and signed on another machine with Core's `scripts/interface` ([its

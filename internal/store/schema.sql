@@ -232,11 +232,14 @@ CREATE TABLE sessions (
   -- The default tenant's entry also holds when the person last verified themselves
   -- again in this session (rv, epoch ms) and how (rvby: password|passkey|email):
   -- the step-up of high-risk actions, which counts for ten minutes and never slides.
-  -- Times are epoch milliseconds. client is web, or signin for the unfinished
-  -- sign-in of an app, which reaches only what the sign-in still needs (internal/api/appsignin.go).
+  -- Times are epoch milliseconds. client is web, signin for the unfinished
+  -- sign-in of an app, which reaches only what the sign-in still needs (internal/api/appsignin.go), or
+  -- app for the session of the page in an app: device_id is then its app_devices row, with which it
+  -- ends ('' for every other; no foreign key: a device is never deleted before it has ended).
   current_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
   proofs         TEXT COLLATE "C" NOT NULL DEFAULT '{}',
   client         TEXT COLLATE "C" NOT NULL DEFAULT 'web',
+  device_id      TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- What the client said it is (the PetalBook-Client header; '' when not known) and, for a browser, its name
   -- worked out from the User-Agent. For diagnosis and counts, never a permission: anybody can write it. client_day is the last
   -- UTC day ('YYYY-MM-DD') the session was counted in site_client_daily.
@@ -250,6 +253,7 @@ CREATE TABLE sessions (
 CREATE INDEX sessions_user ON sessions(user_id, last_used);
 CREATE INDEX sessions_last_used ON sessions(last_used);
 CREATE INDEX sessions_created ON sessions(created);
+CREATE INDEX sessions_device ON sessions(device_id, created) WHERE device_id <> '';
 
 -- Why a session ended without the person signing out (the sign-in page says so
 -- when they come back). One row is kept for 30 days with the SHA-256 of the
@@ -1096,7 +1100,7 @@ CREATE INDEX credential_ends_until ON credential_ends(until);
 -- One installed app that signed in, and the sign-in it holds: there is one for each, so both are one row, and the id is what
 -- its tokens name. platform is desktop, ios or android; signed_in is when the person last signed in on it (what the longest
 -- age counts from), last_seen its last refresh. proofs is as in sessions: what the sign-in proved, and what an organization no
--- longer counts. refresh_hash is the one live refresh token's, of the generation refresh_gen; refresh_prev the one's it took
+-- longer counts. current_tenant is the organization its page last chose, for the page's next session. refresh_hash is the one live refresh token's, of the generation refresh_gen; refresh_prev the one's it took
 -- the place of, which stays good until the live one is presented, since its answer may have been lost; tokens of a generation
 -- below refresh_floor are of an earlier sign-in on the same device. An ended row is kept 90 days (400 when its copies are to
 -- be removed) to tell the device why (end_reason) and what becomes of its copies (end_copies: keep, release or remove).
@@ -1110,7 +1114,10 @@ CREATE TABLE app_devices (
   created       BIGINT NOT NULL,
   signed_in     BIGINT NOT NULL,
   last_seen     BIGINT NOT NULL,
+  -- The provider the person signed in through, '' for none (no foreign key: its deletion ends the sign-in).
+  provider_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
   proofs        TEXT COLLATE "C" NOT NULL DEFAULT '{}',
+  current_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
   refresh_hash  TEXT COLLATE "C" NOT NULL,
   refresh_gen   BIGINT NOT NULL DEFAULT 0,
   refresh_prev  TEXT COLLATE "C" NOT NULL DEFAULT '',
@@ -1124,6 +1131,7 @@ CREATE INDEX app_devices_user ON app_devices(user_id, ended, created);
 CREATE INDEX app_devices_seen ON app_devices(last_seen) WHERE ended = 0;
 CREATE INDEX app_devices_signed_in ON app_devices(signed_in) WHERE ended = 0;
 CREATE INDEX app_devices_ended ON app_devices(ended) WHERE ended > 0;
+CREATE INDEX app_devices_provider ON app_devices(provider_id) WHERE ended = 0 AND provider_id <> '';
 
 -- The copies of spaces that devices keep to read without a network: one row for a person, a space and an installation of an
 -- app (install, an id the app made). The space and its organization are no foreign keys: the row outlives both, and so tells
@@ -1540,6 +1548,20 @@ CREATE TABLE saml_sessions (
   session_index     TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 CREATE INDEX saml_sessions_name ON saml_sessions(provider_id, name_id);
+
+-- What a device proved through a SAML provider keeps of it, as saml_sessions does for a session: a logout that the
+-- identity provider asks for finds the device by it. tenant_id is whose proof it is (see sessions.proofs): the default
+-- tenant's is the sign-in, with which the device ends; an organization's is taken from the device. It goes when the
+-- sign-in of the device ends.
+CREATE TABLE app_device_saml (
+  device_id     TEXT COLLATE "C" NOT NULL REFERENCES app_devices(id) ON DELETE CASCADE,
+  tenant_id     TEXT COLLATE "C" NOT NULL,
+  provider_id   TEXT COLLATE "C" NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+  name_id       TEXT COLLATE "C" NOT NULL,
+  session_index TEXT COLLATE "C" NOT NULL DEFAULT '',
+  PRIMARY KEY (device_id, tenant_id)
+);
+CREATE INDEX app_device_saml_name ON app_device_saml(provider_id, name_id);
 
 -- A person's account at a provider: one per (provider, person), and one person
 -- per (provider, subject). subject is the OIDC sub, the SAML NameID, or the

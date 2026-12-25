@@ -27,6 +27,7 @@ func (a *acc) beginApp(t *testing.T, in obj) *client {
 	r := a.newClient("").do("POST", "/api/app/signin", in).want(t, 200, "")
 	c := a.newClient("")
 	c.headers[signinHeader] = r.body["secret"].(string)
+	c.attempt, _ = r.body["attempt"].(string)
 	if !strings.HasPrefix(c.headers[signinHeader], "pbs_") || r.body["attempt"] == "" || r.body["expires"] == "" {
 		t.Fatalf("%s", r.raw)
 	}
@@ -318,6 +319,24 @@ func TestWhatEndsAnApp(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantRefused(t, p.refreshWith(p.refresh), "account_deleted", "remove")
+	})
+}
+
+// A sign-in that still needs an agreement says to which terms, so that the page can ask.
+func TestASignInOfAnAppSaysWhichTermsItNeeds(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		newTeam(t, a)
+		root.putSetting("legal.version", "v2").want(t, 200, "")
+		c := a.beginApp(t, phoneApp())
+		c.do("POST", "/api/login", good("victor")).want(t, 200, "")
+		r := c.do("POST", "/api/app/signin/finish", obj{}).want(t, 409, "signin_unfinished")
+		if r.body["needs"] != "terms" || r.body["layer"] != "site" || r.body["version"] != "v2" || r.body["termsUrl"] == nil || r.body["privacyUrl"] == nil {
+			t.Fatalf("%s", r.raw)
+		}
+		c.do("POST", "/api/account/terms", obj{"layer": "site", "version": "v2"}).want(t, 200, "")
+		appOf(t, a, c.do("POST", "/api/app/signin/finish", obj{}).want(t, 200, ""))
 	})
 }
 

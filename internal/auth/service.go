@@ -72,6 +72,9 @@ type Config struct {
 	// scheme decides whether cookies are Secure. May be empty (plain http,
 	// loopback or testing) unless a provider is configured.
 	PublicURL string
+	// PasskeyOrigins are the origins besides PublicURL's that a passkey may be used from:
+	// those of the server's own apps (apphost.Apps.PasskeyOrigins).
+	PasskeyOrigins []string
 	// URLFor is the address (scheme://host, no trailing slash) an organisation
 	// is served at: its slug host or a host of its own (5.14). Nil: PublicURL
 	// for everyone. Mail links, callbacks and webhooks of an organisation ask
@@ -209,6 +212,9 @@ type Service struct {
 	// not one held for a new password); nil: nobody is told.
 	onSignIn func(ctx context.Context, userID string)
 
+	// appWatch is told of the devices of apps (WatchApps).
+	appWatch atomic.Pointer[AppWatch]
+
 	// adminMu serialises changes that must keep one enabled administrator.
 	adminMu sync.Mutex
 	// credMu serialises changes that must keep one way to sign in, or the
@@ -283,7 +289,9 @@ type cachedSession struct {
 	// restricted: the session of a disabled account (restricted.go).
 	restricted bool
 	signIn     bool // of ClientSignIn
-	loaded     time.Time
+	// device and platform are those of the app whose page's session it is (ClientApp).
+	device, platform string
+	loaded           time.Time
 	// The organisation the session last chose and its proofs (3.7), as read
 	// with the session. The map is replaced whole, never changed in place: a
 	// request holds it without the lock.
@@ -326,6 +334,9 @@ type Principal struct {
 	// SignIn: the session is an app's sign-in on its way (apps.go). It reaches only what
 	// finishing that needs.
 	SignIn bool
+	// Device is the device of the app whose page's session it is (apps.go), and Platform
+	// that app's; "" for any other session.
+	Device, Platform string
 	// Access is what the person holds outside the content of spaces: their
 	// permission keys (internal/authz). A grant never widens it, and no route
 	// outside a space takes a grant.
@@ -364,8 +375,9 @@ type Grant struct {
 	Proof store.Proof
 	set   map[string]struct{}
 	// Platform is the platform of an app (GrantApp), and all says that the grant names
-	// every space its person reaches.
+	// every space its person reaches. floor is that of the app's access token.
 	Platform string
+	floor    int64
 	all      bool
 }
 
@@ -616,8 +628,11 @@ func (s *Service) SessionCookie(ctx context.Context, token string) *http.Cookie 
 				max = m
 			}
 		}
-		if restrictedMethod(row.Method) {
+		switch {
+		case restrictedMethod(row.Method):
 			max = min(max, RestrictedLifetime)
+		case row.Client == ClientApp:
+			max = min(max, AppSessionLifetime)
 		}
 	}
 	return s.newCookie(s.SessionCookieName(), token, int(max/time.Second))
@@ -1253,7 +1268,8 @@ func FindAccount(ctx context.Context, q store.Q, login string) (*store.User, err
 }
 
 // SetPassword sets a user's password without asking for the old one and ends
-// all their sessions: the command-line tool, for when nobody can sign in. login
+// all their sessions and the sign-ins of their devices, which would make new
+// ones: the command-line tool, for when nobody can sign in. login
 // is an address or a username (FindAccount); it returns the username of the
 // account it found.
 func (s *Service) SetPassword(ctx context.Context, login, password string) (string, error) {
@@ -1268,11 +1284,15 @@ func (s *Service) SetPassword(ctx context.Context, login, password string) (stri
 	if err != nil {
 		return "", err
 	}
+	var ended []store.AppDevice
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.SetPasswordHash(ctx, q, u.ID, hash, s.now()); err != nil {
 			return err
 		}
 		if err := store.DeleteResetTokens(ctx, q, u.ID); err != nil {
+			return err
+		}
+		if ended, err = store.EndAppDevices(ctx, q, u.ID, nil, "admin", store.AppSignedOut, s.now()); err != nil {
 			return err
 		}
 		return store.DeleteUserSessions(ctx, q, u.ID, "", store.EndPassword, s.now())
@@ -1281,6 +1301,7 @@ func (s *Service) SetPassword(ctx context.Context, login, password string) (stri
 		return "", err
 	}
 	s.evictUser(u.ID, "")
+	s.devicesEnded(ended)
 	return u.Username, nil
 }
 

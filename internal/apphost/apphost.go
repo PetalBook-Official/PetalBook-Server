@@ -1,0 +1,194 @@
+// Package apphost ties the PetalBook apps for phones to the host of the server: the two
+// files their systems read, the addresses a sign-in comes back to, and the origin a passkey
+// of the Android app is used from. Which apps those are is the operator's to say; without
+// that there is none of it.
+package apphost
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+
+	"petalbook.app/core/engine/locale"
+)
+
+const (
+	PathApple   = "/.well-known/apple-app-site-association"
+	PathAndroid = "/.well-known/assetlinks.json"
+	// PathCallback and a platform is where a provider's answer goes back to the app: the
+	// system hands the address to the app, and nobody sees the page.
+	PathCallback = "/app/callback/"
+	// PathClients and a platform is the client id of an app, and the document at it.
+	PathClients = "/oauth/clients/"
+
+	IOS     = "ios"
+	Android = "android"
+)
+
+// Apps are the apps that belong to the host.
+type Apps struct {
+	apple   string // TEAMID.bundle.id
+	android []androidApp
+}
+
+type androidApp struct {
+	name   string
+	prints [][]byte // SHA-256 of the certificates it may be signed with
+}
+
+var (
+	appleRe   = regexp.MustCompile(`^[A-Z0-9]{10}\.[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+	packageRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`)
+)
+
+// Parse reads the flags: the Apple app as TEAMID.bundle.id ("" for none), and each Android
+// app as package:sha256[,sha256], a fingerprint as keytool or the Play Console shows it.
+func Parse(apple string, android []string) (Apps, error) {
+	var a Apps
+	if apple != "" && !appleRe.MatchString(apple) {
+		return a, fmt.Errorf("--apple-app-id %q must be the team id and the bundle id, as in ABCDE12345.com.example.app", apple)
+	}
+	a.apple = apple
+	for _, raw := range android {
+		name, prints, _ := strings.Cut(raw, ":")
+		if !packageRe.MatchString(name) || slices.ContainsFunc(a.android, func(x androidApp) bool { return x.name == name }) {
+			return Apps{}, fmt.Errorf("--android-app %q must begin with a package name that is given once, as in com.example.app:<sha256>", raw)
+		}
+		app := androidApp{name: name}
+		for _, p := range strings.Split(prints, ",") {
+			b, err := hex.DecodeString(strings.ReplaceAll(strings.TrimSpace(p), ":", ""))
+			if err != nil || len(b) != 32 {
+				return Apps{}, fmt.Errorf("--android-app %q must have the SHA-256 fingerprint of the certificate the app is signed with, 64 hex digits; several are separated by commas", raw)
+			}
+			app.prints = append(app.prints, b)
+		}
+		a.android = append(a.android, app)
+	}
+	return a, nil
+}
+
+// Has says whether the host has an app of the platform.
+func (a Apps) Has(platform string) bool {
+	switch platform {
+	case IOS:
+		return a.apple != ""
+	case Android:
+		return len(a.android) > 0
+	}
+	return false
+}
+
+// PasskeyOrigins are the origins Android names for a passkey used in its app.
+func (a Apps) PasskeyOrigins() []string {
+	var out []string
+	for _, x := range a.android {
+		for _, p := range x.prints {
+			if o := "android:apk-key-hash:" + base64.RawURLEncoding.EncodeToString(p); !slices.Contains(out, o) {
+				out = append(out, o)
+			}
+		}
+	}
+	return out
+}
+
+// HandlesPath says whether the path is one of Handler's.
+func HandlesPath(p string) bool {
+	return p == PathApple || p == PathAndroid || strings.HasPrefix(p, PathCallback) || strings.HasPrefix(p, PathClients)
+}
+
+// Handler answers the paths of HandlesPath; issuer is the address of the server.
+func (a Apps) Handler(issuer string) http.Handler {
+	mux := http.NewServeMux()
+	none := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"not_found","message":"No such endpoint."}` + "\n"))
+	}
+	doc := func(platform string, v func() any) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			if !a.Has(platform) {
+				none(w)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json") // Apple's reader wants just that
+			w.Header().Set("Cache-Control", "public, max-age=300")
+			_ = json.NewEncoder(w).Encode(v())
+		}
+	}
+	mux.Handle("GET "+PathApple, doc(IOS, func() any { return a.association() }))
+	mux.Handle("GET "+PathAndroid, doc(Android, func() any { return a.assetLinks() }))
+	for _, p := range []string{IOS, Android} {
+		mux.Handle("GET "+PathClients+p, doc(p, func() any {
+			return map[string]any{"client_id": issuer + PathClients + p, "client_name": "PetalBook", "client_uri": issuer,
+				"redirect_uris": []string{issuer + PathCallback + p}, "grant_types": []string{"authorization_code", "refresh_token"},
+				"response_types": []string{"code"}, "token_endpoint_auth_method": "none"}
+		}))
+		mux.HandleFunc("GET "+PathCallback+p, func(w http.ResponseWriter, r *http.Request) {
+			if !a.Has(p) {
+				none(w)
+				return
+			}
+			callbackPage(w, r)
+		})
+	}
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { none(w) })
+	return mux
+}
+
+type obj = map[string]any
+
+func (a Apps) association() any {
+	return obj{
+		"applinks": obj{"details": []obj{{"appIDs": []string{a.apple},
+			"components": []obj{{"/": PathCallback + IOS, "comment": "the end of a sign-in with a provider"}}}}},
+		"webcredentials": obj{"apps": []string{a.apple}},
+	}
+}
+
+func (a Apps) assetLinks() any {
+	out := []obj{}
+	for _, x := range a.android {
+		prints := make([]string, len(x.prints))
+		for i, p := range x.prints {
+			pairs := make([]string, len(p))
+			for j, b := range p {
+				pairs[j] = fmt.Sprintf("%02X", b)
+			}
+			prints[i] = strings.Join(pairs, ":")
+		}
+		out = append(out, obj{"relation": []string{"delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"},
+			"target": obj{"namespace": "android_app", "package_name": x.name, "sha256_cert_fingerprints": prints}})
+	}
+	return out
+}
+
+// callbackPage is what is seen where the system did not hand the address to the app. The
+// code in the address is of use to that app only, and the page has no script and loads
+// nothing that could send it on.
+func callbackPage(w http.ResponseWriter, r *http.Request) {
+	lang, text := locale.EnUS, "Return to the PetalBook app to continue. If it is still waiting, start again there."
+	for _, tag := range locale.Fallback(locale.ResolveAcceptLanguage(r.Header.Get("Accept-Language")), "") {
+		if tag == locale.ZhCN {
+			lang, text = tag, "请返回 PetalBook 应用继续。如果应用仍在等待，请在应用中重新开始。"
+		}
+		if tag == locale.ZhCN || tag == locale.EnUS {
+			break
+		}
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	h.Add("Vary", "Accept-Language")
+	fmt.Fprintf(w, `<!doctype html><html lang="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>PetalBook</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#222}@media(prefers-color-scheme:dark){body{background:#111;color:#ddd}}</style></head>
+<body><h1>PetalBook</h1><p>%s</p></body></html>`, lang, text)
+}

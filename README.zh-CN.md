@@ -79,6 +79,17 @@ docker run -d --name petalbook -p 8080:8080 -v petalbook-data:/data \
 要把宿主机目录挂到 `/data`，用 `--user` 指定能写它的用户。发布版本的二进制和镜像由 `v*` 标签触发
 （`.github/workflows/release.yml`）。
 
+**手机应用。** 只有服务器指明了某个应用，它才能在这台服务器上通过提供方（Google、GitHub、组织的单点登录）
+或通行密钥登录。团队 ID 和 bundle ID 取自 Apple 开发者账户；包名和签名证书的 SHA-256 指纹取自 Android 构建或应用商店的控制台：
+
+```bash
+./petalbook serve --data ~/petalbook-data --public-url https://notes.example.com \
+  --apple-app-id <TEAMID.bundle.id> --android-app <包名>:<sha256>[,<sha256>]
+```
+
+`--android-app` 可以重复；对应的环境变量是 `PETALBOOK_APPLE_APP_ID` 和 `PETALBOOK_ANDROID_APP`。
+地址必须是 https，并且能从互联网访问，因为 Apple 和 Google 要从它的 `/.well-known/` 读取文件。
+
 **给应用的界面更新。** 只有应用所连接的那台服务器需要设置；不设置时，`/app/ui/`
 会说明没有可提供的更新。文件在另一台机器上用 Core 的 `scripts/interface` 制作并签名
 （[步骤](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/CONTRIBUTING.zh-CN.md#应用界面的更新)）；

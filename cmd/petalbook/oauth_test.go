@@ -75,6 +75,7 @@ func TestWhichPathsAreTheAPIs(t *testing.T) {
 	for p, want := range map[string]bool{
 		"/api/spaces": true, "/mcp": true, "/mcp/x": false, "/oauth/token": true, "/oauth/register": true, "/oauth/authorize": true,
 		"/.well-known/oauth-authorization-server": true, "/.well-known/oauth-protected-resource": true, "/.well-known/oauth-protected-resource/mcp": true,
+		"/.well-known/assetlinks.json": true, "/.well-known/apple-app-site-association": true, "/oauth/clients/ios": true, "/app/callback/android": true, "/app/ui/list": false,
 		"/oauth/consent": false, "/oauth/": false, "/": false, "/login": false, "/.well-known/security.txt": false, "/oauth/token/x": false,
 	} {
 		if got := api.HandlesPath(p); got != want {

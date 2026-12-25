@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/settings"
@@ -28,7 +30,7 @@ import (
 
 const (
 	// appClientPath and a platform make the client id of an app.
-	appClientPath = "/oauth/clients/"
+	appClientPath = apphost.PathClients
 	// AppResource is where an app's access token is good.
 	AppResource = "/api/app"
 	PathRevoke  = "/oauth/revoke"
@@ -51,8 +53,10 @@ const (
 type Apps interface {
 	AppRefused(ctx context.Context, tenant, platform string) bool
 	AppLifetimes(ctx context.Context, tenant string) (idle, max time.Duration)
-	IdleAppProofs(ctx context.Context, userID string, proofs map[string]store.Proof, gap time.Duration) (map[string]store.Proof, error)
+	IdleAppProofs(ctx context.Context, userID string, gap time.Duration) (map[string]store.Proof, error)
 	AppPrincipal(ctx context.Context, userID string, g *auth.Grant, proofs map[string]store.Proof) (*auth.Principal, error)
+	// DropAppSessions forgets the cached sessions of the devices' pages.
+	DropAppSessions(devices ...string)
 }
 
 // AppEnded is a sign-in that ended here (OnAppEnded).
@@ -76,6 +80,54 @@ func (s *Service) platformOf(clientID string) (string, bool) {
 	p, ok := strings.CutPrefix(clientID, s.issuer+appClientPath)
 	return p, ok && slices.Contains(settings.AppPlatforms, p)
 }
+
+// AppRequest is an authorization request of an app: the sign-in with a provider that it
+// shows in a sheet of the system.
+type AppRequest struct {
+	Platform, State, Challenge string
+}
+
+// AppRequestOf judges the parameters of GET /oauth/authorize that make a request an app's.
+// app is false for the client of anybody else.
+func (s *Service) AppRequestOf(q url.Values, has func(platform string) bool) (r AppRequest, app bool, p *Problem) {
+	platform, app := strings.CutPrefix(q.Get("client_id"), s.issuer+appClientPath)
+	if !app {
+		return r, false, nil
+	}
+	r = AppRequest{platform, q.Get("state"), q.Get("code_challenge")}
+	switch {
+	case !has(platform):
+		return r, true, &Problem{Status: http.StatusBadRequest, why: reasonClient, err: errUnknownClient}
+	case len(q["redirect_uri"]) != 1 || q.Get("redirect_uri") != s.appCallback(platform):
+		return r, true, &Problem{Status: http.StatusBadRequest, why: reasonRedirect}
+	case q.Get("response_type") != "code":
+		return r, true, badRequest(http.StatusBadRequest, "unsupported_response_type", "response_type must be code")
+	case q.Get("code_challenge_method") != "S256" || !challengeRe.MatchString(r.Challenge):
+		return r, true, badRequest(http.StatusBadRequest, "invalid_request", "PKCE with code_challenge_method S256 is required")
+	case q.Get("resource") != s.issuer+AppResource:
+		return r, true, badRequest(http.StatusBadRequest, "invalid_target", "unknown resource")
+	case len(r.State) < 16 || len(r.State) > 256:
+		return r, true, badRequest(http.StatusBadRequest, "invalid_request", "state of 16 to 256 characters is required")
+	}
+	return r, true, nil
+}
+
+// AppProblem is a request of an app whose attempt is not there.
+func AppProblem() *Problem {
+	return badRequest(http.StatusBadRequest, "invalid_request", "this sign-in has ended; start again in the app")
+}
+
+func (s *Service) appCallback(platform string) string {
+	return s.issuer + apphost.PathCallback + platform
+}
+
+// AppAnswer is the address that ends the sheet of an app.
+func (s *Service) AppAnswer(platform, state string, params url.Values) string {
+	return s.callback(s.appCallback(platform), state, params)
+}
+
+// AppVerifies says whether the verifier is that of the challenge.
+func AppVerifies(challenge, verifier string) bool { return pkceOK(verifier, challenge) }
 
 // AppTokens is what an app gets at the end of its sign-in and at a refresh.
 type AppTokens struct {
@@ -114,8 +166,9 @@ func (s *Service) appTokens(d *store.AppDevice, gen int64, secret string) (AppTo
 }
 
 // SignInApp stores the finished sign-in of an app (store.SignInAppDevice) and gives its
-// first tokens. d has who and what; its id and times are set here.
-func (s *Service) SignInApp(ctx context.Context, d *store.AppDevice, was string) (t AppTokens, again bool, err error) {
+// first tokens. d has who and what; its id and times are set here. session is the id of the
+// session it was made in.
+func (s *Service) SignInApp(ctx context.Context, d *store.AppDevice, was, session string) (t AppTokens, again bool, err error) {
 	id, err := randomToken(12)
 	if err != nil {
 		return t, false, err
@@ -129,7 +182,7 @@ func (s *Service) SignInApp(ctx context.Context, d *store.AppDevice, was string)
 	if was != "" {
 		defer s.refreshLocks.lock(was)()
 	}
-	if again, err = store.SignInAppDevice(ctx, s.st.Q(), d, was); err != nil {
+	if again, err = store.SignInAppDevice(ctx, s.st.Q(), d, was, session); err != nil {
 		return t, false, err
 	}
 	if again {
@@ -179,7 +232,7 @@ func (s *Service) AuthenticateApp(ctx context.Context, raw, ip string) (*auth.Pr
 	case err != nil:
 		return nil, err
 	case s.cfg.Apps.AppRefused(ctx, "", e.Platform):
-		return nil, e.over(refuse(http.StatusForbidden, "app_refused", "This server does not allow the PetalBook app on this device. Open it in your browser."), store.CopiesKeep)
+		return nil, e.over(refuse(http.StatusForbidden, "app_refused", "This server does not allow the PetalBook app on this device. Ask its administrators."), store.CopiesKeep)
 	}
 	return p, nil
 }
@@ -203,7 +256,7 @@ func (s *Service) KnownApp(ctx context.Context, raw, ip string) (*auth.Principal
 			return nil, err
 		}
 		if err == nil && d.Holds(hashToken(t.secret)) {
-			return &auth.Principal{User: store.User{ID: d.UserID}, Grant: auth.AppGrant(d.ID, d.Name, d.Platform)}, nil
+			return &auth.Principal{User: store.User{ID: d.UserID}, Grant: auth.AppGrant(d.ID, d.Name, d.Platform, d.RefreshFloor)}, nil
 		}
 	}
 	s.failLimit.Fail(ip)
@@ -226,7 +279,7 @@ func (s *Service) lookupApp(ctx context.Context, id string, now time.Time) (*app
 	if err != nil {
 		return nil, err
 	}
-	e := &appEntry{AppDevice: *d, loaded: now, grant: auth.AppGrant(d.ID, d.Name, d.Platform)}
+	e := &appEntry{AppDevice: *d, loaded: now, grant: auth.AppGrant(d.ID, d.Name, d.Platform, d.RefreshFloor)}
 	s.gmu.Lock()
 	defer s.gmu.Unlock()
 	if s.gen == gen {
@@ -251,6 +304,24 @@ func (s *Service) forgetApps(ids ...string) {
 	s.gmu.Unlock()
 	for _, id := range ids {
 		s.dropReplay(id)
+	}
+	s.cfg.Apps.DropAppSessions(ids...)
+}
+
+// AppChanged reads a device, or (id "") every device of a person, again at its next
+// request: what it proved may have changed.
+func (s *Service) AppChanged(user, id string) {
+	s.gmu.Lock()
+	defer s.gmu.Unlock()
+	s.gen++
+	if id != "" {
+		delete(s.apps, id)
+		return
+	}
+	for k, e := range s.apps {
+		if e.UserID == user {
+			delete(s.apps, k)
+		}
 	}
 }
 
@@ -334,7 +405,7 @@ var appRefusals = map[string]string{
 	store.AppAccountDeleted: "the account was deleted",
 	reasonDisabled:          "the account is not in use on this server",
 	reasonReplaced:          "the app has signed in again since",
-	reasonRefused:           "this server does not allow the app on this device; use a browser",
+	reasonRefused:           "this server does not allow the app on this device",
 }
 
 func (s *Service) refuseApp(w http.ResponseWriter, r *http.Request, d *store.AppDevice, reason, copies string) {
@@ -444,14 +515,13 @@ func (s *Service) refreshApp(w http.ResponseWriter, r *http.Request, platform st
 		tooOften(wait)
 		return
 	}
+	var gone map[string]store.Proof
 	if gap > appProofIdle {
-		marked, err := s.cfg.Apps.IdleAppProofs(ctx, d.UserID, d.Proofs, gap)
-		if err != nil {
+		if gone, err = s.cfg.Apps.IdleAppProofs(ctx, d.UserID, gap); err != nil {
 			s.fail(w, "reading the organizations of a person", err)
 			return
 		}
-		if marked != nil {
-			d.Proofs = marked
+		if gone != nil {
 			defer s.forgetApps(d.ID)
 		}
 	}
@@ -474,7 +544,7 @@ func (s *Service) refreshApp(w http.ResponseWriter, r *http.Request, platform st
 	if v := clientinfo.FromHeader(r.Header).Version; v != "" {
 		d.AppVersion = v
 	}
-	won, err := store.RotateAppRefresh(ctx, s.st.Q(), d, h, hashToken(sec))
+	won, err := store.RotateAppRefresh(ctx, s.st.Q(), d, h, hashToken(sec), gone)
 	if err != nil {
 		s.fail(w, "refreshing", err)
 		return

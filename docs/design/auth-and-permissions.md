@@ -190,6 +190,38 @@ and is refused everywhere else, by the accounts service itself. `finish` turns i
 device: one row of `app_devices`, with one live refresh token. A session of a browser
 cannot be turned into one.
 
+**The session of its page.** `POST /api/app/session` makes it from the access token. It is a
+row of `sessions` with the device's id: it takes the device's proofs with their times, lasts a
+day at most, and ends in the transaction that ends the device, whatever the reason. A device
+has two at most. What the person verifies in the page is written to the device too, or it would
+be lost with the next session; an emergency sign-in never is. An app's session or token has no
+right in a site or an organization, whoever its person is, and opens a space to its members
+alone.
+
+**Through a provider.** The app shows `GET /oauth/authorize` in a sheet of the phone's system,
+which reads no session and makes none. The provider's callback keeps what the provider said
+and sends a code to the app's own address; `POST /api/app/signin/code` takes it with the attempt's
+secret and the verifier, and only there is the account looked up, made or linked. So whoever
+opens the address elsewhere, or sees the code, gets nothing and changes nothing. The attempt
+may be begun with the device's token: to prove an organization's single sign-on, to link a
+provider (with a ticket from a page session that is fresh enough), or to sign the same person in
+again. The proof is then the device's and its pages'.
+
+- Attempts, codes and tickets are in memory: a restart of the server ends them, and the
+  person starts again.
+- A provider is asked once at a time in an attempt; a new one makes the one before void.
+- `--apple-app-id` and `--android-app` name the apps that belong to the host. The files that
+  tie them to it, the addresses a sign-in returns to and the passkey origins come from these
+  and nothing else. They are not settings of the console: a wrong one lets another app take the
+  sign-ins.
+- Deleting a provider, a logout by an identity provider and a suspension by a directory end
+  the devices whose sign-in came from there, as they end sessions. A logout by a SAML provider
+  where a device only proved an organization's sign-in later takes that proof and ends the
+  sessions of its page; the person stays signed in (`app_device_saml`).
+- The page of an app where somebody is signed in cannot make another session of its own: the
+  routes that sign in refuse it without an attempt of the app (`409 signin_expired`), before
+  anything is done. Such a session would be a browser's, with administration, and outlive the device.
+
 - The device and its sign-in are one row, not a device and an OAuth grant: there is
   exactly one of each for the other, and every statement about the grants of MCP clients
   would have had to leave the apps out.
@@ -206,8 +238,8 @@ cannot be turned into one.
   organization. `apps.idleDays` and `apps.maxDays` say how long the sign-in lasts.
   `sessions.idleDays` and `sessions.maxDays` count for apps only where an administrator set
   them, not by their defaults.
-- Signing out everywhere, a temporary password, a password reset by a mailed link and the
-  deletion of the account, by its person or an administrator, end every device of the
+- Signing out everywhere, a temporary password, a password reset by a mailed link, one set with
+  `petalbook user passwd` and the deletion of the account, by its person or an administrator, end every device of the
   person, and a restored account does not bring them back. One's own new password does not
   end them: the person holds the account, and is usually on one of the devices.
 - Anybody may begin a sign-in, so what was begun is bounded: 100 at once for an address

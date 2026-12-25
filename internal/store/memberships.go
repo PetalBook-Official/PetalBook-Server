@@ -683,6 +683,8 @@ func RemoveMembershipKeeping(ctx context.Context, q Q, tenant, user string, keep
 // tenant, by id, for the caller to tell the caches that hold them.
 type Removed struct {
 	Tokens, Grants []string
+	// Devices are the sign-ins of apps that were for the organisation only.
+	Devices []AppDevice
 }
 
 // soleOwnedSQL selects, for the person ? (twice) and the tenant ?, the ids of

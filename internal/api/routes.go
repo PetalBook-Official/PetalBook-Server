@@ -782,12 +782,13 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			}
 			// A request with a token is judged by the token alone: never by a
 			// cookie sent with it, and never falling back to one.
-			if s.oauth != nil && oauth.LooksLikeAccessToken(secret) && !appReaches(rt) {
+			ofApp := s.oauth != nil && oauth.LooksLikeAccessToken(secret)
+			if ofApp && !appReaches(rt) {
 				// The access tokens of the authorization server are for /mcp, and those of an app for its own routes.
 				writeError(w, http.StatusForbidden, "token_scope", "An OAuth access token cannot use this endpoint.")
 				return
 			}
-			if !tokenAllowed(rt) {
+			if !tokenAllowed(rt) && !ofApp {
 				writeError(w, http.StatusForbidden, "token_scope", "An API token cannot use this endpoint.")
 				return
 			}
@@ -873,6 +874,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			return
 		}
 		c.self = c.p
+		if !s.pageOfApp(c, rt, viewing) {
+			return
+		}
 		if viewing && (c.p != nil || rt.access.kind != kindPublic) && !s.enterViewAs(c) {
 			return
 		}

@@ -130,6 +130,9 @@ func (s *server) session(c *call) (any, error) {
 		// Restricted is present (true) while the session is a restricted one: the account was disabled by the
 		// site's administrator and the session reaches only its account data and signing out.
 		Restricted bool `json:"restricted,omitempty"`
+		// Client is signin for the unfinished sign-in of an app and app for the session of
+		// the page in one; absent for a browser's session.
+		Client string `json:"client,omitempty"`
 		// EndedReason is why the session of the request's cookie ended, for a visitor
 		// who is not signed in because of it; absent otherwise.
 		EndedReason string   `json:"endedReason,omitempty"`
@@ -161,6 +164,15 @@ func (s *server) session(c *call) (any, error) {
 		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
 		out.Restricted = c.p.Restricted
+		switch {
+		case c.p.SignIn:
+			out.Client = auth.ClientSignIn
+		case c.p.Device != "":
+			out.Client = auth.ClientApp
+			for i := range su.Tenants {
+				su.Tenants[i].Host = "" // the app is at one host
+			}
+		}
 		if g := c.p.Grant; g != nil && !isApp(c.p) {
 			out.Token = &struct {
 				ID     string   `json:"id"`

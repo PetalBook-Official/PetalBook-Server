@@ -724,6 +724,10 @@ func (s *server) accountLinkStart(c *call) {
 			s.fail(c.w, err)
 			return
 		}
+		if c.p.Device != "" {
+			s.linkInApp(c, res.Slug)
+			return
+		}
 		http.SetCookie(c.w, res.Cookie)
 		if res.Binding != nil {
 			http.SetCookie(c.w, res.Binding)

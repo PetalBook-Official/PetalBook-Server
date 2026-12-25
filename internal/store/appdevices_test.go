@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestTheSignInsOfApps(t *testing.T) {
 			t.Helper()
 			d := &store.AppDevice{ID: id, UserID: user, Platform: "ios", OS: "ios", Name: "A phone", Created: at, SignedIn: at, LastSeen: at, RefreshHash: "h0",
 				Proofs: map[string]store.Proof{store.DefaultTenantID: {Method: store.ProofPassword, At: at.UnixMilli()}}}
-			if _, err := store.SignInAppDevice(ctx, q, d, ""); err != nil {
+			if _, err := store.SignInAppDevice(ctx, q, d, "", ""); err != nil {
 				t.Fatal(err)
 			}
 			return d
@@ -38,7 +39,7 @@ func TestTheSignInsOfApps(t *testing.T) {
 		errs := make([]error, 2)
 		for i := range errs {
 			wg.Go(func() {
-				_, errs[i] = store.SignInAppDevice(ctx, q, &store.AppDevice{ID: "Dx" + string(rune('0'+i)), UserID: "Ua", Platform: "ios", OS: "ios", Name: "x", Created: now, SignedIn: now, LastSeen: now, RefreshHash: "h"}, "")
+				_, errs[i] = store.SignInAppDevice(ctx, q, &store.AppDevice{ID: "Dx" + string(rune('0'+i)), UserID: "Ua", Platform: "ios", OS: "ios", Name: "x", Created: now, SignedIn: now, LastSeen: now, RefreshHash: "h"}, "", "")
 			})
 		}
 		wg.Wait()
@@ -52,7 +53,7 @@ func TestTheSignInsOfApps(t *testing.T) {
 		}
 		won := make([]bool, 2)
 		for i := range won {
-			wg.Go(func() { won[i], errs[i] = store.RotateAppRefresh(ctx, q, d, "h0", "h1"+string(rune('0'+i))) })
+			wg.Go(func() { won[i], errs[i] = store.RotateAppRefresh(ctx, q, d, "h0", "h1"+string(rune('0'+i)), nil) })
 		}
 		wg.Wait()
 		if won[0] == won[1] || errs[0] != nil || errs[1] != nil {
@@ -94,6 +95,52 @@ func TestTheSignInsOfApps(t *testing.T) {
 		}
 		if n, err := store.SweepTombstones(ctx, q, 10); err != nil || n != 0 {
 			t.Fatalf("the person's row went before their devices were told: %d %v", n, err)
+		}
+	})
+}
+
+// A refresh writes over nothing that was proved since it read the device: it only marks
+// the organizations whose idle time has passed, and not one that was just verified.
+func TestARefreshKeepsWhatWasProved(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		ctx, q, now := context.Background(), st.Q(), time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+		if err := store.InsertUser(ctx, q, store.User{ID: "U1", Username: "u1", Role: "member", Created: now}); err != nil {
+			t.Fatal(err)
+		}
+		home := store.Proof{Method: store.ProofPassword, At: now.UnixMilli()}
+		d := &store.AppDevice{ID: "D1", UserID: "U1", Platform: "ios", OS: "ios", Name: "x", Created: now, SignedIn: now, LastSeen: now, RefreshHash: "h0", Proofs: map[string]store.Proof{store.DefaultTenantID: home}}
+		if _, err := store.SignInAppDevice(ctx, q, d, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.StartAppSession(ctx, q, store.Session{ID: "S1", UserID: "U1", Device: "D1", Created: now, LastUsed: now}, 0, func(store.Proof) string { return "password" }); err != nil {
+			t.Fatal(err)
+		}
+		read, err := store.GetAppDevice(ctx, q, "D1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sso := store.Proof{Method: store.ProofSSO, ProviderID: "P1", At: now.UnixMilli() + 5}
+		if _, err := store.ChangeSessionProofs(ctx, q, "S1", func(p map[string]store.Proof) {
+			p["T1"] = sso
+			p["T3"] = store.Proof{Method: store.ProofEmergency, At: 1}
+			h := p[store.DefaultTenantID]
+			h.Reverified, h.ReverifiedBy, h.Passkey = 7, "password", 9
+			p[store.DefaultTenantID] = h
+		}); err != nil {
+			t.Fatal(err)
+		}
+		mark := store.Proof{Method: store.ProofExpired, After: 3}
+		if won, err := store.RotateAppRefresh(ctx, q, read, "h0", "h1", map[string]store.Proof{"T1": mark, "T2": mark}); err != nil || !won {
+			t.Fatal(won, err)
+		}
+		got, err := store.GetAppDevice(ctx, q, "D1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		home.Passkey = 9
+		if want := map[string]store.Proof{store.DefaultTenantID: home, "T1": sso, "T2": mark}; !maps.Equal(got.Proofs, want) {
+			t.Fatalf("%+v", got.Proofs)
 		}
 	})
 }

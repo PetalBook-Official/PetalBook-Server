@@ -395,7 +395,7 @@ func TestWhichRoutesATokenMayUse(t *testing.T) {
 			switch {
 			case rt.Space && !rt.OrSelf && (rt.Perm == perm.Read || rt.Perm == perm.Write):
 				tokenRoute = !strings.HasSuffix(rt.Pattern, "/todo") && !strings.HasSuffix(rt.Pattern, "/draft") && !strings.HasSuffix(rt.Pattern, "/commit") && !strings.HasSuffix(rt.Pattern, "/pin") && !strings.HasSuffix(rt.Pattern, "/added") && !strings.HasSuffix(rt.Pattern, "/sharing") && !(rt.Method == "POST" && strings.HasSuffix(rt.Pattern, "/exports"))
-			case outside[rt.Method+" "+rt.Pattern], rt.Device:
+			case outside[rt.Method+" "+rt.Pattern], rt.Device && rt.Pattern != "/api/app/session": // an app's own
 				tokenRoute = true
 			}
 			if tokenRoute == scope {

@@ -40,11 +40,12 @@ func (s *server) endMySession(c *call) {
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
-// endMyOtherSessions is DELETE /api/account/sessions.
+// endMyOtherSessions is DELETE /api/account/sessions: everywhere but where it is asked, a
+// browser or an app.
 func (s *server) endMyOtherSessions(c *call) {
 	n, err := s.auth.EndOtherSessions(c.r.Context(), c.p, s.auth.ClientAddr(c.r))
 	if err == nil {
-		err = s.endApps(c, c.p.User.ID, "self")
+		err = s.endMyOtherApps(c)
 	}
 	if err != nil {
 		s.fail(c.w, err)

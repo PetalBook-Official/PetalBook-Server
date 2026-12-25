@@ -171,6 +171,20 @@ func (s Subject) TenantCovers(tenant string) bool {
 	return s.Tenant[tenant].Intersect(tenantAdminSet) == s.TenantKeys(tenant)
 }
 
+// AsMember is the subject without anything it administers: in each organization it stands
+// in, and in home, what it holds there of a member's keys, and nothing across the site. Its
+// memberships stay. s is not changed.
+func (s Subject) AsMember(home string) Subject {
+	buildRoles()
+	out := Subject{Tenant: map[string]Set{home: s.In(home).Intersect(memberSet)}, Members: s.Members}
+	for t, m := range s.Members {
+		if m.State == MemberActive {
+			out.Tenant[t] = s.In(t).Intersect(memberSet)
+		}
+	}
+	return out
+}
+
 // Covers reports whether the subject holds every key of keys in tenant (a site key counts in every tenant). It is the
 // one rule of "nobody gives more than they hold" (docs/design/custom-roles.md, 2.4): an act that leaves someone with
 // more keys in an organisation, or that changes someone who holds more than the caller does, asks it. It is two

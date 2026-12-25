@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/ratelimit"
@@ -32,11 +33,16 @@ import (
 
 func init() { routeTable = append(routeTable, appSignInRoutes...) }
 
-const appFinishRoute = "POST /api/app/signin/finish"
+const (
+	appBeginRoute  = "POST /api/app/signin"
+	appFinishRoute = "POST /api/app/signin/finish"
+)
 
 var appSignInRoutes = []route{
 	{"POST", "/api/app/signin", public.always(), true, false, false, (*server).appSignIn},
+	{"POST", "/api/app/signin/code", public.always(), true, false, false, (*server).appSignInCode},
 	{"POST", "/api/app/signin/finish", public.always(), true, true, false, (*server).appSignInFinish},
+	{"POST", "/api/app/session", signedIn.always().forDevices(), true, false, false, (*server).appSession},
 }
 
 const (
@@ -49,6 +55,8 @@ const (
 	maxSignIns         = 10_000
 	finishesOfASignIn  = 10
 	finishRepeat       = time.Minute // a repeat of finish gets the same answer
+
+	pageSessionsPerMinute = 30 // of a device
 )
 
 // signInAlways are the routes that the session of an app's sign-in reaches. While it is
@@ -61,6 +69,33 @@ var signInAlways = map[string]bool{
 	"POST /api/account/terms": true,
 	"POST /api/logout":        true,
 	appFinishRoute:            true,
+}
+
+// signInRoutes are the routes that make a session of a person who was nobody before. A
+// provider is asked in ssoStartJSON.
+var signInRoutes = map[string]bool{
+	"POST /api/setup":               true,
+	"POST /api/login":               true,
+	"POST /api/register/confirm":    true,
+	"POST /api/invites/accept":      true,
+	"POST /api/auth/passkey/finish": true,
+	"POST /api/auth/email/finish":   true,
+	"POST /api/auth/email/signup":   true,
+}
+
+// ofAppPage says whether the request comes from the page of an app that somebody is
+// signed in to.
+func (s *server) ofAppPage(r *http.Request) bool {
+	ck, err := r.Cookie(s.auth.SessionCookieName())
+	if err != nil {
+		return false
+	}
+	p, err := s.auth.Authenticate(r.Context(), ck.Value)
+	return err == nil && p.Device != ""
+}
+
+func signInExpired(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
 }
 
 func signInReaches(route string) bool {
@@ -81,19 +116,37 @@ type appAttempt struct {
 	finishes int
 	answer   *appSignedIn
 	answered time.Time
+
+	// id names it where the secret must not be seen: in the address the sheet opens.
+	id string
+	// who is the person of the device was, when that asked: to sign in again (tenant and
+	// link are unset), to prove the sign-in of an organization, or to link a provider.
+	who    *store.User
+	tenant string
+	link   *appLink
+	// flow is the last provider that was asked (appprovider.go).
+	flow *appFlow
 }
+
+// proves says whether the attempt is for something of a device that is signed in already,
+// so that no sign-in is made in it.
+func (a *appAttempt) proves() bool { return a.tenant != "" || a.link != nil }
 
 type appAttempts struct {
 	begins *ratelimit.Bucket
+	pages  *ratelimit.Bucket
 	mu     sync.Mutex
 	m      map[attemptKey]*appAttempt
 	of     map[string]int // how many of m each address has
+	byID   map[string]attemptKey
+	links  map[string]*appLink // by device, the last link its page asked for
 }
 
 type attemptKey = [sha256.Size]byte
 
 func newAppAttempts(now ratelimit.Clock) *appAttempts {
-	return &appAttempts{begins: ratelimit.NewBucket(maxGateKeys, signInsPerMinute, signInsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}}
+	return &appAttempts{begins: ratelimit.NewBucket(maxGateKeys, signInsPerMinute, signInsPerMinute, now),
+		pages: ratelimit.NewBucket(maxGateKeys, pageSessionsPerMinute, pageSessionsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}, byID: map[string]attemptKey{}, links: map[string]*appLink{}}
 }
 
 // put keeps an attempt. Anybody may begin one, so where there are too many, of its address
@@ -126,7 +179,8 @@ func (l *appAttempts) put(secret string, a *appAttempt, now time.Time) bool {
 			l.drop(last)
 		}
 	}
-	l.m[sha256.Sum256([]byte(secret))] = a
+	k := sha256.Sum256([]byte(secret))
+	l.m[k], l.byID[a.id] = a, k
 	l.of[a.addr]++
 	return true
 }
@@ -134,6 +188,7 @@ func (l *appAttempts) put(secret string, a *appAttempt, now time.Time) bool {
 func (l *appAttempts) drop(k attemptKey) {
 	a := l.m[k]
 	delete(l.m, k)
+	delete(l.byID, a.id)
 	if l.of[a.addr]--; l.of[a.addr] == 0 {
 		delete(l.of, a.addr)
 	}
@@ -151,17 +206,40 @@ func (l *appAttempts) get(secret string, now time.Time) *appAttempt {
 	return a
 }
 
+// named is the attempt with the id.
+func (l *appAttempts) named(id string, now time.Time) *appAttempt {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if a := l.m[l.byID[id]]; a != nil && !now.After(a.expires) {
+		return a
+	}
+	return nil
+}
+
 // ofAppSignIn is the request of a page in the sign-in of an app: it gets the attempt,
 // and what starts or judges a session under the request's context knows of it. false
 // when the secret is of none: the page is not to go on and make a session of a browser.
+// Where somebody is signed in to the app that alone is refused, with no secret too: such a
+// session would outlive the device and administer.
 func (s *server) ofAppSignIn(c *call, rt route) bool {
 	secret := c.r.Header.Get(signInHeader)
-	if secret == "" || s.single || rt.access.device {
+	if s.single || rt.access.device {
+		return true
+	}
+	makes := signInRoutes[rt.method+" "+rt.pattern]
+	if secret == "" {
+		if makes && s.ofAppPage(c.r) {
+			signInExpired(c.w)
+			return false
+		}
 		return true
 	}
 	a := s.signIns.get(secret, s.now())
 	if a == nil {
-		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
+		if !makes && s.ofAppPage(c.r) {
+			return true
+		}
+		signInExpired(c.w)
 		return false
 	}
 	c.signIn = a
@@ -198,7 +276,7 @@ var (
 )
 
 func (s *server) refuseApps(w http.ResponseWriter) {
-	writeError(w, http.StatusForbidden, "app_refused", "This server does not allow the PetalBook app on this device. Open it in your browser.")
+	writeError(w, http.StatusForbidden, "app_refused", "This server does not allow the PetalBook app on this device. Ask its administrators.")
 }
 
 // appSignIn is POST /api/app/signin.
@@ -217,6 +295,8 @@ func (s *server) appSignIn(c *call) {
 		OS         string `json:"os"`
 		DeviceName string `json:"deviceName"`
 		Device     string `json:"device"`
+		Tenant     string `json:"tenant"`
+		Link       string `json:"link"`
 	}
 	if !s.readJSONMax(c.w, c.r, &in, false, authBodyLimit) {
 		return
@@ -235,7 +315,10 @@ func (s *server) appSignIn(c *call) {
 	}
 	secret, id := signInPrefix+randomText(32), randomText(12)
 	now := s.now()
-	a := &appAttempt{platform: in.Client, os: in.OS, name: name, was: in.Device, addr: addr, expires: now.Add(auth.SignInLifetime)}
+	a := &appAttempt{platform: in.Client, os: in.OS, name: name, was: in.Device, addr: addr, expires: now.Add(auth.SignInLifetime), id: id}
+	if !s.appAsksFor(c, a, in.Tenant, in.Link) {
+		return
+	}
 	if !s.signIns.put(secret, a, now) {
 		s.tooOften(c, time.Minute)
 		return
@@ -263,12 +346,24 @@ type appSignedIn struct {
 	oauth.AppTokens
 }
 
-// unfinished says what a sign-in still needs: password, passkey or terms.
-func unfinished(w http.ResponseWriter, needs string) {
+// unfinished says what a sign-in still needs: password, passkey or terms, and for terms
+// which ones, as terms_required does: no other route tells the session of a sign-in.
+func unfinished(w http.ResponseWriter, needs string, terms *auth.TermsLayer) {
+	type due struct {
+		Layer      string `json:"layer"`
+		TermsURL   string `json:"termsUrl"`
+		PrivacyURL string `json:"privacyUrl"`
+		Version    string `json:"version"`
+	}
+	var d *due
+	if terms != nil {
+		d = &due{Layer: terms.Layer, TermsURL: terms.TermsURL, PrivacyURL: terms.PrivacyURL, Version: terms.Version}
+	}
 	writeJSON(w, http.StatusConflict, struct {
 		errorBody
 		Needs string `json:"needs"`
-	}{errorBody{Error: "signin_unfinished", Message: "Finish signing in first."}, needs})
+		*due
+	}{errorBody{Error: "signin_unfinished", Message: "Finish signing in first."}, needs, d})
 }
 
 // appSignInFinish is POST /api/app/signin/finish. It is a public route so that a repeat
@@ -276,7 +371,7 @@ func unfinished(w http.ResponseWriter, needs string) {
 func (s *server) appSignInFinish(c *call) {
 	a := c.signIn
 	if a == nil || s.oauth == nil {
-		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
+		signInExpired(c.w)
 		return
 	}
 	ck, err := c.r.Cookie(s.auth.SessionCookieName())
@@ -297,6 +392,10 @@ func (s *server) appSignInFinish(c *call) {
 		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in has ended. Start again.")
 		return
 	}
+	if a.proves() {
+		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in has ended. Start again.")
+		return
+	}
 	if a.finishes++; a.finishes > finishesOfASignIn {
 		s.tooOften(c, time.Until(a.expires))
 		return
@@ -309,12 +408,16 @@ func (s *server) appSignInFinish(c *call) {
 		writeError(c.w, http.StatusForbidden, "forbidden", "This session was not made in this sign-in.")
 		return
 	}
+	if a.who != nil && a.who.ID != c.p.User.ID {
+		writeError(c.w, http.StatusForbidden, "forbidden", "Sign in with the account that is signed in on this device.")
+		return
+	}
 	if c.p.Held {
 		needs := "passkey"
 		if c.p.HeldBy == auth.HoldPassword {
 			needs = "password"
 		}
-		unfinished(c.w, needs)
+		unfinished(c.w, needs, nil)
 		return
 	}
 	ctx := c.r.Context()
@@ -324,7 +427,7 @@ func (s *server) appSignInFinish(c *call) {
 		return
 	}
 	if due != nil {
-		unfinished(c.w, "terms")
+		unfinished(c.w, "terms", due)
 		return
 	}
 	if s.auth.AppRefused(ctx, "", a.platform) {
@@ -337,7 +440,7 @@ func (s *server) appSignInFinish(c *call) {
 		return
 	}
 	d := &store.AppDevice{UserID: c.p.User.ID, Platform: a.platform, OS: a.os, Name: a.name, AppVersion: clientinfo.FromHeader(c.r.Header).Version, Proofs: proofs}
-	tok, again, err := s.oauth.SignInApp(ctx, d, a.was)
+	tok, again, err := s.oauth.SignInApp(ctx, d, a.was, a.session)
 	switch {
 	case errors.Is(err, store.ErrDeviceLimit):
 		writeError(c.w, http.StatusConflict, "device_limit", "You are signed in on too many devices, or added too many today. Sign out of one first.")
@@ -388,20 +491,54 @@ func appEnded(a *auth.Service) func(oauth.AppEnded) {
 	}
 }
 
+// watchApps keeps what is known of devices in memory right after what the accounts do to
+// them, and writes down the sign-ins that they ended.
+func watchApps(a *auth.Service, o *oauth.Service) auth.AppWatch {
+	return auth.AppWatch{Changed: o.AppChanged, Ended: func(l []store.AppDevice) {
+		o.AppsEnded(l)
+		for _, d := range l {
+			a.Audit(auth.AuditEvent{Kind: "device_signed_out", User: d.UserID, Tenant: store.DefaultTenantID,
+				Detail: map[string]any{"device": d.ID, "name": d.Name, "client": d.Platform, "by": "system"}})
+		}
+	}}
+}
+
 // endApps signs a person out of the apps on all their devices, as what ends their
 // sessions everywhere does. by is self or admin. Their copies stay, read only.
 func (s *server) endApps(c *call, user, by string) error {
 	return s.endAppsOf(c.r.Context(), c.p.User.ID, s.auth.ClientAddr(c.r), user, by)
 }
 
+// endMyOtherApps is endApps for the person themself, but for the app they ask in.
+func (s *server) endMyOtherApps(c *call) error {
+	if c.p.Device == "" {
+		return s.endApps(c, c.p.User.ID, "self")
+	}
+	l, err := store.AppDevicesOf(c.r.Context(), s.opt.Store.Q(), c.p.User.ID)
+	if err != nil {
+		return err
+	}
+	ids := []string{}
+	for _, d := range l {
+		if d.ID != c.p.Device {
+			ids = append(ids, d.ID)
+		}
+	}
+	return s.endDevices(c.r.Context(), c.p.User.ID, s.auth.ClientAddr(c.r), c.p.User.ID, ids, "self")
+}
+
 // endAppsOf is endApps for actor at ip, without a request.
 func (s *server) endAppsOf(ctx context.Context, actor, ip, user, by string) error {
+	return s.endDevices(ctx, actor, ip, user, nil, by)
+}
+
+func (s *server) endDevices(ctx context.Context, actor, ip, user string, ids []string, by string) error {
 	var l []store.AppDevice
 	var err error
 	if s.oauth != nil {
-		l, err = s.oauth.EndApps(ctx, user, nil, by, store.AppSignedOut)
+		l, err = s.oauth.EndApps(ctx, user, ids, by, store.AppSignedOut)
 	} else {
-		l, err = store.EndAppDevices(ctx, s.opt.Store.Q(), user, nil, by, store.AppSignedOut, s.now())
+		l, err = store.EndAppDevices(ctx, s.opt.Store.Q(), user, ids, by, store.AppSignedOut, s.now())
 	}
 	for _, d := range l {
 		s.auditDevice(ctx, "device_signed_out", actor, ip, d, by)
@@ -409,12 +546,70 @@ func (s *server) endAppsOf(ctx context.Context, actor, ip, user, by string) erro
 	return err
 }
 
+// --- the session of the page --------------------------------------------------------
+
+// appSession is POST /api/app/session: the session of the page in the app, for the
+// credential of the app itself. No page can ask for it: it takes a token and no cookie.
+func (s *server) appSession(c *call) {
+	if !isApp(c.p) {
+		writeError(c.w, http.StatusForbidden, "token_scope", "An API token cannot use this endpoint.")
+		return
+	}
+	if wait, ok := s.signIns.pages.Take(c.p.Grant.ID); !ok {
+		s.tooOften(c, wait)
+		return
+	}
+	token, err := s.auth.StartAppSession(auth.WithUserAgent(c.r.Context(), c.r.UserAgent()), c.p)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	http.SetCookie(c.w, s.auth.SessionCookie(c.r.Context(), token))
+	c.w.Header().Set("Cache-Control", "no-store")
+	c.w.WriteHeader(http.StatusNoContent)
+}
+
+// pageOfApp is what holds for a request of the page in an app beyond what holds for a
+// browser's. The session was made from what a phone keeps for months, so nothing is
+// administered with it: every such route is refused, and in the others the person holds
+// what a member holds, so a space they only administer is not there. false when the
+// request was answered.
+func (s *server) pageOfApp(c *call, rt route, viewing bool) bool {
+	if c.p == nil || c.p.Device == "" {
+		return true
+	}
+	if s.auth.AppRefused(c.r.Context(), "", c.p.Platform) {
+		s.refuseApps(c.w)
+		return false
+	}
+	name := rt.method + " " + rt.pattern
+	if viewing || strings.HasPrefix(rt.pattern, "/api/admin/") || len(c.r.Header.Values(ScopeHeader)) > 0 || notInApps[name] ||
+		rt.access.kind == kindKey && !slices.ContainsFunc(rt.access.keys(), func(k authz.Key) bool { return !administers(k) }) {
+		writeError(c.w, http.StatusForbidden, "app_session_scope", "Administration is not available in the app. Sign in to the website to do that.")
+		return false
+	}
+	p := *c.p
+	p.Access = p.Access.AsMember(store.DefaultTenantID)
+	c.p = &p
+	return true
+}
+
+// notInApps are the routes that the session of an app's page does not reach though they
+// administer nothing: an emergency entry, and carrying the session to another host, where
+// the app is not.
+var notInApps = map[string]bool{
+	"POST /api/session/emergency/begin":  true,
+	"POST /api/session/emergency/finish": true,
+	"POST /api/session/handoff":          true,
+}
+
 // --- the credential --------------------------------------------------------------
 
 // appReaches says whether the sign-in of an app may be sent to the route: the routes of
-// a device, and the session, which tells the app whose it is.
+// a device, the session, which tells the app whose it is, and the begin of a sign-in for
+// what the person proves again.
 func appReaches(rt route) bool {
-	return rt.access.device || rt.method == http.MethodGet && rt.pattern == "/api/session"
+	return rt.access.device || rt.method+" "+rt.pattern == appBeginRoute || rt.method == http.MethodGet && rt.pattern == "/api/session"
 }
 
 // credential is who a bearer credential acts for: an app's access token, or an API token.
