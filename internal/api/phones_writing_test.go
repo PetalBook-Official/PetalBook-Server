@@ -439,7 +439,7 @@ func TestPhonesWriteWithoutANetwork(t *testing.T) {
 			t.Errorf("Olive's: %q", got)
 		}
 		hist := web.do("GET", w.page(made)+"/history", nil).want(t, 200, "").body["items"].([]any)
-		if len(hist) != 1 || hist[0].(obj)["author"] != "edith" {
+		if len(hist) != 1 || hist[0].(obj)["author"] != "edith" || hist[0].(obj)["via"] != "offline" {
 			t.Errorf("%v", hist)
 		}
 		devices := map[string]string{}
@@ -602,9 +602,11 @@ func TestAPhoneThatMayNotSendKeepsWhatWasWritten(t *testing.T) {
 		root.putSetting("quota.bytesPerPerson", 1).want(t, 200, "")
 		root.do("POST", "/api/admin/spaces/"+w.tm.sid+"/size", nil).want(t, 200, "")
 		p.write(one, "l2", "without room")
-		var no *copies.Refusal
-		if err := p.e.SyncNow(t.Context()); !errors.As(err, &no) || no.Code != "quota_exceeded" {
-			t.Errorf("%v", err)
+		if err := p.e.SyncNow(t.Context()); err == nil {
+			t.Error("it was sent without room")
+		}
+		if s := p.state(); s.Reason != copies.ReasonServerFull || s.Held != 0 {
+			t.Errorf("%+v", s)
 		}
 		stays("without room")
 		root.putSetting("quota.bytesPerPerson", 1<<30).want(t, 200, "")

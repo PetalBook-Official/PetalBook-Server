@@ -1071,23 +1071,21 @@ func (a *applying) failApply(err error) {
 // afterDeletions does what the deletion of a page at the web does for the pages the
 // change deleted: everybody's drafts of them go, and their sharing ends (call.deleted).
 func (a *applying) afterDeletions(files []space.AppliedFile) {
+	var gone []string
 	for _, f := range files {
 		if !f.Deleted || f.Page == "" {
 			continue
 		}
-		if _, err := a.c.sp.Space.Get(f.Page); !errors.Is(err, space.ErrNotFound) {
-			continue // another file has the id
+		if _, err := a.c.sp.Space.Get(f.Page); errors.Is(err, space.ErrNotFound) { // else another file has the id
+			gone = append(gone, f.Page)
 		}
-		a.c.deleted = append(a.c.deleted, f.Page)
-		if a.s.drafts == nil {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(a.ctx), 5*time.Second)
-		err := a.s.drafts.DeletePage(ctx, a.c.sp.Info.ID, f.Page)
-		cancel()
-		if err != nil {
-			a.s.log.Warn("could not discard the drafts of a deleted page", "space", a.c.sp.Info.ID, "page", f.Page, "error", err)
-		}
+	}
+	a.c.deleted = append(a.c.deleted, gone...)
+	if a.s.drafts == nil || len(gone) == 0 {
+		return
+	}
+	if err := a.s.drafts.DeletePages(a.ctx, a.c.sp.Info.ID, gone); err != nil {
+		a.s.log.Warn("could not discard the drafts of deleted pages", "space", a.c.sp.Info.ID, "pages", len(gone), "error", err)
 	}
 }
 
