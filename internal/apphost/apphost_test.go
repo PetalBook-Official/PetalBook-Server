@@ -1,6 +1,7 @@
 package apphost
 
 import (
+	"html"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -71,5 +72,49 @@ func TestWhatTheHostSaysOfItsApps(t *testing.T) {
 	}
 	if get(a, PathClients+"desktop").Code != 404 || get(a, PathCallback+"other").Code != 404 {
 		t.Error("another platform has a page")
+	}
+}
+
+// A browser may keep the address to itself, where nothing was touched at the provider: the page has a button then, which
+// names the app, and hands over nothing but the address the browser is at.
+func TestTheWayBackToTheApp(t *testing.T) {
+	const print = "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF"
+	page := func(q, lang string, apps ...string) string {
+		t.Helper()
+		a, err := Parse("ABCDE12345.com.example.app", apps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", PathCallback+q, nil)
+		r.Host = "elsewhere.example"
+		r.Header.Set("Accept-Language", lang)
+		w := httptest.NewRecorder()
+		a.Handler("https://notes.example.test:8443").ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatal(w.Code)
+		}
+		return html.UnescapeString(w.Body.String())
+	}
+	one := "com.example.app:" + print
+	const link = `href="intent://notes.example.test:8443/app/callback/android?code=c-1_x&state=s.2#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;package=com.example.app;end"`
+	if got := page("android?code=c-1_x&state=s.2", "en", one); !strings.Contains(got, link) || !strings.Contains(got, ">Open PetalBook<") {
+		t.Error(got)
+	}
+	if got := page("android?code=c&state=s", "zh-CN", one); !strings.Contains(got, ">打开 PetalBook<") {
+		t.Error(got)
+	}
+	// The question cannot name another app.
+	got := page("android?state=s&code=%23Intent%3Bpackage%3Devil.app%3Bend&x=%22%3E%3Cb%3E", "en", one)
+	if strings.Count(got, "#Intent;") != 1 || strings.Contains(got, "package=evil.app") || strings.Contains(got, "<b>") {
+		t.Error(got)
+	}
+	if got := page("android?code=c&state=s", "en", one, "com.example.test:"+print); !strings.Contains(got, "package=com.example.app;") || !strings.Contains(got, "package=com.example.test;") ||
+		!strings.Contains(got, ">Open PetalBook (com.example.test)<") {
+		t.Error(got)
+	}
+	for _, q := range []string{"android", "ios?code=c&state=s"} {
+		if got := page(q, "en", one); strings.Contains(got, "intent:") {
+			t.Errorf("%s: %s", q, got)
+		}
 	}
 }
