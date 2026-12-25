@@ -1,0 +1,169 @@
+package api_test
+
+import (
+	"strings"
+	"testing"
+
+	"petalbook.app/server/internal/store"
+)
+
+// filterReports are the open reports the site's administrator sees, and their details.
+func (f *fltFx) filterReports() []map[string]any {
+	f.t.Helper()
+	f.a.h.WaitPublic()
+	return filterReportsOf(f.t, f.root)
+}
+
+func filterReportsOf(t *testing.T, c *client) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, r := range reportsOf(t, c, "?state=open") {
+		out = append(out, c.do("GET", rpPath+"/"+r["id"].(string), nil).want(t, 200, "").body)
+	}
+	return out
+}
+
+func entriesOfReport(r map[string]any) (texts []string) {
+	for _, e := range r["entries"].([]any) {
+		m := e.(map[string]any)
+		if m["filter"] == true && m["user"] == nil && m["category"] == "other" {
+			texts = append(texts, m["text"].(string))
+		}
+	}
+	return texts
+}
+
+func TestAFlaggedWordOpensAReportAndThePageIsPublic(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newFltFx(t, a)
+		id := mkPage(t, f.owner, f.sid, "Welcome", "with ZZflag\n\n<!-- hidden -->", map[string]any{"secret": "x"})
+		publishPage(t, a, f.owner, f.sid, id, "")
+		a.wantPage(t, "/p/handbook/welcome", 200)
+		rs := f.filterReports()
+		if len(rs) != 1 || strings.Join(entriesOfReport(rs[0]), "/") != "ZZflag" {
+			t.Fatalf("%v", rs)
+		}
+		r := rs[0]
+		if tg := r; tg["kind"] != "public_page" || tg["title"] != "Welcome" || tg["url"] != "/p/handbook/welcome" {
+			t.Fatalf("%v", r)
+		}
+		cp := f.root.do("GET", rpPath+"/"+r["id"].(string)+"/copies/1", nil).want(t, 200, "")
+		if txt, _ := cp.body["text"].(string); !strings.Contains(txt, "with ZZflag") || !strings.Contains(txt, "Welcome") || strings.Contains(txt, "hidden") || strings.Contains(txt, "secret") {
+			t.Fatal(cp.raw)
+		}
+		if len(fbNotes(t, f.root, "report_received")) != 1 {
+			t.Fatal("the administrators were not told")
+		}
+		// The same words in a later version change nothing; another one joins.
+		f.save(id, "Welcome", "with zzFLAG and more")
+		if rs := f.filterReports(); len(rs) != 1 || len(entriesOfReport(rs[0])) != 1 {
+			t.Fatalf("%v", rs)
+		}
+		f.save(id, "Welcome", "with zzflag and 待查示例")
+		if rs := f.filterReports(); len(rs) != 1 || strings.Join(entriesOfReport(rs[0]), "/") != "ZZflag/zzflag\n待查示例" {
+			t.Fatalf("%v", rs)
+		}
+		// Closed without action, the words are settled for later versions, also when the page was private in between.
+		closeReports(t, f.root, map[string]any{"ids": []any{r["id"]}, "actions": []string{}})
+		f.save(id, "Welcome", "待查示例 and zzflag again")
+		f.owner.do("PUT", f.url("/pages/"+id+"/publish"), map[string]any{"publish": false}).want(t, 200, "")
+		publishPage(t, a, f.owner, f.sid, id, "")
+		if rs := f.filterReports(); len(rs) != 0 {
+			t.Fatalf("%v", rs)
+		}
+		// Closed with an action, only a later version is reported again.
+		addWords(t, f.root, "", "flag", "zzthird")
+		f.save(id, "Welcome", "zzthird")
+		rs = f.filterReports()
+		if len(rs) != 1 {
+			t.Fatalf("%v", rs)
+		}
+		wantClosed(t, f.root, rs[0]["id"].(string), []string{"warn"})
+		other := mkPage(t, f.owner, f.sid, "Other", "fine", nil)
+		publishPage(t, a, f.owner, f.sid, other, "") // renders the space
+		if rs := f.filterReports(); len(rs) != 0 {
+			t.Fatalf("a version that was dealt with is reported again: %v", rs)
+		}
+		f.save(id, "Welcome", "zzthird, still")
+		if rs := f.filterReports(); len(rs) != 1 || strings.Join(entriesOfReport(rs[0]), "/") != "zzthird" {
+			t.Fatalf("%v", rs)
+		}
+	})
+}
+
+func TestInFlagModeARefusedWordIsReportedOnly(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newFltFx(t, a)
+		f.root.putSetting("moderation.filter", "flag").want(t, 200, "")
+		id := mkPage(t, f.owner, f.sid, "Welcome", "zzrefuse", nil)
+		publishPage(t, a, f.owner, f.sid, id, "")
+		a.wantPage(t, "/p/handbook/welcome", 200)
+		if rs := f.filterReports(); len(rs) != 1 || entriesOfReport(rs[0])[0] != "zzrefuse" {
+			t.Fatalf("%v", rs)
+		}
+		// The public title and address are the publisher's.
+		goPublic(t, f.owner, f.sid, "handbook", map[string]any{"title": "Our 待查示例"})
+		rs := f.filterReports()
+		if len(rs) != 2 {
+			t.Fatalf("%v", rs)
+		}
+		for _, r := range rs {
+			if tg := r; tg["kind"] == "publisher" && (tg["title"] != "Our 待查示例" || strings.Join(entriesOfReport(r), "/") != "待查示例") {
+				t.Fatalf("%v", r)
+			}
+		}
+		// A person's report joins the filter's, and counts for them alone.
+		f.viewer.do("POST", "/api/reports", rpBody(map[string]any{"kind": "public_page", "url": "/p/handbook/welcome"}, "spam")).want(t, 201, "")
+		if rs := f.filterReports(); len(rs) != 2 {
+			t.Fatalf("%v", rs)
+		}
+	})
+}
+
+func TestWhoHandlesWhatAnOrganisationsWordsFlag(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		addWords(t, f.admB, f.tenB, "flag", "zzours")
+		addWords(t, f.root, "", "flag", "zzflag")
+		// A member's space, so that the organisation's administrator does not own it.
+		sid := f.memB.do("POST", "/api/spaces", map[string]any{"name": "Notes"}).want(t, 201, "").body["id"].(string)
+		goPublic(t, f.memB, sid, "notes", nil)
+		publishPage(t, a, f.memB, sid, mkPage(t, f.memB, sid, "One", "zzours", nil), "")
+		publishPage(t, a, f.memB, sid, mkPage(t, f.memB, sid, "Two", "zzours and zzflag", nil), "")
+		org, site := filterReportsOf(t, f.admB), filterReportsOf(t, f.root)
+		if len(org) != 1 || org[0]["title"] != "One" || len(site) != 1 || site[0]["title"] != "Two" {
+			t.Fatalf("%v\n%v", org, site)
+		}
+		// Its administrator's own space: nobody there could handle it.
+		own := f.admB.do("POST", "/api/spaces", map[string]any{"name": "Mine"}).want(t, 201, "").body["id"].(string)
+		goPublic(t, f.admB, own, "mine", nil)
+		publishPage(t, a, f.admB, own, mkPage(t, f.admB, own, "Three", "zzours", nil), "")
+		if site := filterReportsOf(t, f.root); len(site) != 2 {
+			t.Fatalf("%v", site)
+		}
+	})
+}
+
+func TestTheFiltersReportsLeaveNobodysDay(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newFltFx(t, a)
+		id := mkPage(t, f.owner, f.sid, "Welcome", "zzflag", nil)
+		publishPage(t, a, f.owner, f.sid, id, "")
+		rs := f.filterReports()
+		texts, err := store.FilterEntries(ctxBG, a.st.Q(), store.ReportKey(store.ReportPublicPage, f.sid, id))
+		if err != nil || len(texts) != 1 || len(rs) != 1 {
+			t.Fatal(texts, err)
+		}
+		// A purged reporter's entry has no user either: it is not the filter's.
+		if _, err := a.st.Q().Exec(ctxBG, `UPDATE report_entries SET filter = 0`); err != nil {
+			t.Fatal(err)
+		}
+		if texts, _ := store.FilterEntries(ctxBG, a.st.Q(), store.ReportKey(store.ReportPublicPage, f.sid, id)); len(texts) != 0 {
+			t.Fatal(texts)
+		}
+	})
+}
