@@ -43,8 +43,8 @@ func (s *server) reportFlagged(ctx context.Context, f pubsite.Flag) error {
 	return s.fileFlagged(ctx, t, f.Words, f.Entries)
 }
 
-// fileFlagged writes the filter's entry about t, unless its entries that are in hand, or were closed without action,
-// have every word.
+// fileFlagged writes the filter's entry about t, unless its entries with the same administrators that are in hand, or
+// were closed without action, have every word.
 func (s *server) fileFlagged(ctx context.Context, t *reported, words, entries []string) error {
 	to, tenant, err := s.reportGoes(ctx, t, t.siteOnly)
 	if err != nil {

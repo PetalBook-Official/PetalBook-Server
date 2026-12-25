@@ -242,7 +242,7 @@ func SendReport(ctx context.Context, q Q, s ReportSend) (ReportSent, error) {
 				return err
 			}
 			if s.Known != nil {
-				texts, err := FilterEntries(ctx, q, n.TargetKey)
+				texts, err := FilterEntries(ctx, q, n.To, n.Tenant, n.TargetKey)
 				if err != nil {
 					return err
 				}
@@ -361,11 +361,13 @@ func countReviewed(ctx context.Context, q Q, s ReportSend) (string, error) {
 	return id, err
 }
 
-// FilterEntries are the texts of the word filter's entries about a target, the newest 50, in reports that are open or
-// were closed without action. What was before a report closed with an action does not count any more.
-func FilterEntries(ctx context.Context, q Q, targetKey string) ([]string, error) {
-	return strCol(ctx, q, `SELECT e.body FROM reports r JOIN report_entries e ON e.report_id = r.id AND e.filter = 1 WHERE r.target_key = ? AND (r.state = 'open' OR r.actions = '')
-		AND r.id > (SELECT COALESCE(MAX(a.id), '') FROM reports a WHERE a.target_key = ? AND a.state = 'closed' AND a.actions <> '') ORDER BY r.id DESC, e.id DESC LIMIT 50`, targetKey, targetKey)
+// FilterEntries are the texts of the word filter's entries about a target, the newest 50, in the reports of one handler
+// (as Report's To and Tenant) that are open or were closed without action. What was before a report they closed with an
+// action does not count any more. What an organisation settled says nothing for the site, nor the other way round.
+func FilterEntries(ctx context.Context, q Q, to, tenant, targetKey string) ([]string, error) {
+	return strCol(ctx, q, `SELECT e.body FROM reports r JOIN report_entries e ON e.report_id = r.id AND e.filter = 1 WHERE r.target_key = ? AND r.to_kind = ? AND r.tenant_id = ? AND (r.state = 'open' OR r.actions = '')
+		AND r.id > (SELECT COALESCE(MAX(a.id), '') FROM reports a WHERE a.target_key = ? AND a.to_kind = ? AND a.tenant_id = ? AND a.state = 'closed' AND a.actions <> '')
+		ORDER BY r.id DESC, e.id DESC LIMIT 50`, targetKey, to, tenant, targetKey, to, tenant)
 }
 
 // bumpEntry counts one more sending of an entry: those of more than a day ago no longer count.

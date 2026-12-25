@@ -798,7 +798,8 @@ CREATE TABLE public_pages (
   -- What the word filter said of the version shown (Core's docs/design/moderation.md, 7). checked names what it is of:
   -- the page's revision and what of it is shown, and for a refused one the words looked for; '' before the first.
   -- matched are the refused words, one a line: the page is then withheld and answers as if it were not public. flags
-  -- are the flagged words of this version and flagged those a report was made for, normalised, one a line.
+  -- are the flagged words of this version and flagged those a report was made for, normalised, one a line; those
+  -- reported to an organisation, being its own alone, begin with its id and a tab.
   checked  TEXT COLLATE "C" NOT NULL DEFAULT '',
   matched  TEXT COLLATE "C" NOT NULL DEFAULT '',
   flags    TEXT COLLATE "C" NOT NULL DEFAULT '',

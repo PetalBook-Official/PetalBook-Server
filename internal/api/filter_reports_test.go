@@ -147,6 +147,57 @@ func TestWhoHandlesWhatAnOrganisationsWordsFlag(t *testing.T) {
 	})
 }
 
+func TestAnOrganisationSettlesAWordForItselfOnly(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		addWords(t, f.admB, f.tenB, "flag", "zzcasino")
+		sid := f.memB.do("POST", "/api/spaces", map[string]any{"name": "Notes"}).want(t, 201, "").body["id"].(string)
+		goPublic(t, f.memB, sid, "notes", nil)
+		page := func(title string) string {
+			id := mkPage(t, f.memB, sid, title, "zzcasino", nil)
+			publishPage(t, a, f.memB, sid, id, "")
+			return id
+		}
+		save := func(id, title, body string) {
+			rev := f.memB.do("GET", "/api/spaces/"+sid+"/pages/"+id, nil).want(t, 200, "").body["rev"]
+			f.memB.do("PUT", "/api/spaces/"+sid+"/pages/"+id, map[string]any{"meta": map[string]any{"title": title}, "body": body, "baseRev": rev}).want(t, 200, "")
+			a.h.WaitPublic()
+		}
+		cleared, waiting := page("Cleared"), page("Waiting")
+		org := filterReportsOf(t, f.admB)
+		if len(org) != 2 || len(filterReportsOf(t, f.root)) != 0 {
+			t.Fatalf("%v", org)
+		}
+		for _, r := range org {
+			if r["title"] == "Cleared" {
+				closeReports(t, f.admB, map[string]any{"ids": []any{r["id"]}, "actions": []string{}})
+			}
+		}
+		// The site lists the word too: a new version of either is the site's to look at, once.
+		addWords(t, f.root, "", "flag", "zzcasino")
+		save(cleared, "Cleared", "zzcasino, more")
+		save(waiting, "Waiting", "zzcasino, more")
+		site := filterReportsOf(t, f.root)
+		if len(site) != 2 || strings.Join(entriesOfReport(site[0]), "/") != "zzcasino" || len(filterReportsOf(t, f.admB)) != 1 {
+			t.Fatalf("%v", site)
+		}
+		f.memB.do("PUT", "/api/spaces/"+sid+"/pages/"+cleared+"/publish", map[string]any{"publish": false}).want(t, 200, "")
+		publishPage(t, a, f.memB, sid, cleared, "")
+		save(waiting, "Waiting", "zzcasino, and more")
+		for _, r := range filterReportsOf(t, f.root) {
+			if len(entriesOfReport(r)) != 1 {
+				t.Fatalf("%v", r)
+			}
+			closeReports(t, f.root, map[string]any{"ids": []any{r["id"]}, "actions": []string{}})
+		}
+		save(cleared, "Cleared", "zzcasino, the last")
+		if site := filterReportsOf(t, f.root); len(site) != 0 {
+			t.Fatalf("what the site cleared is reported again: %v", site)
+		}
+	})
+}
+
 func TestTheFiltersReportsLeaveNobodysDay(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
@@ -154,7 +205,7 @@ func TestTheFiltersReportsLeaveNobodysDay(t *testing.T) {
 		id := mkPage(t, f.owner, f.sid, "Welcome", "zzflag", nil)
 		publishPage(t, a, f.owner, f.sid, id, "")
 		rs := f.filterReports()
-		texts, err := store.FilterEntries(ctxBG, a.st.Q(), store.ReportKey(store.ReportPublicPage, f.sid, id))
+		texts, err := store.FilterEntries(ctxBG, a.st.Q(), store.ReportToSite, store.DefaultTenantID, store.ReportKey(store.ReportPublicPage, f.sid, id))
 		if err != nil || len(texts) != 1 || len(rs) != 1 {
 			t.Fatal(texts, err)
 		}
@@ -162,7 +213,7 @@ func TestTheFiltersReportsLeaveNobodysDay(t *testing.T) {
 		if _, err := a.st.Q().Exec(ctxBG, `UPDATE report_entries SET filter = 0`); err != nil {
 			t.Fatal(err)
 		}
-		if texts, _ := store.FilterEntries(ctxBG, a.st.Q(), store.ReportKey(store.ReportPublicPage, f.sid, id)); len(texts) != 0 {
+		if texts, _ := store.FilterEntries(ctxBG, a.st.Q(), store.ReportToSite, store.DefaultTenantID, store.ReportKey(store.ReportPublicPage, f.sid, id)); len(texts) != 0 {
 			t.Fatal(texts)
 		}
 	})

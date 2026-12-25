@@ -65,6 +65,19 @@ func union(a, b []string) []string {
 	return out
 }
 
+// flagsOf are the flagged entries as a page's row has them. Those that are only the organisation's own have its id and a
+// tab before them, as they are reported to its administrators: that says nothing for the site's, nor for those of
+// another organisation the space moves to. No entry has a tab in it.
+func flagsOf(found moderation.Verdict, tenant string) []string {
+	out := moderation.EntriesOf(found.Flagged)
+	if found.OwnOnly {
+		for i := range out {
+			out[i] = tenant + "\t" + out[i]
+		}
+	}
+	return out
+}
+
 // judge leaves out the pages whose version now has a refused word. A verdict is of a version and of what is shown of it:
 // a public page that has not changed is never looked at again, whatever words were added; a withheld one is, when the
 // words changed. What a verdict changes is stored on condition that the row is as it was read, so that of two servers
@@ -91,7 +104,7 @@ func (s *Service) judge(ctx context.Context, sp *space.Space, site store.Publish
 			if len(found.Refused) > 0 {
 				v.Checked, v.Matched = refused, strings.Join(moderation.WordsOf(found.Refused), "\n")
 			} else {
-				v.Flags = strings.Join(moderation.EntriesOf(found.Flagged), "\n")
+				v.Flags = strings.Join(flagsOf(found, site.Tenant), "\n")
 			}
 		}
 		now[v.PageID] = v
