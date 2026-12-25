@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -134,7 +136,11 @@ func (a Apps) Handler(issuer string) http.Handler {
 				none(w)
 				return
 			}
-			callbackPage(w, r)
+			var open []openApp
+			if p == Android {
+				open = a.openApps(issuer, r)
+			}
+			callbackPage(w, r, open)
 		})
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { none(w) })
@@ -168,18 +174,48 @@ func (a Apps) assetLinks() any {
 	return out
 }
 
+type openApp struct{ name, href string }
+
+// openApps are the addresses that hand the one the browser is at to each Android app, and to
+// no other: they name its package. The host is the server's own, and what came with the
+// address is written anew, so that it cannot say anything of its own to Android.
+func (a Apps) openApps(issuer string, r *http.Request) []openApp {
+	at, err := url.Parse(issuer)
+	q := r.URL.Query()
+	if err != nil || q.Get("state") == "" {
+		return nil
+	}
+	var out []openApp
+	for _, x := range a.android {
+		out = append(out, openApp{x.name, "intent://" + at.Host + PathCallback + Android + "?" + q.Encode() + "#Intent;scheme=" + at.Scheme +
+			";action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;package=" + x.name + ";end"})
+	}
+	return out
+}
+
 // callbackPage is what is seen where the system did not hand the address to the app. The
 // code in the address is of use to that app only, and the page has no script and loads
 // nothing that could send it on.
-func callbackPage(w http.ResponseWriter, r *http.Request) {
-	lang, text := locale.EnUS, "Return to the PetalBook app to continue. If it is still waiting, start again there."
+//
+// An Android browser that has no sign-in window of its own keeps the address when nothing was
+// touched at the provider, and the app goes on waiting: open are the buttons for that.
+func callbackPage(w http.ResponseWriter, r *http.Request, open []openApp) {
+	lang, text, button := locale.EnUS, "Return to the PetalBook app to continue. If it is still waiting, start again there.", "Open PetalBook"
 	for _, tag := range locale.Fallback(locale.ResolveAcceptLanguage(r.Header.Get("Accept-Language")), "") {
 		if tag == locale.ZhCN {
-			lang, text = tag, "请返回 PetalBook 应用继续。如果应用仍在等待，请在应用中重新开始。"
+			lang, text, button = tag, "请返回 PetalBook 应用继续。如果应用仍在等待，请在应用中重新开始。", "打开 PetalBook"
 		}
 		if tag == locale.ZhCN || tag == locale.EnUS {
 			break
 		}
+	}
+	var buttons strings.Builder
+	for _, o := range open {
+		label := button
+		if len(open) > 1 {
+			label += " (" + o.name + ")"
+		}
+		fmt.Fprintf(&buttons, `<p><a href="%s">%s</a></p>`, html.EscapeString(o.href), html.EscapeString(label))
 	}
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
@@ -189,6 +225,6 @@ func callbackPage(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	h.Add("Vary", "Accept-Language")
 	fmt.Fprintf(w, `<!doctype html><html lang="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>PetalBook</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#222}@media(prefers-color-scheme:dark){body{background:#111;color:#ddd}}</style></head>
-<body><h1>PetalBook</h1><p>%s</p></body></html>`, lang, text)
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#222}a{display:inline-flex;align-items:center;min-height:44px;padding:0 20px;border-radius:10px;background:oklch(.52 .19 5);color:#fff;font-weight:500;text-decoration:none}@media(prefers-color-scheme:dark){body{background:#111;color:#ddd}a{background:oklch(.74 .13 5);color:#111}}</style></head>
+<body><h1>PetalBook</h1><p>%s</p>%s</body></html>`, lang, text, buttons.String())
 }
