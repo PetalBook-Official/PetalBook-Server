@@ -13,14 +13,38 @@ type PersonRef struct {
 	Name     string
 }
 
+// PeopleSearch is who searches, for a search a person makes as a person: whoever
+// blocked Viewer is left out. With Known only the people of the spaces they are in
+// are looked through. The zero value is an administrator's search, which
+// leaves nobody out.
+type PeopleSearch struct {
+	Viewer string
+	Known  bool
+}
+
 // SearchPeople finds the enabled people of the scope whose username starts
 // with query or whose name holds it, by name, at most limit of them. It reads
-// the users_live_name_all index and stops after its rows.
-func SearchPeople(ctx context.Context, q Q, sc Scope, query string, limit int) ([]PersonRef, error) {
-	cond, cargs := sc.activePerson("id")
-	rows, err := q.Query(ctx, `SELECT id, username, name FROM users WHERE deleted_at IS NULL AND disabled = 0 AND `+cond+
-		` AND (username LIKE ? ESCAPE '\' OR name_key LIKE ? ESCAPE '\') ORDER BY name_key, id LIMIT ?`,
-		append(cargs, likeEscape(strings.ToLower(query))+"%", "%"+likeEscape(FoldName(query))+"%", limit)...)
+// the users_live_name_all index and stops after its rows; with by.Known it reads
+// the direct members of by.Viewer's own spaces instead.
+func SearchPeople(ctx context.Context, q Q, sc Scope, by PeopleSearch, query string, limit int) ([]PersonRef, error) {
+	cond, cargs := sc.activePerson("u.id")
+	from := "users u"
+	var args []any
+	if by.Known {
+		from = `(SELECT DISTINCT o.user_id FROM space_members m
+			JOIN spaces s ON s.id = m.space_id AND s.tenant_id = '` + DefaultTenantID + `' AND s.personal_of IS NULL
+			JOIN space_members o ON o.space_id = m.space_id
+			WHERE m.user_id = ? AND o.user_id <> ?) k JOIN users u ON u.id = k.user_id`
+		args = append(args, by.Viewer, by.Viewer)
+	}
+	args = append(args, cargs...)
+	if by.Viewer != "" {
+		cond += ` AND NOT EXISTS (SELECT 1 FROM person_blocks b WHERE b.user_id = u.id AND b.blocked = ?)`
+		args = append(args, by.Viewer)
+	}
+	rows, err := q.Query(ctx, `SELECT u.id, u.username, u.name FROM `+from+` WHERE u.deleted_at IS NULL AND u.disabled = 0 AND `+cond+
+		` AND (u.username LIKE ? ESCAPE '\' OR u.name_key LIKE ? ESCAPE '\') ORDER BY u.name_key, u.id LIMIT ?`,
+		append(args, likeEscape(strings.ToLower(query))+"%", "%"+likeEscape(FoldName(query))+"%", limit)...)
 	if err != nil {
 		return nil, err
 	}

@@ -443,7 +443,7 @@ func checkPlans(t *testing.T, st *store.Store, q store.Q, now time.Time, tenants
 				return err
 			}},
 			{"tiny people search", func() error {
-				_, err := store.SearchPeople(ctx, pq, tiny, "user 7", 20)
+				_, err := store.SearchPeople(ctx, pq, tiny, store.PeopleSearch{}, "user 7", 20)
 				return err
 			}},
 			{"tiny people usage", func() error {

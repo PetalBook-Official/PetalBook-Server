@@ -273,6 +273,9 @@ func TransferOwnership(ctx context.Context, q Q, spaceID, newOwner string, now t
 	if err := oneRow(res, err); err != nil {
 		return nil, err
 	}
+	if _, err := DropSpaceInvite(ctx, q, spaceID, newOwner); err != nil {
+		return nil, err
+	}
 	if _, err := q.Exec(ctx, `UPDATE space_members SET role = 'editor' WHERE space_id = ? AND role = 'owner' AND user_id <> ?`, spaceID, newOwner); err != nil {
 		return nil, err
 	}
@@ -316,6 +319,7 @@ func DeleteSpace(ctx context.Context, q Q, sc Scope, id string) (members []strin
 		`DELETE FROM page_openers WHERE space_id = ?`,
 		`DELETE FROM page_shares WHERE space_id = ?`,
 		`DELETE FROM share_invites WHERE space_id = ?`,
+		`DELETE FROM space_invites WHERE space_id = ?`,
 		`DELETE FROM page_sharing WHERE space_id = ?`,
 		`DELETE FROM public_redirects WHERE space_id = ?`,
 		`DELETE FROM public_pages WHERE space_id = ?`,

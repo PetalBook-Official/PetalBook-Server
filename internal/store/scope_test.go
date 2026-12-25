@@ -30,8 +30,14 @@ var scopeAllowlist = map[string]string{
 	"ListOpeners":     "the people who opened one page by its link, for those who manage the page's space, which the caller has opened",
 	"ListPageShares":  "the people one page is shared with by name, for those who manage the page's space, which the caller has opened",
 	"ListSharedWith":  "one person's own rows, by their user id: the pages shared with them, which the manager checks one by one",
-	"EmailHolder":     "who holds an invited address, only to notify them after the answer: nobody is told whether there is one",
-	"SpaceOrgRole":    "one space by id; the answer carries its tenant, which the manager compares with the person's",
+	// --- blocks and invitations: a person's own rows, or a space's they opened (blocks.go, spaceinvites.go) ---
+	"BlockPerson":      "one person's own block of an account anywhere on the server; it answers the name their own list shows",
+	"LockPeopleShared": "locks the rows of people already found, by id, for the transaction that reaches them",
+	"CommonSpaces":     "the spaces of the personal home two people are direct members of, asked by one of the two",
+	"StandingByEmail":  "one person of the personal home by a whole address they hold verified (moderation.md, 15, decision 3)",
+	"InviteToSpace":    "INSERT ... SELECT joining the space and the person of the personal home",
+	"EmailHolder":      "who holds an invited address, only to notify them after the answer: nobody is told whether there is one",
+	"SpaceOrgRole":     "one space by id; the answer carries its tenant, which the manager compares with the person's",
 	// --- reports: the handler's scope is ReportViewer (who handles, and which organisation) ---
 	"AnyPublicSpace": "whether any space of the server is served publicly, for the site's administrators: one row, no content",
 	"ReportPeople":   "the names of the people a report the caller may read already names, by their ids",
@@ -120,8 +126,7 @@ var scopeAllowlist = map[string]string{
 	"CountPasskeyRequired":       "a count for the security page, which is the server's own",
 	"DeleteOldInvites":           "background job: expired invites of every tenant",
 	"DeleteExpiredSessions":      "background job: expired sessions of everyone, by the site's cutoffs and the personal home's (an organisation's lifetimes cap its proof, not the session)",
-	"NotifyUser":                 "a notification for one person by id: the row carries the person's own tenant, or the tenant of the space it is about, read here",
-	"NotifyUserIn":               "a notification for one person by id, in the tenant the caller names: an organisation's own, for what is said to its administrators",
+	"NotifyUserFrom":             "a notification for one person by id: the row carries the person's own tenant, or the tenant of the space it is about, read here",
 	"TrimAudit":                  "background job: the audit log of every tenant",
 	"AuditDetailsHolding":        "the server's own lookup of the rows it wrote about a space it names by id (whether it told about a tree set aside for it)",
 	"CountAuditPurgeUpTo":        "the cap given: the site administrator's purge of the audit log of every tenant (site.audit.purge)",
@@ -418,6 +423,7 @@ var sqlTable = regexp.MustCompile(`(?is)\b(FROM|JOIN|INTO|UPDATE)\s+(users|space
 // (docs/api.md, "Deleting a user": a deleted person is invisible). A query on the
 // users table that does not say deleted_at is on this list with the reason.
 var deletedAllowlist = map[string]string{
+	"LockPeopleShared":        "locks the rows of people already found, by id: what is written after it asks for the state of each",
 	"ReportPeople":            "a report names a person who is in the recycle bin as before; a purged one has no id in it",
 	"addUsage":                "finds the tenant a person's usage row is under; a deleted person keeps their row until the purge",
 	"MembershipMismatches":    "the invariant covers every account that has a tenant, deleted ones included: their rows stay as they were",

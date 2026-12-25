@@ -147,6 +147,12 @@ const (
 // InsertNotification adds a row for a person (tenantID is the person's). The
 // kind must be in the registry and not a derived one.
 func InsertNotification(ctx context.Context, q Q, n Notification) (string, error) {
+	return insertNotification(ctx, q, n, "")
+}
+
+// insertNotification writes nothing for a person who blocked by ("" for nobody): the
+// statement itself asks.
+func insertNotification(ctx context.Context, q Q, n Notification, by string) (string, error) {
 	if !KnownNotifyKind(n.Kind) {
 		return "", ErrNotifyKind
 	}
@@ -167,9 +173,13 @@ func InsertNotification(ctx context.Context, q Q, n Notification) (string, error
 	if n.ID == "" {
 		n.ID = NewNotificationID(n.Created)
 	}
-	_, err := q.Exec(ctx, `INSERT INTO notifications(id, user_id, tenant_id, kind, ref, payload, created) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		n.ID, n.UserID, n.Tenant, n.Kind, n.Ref, n.Payload, ms(n.Created))
+	res, err := q.Exec(ctx, `INSERT INTO notifications(id, user_id, tenant_id, kind, ref, payload, created) SELECT ?, ?, ?, ?, ?, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM person_blocks b WHERE b.user_id = ? AND b.blocked = ?)`,
+		n.ID, n.UserID, n.Tenant, n.Kind, n.Ref, n.Payload, ms(n.Created), n.UserID, by)
 	if err != nil {
+		return "", err
+	}
+	if k, err := res.RowsAffected(); err != nil || k == 0 {
 		return "", err
 	}
 	// The cap per person is kept here, where a person's rows grow: one step
@@ -201,8 +211,22 @@ var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, N
 // under their personal home, and listed wherever they are (the producers know
 // who, not which tenant). A person who is gone or deleted gets nothing and no
 // error. payload is marshalled as JSON.
+//
+// What a person did as a person (an invitation to a space, a page shared) goes
+// through NotifyUserFrom.
 func NotifyUser(ctx context.Context, q Q, userID, kind, ref string, payload any, now time.Time) error {
-	tenant := DefaultTenantID
+	return NotifyUserFrom(ctx, q, "", "", userID, kind, ref, payload, now)
+}
+
+// NotifyUserFrom is NotifyUser for what the person by did: someone who blocked them
+// gets nothing, and nobody is told. tenant is where the row is listed, "" for the
+// place NotifyUser gives it. An administrator who acts through the administration
+// is no person here: that is NotifyUser.
+func NotifyUserFrom(ctx context.Context, q Q, by, tenant, userID, kind, ref string, payload any, now time.Time) error {
+	if tenant != "" {
+		return notifyUserIn(ctx, q, by, tenant, userID, kind, ref, payload, now)
+	}
+	tenant = DefaultTenantID
 	if spaceNotifications[kind] {
 		// A space that is gone leaves the row with the person.
 		err := q.QueryRow(ctx, `SELECT tenant_id FROM spaces WHERE id = ?`, ref).Scan(&tenant)
@@ -213,12 +237,16 @@ func NotifyUser(ctx context.Context, q Q, userID, kind, ref string, payload any,
 			tenant = DefaultTenantID
 		}
 	}
-	return NotifyUserIn(ctx, q, tenant, userID, kind, ref, payload, now)
+	return notifyUserIn(ctx, q, by, tenant, userID, kind, ref, payload, now)
 }
 
 // NotifyUserIn is NotifyUser with the tenant the row is listed in given: an
 // organisation's, for what is said to its administrators about it.
 func NotifyUserIn(ctx context.Context, q Q, tenant, userID, kind, ref string, payload any, now time.Time) error {
+	return notifyUserIn(ctx, q, "", tenant, userID, kind, ref, payload, now)
+}
+
+func notifyUserIn(ctx context.Context, q Q, by, tenant, userID, kind, ref string, payload any, now time.Time) error {
 	if tenant == "" {
 		tenant = DefaultTenantID
 	}
@@ -234,7 +262,7 @@ func NotifyUserIn(ctx context.Context, q Q, tenant, userID, kind, ref string, pa
 	if err != nil {
 		return err
 	}
-	_, err = InsertNotification(ctx, q, Notification{UserID: userID, Tenant: tenant, Kind: kind, Ref: ref, Payload: string(raw), Created: now})
+	_, err = insertNotification(ctx, q, Notification{UserID: userID, Tenant: tenant, Kind: kind, Ref: ref, Payload: string(raw), Created: now}, by)
 	return err
 }
 

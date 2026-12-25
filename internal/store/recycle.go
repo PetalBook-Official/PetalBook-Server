@@ -540,6 +540,7 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		`DELETE FROM page_openers WHERE space_id = ?`,
 		`DELETE FROM page_shares WHERE space_id = ?`,
 		`DELETE FROM share_invites WHERE space_id = ?`,
+		`DELETE FROM space_invites WHERE space_id = ?`,
 		`DELETE FROM page_sharing WHERE space_id = ?`,
 		`DELETE FROM public_redirects WHERE space_id = ?`,
 		`DELETE FROM public_pages WHERE space_id = ?`,
