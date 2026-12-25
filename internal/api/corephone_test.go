@@ -16,12 +16,7 @@ import (
 	"petalbook.app/core/client/phone"
 )
 
-// Core's own engine of a phone against this server. It lies here, where the go command
-// does not look, until the version of Core in go.mod has client/phone; then it moves to
-// internal/api. (A build tag would not do: go mod tidy reads the files of every tag.)
-// Until then, from the top of the repository, with a go.work that uses such a Core:
-//
-//	go test -overlay internal/api/testdata/corephone/overlay.json ./internal/api -run TestAPhone
+// Core's own engine of a phone against this server.
 
 // phoneHost is the shell's half: it has the sign-in, and refreshes it when it is asked to.
 type phoneHost struct {
