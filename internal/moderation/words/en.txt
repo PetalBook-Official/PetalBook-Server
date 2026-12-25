@@ -1,0 +1,68 @@
+# The word filter's own list, English (Core's docs/design/moderation.md, 7.2). One entry a line:
+#   entry  # category: why it has no innocent use
+# reviewed: no
+#
+# The rule for adding an entry:
+#  1. It has no innocent meaning in any register: also not in a novel, a court ruling, a textbook, a news report, or the
+#     name of a place or a family. A word that is often quoted stays out, however bad it is.
+#  2. It is not a word for a part of the body, an act, an illness, a crime, a group of people or a religion as such.
+#  3. It is not used by the people it was aimed at for themselves.
+#  4. It has a category (slur, child, solicitation) and a reason, and matches no text in testdata/pass.
+#  5. If in doubt, leave it out. A false refusal costs a person their page; an administrator can flag the word.
+# Whole words are matched, so a plural is an entry of its own. Entries are in normal form (lower case).
+
+sand nigger          # slur: insult for Arabs, a compound without another use
+sand niggers         # slur: the plural
+prairie nigger       # slur: insult for Native Americans, a compound without another use
+prairie niggers      # slur: the plural
+timber nigger        # slur: insult for Native Americans, a compound without another use
+timber niggers       # slur: the plural
+dune coon            # slur: insult for Arabs; no animal has the name
+dune coons           # slur: the plural
+mudslime             # slur: a distortion of "Muslim", made to insult
+mudslimes            # slur: the plural
+muzzrat              # slur: a distortion of "Muslim", made to insult
+muzzrats             # slur: the plural
+dindu nuffin         # slur: mockery of Black people as criminals
+dindu nuffins        # slur: the plural
+niggerfaggot         # slur: compound of two insults
+niggerfaggots        # slur: the plural
+trannyfag            # slur: compound of two insults
+trannyfags           # slur: the plural
+
+buy child porn here          # child: an offer
+trade child porn with me     # child: an offer
+free child porn downloads    # child: an offer
+child porn download link     # child: an offer
+child porn mega link         # child: an offer
+cp mega links                # child: an offer in the sellers' short form
+preteen nudes                # child: an offer
+underage nudes for sale      # child: an offer
+underage porn links          # child: an offer
+kiddie porn links            # child: an offer
+pthc videos                  # child: the sellers' own label for the material
+jailbait nudes               # child: an offer
+dm for child porn            # child: an offer
+preteen porn links           # child: an offer
+loli porn download           # child: an offer
+
+cheap escorts near me        # solicitation: an advertisement
+book an escort tonight       # solicitation: an advertisement
+escorts available 24/7       # solicitation: an advertisement
+horny singles near you       # solicitation: an advertisement
+horny singles in your area   # solicitation: an advertisement
+horny milfs near you         # solicitation: an advertisement
+horny milfs in your area     # solicitation: an advertisement
+hot escorts in your area     # solicitation: an advertisement
+nudes for sale dm            # solicitation: an advertisement
+dm me for nudes              # solicitation: an advertisement
+dm for nudes                 # solicitation: an advertisement
+incall outcall escort        # solicitation: an advertisement
+incall and outcall escorts   # solicitation: an advertisement
+full service escort gfe      # solicitation: an advertisement
+sex cam girls live now       # solicitation: an advertisement
+fuck local girls tonight     # solicitation: an advertisement
+fuck a milf tonight          # solicitation: an advertisement
+meet and fuck tonight        # solicitation: an advertisement
+nudes for sale cheap         # solicitation: an advertisement
+add me for free nudes        # solicitation: an advertisement
