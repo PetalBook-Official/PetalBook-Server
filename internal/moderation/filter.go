@@ -1,6 +1,7 @@
 package moderation
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -81,7 +82,16 @@ type child struct {
 	n *node
 }
 
+// child is the node after r. Many entries can share a beginning, so more than a few children are searched by halves: grow
+// keeps them in order.
 func (n *node) child(r rune) *node {
+	if len(n.next) > 8 {
+		i, ok := slices.BinarySearchFunc(n.next, r, func(c child, r rune) int { return cmp.Compare(c.r, r) })
+		if !ok {
+			return nil
+		}
+		return n.next[i].n
+	}
 	for i := range n.next {
 		if n.next[i].r == r {
 			return n.next[i].n
@@ -91,11 +101,12 @@ func (n *node) child(r rune) *node {
 }
 
 func (n *node) grow(r rune) *node {
-	if c := n.child(r); c != nil {
-		return c
+	i, ok := slices.BinarySearchFunc(n.next, r, func(c child, r rune) int { return cmp.Compare(c.r, r) })
+	if ok {
+		return n.next[i].n
 	}
 	c := &node{}
-	n.next = append(n.next, child{r, c})
+	n.next = slices.Insert(n.next, i, child{r, c})
 	return c
 }
 

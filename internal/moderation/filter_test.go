@@ -335,7 +335,7 @@ func FuzzFilter(f *testing.F) {
 	})
 }
 
-// The budget is 5 ms for 1 MiB (Core's docs/design/moderation.md, 7.5), with full lists: 3,600 entries. No test fails on it.
+// The budget is 5 ms for 1 MiB (Core's docs/design/moderation.md, 7.5), with full lists: 4,600 entries. No test fails on it.
 func BenchmarkFilter(b *testing.B) {
 	rnd := rand.New(rand.NewSource(1))
 	var w Words
@@ -343,8 +343,13 @@ func BenchmarkFilter(b *testing.B) {
 		w.Refuse = append(w.Refuse, fmt.Sprintf("q%c%c%dx", 'a'+rnd.Intn(26), 'a'+rnd.Intn(26), i))
 		w.Flag = append(w.Flag, string([]rune{rune(0x4e00 + rnd.Intn(3000)), rune(0x4e00 + rnd.Intn(3000)), rune(0x4e00 + rnd.Intn(3000))}))
 	}
+	// And a thousand that begin alike: each place they could begin at asks for the third character.
+	for i := range 1000 {
+		w.Flag = append(w.Flag, "中国"+string(rune(0x5000+i)))
+	}
 	r := Compile(FilterRefuse, w, Words{})
 	for _, c := range []struct{ name, unit string }{
+		{"Alike", "中国人民的"},
 		{"English", "The quick brown fox jumps over the lazy dog, and then rests under the old tree. "},
 		{"Chinese", "我們在這裡記錄每天的工作，並且把重要的內容整理成頁面。今天天气很好。"},
 		{"Accents", "Où étaient les élèves après déjeuner ? Привет, мир "},
