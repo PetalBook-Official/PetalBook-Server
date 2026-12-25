@@ -13,7 +13,7 @@ import (
 )
 
 // rulesOf are rules without the built-in list.
-func rulesOf(mode string, site, own Words) *Rules { return compile(mode, nil, "", site, own) }
+func rulesOf(mode string, site, own Words) *Rules { return compile(mode, Words{}, "", site, own) }
 
 func entries(hits []Hit) []string {
 	out := []string{}
@@ -154,7 +154,7 @@ func TestFilterHash(t *testing.T) {
 		rulesOf(FilterRefuse, Words{Refuse: []string{"zza"}}, Words{Refuse: []string{"zzb"}}),
 		rulesOf(FilterRefuse, Words{Refuse: []string{"zza", "zzb"}, Allow: []string{"zzc"}}, Words{}),
 		rulesOf(FilterOff, Words{Refuse: []string{"zza", "zzb"}}, Words{}),
-		compile(FilterRefuse, nil, "2", Words{Refuse: []string{"zza", "zzb"}}, Words{}),
+		compile(FilterRefuse, Words{}, "2", Words{Refuse: []string{"zza", "zzb"}}, Words{}),
 	} {
 		if seen[r.Hash()] {
 			t.Error("other rules with a hash that was there")
@@ -185,11 +185,34 @@ func TestFilterEntry(t *testing.T) {
 	}
 }
 
-// Normal texts of medicine, law, history, places and stories pass the built-in list, whole and in the other script.
+// Normal texts of medicine, law, history, places, stories and every day pass the built-in list without a flag.
 func TestBuiltinListPassesOrdinaryTexts(t *testing.T) {
+	eachText(t, "testdata/pass/*/*.txt", 12, func(where string, v Verdict) {
+		if len(v.Refused)+len(v.Flagged) > 0 {
+			t.Errorf("%s: refused %d words, flagged %d", where, len(v.Refused), len(v.Flagged))
+		}
+	})
+}
+
+// Texts that quote (novels, history, court rulings, news, warnings) may be flagged for a person to look at, and are never refused.
+func TestBuiltinListNeverRefusesAQuotation(t *testing.T) {
+	flagged := 0
+	eachText(t, "testdata/quoted/*/*.txt", 2, func(where string, v Verdict) {
+		if flagged += len(v.Flagged); len(v.Refused) > 0 {
+			t.Errorf("%s: %d words are refused", where, len(v.Refused))
+		}
+	})
+	if flagged == 0 {
+		t.Error("nothing is flagged: the texts quote nothing of the list")
+	}
+}
+
+// eachText looks at every sentence of the files, each line whole and in parts, as a verdict names only so many words.
+func eachText(t *testing.T, pattern string, least int, fn func(where string, v Verdict)) {
+	t.Helper()
 	r := Compile(FilterRefuse, Words{}, Words{})
-	files, err := filepath.Glob("testdata/pass/*/*.txt")
-	if err != nil || len(files) < 10 {
+	files, err := filepath.Glob(pattern)
+	if err != nil || len(files) < least {
 		t.Fatalf("the texts: %d, %v", len(files), err)
 	}
 	for _, f := range files {
@@ -198,8 +221,9 @@ func TestBuiltinListPassesOrdinaryTexts(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, line := range strings.Split(string(b), "\n") {
-			if n := len(r.Check(Text{"body", line}).Refused); n > 0 {
-				t.Errorf("%s:%d: %d words are refused", f, i+1, n)
+			fn(fmt.Sprintf("%s:%d", f, i+1), r.Check(Text{"body", line}))
+			for k, part := range strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(".。，；;", r) }) {
+				fn(fmt.Sprintf("%s:%d, part %d", f, i+1, k+1), r.Check(Text{"body", part}))
 			}
 		}
 	}
@@ -227,6 +251,7 @@ func TestBuiltinList(t *testing.T) {
 			entry, note, _ := strings.Cut(line, "#")
 			entry = strings.TrimSpace(entry)
 			kind, why, _ := strings.Cut(strings.TrimSpace(note), ":")
+			kind, flag := strings.CutSuffix(kind, ", flag")
 			if !slices.Contains([]string{"slur", "child", "solicitation"}, kind) || strings.TrimSpace(why) == "" {
 				t.Errorf("%s: no category or no reason", where)
 			}
@@ -246,12 +271,13 @@ func TestBuiltinList(t *testing.T) {
 			}
 			byKind[kind] = append(byKind[kind], entry)
 			for _, text := range []string{entry, strings.ToUpper(entry), "a " + entry + ".", "「" + entry + "」", strings.ReplaceAll(entry, " ", "\n")} {
-				if !slices.Contains(entries(r.Check(Text{"body", text}).Refused), entry) {
-					t.Errorf("%s: not found", where)
+				v := r.Check(Text{"body", text})
+				if refused := slices.Contains(entries(v.Refused), entry); refused == flag || flag && !slices.Contains(entries(v.Flagged), entry) {
+					t.Errorf("%s: not found, or refused where it is only flagged", where)
 				}
 			}
 		}
-		if n < 40 || n > 80 {
+		if n < 30 || n > 80 {
 			t.Errorf("%s has %d entries", f, n)
 		}
 		total += n

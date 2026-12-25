@@ -120,27 +120,32 @@ type Rules struct {
 //go:embed words/en.txt words/zh.txt
 var wordFiles embed.FS
 
-// builtin are the entries the server brings with it (words/), and a hash of them.
-var builtin = sync.OnceValues(func() ([]string, string) {
-	var out []string
+// builtin are the entries the server brings with it (words/), refused or only flagged, and a hash of them.
+var builtin = sync.OnceValues(func() (Words, string) {
+	var out Words
 	for _, f := range []string{"words/en.txt", "words/zh.txt"} {
 		b, err := wordFiles.ReadFile(f)
 		if err != nil {
 			panic(err)
 		}
 		for line := range strings.Lines(string(b)) {
-			entry, _, _ := strings.Cut(line, "#")
-			if entry = strings.TrimSpace(entry); entry != "" {
-				out = append(out, entry)
+			entry, note, _ := strings.Cut(line, "#")
+			kind, _, _ := strings.Cut(note, ":")
+			switch entry = strings.TrimSpace(entry); {
+			case entry == "":
+			case strings.HasSuffix(kind, ", flag"):
+				out.Flag = append(out.Flag, entry)
+			default:
+				out.Refuse = append(out.Refuse, entry)
 			}
 		}
 	}
-	h := sha256.Sum256([]byte(strings.Join(out, "\n")))
+	h := sha256.Sum256([]byte(strings.Join(out.Refuse, "\n") + "\n\n" + strings.Join(out.Flag, "\n")))
 	return out, hex.EncodeToString(h[:8])
 })
 
 // BuiltinCount is how many entries the server brings with it.
-func BuiltinCount() int { w, _ := builtin(); return len(w) }
+func BuiltinCount() int { w, _ := builtin(); return len(w.Refuse) + len(w.Flag) }
 
 // Compile makes the rules of a mode, with the built-in list, the site's words and, for an organization, its own (whose
 // allow is not looked at).
@@ -149,7 +154,7 @@ func Compile(mode string, site, own Words) *Rules {
 	return compile(mode, list, version, site, own)
 }
 
-func compile(mode string, list []string, version string, site, own Words) *Rules {
+func compile(mode string, list Words, version string, site, own Words) *Rules {
 	r := &Rules{mode: mode, roots: map[pair]*node{}}
 	if mode != FilterRefuse && mode != FilterFlag {
 		r.mode, r.hash = FilterOff, FilterOff
@@ -168,7 +173,8 @@ func compile(mode string, list []string, version string, site, own Words) *Rules
 		h.Write([]byte{'\n', kinds, '\n'})
 		h.Write([]byte(strings.Join(slices.Compact(keys), "\n")))
 	}
-	add(list, kindRefuse|kindSite)
+	add(list.Refuse, kindRefuse|kindSite)
+	add(list.Flag, kindFlag|kindSite)
 	add(site.Refuse, kindRefuse|kindSite)
 	add(site.Flag, kindFlag|kindSite)
 	add(site.Allow, kindAllow)
