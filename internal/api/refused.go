@@ -4,15 +4,8 @@ import (
 	"net/http"
 	"strings"
 
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/moderation"
-)
-
-// The fields of names (Core's docs/api.md, "Names"): their answer says the words and no place.
-const (
-	fieldName     = "name"
-	fieldUsername = "username"
-	fieldOrgName  = "organizationName"
-	fieldOrgSlug  = "organizationSlug"
 )
 
 type refusedPlace struct {
@@ -33,7 +26,7 @@ func writeRefused(w http.ResponseWriter, r *moderation.Refused) {
 		Places []refusedPlace `json:"places,omitempty"`
 	}{errorBody: errorBody{Error: "content_refused"}, Field: r.Hits[0].Field, Words: words}
 	switch out.Field {
-	case fieldName, fieldUsername, fieldOrgName, fieldOrgSlug:
+	case auth.FieldName, auth.FieldUsername, auth.FieldOrgName, auth.FieldOrgSlug: // the words, and no place
 		out.Message = "This name cannot be used. Choose another one."
 	default:
 		out.Message = "This text cannot be made public. It contains: " + strings.Join(words, ", ") + ". Change it and try again."

@@ -319,6 +319,12 @@ func (s *server) adminPatchTenant(c *call) {
 			return
 		}
 		if n != t.Name {
+			if !c.can(authz.SiteTenantsManage) {
+				if err := s.auth.CheckOrgName(c.r.Context(), n, t.Name); err != nil {
+					s.fail(c.w, err)
+					return
+				}
+			}
 			changed["name"], t.Name = n, n
 		}
 	}

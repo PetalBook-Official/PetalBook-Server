@@ -75,8 +75,9 @@ func (h *Handler) FlushTraffic(ctx context.Context) error {
 
 // WaitPublic returns when the public pages queued for rendering are done, and
 // the pushes to GitHub Pages that wait for their quiet time or are under way
-// (not a retry that waits for its backoff).
+// (not a retry that waits for its backoff), and the filter's reports of names.
 func (h *Handler) WaitPublic() {
+	h.s.names.Wait()
 	if h.s.pub != nil {
 		h.s.pub.Wait()
 	}

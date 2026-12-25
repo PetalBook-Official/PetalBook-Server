@@ -55,16 +55,6 @@ func within(some, all []string) bool {
 	return true
 }
 
-func entriesOf(hits []moderation.Hit) []string {
-	var out []string
-	for _, h := range hits {
-		if !slices.Contains(out, h.Entry) {
-			out = append(out, h.Entry)
-		}
-	}
-	return out
-}
-
 func union(a, b []string) []string {
 	out := slices.Clone(a)
 	for _, s := range b {
@@ -101,7 +91,7 @@ func (s *Service) judge(ctx context.Context, sp *space.Space, site store.Publish
 			if len(found.Refused) > 0 {
 				v.Checked, v.Matched = refused, strings.Join(moderation.WordsOf(found.Refused), "\n")
 			} else {
-				v.Flags = strings.Join(entriesOf(found.Flagged), "\n")
+				v.Flags = strings.Join(moderation.EntriesOf(found.Flagged), "\n")
 			}
 		}
 		now[v.PageID] = v
@@ -393,7 +383,7 @@ func (s *Service) flag(ctx context.Context, spaceID, pageID string) error {
 		if len(found.Flagged) == 0 {
 			return nil
 		}
-		f.Title, f.Words, f.Entries, f.OwnOnly = cfg.Title, moderation.WordsOf(found.Flagged), entriesOf(found.Flagged), found.OwnOnly
+		f.Title, f.Words, f.Entries, f.OwnOnly = cfg.Title, moderation.WordsOf(found.Flagged), moderation.EntriesOf(found.Flagged), found.OwnOnly
 		return s.opt.Flagged(ctx, f)
 	}
 	row, err := store.PublicPageRow(ctx, q, spaceID, pageID)
@@ -416,7 +406,7 @@ func (s *Service) flag(ctx context.Context, spaceID, pageID string) error {
 	texts := textsOf(p.Meta, p.Folder, p.Body, baseSlug(p.Meta), cfg)
 	if found := rules.Check(texts...); len(found.Flagged) > 0 {
 		f.Rev, f.Title, f.PageSlug = p.Rev, p.Meta.Title(), row.Slug
-		f.Words, f.Entries, f.OwnOnly = moderation.WordsOf(found.Flagged), entriesOf(found.Flagged), found.OwnOnly
+		f.Words, f.Entries, f.OwnOnly = moderation.WordsOf(found.Flagged), moderation.EntriesOf(found.Flagged), found.OwnOnly
 		f.Text = readText(texts)
 		if err := s.opt.Flagged(ctx, f); err != nil {
 			return err

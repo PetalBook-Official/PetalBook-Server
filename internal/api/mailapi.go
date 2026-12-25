@@ -291,6 +291,7 @@ func (s *server) registerConfirm(c *call) {
 		}{joinStatusOf(res.Request)})
 		return
 	}
+	s.flagPersonNames(*res.User, "", res.User.Username)
 	s.startSession(c, res.Token)
 	user, hold, ok := s.signedIn(c, *res.User, res.Held, res.HeldBy)
 	if !ok {

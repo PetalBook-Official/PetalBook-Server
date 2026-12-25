@@ -313,6 +313,10 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	if !p.AcceptTerms {
 		return coded(400, "terms_required", "Accept the terms or the content rules to register.")
 	}
+	// The names, before anything is counted.
+	if err := s.checkNames(ctx, chosenName{field: FieldName, value: name}, chosenName{field: FieldOrgName, value: orgName}, chosenName{field: FieldOrgSlug, value: orgSlug}); err != nil {
+		return err
+	}
 	// 7. the tenant's hour and its pending registrations. Every request counts,
 	// whether or not the address already has an account, so the answer is the same.
 	// An organisation's caps are checked before anything is written; over one,

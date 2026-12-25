@@ -312,6 +312,7 @@ type server struct {
 	bgMu     sync.Mutex // guards bgClosed and the Adds to bg
 	bgClosed bool       // Close has begun: no background work starts any more
 	bg       sync.WaitGroup
+	names    sync.WaitGroup // the reports of names under way (names.go), for tests
 	// pub is the public pages (public.go); nil in single-user mode.
 	pub *pubsite.Service
 	// hosts is the organisations' hosts (tenanthosts.go); nil in single-user mode.

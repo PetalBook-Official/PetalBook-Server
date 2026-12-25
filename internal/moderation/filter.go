@@ -435,6 +435,17 @@ func WordsOf(hits []Hit) []string {
 	return out
 }
 
+// EntriesOf are the normal forms of the entries that hits matched, each once.
+func EntriesOf(hits []Hit) []string {
+	var out []string
+	for _, h := range hits {
+		if !slices.Contains(out, h.Entry) {
+			out = append(out, h.Entry)
+		}
+	}
+	return out
+}
+
 // Refuse is a *Refused for a verdict with refused words, else nil.
 func (v Verdict) Refuse() error {
 	if len(v.Refused) == 0 {

@@ -445,28 +445,11 @@ func (s *server) spaceTarget(c *call, req *reportTargetReq) (*reported, error) {
 	}()
 	t.Kind, t.SpaceID, t.SpaceName, t.OrgID = req.Kind, m.Info.ID, m.Info.Name, orgOf(m.Info.TenantID)
 	if req.Kind == store.ReportSpace {
-		t.TargetKey, t.Title = store.ReportKey(req.Kind, m.Info.ID), m.Info.Name
-		owners, err := s.ownerNames(ctx, m.Info.ID)
-		if err != nil {
+		if err := s.spaceFacts(ctx, t, h.Space); err != nil {
 			return nil, err
 		}
-		icon := h.Space.Icon()
-		f := factsCopy{Name: m.Info.Name, Icon: icon.Emoji + icon.Name, Owners: owners}
-		var picture []byte
-		name := "icon.png"
-		if icon.Image {
-			img, _, err := h.Space.IconImage()
-			if err == nil {
-				picture = img.Data
-				if img.Type == "image/webp" {
-					name = "icon.webp"
-				}
-			} else if !errors.Is(err, space.ErrNotFound) {
-				return nil, err
-			}
-		}
 		ok = true
-		return t, t.facts(f, picture, name)
+		return t, nil
 	}
 	p, err := h.Space.Get(*req.Page)
 	if err != nil {
@@ -535,10 +518,6 @@ func (s *server) personTarget(c *call, req *reportTargetReq) (*reported, error) 
 		return nil, err
 	}
 	t := &reported{}
-	t.Kind, t.Person, t.TargetKey, t.Title = store.ReportPerson, u.ID, store.ReportKey(store.ReportPerson, u.ID), u.Name
-	if t.Title == "" {
-		t.Title = u.Username
-	}
 	if org := orgOf(at); org != "" {
 		mem, err := store.GetMembership(ctx, q, org, u.ID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -548,11 +527,44 @@ func (s *server) personTarget(c *call, req *reportTargetReq) (*reported, error) 
 			t.OrgID = org
 		}
 	}
+	return t, s.personFacts(t, u)
+}
+
+// personFacts makes t a report of a person, with what they are called and their picture.
+func (s *server) personFacts(t *reported, u *store.User) error {
+	t.Kind, t.Person, t.TargetKey, t.Title = store.ReportPerson, u.ID, store.ReportKey(store.ReportPerson, u.ID), u.Name
+	if t.Title == "" {
+		t.Title = u.Username
+	}
 	var picture []byte
 	name := "picture.png"
 	b, ext, err := s.avatarFiles().Get(avatar.Users, u.ID)
 	if err == nil {
 		picture, name = b, "picture."+ext
 	}
-	return t, t.facts(factsCopy{Name: u.Name, Username: u.Username}, picture, name)
+	return t.facts(factsCopy{Name: u.Name, Username: u.Username}, picture, name)
+}
+
+// spaceFacts makes t, whose space and its name are set, a report of the space, with its name, picture and owners.
+func (s *server) spaceFacts(ctx context.Context, t *reported, sp *space.Space) error {
+	t.Kind, t.TargetKey, t.Title = store.ReportSpace, store.ReportKey(store.ReportSpace, t.SpaceID), t.SpaceName
+	owners, err := s.ownerNames(ctx, t.SpaceID)
+	if err != nil {
+		return err
+	}
+	icon := sp.Icon()
+	var picture []byte
+	name := "icon.png"
+	if icon.Image {
+		img, _, err := sp.IconImage()
+		if err == nil {
+			picture = img.Data
+			if img.Type == "image/webp" {
+				name = "icon.webp"
+			}
+		} else if !errors.Is(err, space.ErrNotFound) {
+			return err
+		}
+	}
+	return t.facts(factsCopy{Name: t.SpaceName, Icon: icon.Emoji + icon.Name, Owners: owners}, picture, name)
 }

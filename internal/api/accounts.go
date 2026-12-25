@@ -341,6 +341,7 @@ func (s *server) acceptInvite(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	s.flagPersonNames(*res.User, "", res.User.Username)
 	s.startSession(c, res.Token)
 	user, hold, ok := s.signedIn(c, *res.User, res.Held, res.HeldBy)
 	if !ok {
@@ -479,6 +480,7 @@ func (s *server) patchAccount(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	s.flagPersonNames(*u, old.Name, old.Username)
 	if req.Email != nil && pending == "" && u.Email != old.Email {
 		// The verified old address is told, with no link in the note.
 		s.auth.NoteEmailChange(old, langOf(c, ""), s.auth.ClientAddr(c.r))
@@ -951,6 +953,9 @@ func (s *server) createSpace(c *call) {
 		writeError(c.w, http.StatusForbidden, "forbidden", "Your personal home holds your personal space. Make a space in one of your organizations: switch to it first.")
 		return
 	}
+	if s.nameRefused(c, c.tenant(), req.Name, "") {
+		return
+	}
 	var in spaces.Info
 	var err error
 	sync := req.Storage != nil && req.Storage.Sync != nil
@@ -1028,6 +1033,7 @@ func (s *server) createSpace(c *call) {
 		}
 	}
 	c.w.Header().Set("Location", "/api/spaces/"+url.PathEscape(in.ID))
+	s.flagSpaceName(c.tenant(), in, "")
 	writeJSON(c.w, http.StatusCreated, s.toSpaces(c.r.Context(), []spaces.Info{in})[0])
 }
 
@@ -1043,11 +1049,16 @@ func (s *server) renameSpace(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Give a name, an inbox folder, or both.")
 		return
 	}
-	in, err := s.spaces.Update(c.r.Context(), c.user(), c.sp.Info.ID, req.Name, req.Inbox)
+	was := c.sp.Info
+	if req.Name != nil && !was.Personal && s.nameRefused(c, was.TenantID, *req.Name, was.Name) {
+		return
+	}
+	in, err := s.spaces.Update(c.r.Context(), c.user(), was.ID, req.Name, req.Inbox)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
+	s.flagSpaceName(was.TenantID, in, was.Name)
 	if l, err := s.spaces.WithPrefs(c.r.Context(), c.user().ID, []spaces.Info{in}); err == nil {
 		in = l[0]
 	}

@@ -435,6 +435,15 @@ func (s *Service) AcceptInvite(ctx context.Context, token, name, password, ip st
 			return nil, err
 		}
 	}
+	if strings.TrimSpace(name) != "" {
+		chosen, err := cleanDisplayName(name)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkNames(ctx, chosenName{FieldName, chosen, inv.Name}); err != nil {
+			return nil, err
+		}
+	}
 	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Name: name, Email: inv.Email, Role: inv.Role, Password: password, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Groups: inv.Groups, Via: store.ViaInvite})
 	if err != nil {
 		return nil, err
