@@ -35,13 +35,38 @@ import (
 // StepUpWindow is how long a sign-in or a re-verification counts.
 const StepUpWindow = 10 * time.Minute
 
+// ForPassword is the purpose of a verification made to change the password, the
+// only one there is. Changing it takes no password, so neither a recent sign-in nor a
+// verification made for something else is enough: whoever holds an unlocked device
+// would have either. It asks for one of its own every time (FreshFor), which the change
+// uses up in its transaction (ChangePassword).
+const ForPassword = "password"
+
+// PurposeWindow is how long a verification for a purpose waits for the act.
+const PurposeWindow = 5 * time.Minute
+
+// KnownPurpose says whether a verification can be made for p; "" is for none.
+func KnownPurpose(p string) bool { return p == "" || p == ForPassword }
+
+// Window is how long a verification for the purpose counts.
+func Window(purpose string) time.Duration {
+	if purpose == "" {
+		return StepUpWindow
+	}
+	return PurposeWindow
+}
+
+// ErrNotVerified is the refusal of an act that asks for a verification made for it.
+var ErrNotVerified = errors.New("auth: the session was not verified for this")
+
 // The ways to verify again (ReverifyView.Methods).
 const (
 	ReverifyPassword = "password"
 	ReverifyPasskey  = "passkey"
 	ReverifyEmail    = "email"
 	// ReverifySignIn: sign in again through one of the person's linked providers
-	// (ReverifyView.SignIn), which makes a new session that is fresh.
+	// (ReverifyView.SignIn), which makes a new session that is fresh; for a purpose, go
+	// to the provider and come back to the same session (ReverifySignInBegin).
 	ReverifySignIn = "signin"
 )
 
@@ -58,7 +83,8 @@ const (
 	reverifyTriesPerSess  = 12
 	reverifyTriesPerAcct  = 30
 	reverifyCodeMaxLength = 6
-	intentReverify        = "reverify"
+	// intentReverify is followed by the purpose, in a passkey's ceremony.
+	intentReverify = "reverify:"
 )
 
 // FreshState is how the session of p stands to the rule: whether it is fresh,
@@ -99,6 +125,74 @@ func (s *Service) Fresh(p *Principal) FreshState {
 	return FreshState{Fresh: !s.now().After(until), Until: until, Method: method}
 }
 
+// FreshFor applies the rule of a purpose to the session of p: a verification made in it
+// for that purpose, within PurposeWindow, that no act has used. The one exception is a
+// session held for a new password: whoever has just signed in with a temporary one
+// chooses their own without giving it again, for the StepUpWindow of the sign-in and once,
+// as the change ends the hold. Later it is asked like any other.
+func (s *Service) FreshFor(p *Principal, purpose string) FreshState {
+	if purpose == "" {
+		return s.Fresh(p)
+	}
+	if p == nil || p.Grant != nil || p.Restricted {
+		return FreshState{}
+	}
+	if p.SessionID == "" {
+		return FreshState{Fresh: true}
+	}
+	home := p.Proofs[store.DefaultTenantID]
+	if verifiedFor(home, purpose, s.now()) {
+		return FreshState{Fresh: true, Until: time.UnixMilli(home.ForAt).Add(PurposeWindow), Method: home.ForBy}
+	}
+	if purpose == ForPassword {
+		return s.heldSignIn(p)
+	}
+	return FreshState{}
+}
+
+// heldSignIn is the sign-in of a session held for a new password, while it counts for
+// choosing one (FreshFor); nothing for any other session.
+func (s *Service) heldSignIn(p *Principal) FreshState {
+	home := p.Proofs[store.DefaultTenantID]
+	if !p.Held || p.HeldBy != HoldPassword || home.At <= 0 {
+		return FreshState{}
+	}
+	until := time.UnixMilli(home.At).Add(StepUpWindow)
+	return FreshState{Fresh: !s.now().After(until), Until: until, Method: "signin"}
+}
+
+func verifiedFor(home store.Proof, purpose string, now time.Time) bool {
+	return purpose != "" && home.For == purpose && !now.After(time.UnixMilli(home.ForAt).Add(PurposeWindow))
+}
+
+// useVerification takes the verification for the purpose away from the session, in the
+// transaction of the act it is for: ErrNotVerified when there is none, whatever the
+// copy of the session in memory says, so of two acts at once only one has it.
+func (s *Service) useVerification(ctx context.Context, q store.Q, session, purpose string) error {
+	good := false
+	_, err := store.ChangeSessionProofs(ctx, q, session, func(m map[string]store.Proof) {
+		home := m[store.DefaultTenantID]
+		good = verifiedFor(home, purpose, s.now())
+		home.For, home.ForAt, home.ForBy = "", 0, ""
+		m[store.DefaultTenantID] = home
+	})
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return errf(Unauthenticated, "Sign in to continue.")
+	case err == nil && !good:
+		return ErrNotVerified
+	}
+	return err
+}
+
+// serves says whether a way to verify that the account has since created counts for the
+// purpose in the session of p. For a purpose it is one the account had when the session
+// signed in: a recent sign-in is enough to add a passkey, an address or a provider, and
+// what it added must not stand in for the person. Another sign-in may use it.
+func serves(p *Principal, purpose string, created time.Time) bool {
+	return purpose == "" || created.UnixMilli() <= p.Proofs[store.DefaultTenantID].At
+}
+
 // FreshIn is Fresh for an act in an organisation: a valid single sign-on of
 // that organisation made in the session within the window counts too, as the
 // organisation's own proof that the person is there.
@@ -135,9 +229,10 @@ type ReverifyView struct {
 	SignIn []SignInOption
 }
 
-// ReverifyView lists the ways the person of p can verify themselves again.
-func (s *Service) ReverifyView(ctx context.Context, p *Principal) (*ReverifyView, error) {
-	v := &ReverifyView{FreshState: s.Fresh(p), Methods: []string{}, Addresses: []string{}}
+// ReverifyView lists the ways the person of p can verify themselves again, for the
+// purpose if there is one.
+func (s *Service) ReverifyView(ctx context.Context, p *Principal, purpose string) (*ReverifyView, error) {
+	v := &ReverifyView{FreshState: s.FreshFor(p, purpose), Methods: []string{}, Addresses: []string{}}
 	if p == nil || p.Grant != nil || p.SessionID == "" {
 		return v, nil
 	}
@@ -148,7 +243,7 @@ func (s *Service) ReverifyView(ctx context.Context, p *Principal) (*ReverifyView
 			return nil, err
 		}
 		for _, r := range rows {
-			if r.RPID == s.pk.rpID && s.presentable(p, &r) {
+			if r.RPID == s.pk.rpID && s.presentable(p, &r) && serves(p, purpose, r.Created) {
 				v.Methods = append(v.Methods, ReverifyPasskey)
 				break
 			}
@@ -160,7 +255,7 @@ func (s *Service) ReverifyView(ctx context.Context, p *Principal) (*ReverifyView
 		return nil, err
 	}
 	if s.MailEnabled() {
-		addrs, err := s.codeAddresses(ctx, p)
+		addrs, err := s.codeAddresses(ctx, p, purpose)
 		if err != nil {
 			return nil, err
 		}
@@ -174,6 +269,9 @@ func (s *Service) ReverifyView(ctx context.Context, p *Principal) (*ReverifyView
 		return nil, err
 	}
 	for _, l := range links {
+		if purpose != "" && (!l.SignIn || !serves(p, purpose, l.Created)) {
+			continue
+		}
 		if rt := s.provs.getID(l.ProviderID); rt != nil && rt.row.Enabled {
 			v.SignIn = append(v.SignIn, SignInOption{Slug: rt.row.Slug, Name: rt.row.Name, Start: "/api/auth/" + rt.row.Kind + "/" + rt.row.Slug + "/start"})
 		}
@@ -194,8 +292,9 @@ func (s *Service) ReverifyView(ctx context.Context, p *Principal) (*ReverifyView
 // the session's last fresh window. An address that came after it (added by
 // any route, and verified by its own link or otherwise) is not this session's
 // to verify with: a session that is not fresh cannot add one (they ask), and
-// even an address it could get some other way would not make it fresh.
-func (s *Service) codeAddresses(ctx context.Context, p *Principal) ([]string, error) {
+// even an address it could get some other way would not make it fresh. For a
+// purpose, serves is asked besides.
+func (s *Service) codeAddresses(ctx context.Context, p *Principal, purpose string) ([]string, error) {
 	rows, err := store.UserEmails(ctx, s.st.Q(), p.User.ID)
 	if err != nil {
 		return nil, err
@@ -203,7 +302,7 @@ func (s *Service) codeAddresses(ctx context.Context, p *Principal) ([]string, er
 	until := s.Fresh(p).Until
 	var out []string
 	for _, r := range rows {
-		if !until.IsZero() && r.Created.After(until) {
+		if !until.IsZero() && r.Created.After(until) || !serves(p, purpose, r.Created) {
 			continue
 		}
 		if r.Holds() && s.mailable(ctx, r.Email) {
@@ -339,13 +438,16 @@ func (t *reverifyTry) ok() {
 	t.release()
 }
 
-// markReverified records that the session verified itself now, by method, and
-// audits it. It is the one place the fact is written.
-func (s *Service) markReverified(ctx context.Context, p *Principal, method, ip string) error {
+// markReverified records that the session verified itself now, by method, and for the
+// purpose if there is one, and audits it. It is the one place the fact is written.
+func (s *Service) markReverified(ctx context.Context, p *Principal, method, purpose, ip string) error {
 	at := s.now().UnixMilli()
 	err := s.changeProofs(ctx, p.SessionID, func(m map[string]store.Proof) {
 		h := m[store.DefaultTenantID]
 		h.Reverified, h.ReverifiedBy = at, method
+		if purpose != "" {
+			h.For, h.ForAt, h.ForBy = purpose, at, method
+		}
 		if method == ReverifyPasskey {
 			// A passkey presented to the session counts as presented, as any other.
 			h.Passkey = at
@@ -364,7 +466,7 @@ func (s *Service) markReverified(ctx context.Context, p *Principal, method, ip s
 
 // ReverifyPassword verifies the session by the person's password. A wrong one
 // is counted and locks like a wrong password at sign-in.
-func (s *Service) ReverifyPassword(ctx context.Context, p *Principal, password, ip string) error {
+func (s *Service) ReverifyPassword(ctx context.Context, p *Principal, password, purpose, ip string) error {
 	t, err := s.beginTry(ctx, p, ip, tryPassword)
 	if err != nil {
 		return err
@@ -395,13 +497,13 @@ func (s *Service) ReverifyPassword(ctx context.Context, p *Principal, password, 
 			}
 		}
 	}
-	return s.markReverified(ctx, p, ReverifyPassword, ip)
+	return s.markReverified(ctx, p, ReverifyPassword, purpose, ip)
 }
 
 // ReverifyPasskeyBegin starts presenting one of the person's passkeys to verify
 // the session again. As for any presentation, a passkey added in this session
 // without presenting another does not count (presentable).
-func (s *Service) ReverifyPasskeyBegin(ctx context.Context, p *Principal, ip string) (string, *protocol.CredentialAssertion, error) {
+func (s *Service) ReverifyPasskeyBegin(ctx context.Context, p *Principal, purpose, ip string) (string, *protocol.CredentialAssertion, error) {
 	if !s.passkeysOn(s.sec(ctx)) {
 		return "", nil, errNoPasskeys()
 	}
@@ -418,7 +520,7 @@ func (s *Service) ReverifyPasskeyBegin(ctx context.Context, p *Principal, ip str
 			continue
 		}
 		n++
-		if s.presentable(p, &r) {
+		if s.presentable(p, &r) && serves(p, purpose, r.Created) {
 			presentable[r.CredentialID] = true
 		}
 	}
@@ -439,59 +541,61 @@ func (s *Service) ReverifyPasskeyBegin(ctx context.Context, p *Principal, ip str
 		}
 	}
 	as.Response.AllowedCredentials = allowed
-	s.pk.verifies.put(id, []byte(p.SessionID+"\x00\x00"+intentReverify))
+	s.pk.verifies.put(id, []byte(p.SessionID+"\x00\x00"+intentReverify+purpose))
 	return id, as, nil
 }
 
 // ReverifyPasskeyFinish ends it: r is the request whose body is the credential.
-// The ceremony is answered only by the session that began it, for this purpose.
-func (s *Service) ReverifyPasskeyFinish(ctx context.Context, p *Principal, ceremony, ip string, r *http.Request) error {
+// The ceremony is answered only by the session that began it, for this use. It gives
+// the purpose the ceremony was begun with.
+func (s *Service) ReverifyPasskeyFinish(ctx context.Context, p *Principal, ceremony, ip string, r *http.Request) (purpose string, err error) {
 	if !s.passkeysOn(s.sec(ctx)) {
-		return errNoPasskeys()
+		return "", errNoPasskeys()
 	}
 	t, err := s.beginTry(ctx, p, ip, trySecret)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer t.release()
 	bound, ok := s.pk.verifies.take(ceremony)
 	sid, tenant, intent := splitCeremony(bound)
-	if !ok || sid != p.SessionID || tenant != "" || intent != intentReverify {
-		return t.fail("bad_passkey")
+	purpose, reverify := strings.CutPrefix(intent, intentReverify)
+	if !ok || sid != p.SessionID || tenant != "" || !reverify {
+		return "", t.fail("bad_passkey")
 	}
 	ctx = context.WithValue(ctx, ctxClientIP, ip)
 	res, err := s.pk.svc.FinishLogin(ctx, []byte(p.User.ID), ceremony, r)
 	if err != nil {
 		if errors.Is(err, errClone) || errors.Is(err, passkey.ErrSessionNotFound) || errors.Is(err, passkey.ErrCredentialNotFound) || isWebAuthnError(err) {
-			return t.fail("bad_passkey")
+			return "", t.fail("bad_passkey")
 		}
-		return err
+		return "", err
 	}
 	if string(res.UserHandle) != p.User.ID {
-		return t.fail("bad_passkey")
+		return "", t.fail("bad_passkey")
 	}
 	row, err := store.PasskeyByCredential(ctx, s.st.Q(), credID(res.Credential.ID))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return t.fail("bad_passkey")
+			return "", t.fail("bad_passkey")
 		}
-		return err
+		return "", err
 	}
 	if row.UserID != p.User.ID {
-		return t.fail("bad_passkey")
+		return "", t.fail("bad_passkey")
 	}
-	if !s.presentable(p, row) {
+	if !s.presentable(p, row) || !serves(p, purpose, row.Created) {
 		t.release()
-		return errNotPresentable()
+		return "", errNotPresentable()
 	}
 	t.ok()
-	if err := s.markReverified(ctx, p, ReverifyPasskey, ip); err != nil {
-		return err
+	if err := s.markReverified(ctx, p, ReverifyPasskey, purpose, ip); err != nil {
+		return "", err
 	}
 	if err := store.PasskeyTouch(ctx, s.st.Q(), credID(res.Credential.ID), s.now()); err != nil {
 		s.log.Warn("could not record the use of a passkey", "error", err)
 	}
-	return nil
+	return purpose, nil
 }
 
 // --- the mailed code -----------------------------------------------------------
@@ -509,6 +613,7 @@ type reverifyCodes struct {
 type reverifyCode struct {
 	mac     []byte
 	addr    string
+	purpose string
 	expires time.Time
 	tries   int
 }
@@ -532,7 +637,7 @@ func (c *reverifyCodes) mac(sid, code string) []byte {
 }
 
 // put replaces the session's code.
-func (c *reverifyCodes) put(sid, code, addr string) {
+func (c *reverifyCodes) put(sid, code, addr, purpose string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
@@ -549,26 +654,27 @@ func (c *reverifyCodes) put(sid, code, addr string) {
 			delete(c.m, k)
 		}
 	}
-	c.m[sid] = &reverifyCode{mac: c.mac(sid, code), addr: addr, expires: now.Add(reverifyCodeTTL)}
+	c.m[sid] = &reverifyCode{mac: c.mac(sid, code), addr: addr, purpose: purpose, expires: now.Add(reverifyCodeTTL)}
 }
 
-// check compares in constant time. A wrong code is a try; the fifth ends the code.
-func (c *reverifyCodes) check(sid, code string) bool {
+// check compares in constant time, and gives the purpose the code was mailed for. A wrong
+// code is a try; the fifth ends the code.
+func (c *reverifyCodes) check(sid, code string) (purpose string, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e := c.m[sid]
 	if e == nil || !e.expires.After(c.now()) {
 		delete(c.m, sid)
-		return false
+		return "", false
 	}
 	if hmac.Equal(e.mac, c.mac(sid, code)) {
 		delete(c.m, sid)
-		return true
+		return e.purpose, true
 	}
 	if e.tries++; e.tries >= reverifyCodeTries {
 		delete(c.m, sid)
 	}
-	return false
+	return "", false
 }
 
 func (c *reverifyCodes) drop(sid string) {
@@ -593,14 +699,14 @@ func errNoCodeAddress() *Error {
 // one named, else the primary. Never to an unverified one, and never more than
 // five mails an hour to an account. A new code replaces the session's earlier
 // one. It answers with the address the code went to.
-func (s *Service) ReverifyEmailBegin(ctx context.Context, p *Principal, address, lang, ip string) (string, time.Time, error) {
+func (s *Service) ReverifyEmailBegin(ctx context.Context, p *Principal, address, purpose, lang, ip string) (string, time.Time, error) {
 	if p == nil || p.Grant != nil || p.SessionID == "" {
 		return "", time.Time{}, errNotSession()
 	}
 	if err := s.needMail(); err != nil {
 		return "", time.Time{}, err
 	}
-	addrs, err := s.codeAddresses(ctx, p)
+	addrs, err := s.codeAddresses(ctx, p, purpose)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -639,27 +745,88 @@ func (s *Service) ReverifyEmailBegin(ctx context.Context, p *Principal, address,
 	}
 	s.reverifyMail.TakeAll(cost)
 	s.reverifyMailMu.Unlock()
-	s.reverifyCodes.put(p.SessionID, code, to)
+	s.reverifyCodes.put(p.SessionID, code, to, purpose)
 	return to, s.now().Add(reverifyCodeTTL), nil
 }
 
 // ReverifyEmailFinish verifies the session by the code. A wrong code is counted
-// like a wrong password at sign-in; the fifth wrong one ends the code.
-func (s *Service) ReverifyEmailFinish(ctx context.Context, p *Principal, code, ip string) error {
+// by its own tries; the fifth ends the code. It gives the purpose the code was mailed for.
+func (s *Service) ReverifyEmailFinish(ctx context.Context, p *Principal, code, ip string) (purpose string, err error) {
 	t, err := s.beginTry(ctx, p, ip, trySecret)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer t.release()
 	code = strings.TrimSpace(strings.ReplaceAll(code, " ", ""))
 	if len(code) != reverifyCodeMaxLength || strings.Trim(code, "0123456789") != "" {
-		return t.fail("bad_code")
+		return "", t.fail("bad_code")
 	}
-	if !s.reverifyCodes.check(p.SessionID, code) {
-		return t.fail("bad_code")
+	purpose, ok := s.reverifyCodes.check(p.SessionID, code)
+	if !ok {
+		return "", t.fail("bad_code")
 	}
 	t.ok()
-	return s.markReverified(ctx, p, ReverifyEmail, ip)
+	return purpose, s.markReverified(ctx, p, ReverifyEmail, purpose, ip)
+}
+
+// --- the provider ---------------------------------------------------------------
+
+// ReverifySignInBegin sends the person to one of their linked providers (its slug) to
+// verify the session for the purpose. A sign-in would make another session, which
+// nothing ties to the one that asked; here the answer is for this session alone, as that
+// of a link is, and it signs nobody in.
+func (s *Service) ReverifySignInBegin(ctx context.Context, p *Principal, slug, purpose, ret, ip string) (*BeginResult, error) {
+	if purpose == "" {
+		return nil, errf(Invalid, "Purpose is password.")
+	}
+	if _, err := s.beginTry(ctx, p, ip, tryAsk); err != nil {
+		return nil, err
+	}
+	v, err := s.ReverifyView(ctx, p, purpose)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range v.SignIn {
+		if o.Slug == slug {
+			kind, _, _ := s.ProviderKind(slug)
+			return s.SSOBegin(ctx, kind, slug, BeginParams{Intent: "reverify", Purpose: purpose, Return: ret, User: &p.User, Session: p.SessionID}, ip)
+		}
+	}
+	return nil, errf(NotFound, "Single sign-on is not configured.")
+}
+
+// ssoReverify verifies the session that asked, by the identity its person has at the
+// provider: theirs, one that signs in to the whole account, and had before the session.
+func (s *Service) ssoReverify(ctx context.Context, rt *providerRT, c claimed, e *pendingEntry, sessionToken, ip string) error {
+	p, err := s.askingSession(ctx, rt, e, sessionToken)
+	if err != nil {
+		return err
+	}
+	if err := s.mayUse(ctx, rt, p.User); err != nil {
+		return err
+	}
+	if !rt.allowedByGroups(c.groups) {
+		return notAllowed(&p.User)
+	}
+	l, err := store.FindLink(ctx, s.st.Q(), rt.row.ID, c.subject)
+	if errors.Is(err, store.ErrNotFound) || err == nil && l.UserID != p.User.ID {
+		return &ssoError{code: "different_account", user: &p.User}
+	} else if err != nil {
+		return err
+	}
+	scoped, err := store.LinkScoped(ctx, s.st.Q(), l.ID)
+	if err != nil {
+		return err
+	}
+	if !l.SignIn || scoped || !serves(p, e.purpose, l.Created) {
+		return ssoErr("not_for_signin")
+	}
+	err = s.markReverified(ctx, p, ReverifySignIn, e.purpose, ip)
+	var ae *Error
+	if errors.As(err, &ae) && ae.Kind == Unauthenticated {
+		return ssoErr("expired") // the session ended in the meantime
+	}
+	return err
 }
 
 // --- notices -------------------------------------------------------------------

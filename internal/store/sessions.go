@@ -68,10 +68,16 @@ type Proof struct {
 	Only string `json:"only,omitempty"`
 	// Reverified, on the personal home's proof, is when the person last verified
 	// themselves again in this session (epoch milliseconds, 0 for never) and
-	// ReverifiedBy how: password, passkey or email. It is the account's own, not an
+	// ReverifiedBy how: password, passkey, email or signin. It is the account's own, not an
 	// organisation's; it never slides and ends with the session (auth.Fresh).
 	Reverified   int64  `json:"rv,omitempty"`
 	ReverifiedBy string `json:"rvby,omitempty"`
+	// For, on the personal home's proof, is the one act the person last verified
+	// themselves for, ForAt when and ForBy how. It counts for that act and nothing
+	// else, and the act takes it away (auth.FreshFor).
+	For   string `json:"for,omitempty"`
+	ForAt int64  `json:"forAt,omitempty"`
+	ForBy string `json:"forBy,omitempty"`
 }
 
 // The methods of a proof.
@@ -443,7 +449,7 @@ func provesAsMember(ctx context.Context, q Q, tenant, user string) error {
 
 // lasting puts in p what of a change from was to is holds for the whole of a device,
 // and says whether there was any: what was proved to an organization, and that a passkey
-// was presented. An emergency entry and a step-up (Reverified) are one session's.
+// was presented. An emergency entry and a step-up (Reverified, For) are one session's.
 func lasting(was, is, p map[string]Proof) (any bool) {
 	for t, v := range is {
 		if t != DefaultTenantID && v != was[t] && v.Method != ProofEmergency {

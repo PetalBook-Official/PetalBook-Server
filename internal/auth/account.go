@@ -370,45 +370,34 @@ func (s *Service) dropClaim(ctx context.Context, userID string) {
 	}
 }
 
-// ChangePassword sets the signed-in user's password. A user who has a password
-// must give the current one (a wrong one is Forbidden and counts against the
-// rate limits); one who has none (an account made through single sign-on) must
-// not. The user's other sessions end; the one asking stays.
-func (s *Service) ChangePassword(ctx context.Context, p *Principal, current *string, newPassword, ip string) error {
+// ChangePassword sets the signed-in user's password, the first one or another. It takes
+// no password: the session has to have been verified for this (FreshFor), and the change
+// uses the verification up; ErrNotVerified otherwise. The user's other sessions end; the
+// one asking stays.
+func (s *Service) ChangePassword(ctx context.Context, p *Principal, newPassword string) error {
+	if !s.FreshFor(p, ForPassword).Fresh {
+		return ErrNotVerified
+	}
 	if err := CheckPassword(newPassword); err != nil {
 		return err
 	}
-	hash, err := store.GetPasswordHash(ctx, s.st.Q(), p.User.ID)
-	hasPassword := err == nil
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return err
-	}
-	if hasPassword {
-		if current == nil || *current == "" {
-			return errf(Invalid, "Current is required: send the password you use now.")
-		}
-		st := s.sec(ctx)
-		if err := s.gateIP(st, ip); err != nil {
-			return err
-		}
-		ok := false
-		if len(*current) <= MaxPasswordBytes {
-			if ok, _, err = s.hasher.verify(ctx, hash, *current); err != nil {
-				s.refundIP(ip)
-				return err
-			}
-		}
-		if !ok {
-			return errf(Forbidden, "The current password is wrong.")
-		}
-		s.refundIP(ip)
+	held := p.Held && p.HeldBy == HoldPassword
+	if held {
 		// The temporary password again is not a password of one's own: the
 		// administrator who chose it would still know it.
-		if p.Held && p.HeldBy == HoldPassword && newPassword == *current {
-			return errf(Invalid, "Choose a new password, not the temporary one.")
+		hash, err := store.GetPasswordHash(ctx, s.st.Q(), p.User.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
 		}
-	} else if current != nil && *current != "" {
-		return errf(Invalid, "This account has no password yet; leave current out.")
+		if err == nil {
+			same, _, err := s.hasher.verify(ctx, hash, newPassword)
+			if err != nil {
+				return err
+			}
+			if same {
+				return errf(Invalid, "Choose a new password, not the temporary one.")
+			}
+		}
 	}
 	nh, err := s.hasher.hash(ctx, newPassword)
 	if err != nil {
@@ -422,6 +411,11 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, current *str
 		if err := store.DeleteResetTokens(ctx, q, p.User.ID); err != nil {
 			return err
 		}
+		// After the password's row, which every change of it takes first. A held session may
+		// go by its sign-in, which the end of the hold uses up; a verification goes either way.
+		if err := s.useVerification(ctx, q, p.SessionID, ForPassword); err != nil && !(errors.Is(err, ErrNotVerified) && s.heldSignIn(p).Fresh) {
+			return err
+		}
 		return store.DeleteUserSessions(ctx, q, p.User.ID, p.SessionID, store.EndPassword, s.now())
 	})
 	if err != nil {
@@ -430,7 +424,7 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, current *str
 	// Choosing a password of one's own ends the hold a temporary one put on
 	// this session, unless the person must have a passkey and has none of this
 	// host: then the session is held for one, as a password sign-in would be.
-	if p.Held && p.HeldBy == HoldPassword {
+	if held {
 		needKey := false
 		if s.passkeyRequiredOf(ctx, s.sec(ctx), p.User) {
 			n, err := store.CountPasskeysForRP(ctx, s.st.Q(), p.User.ID, s.pk.rpID)
@@ -450,7 +444,8 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, current *str
 			}
 		}
 	}
-	s.evictUser(p.User.ID, p.SessionID)
+	// The session that asked is read anew too: its verification is gone.
+	s.evictUser(p.User.ID, "")
 	return nil
 }
 

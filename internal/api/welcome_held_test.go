@@ -67,11 +67,11 @@ func TestTheSignInStepsRunWhenANewPasswordLiftsTheHold(t *testing.T) {
 			t.Fatalf("hold %v", h)
 		}
 		rec.want(t) // held: nothing yet
-		c.do("POST", "/api/account/password", map[string]any{"current": temp, "new": "my-own-password-2"}).want(t, 204, "")
+		c.do("POST", "/api/account/password", map[string]any{"new": "my-own-password-2"}).want(t, 204, "")
 		rec.want(t, signInCall{id, "zh-CN,zh;q=0.9"})
 		// Later requests of the same session do not run them again.
 		c.do("GET", "/api/spaces", nil).want(t, 200, "")
-		c.do("POST", "/api/account/password", map[string]any{"current": "my-own-password-2", "new": "my-own-password-3"}).want(t, 204, "")
+		c.changePassword(t, "my-own-password-2", "my-own-password-3")
 		rec.want(t, signInCall{id, "zh-CN,zh;q=0.9"})
 		// The next sign-in is an ordinary one: once for it.
 		d := a.newClient("")
@@ -92,7 +92,7 @@ func TestAnOrdinarySignInRunsTheSignInStepsOnce(t *testing.T) {
 		c.headers["Accept-Language"] = "fr"
 		c.do("POST", "/api/login", good("root")).want(t, 200, "")
 		rec.want(t, signInCall{id, "fr"})
-		c.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "another long password"}).want(t, 204, "")
+		c.changePassword(t, pw, "another long password")
 		rec.want(t, signInCall{id, "fr"})
 	})
 }
@@ -115,7 +115,7 @@ func TestADomainJoinsAnAccountWhenANewPasswordLiftsTheHold(t *testing.T) {
 		if _, in := memberOf(t, a, f.tenB, "ann"); in {
 			t.Fatal("joined while the session was held")
 		}
-		c.do("POST", "/api/account/password", map[string]any{"current": temp, "new": "my-own-password-2"}).want(t, 204, "")
+		c.do("POST", "/api/account/password", map[string]any{"new": "my-own-password-2"}).want(t, 204, "")
 		if m, in := memberOf(t, a, f.tenB, "ann"); !in {
 			t.Fatalf("not joined when the hold lifted: %+v", m)
 		}

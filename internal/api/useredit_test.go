@@ -115,10 +115,9 @@ func TestTemporaryPasswordForcesAChangeAtTheNextSignIn(t *testing.T) {
 			t.Fatal(r.raw)
 		}
 		c.do("GET", "/api/spaces", nil).want(t, 403, "password_change_required")
-		c.do("POST", "/api/account/password", map[string]any{"current": "wrong", "new": "my-own-password-2"}).want(t, 403, "forbidden")
 		// The temporary password again is no password of their own.
-		c.do("POST", "/api/account/password", map[string]any{"current": temp, "new": temp}).want(t, 400, "invalid")
-		c.do("POST", "/api/account/password", map[string]any{"current": temp, "new": "my-own-password-2"}).want(t, 204, "")
+		c.do("POST", "/api/account/password", map[string]any{"new": temp}).want(t, 400, "invalid")
+		c.do("POST", "/api/account/password", map[string]any{"new": "my-own-password-2"}).want(t, 204, "")
 		c.do("GET", "/api/spaces", nil).want(t, 200, "")
 		if r := c.do("GET", "/api/session", nil).want(t, 200, ""); r.body["hold"] != nil {
 			t.Fatal(r.raw)
@@ -198,7 +197,7 @@ func TestAPasswordHoldIsNotLiftedByAPasskey(t *testing.T) {
 			t.Fatalf("hold after a passkey sign-in %v", h)
 		}
 		d.do("GET", "/api/spaces", nil).want(t, 403, "password_change_required")
-		d.do("POST", "/api/account/password", map[string]any{"current": temp, "new": "my-own-password-2"}).want(t, 204, "")
+		d.do("POST", "/api/account/password", map[string]any{"new": "my-own-password-2"}).want(t, 204, "")
 		d.do("GET", "/api/spaces", nil).want(t, 200, "")
 	})
 }
@@ -221,7 +220,7 @@ func TestATemporaryPasswordDoesNotSkipARequiredPasskey(t *testing.T) {
 		if h := c.do("GET", "/api/session", nil).want(t, 200, "").body["hold"]; h != "password" {
 			t.Fatalf("hold %v", h)
 		}
-		c.do("POST", "/api/account/password", map[string]any{"current": temp, "new": "my-own-password-2"}).want(t, 204, "")
+		c.do("POST", "/api/account/password", map[string]any{"new": "my-own-password-2"}).want(t, 204, "")
 		if h := c.do("GET", "/api/session", nil).want(t, 200, "").body["hold"]; h != "passkey" {
 			t.Fatalf("hold after the change %v", h)
 		}

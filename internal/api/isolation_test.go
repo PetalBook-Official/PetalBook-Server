@@ -322,6 +322,7 @@ var isolationRoutes = map[string]isoEntry{
 	"POST /api/session/reverify/passkey/finish":        {kind: isoExempt, reason: "ends the ceremony the same session began"},
 	"POST /api/session/reverify/email/begin":           {kind: isoExempt, reason: "the caller's own session and verified addresses"},
 	"POST /api/session/reverify/email/finish":          {kind: isoExempt, reason: "the caller's own session and its one live code"},
+	"POST /api/session/reverify/signin/start":          {kind: isoExempt, reason: "the caller's own session, at a provider they are linked to"},
 	"GET /api/admin/scopes":                            {kind: isoExempt, reason: "lists the caller's own subject: the tenants they hold tenant.settings.read in, never another's"},
 	"GET /api/admin/permissions":                       {kind: isoExempt, reason: "the registry of permission keys: the same for every tenant"},
 	"POST /api/setup":                                  {kind: isoExempt, reason: "public: nothing of a tenant"},

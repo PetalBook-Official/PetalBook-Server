@@ -265,9 +265,11 @@ func (s *Service) SAMLMetadata(slug string) ([]byte, error) {
 
 // BeginParams is a request to start a sign-in.
 type BeginParams struct {
-	Intent string // login (default), setup, invite, link or verify
-	Token  string
-	Return string
+	Intent string // login (default), setup, invite, link, verify or reverify
+	// Purpose is what the session verifies itself for, for reverify (ReverifySignInBegin).
+	Purpose string
+	Token   string
+	Return  string
 	// User is the signed-in user, for link.
 	User *store.User
 	// LoginHint is the address the person gave (the sign-in page after a
@@ -465,6 +467,11 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
+	case "reverify":
+		// Only ReverifySignInBegin has a purpose: no request names this intent.
+		if p.Purpose == "" || p.User == nil || p.Session == "" {
+			return nil, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
+		}
 	default:
 		return nil, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
 	}
@@ -481,6 +488,8 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 	switch p.Intent {
 	case "link":
 		e.sessionID = p.Session
+	case "reverify":
+		e.sessionID, e.purpose = p.Session, p.Purpose
 	case "verify":
 		e.sessionID, e.tenant = p.Session, p.Tenant
 	}
@@ -549,7 +558,7 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 		}
 		e.samlID = req.ID
 		out := &BeginResult{Slug: rt.row.Slug, URL: req.RedirectURL, Cookie: s.samlAttemptCookie(p.App, rt.row.Slug, binding, int(pendingTTL/time.Second))}
-		if e.intent == "link" || e.intent == "test" || e.intent == "verify" {
+		if tiedToBrowser(e.intent) {
 			tie := randomToken()
 			e.linkBinding = hashToken(tie)
 			out.Binding = s.samlLinkCookie(rt.row.Slug, tie, int(pendingTTL/time.Second))
@@ -586,7 +595,16 @@ func oneParam(q url.Values, k string) (string, bool) {
 	return v[0], true
 }
 
+// tiedToBrowser says whether an attempt is for something of whoever began it, so that a
+// SAML answer, which comes without the session's cookie, needs the binding cookie.
+func tiedToBrowser(intent string) bool {
+	return intent == "link" || intent == "test" || intent == "verify" || intent == "reverify"
+}
+
 func failURL(intent, code string) string {
+	if intent == "reverify" {
+		return "/settings/security?reverify_error=" + code
+	}
 	if intent == "verify" {
 		// Back in the app, which shows the organisation's verification step
 		// again with the reason (its own parameter: ?sso_error= is the sign-in
@@ -855,7 +873,7 @@ func (s *Service) samlComplete(ctx context.Context, slug string, r *http.Request
 			return s.ssoFail(KindSAML, slug, "", "expired", ip, clear...)
 		}
 		// A link or a test is answered only in the browser that started it.
-		if (e.intent == "link" || e.intent == "test" || e.intent == "verify") && (e.linkBinding == "" || linkTie == "" || !ctEqual(hashToken(linkTie), e.linkBinding)) {
+		if tiedToBrowser(e.intent) && (e.linkBinding == "" || linkTie == "" || !ctEqual(hashToken(linkTie), e.linkBinding)) {
 			return s.ssoFail(KindSAML, slug, e.intent, "expired", ip, clear...)
 		}
 		ids = []string{e.samlID}
@@ -1126,6 +1144,8 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		err = s.ssoLink(ctx, rt, c, e, sessionToken, ip)
 	case "verify":
 		err = s.ssoVerify(ctx, rt, e, c, sessionToken, ip)
+	case "reverify":
+		err = s.ssoReverify(ctx, rt, c, e, sessionToken, ip)
 	case "test":
 		// Nothing is made, linked or signed in: what the provider said is kept
 		// for the administrator who asked, to read once.
@@ -1156,6 +1176,8 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		return out // the session stays as it is
 	case "verify":
 		return out // the same session, with the organisation's proof
+	case "reverify":
+		return out // the same session, verified
 	case "login", "invite":
 		// A restricted sign-in changes nothing: the groups of the identity provider are not applied.
 		if !user.Disabled {
@@ -1391,16 +1413,14 @@ func (s *Service) ssoInvite(ctx context.Context, rt *providerRT, c claimed, toke
 	return u, err
 }
 
-// ssoLink links the identity to the account that asked, and records its address
-// on the account (linkedemail.go).
-func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, e *pendingEntry, sessionToken, ip string) error {
+// askingSession is the session that a link or a verification was begun in.
+func (s *Service) askingSession(ctx context.Context, rt *providerRT, e *pendingEntry, sessionToken string) (*Principal, error) {
 	// The browser must still be signed in as the user who asked. A SAML
 	// response comes in a post from the identity provider's site, where the
 	// session cookie (SameSite=Lax) is not sent: there the attempt, which
 	// SAMLComplete has checked is tied to this browser by its host-only binding
 	// cookie, says which session asked, and that session must still live (one
-	// that was ended, by a new password say, links nothing any more).
-	userID := e.userID
+	// that was ended, by a new password say, does nothing any more).
 	var p *Principal
 	var err error
 	if rt.row.Kind == KindSAML || e.app != nil {
@@ -1408,13 +1428,28 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, e *pen
 	} else {
 		p, err = s.Authenticate(ctx, sessionToken)
 	}
-	if err != nil || p.User.ID != userID || p.Restricted {
-		return ssoErr("expired")
+	if err != nil || p.User.ID != e.userID || p.Restricted {
+		return nil, ssoErr("expired")
 	}
-	// A session that is for one organisation only (ssoautolink.go) does not link
-	// anything to the account.
+	// What a session verifies is itself, and no other of the person's.
+	if e.intent == "reverify" && p.SessionID != e.sessionID {
+		return nil, ssoErr("expired")
+	}
+	// A session that is for one organisation only (ssoautolink.go) does nothing to
+	// the account.
 	if ScopedTo(p) != "" {
-		return ssoErr("expired")
+		return nil, ssoErr("expired")
+	}
+	return p, nil
+}
+
+// ssoLink links the identity to the account that asked, and records its address
+// on the account (linkedemail.go).
+func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, e *pendingEntry, sessionToken, ip string) error {
+	userID := e.userID
+	p, err := s.askingSession(ctx, rt, e, sessionToken)
+	if err != nil {
+		return err
 	}
 	// Only who may sign in through the provider links it: a tenant's own
 	// provider, its tenant's people and never a site administrator.

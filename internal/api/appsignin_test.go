@@ -96,7 +96,7 @@ func TestAnAppSignsIn(t *testing.T) {
 			c.do("GET", p, nil).want(t, 409, "signin_unfinished")
 			c.do("GET", p, nil, signinHeader, "").want(t, 409, "signin_unfinished")
 		}
-		c.do("POST", "/api/account/password", obj{"current": pw, "new": "another long password"}).want(t, 409, "signin_unfinished")
+		c.do("POST", "/api/account/password", obj{"new": "another long password"}).want(t, 409, "signin_unfinished")
 		if u := c.do("GET", "/api/session", nil, signinHeader, "").want(t, 200, "").user(); u != nil {
 			t.Fatalf("without the secret it is nobody's: %v", u)
 		}
@@ -280,7 +280,7 @@ func TestWhatEndsAnApp(t *testing.T) {
 		root := a.setup("root", pw)
 		tm := newTeam(t, a)
 		p := a.signInApp(t, "edith")
-		tm.editor.do("POST", "/api/account/password", obj{"current": pw, "new": pw + "2"}).want(t, 204, "")
+		tm.editor.changePassword(t, pw, pw+"2")
 		p.renew(t) // one's own new password keeps it
 		tm.editor.do("DELETE", "/api/account/sessions", nil).want(t, 200, "")
 		wantRefused(t, p.refreshWith(p.refresh), "device_signed_out", "keep")
@@ -305,7 +305,7 @@ func TestWhatEndsAnApp(t *testing.T) {
 		if r := c.do("POST", "/api/app/signin/finish", obj{}).want(t, 409, "signin_unfinished"); r.body["needs"] != "password" {
 			t.Fatalf("%s", r.raw)
 		}
-		c.do("POST", "/api/account/password", obj{"current": pw, "new": pw + "3"}).want(t, 204, "")
+		c.do("POST", "/api/account/password", obj{"new": pw + "3"}).want(t, 204, "")
 		p = appOf(t, a, c.do("POST", "/api/app/signin/finish", obj{}).want(t, 200, ""))
 		p.keep(tm.sid).want(t, 200, "")
 
