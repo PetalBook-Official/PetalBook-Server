@@ -258,6 +258,35 @@ func TestSpaceInviteRows(t *testing.T) {
 	})
 }
 
+// One person's invitations are twenty notices at most, and one for each space.
+func TestInviteNoticesAreFew(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		blockWorld(t, st)
+		q := st.Q()
+		tell := func(by, space string) {
+			t.Helper()
+			noErr(t, store.NotifyUserFrom(ctx, q, by, "", "a", store.NotifyInvite, space, map[string]any{"by": `x","byId":"c`, "byId": by, "invited": true}, blockT0))
+		}
+		tell("c", "S0")
+		noErr(t, store.NotifyUser(ctx, q, "a", store.NotifySync, "S0", map[string]string{}, blockT0))
+		for i := range 30 {
+			for range 2 {
+				tell("b", fmt.Sprint("T", i))
+			}
+		}
+		of := func(where string) int {
+			return count(t, st, `SELECT COUNT(*) FROM notifications WHERE user_id = 'a' AND `+where)
+		}
+		if n, c, s := of(`ref LIKE 'T%'`), of(`ref = 'S0' AND kind = 'invite'`), of(`kind = 'sync'`); n != store.NotifyMaxInvites || c != 1 || s != 1 {
+			t.Fatal(n, c, s)
+		}
+		if of(`ref = 'T29'`) != 1 || of(`ref = 'T9'`) != 0 {
+			t.Fatal("not the last ones")
+		}
+	})
+}
+
 // A block and an invitation at the same moment: whichever is first, no invitation
 // of the blocked one is left.
 func TestABlockAndAnInvitationAtOnce(t *testing.T) {
@@ -477,7 +506,7 @@ func TestNoticesOfABlockedPerson(t *testing.T) {
 			t.Fatal("a notice of the blocked one")
 		}
 		noErr(t, store.NotifyUserFrom(ctx, q, "c", "", "a", store.NotifyInvite, "HOME", map[string]string{}, blockT0))
-		noErr(t, store.NotifyUser(ctx, q, "a", store.NotifyInvite, "HOME", map[string]string{}, blockT0))
+		noErr(t, store.NotifyUser(ctx, q, "a", store.NotifyInvite, "HOME2", map[string]string{}, blockT0))
 		noErr(t, store.NotifyUserFrom(ctx, q, "a", "", "b", store.NotifyInvite, "HOME", map[string]string{}, blockT0))
 		if n() != 2 || count(t, st, `SELECT COUNT(*) FROM notifications WHERE user_id = 'b'`) != 1 {
 			t.Fatal(n())

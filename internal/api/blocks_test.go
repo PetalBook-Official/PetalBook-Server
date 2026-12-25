@@ -143,6 +143,38 @@ func TestABlockIsAsNobody(t *testing.T) {
 	})
 }
 
+// Inviting somebody again and again leaves them one notice of the space, and one person's
+// invitations never push out what else they were told.
+func TestInvitingAgainFloodsNobody(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newBlockFx(t, a)
+		ben := a.addUser("ben", pw, "member")
+		sid := ben.do("POST", "/api/spaces", map[string]any{"name": "Bens"}).want(t, 201, "").body["id"].(string)
+		ben.do("POST", "/api/spaces/"+sid+"/members", inviteBody("alice")).want(t, 202, "")
+		if err := store.NotifyUser(ctxBG, a.st.Q(), f.aliceID, store.NotifyModerationNotice, "x", map[string]string{}, a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		rows := func(where string) int {
+			return rowCount(t, a, `SELECT COUNT(*) FROM notifications WHERE user_id = ? AND `+where, f.aliceID)
+		}
+		for i := range 12 {
+			f.olive.do("POST", f.base, inviteBody("alice")).want(t, 202, "")
+			if i%2 == 0 {
+				f.alice.do("DELETE", "/api/account/space-invites/"+f.sid, nil).want(t, 204, "")
+			} else {
+				f.olive.do("DELETE", f.base+"/"+f.aliceID, nil).want(t, 204, "")
+			}
+		}
+		if n := rows(`kind = 'invite'`); n != 2 {
+			t.Fatalf("%d notices of two spaces", n)
+		}
+		if n := rows(`kind = 'moderation_notice'`); n != 1 {
+			t.Fatal("another notice went")
+		}
+	})
+}
+
 // Nobody is in a space before they accept, and what is refused comes in its order.
 func TestAnInvitationToASpace(t *testing.T) {
 	t.Parallel()

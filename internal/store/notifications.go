@@ -142,6 +142,8 @@ const (
 	NotifyKeep       = 180 * 24 * time.Hour
 	NotifyKeepRead   = 30 * 24 * time.Hour
 	NotifyMaxPerUser = 500
+	// NotifyMaxInvites is how many notices of the kind invite one person has from one other.
+	NotifyMaxInvites = 20
 )
 
 // InsertNotification adds a row for a person (tenantID is the person's). The
@@ -262,7 +264,33 @@ func notifyUserIn(ctx context.Context, q Q, by, tenant, userID, kind, ref string
 	if err != nil {
 		return err
 	}
-	_, err = insertNotification(ctx, q, Notification{UserID: userID, Tenant: tenant, Kind: kind, Ref: ref, Payload: string(raw), Created: now}, by)
+	id, err := insertNotification(ctx, q, Notification{UserID: userID, Tenant: tenant, Kind: kind, Ref: ref, Payload: string(raw), Created: now}, by)
+	if err != nil || id == "" || kind != NotifyInvite {
+		return err
+	}
+	return thinInvites(ctx, q, userID, id, ref, by)
+}
+
+// thinInvites keeps the notices of the kind invite few, so that inviting somebody
+// again and again pushes out nothing else they were told: the one just written (id)
+// stands for every earlier one of its space (ref), and of one sender (by, the byId of
+// the payload) the last NotifyMaxInvites stay. It reads one person's rows, at most
+// NotifyMaxPerUser, down notifications_user.
+func thinInvites(ctx context.Context, q Q, userID, id, ref, by string) error {
+	if _, err := q.Exec(ctx, `DELETE FROM notifications WHERE user_id = ? AND id < ? AND kind = '`+NotifyInvite+`' AND ref = ?`, userID, id, ref); err != nil || by == "" {
+		return err
+	}
+	// (A quote inside a text of the payload is escaped, so a name cannot look like the key.)
+	sent := `%"byId":"` + by + `"%`
+	var cut string
+	err := q.QueryRow(ctx, `SELECT id FROM notifications WHERE user_id = ? AND kind = '`+NotifyInvite+`' AND payload LIKE ? ORDER BY id DESC LIMIT 1 OFFSET ?`, userID, sent, NotifyMaxInvites).Scan(&cut)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = q.Exec(ctx, `DELETE FROM notifications WHERE user_id = ? AND id <= ? AND kind = '`+NotifyInvite+`' AND payload LIKE ?`, userID, cut, sent)
 	return err
 }
 
