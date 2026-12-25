@@ -68,6 +68,8 @@ type pageSiteResp struct {
 	On      bool   `json:"on"`
 	URL     string `json:"url"`
 	Slug    string `json:"slug"`
+	// Withheld are the words for which the page is on the site and not shown.
+	Withheld []string `json:"withheld"`
 }
 
 type pageSharingSpace struct {
@@ -110,10 +112,10 @@ func (l *sharingLocks) of(spaceID string) *sync.Mutex {
 
 func (s *server) pageSiteOf(c *call, id string) (site pageSiteResp, err error) {
 	if s.pub == nil {
-		return site, nil
+		return pageSiteResp{Withheld: []string{}}, nil
 	}
 	p, err := s.pub.PageSiteOf(c.r.Context(), c.sp.Info.TenantID, c.sp.Info.ID, id)
-	return pageSiteResp{p.Offered, p.On, p.URL, p.Slug}, err
+	return pageSiteResp{p.Offered, p.On, p.URL, p.Slug, append([]string{}, p.Withheld...)}, err
 }
 
 func (s *server) pageSharingOf(c *call, id string) (pageSharingResp, error) {

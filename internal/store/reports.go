@@ -102,9 +102,10 @@ func (r Report) ActionList() []string {
 	return strings.Split(r.Actions, ",")
 }
 
-// ReportEntry is what one person said.
+// ReportEntry is what one person said, or the words the word filter found (Filter: nobody, and a word a line).
 type ReportEntry struct {
 	ID, UserID, Category, Text string
+	Filter                     bool
 	Created                    int64
 }
 
@@ -199,6 +200,9 @@ type ReportSend struct {
 	Copy          ReportCopy
 	RespondWithin time.Duration
 	Now           time.Time
+	// Known makes this a sending by the word filter, which has no User and no daily limit: it is given the texts of the
+	// filter's entries about the target that are settled or in hand (FilterEntries), and with true nothing is written.
+	Known func(texts []string) bool
 }
 
 // ReportSent is what a sending did.
@@ -206,7 +210,7 @@ type ReportSent struct {
 	ReportID, EntryID string
 	// Opened: the report is new. Escalated: an open one became child_safety.
 	Opened, Escalated bool
-	// Reviewed: counted on a report closed without action; nothing is open.
+	// Reviewed: counted on a report closed without action, or known to the filter's own reports; nothing was opened.
 	Reviewed bool
 	// CopyKept: the copy given was stored. Dropped: files of copies that went.
 	CopyKept bool
@@ -219,12 +223,14 @@ func SendReport(ctx context.Context, q Q, s ReportSend) (ReportSent, error) {
 	var out ReportSent
 	err := atomically(ctx, q, func(q Q) error {
 		out = ReportSent{}
-		// The count and the write are one step for the person (PostgreSQL; SQLite has one writer).
-		if err := lockRow(ctx, q, "users", s.User); err != nil && !errors.Is(err, ErrNotFound) {
-			return err
-		}
-		if err := CheckReportLimit(ctx, q, s.User, s.Now); err != nil {
-			return err
+		if s.Known == nil {
+			// The count and the write are one step for the person (PostgreSQL; SQLite has one writer).
+			if err := lockRow(ctx, q, "users", s.User); err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			if err := CheckReportLimit(ctx, q, s.User, s.Now); err != nil {
+				return err
+			}
 		}
 		n := s.Report
 		now := ms(s.Now)
@@ -234,6 +240,15 @@ func SendReport(ctx context.Context, q Q, s ReportSend) (ReportSent, error) {
 			cur, err := openReport(ctx, q, n.To, n.Tenant, n.TargetKey)
 			if err != nil {
 				return err
+			}
+			if s.Known != nil {
+				texts, err := FilterEntries(ctx, q, n.TargetKey)
+				if err != nil {
+					return err
+				}
+				if out.Reviewed = s.Known(texts); out.Reviewed {
+					return nil
+				}
 			}
 			if cur != nil {
 				id, held = cur.ID, cur.Held
@@ -245,10 +260,12 @@ func SendReport(ctx context.Context, q Q, s ReportSend) (ReportSent, error) {
 				}
 				break
 			}
-			done, err := countReviewed(ctx, q, s)
-			if err != nil || done != "" {
-				out.ReportID, out.Reviewed = done, done != ""
-				return err
+			if s.Known == nil {
+				done, err := countReviewed(ctx, q, s)
+				if err != nil || done != "" {
+					out.ReportID, out.Reviewed = done, done != ""
+					return err
+				}
 			}
 			if s.Copy.Format == "" {
 				return ErrReportNeedsCopy
@@ -344,6 +361,13 @@ func countReviewed(ctx context.Context, q Q, s ReportSend) (string, error) {
 	return id, err
 }
 
+// FilterEntries are the texts of the word filter's entries about a target, the newest 50, in reports that are open or
+// were closed without action. What was before a report closed with an action does not count any more.
+func FilterEntries(ctx context.Context, q Q, targetKey string) ([]string, error) {
+	return strCol(ctx, q, `SELECT e.body FROM reports r JOIN report_entries e ON e.report_id = r.id AND e.filter = 1 WHERE r.target_key = ? AND (r.state = 'open' OR r.actions = '')
+		AND r.id > (SELECT COALESCE(MAX(a.id), '') FROM reports a WHERE a.target_key = ? AND a.state = 'closed' AND a.actions <> '') ORDER BY r.id DESC, e.id DESC LIMIT 50`, targetKey, targetKey)
+}
+
 // bumpEntry counts one more sending of an entry: those of more than a day ago no longer count.
 func bumpEntry(ctx context.Context, q Q, entry string, now time.Time) error {
 	_, err := q.Exec(ctx, `UPDATE report_entries SET sends = CASE WHEN last_at > ? THEN sends + 1 ELSE 1 END, last_at = ? WHERE id = ?`,
@@ -366,7 +390,7 @@ func putReportEntry(ctx context.Context, q Q, report string, s ReportSend) (adde
 		return false, "", err
 	}
 	text := s.Text
-	if before >= ReportEntryTexts {
+	if before >= ReportEntryTexts && s.Known == nil { // the filter's words say later what was reported already
 		text = ""
 	}
 	if had {
@@ -376,8 +400,8 @@ func putReportEntry(ctx context.Context, q Q, report string, s ReportSend) (adde
 		_, err = q.Exec(ctx, `UPDATE report_entries SET category = ?, body = ? WHERE id = ?`, s.Category, text, id)
 		return false, id, err
 	}
-	_, err = q.Exec(ctx, `INSERT INTO report_entries(id, report_id, user_id, category, body, last_at, created) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, report, s.User, s.Category, text, ms(s.Now), ms(s.Now))
+	_, err = q.Exec(ctx, `INSERT INTO report_entries(id, report_id, user_id, category, body, filter, last_at, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, report, s.User, s.Category, text, b2i(s.Known != nil), ms(s.Now), ms(s.Now))
 	return true, id, err
 }
 
@@ -456,7 +480,7 @@ func ReportCopiesOf(ctx context.Context, q Q, report string) ([]ReportCopy, erro
 
 // ReportEntriesOf are a report's first entries, the oldest first.
 func ReportEntriesOf(ctx context.Context, q Q, report string, limit int) ([]ReportEntry, error) {
-	rows, err := q.Query(ctx, `SELECT id, user_id, category, body, created FROM report_entries WHERE report_id = ? ORDER BY id LIMIT ?`, report, limit)
+	rows, err := q.Query(ctx, `SELECT id, user_id, category, body, filter, created FROM report_entries WHERE report_id = ? ORDER BY id LIMIT ?`, report, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -464,9 +488,11 @@ func ReportEntriesOf(ctx context.Context, q Q, report string, limit int) ([]Repo
 	var out []ReportEntry
 	for rows.Next() {
 		var e ReportEntry
-		if err := rows.Scan(&e.ID, &e.UserID, &e.Category, &e.Text, &e.Created); err != nil {
+		var filter int64
+		if err := rows.Scan(&e.ID, &e.UserID, &e.Category, &e.Text, &filter, &e.Created); err != nil {
 			return nil, err
 		}
+		e.Filter = filter != 0
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -592,7 +618,21 @@ func EarlierReports(ctx context.Context, q Q, v ReportViewer, before, person, sp
 
 // CloseReport closes an open report: ErrReportClosed when it was closed already. person, when not "", becomes the
 // one the report is about, unless it is a report of a person, which stays about them. It is deleted keep after now unless held.
+// With an action, the version of a public page that is shown is done with: the filter reports the same words in a later one.
 func CloseReport(ctx context.Context, q Q, id, by string, actions []string, note, person string, keep time.Duration, now time.Time) error {
+	if len(actions) > 0 {
+		return atomically(ctx, q, func(q Q) error {
+			if err := closeReport(ctx, q, id, by, actions, note, person, keep, now); err != nil {
+				return err
+			}
+			_, err := q.Exec(ctx, `UPDATE public_pages SET flags = '', flagged = '' WHERE space_id = (SELECT space_id FROM reports WHERE id = ? AND kind = 'public_page') AND page_id = (SELECT page_id FROM reports WHERE id = ?)`, id, id)
+			return err
+		})
+	}
+	return closeReport(ctx, q, id, by, actions, note, person, keep, now)
+}
+
+func closeReport(ctx context.Context, q Q, id, by string, actions []string, note, person string, keep time.Duration, now time.Time) error {
 	res, err := q.Exec(ctx, `UPDATE reports SET state = 'closed', actions = ?, note = ?, closed_by = ?, closed_at = ?, expires = ?, person = CASE WHEN ? <> '' AND kind <> 'person' THEN ? ELSE person END
 		WHERE id = ? AND state = 'open'`, strings.Join(actions, ","), note, by, ms(now), ms(now.Add(keep)), person, person, id)
 	if err != nil {

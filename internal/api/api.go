@@ -28,6 +28,7 @@ import (
 	"petalbook.app/server/internal/domains"
 	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/jobs"
+	"petalbook.app/server/internal/moderation"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/quota"
@@ -819,7 +820,10 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var efe *exportForbiddenError
 	var ale *spaces.AccountExportLimitError
 	var lle *linkLimitError
+	var word *moderation.Refused
 	switch {
+	case errors.As(err, &word):
+		writeRefused(w, word)
 	case errors.As(err, &lle):
 		w.Header().Set("Retry-After", retrySeconds(lle.wait))
 		writeError(w, http.StatusTooManyRequests, "link_limit", "This page takes no more changes from you for now; try again later.")

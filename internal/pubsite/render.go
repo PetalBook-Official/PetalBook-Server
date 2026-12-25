@@ -216,22 +216,27 @@ func (s *Service) render(ctx context.Context, spaceID, probe string) error {
 			return nil
 		}
 	}
-	pages, err := s.collect(ctx, sp, spaceID)
+	section := sectionShown(sp)
+	pages, err := s.collect(ctx, sp, site, section)
 	if err != nil {
 		return err
 	}
 	if !serve || cfg == nil {
 		return nil
 	}
-	return s.write(ctx, sp, site, *cfg, pages, probe)
+	if section.Title, err = s.titleShown(ctx, site, section); err != nil {
+		return err
+	}
+	return s.write(ctx, sp, site, section, pages, probe)
 }
 
 // collect is the public pages of the space in the order they were made public,
 // each with the slug it has now: a row whose page is gone or is not marked
 // public any more is dropped (the database is authoritative, and the header
-// must agree), and slugs that changed are stored.
-func (s *Service) collect(ctx context.Context, sp *space.Space, spaceID string) ([]rendered, error) {
-	q := s.opt.Store.Q()
+// must agree), and slugs that changed are stored. The pages the word filter
+// withholds are left out (judge): they keep their slugs, so that no address moves.
+func (s *Service) collect(ctx context.Context, sp *space.Space, site store.PublishSite, cfg space.PublishConfig) ([]rendered, error) {
+	q, spaceID := s.opt.Store.Q(), site.SpaceID
 	rows, err := store.PublicPages(ctx, q, spaceID)
 	if err != nil {
 		return nil, err
@@ -279,7 +284,7 @@ func (s *Service) collect(ctx context.Context, sp *space.Space, spaceID string) 
 			return nil, err
 		}
 	}
-	return pages, nil
+	return s.judge(ctx, sp, site, cfg, pages)
 }
 
 // write brings the files to what pages and cfg say.

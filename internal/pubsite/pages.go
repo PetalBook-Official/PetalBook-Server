@@ -1175,14 +1175,16 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	if cfg != nil {
 		gp, perr = space.ParseGithubPages(cfg.GithubPages)
 	}
-	pages, err := s.collect(ctx, sp, id)
+	section := sectionShown(sp)
+	pages, err := s.collect(ctx, sp, site, section)
 	if err != nil {
 		return nil, err
 	}
-	title := ""
-	if cfg != nil {
-		title = cfg.Title
+	title, err := s.titleShown(ctx, site, section)
+	if err != nil {
+		return nil, err
 	}
+	shown := title
 	if title == "" {
 		title = site.Slug
 	}
@@ -1210,7 +1212,7 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	if cfg.Home != nil {
 		spec.Home = *cfg.Home
 	}
-	parts := []string{renderVersion, cfg.Title, want.Repo, want.Branch, want.Via, want.Domain, baseURL, fmt.Sprint(cfg.Index, cfg.ShowFolders, cfg.Fields), spec.Home,
+	parts := []string{renderVersion, shown, want.Repo, want.Branch, want.Via, want.Domain, baseURL, fmt.Sprint(cfg.Index, cfg.ShowFolders, cfg.Fields), spec.Home,
 		fmt.Sprint(s.pagesMax(), s.maxFile())}
 	plan.set = hashOf(parts...)
 	for _, p := range pages {

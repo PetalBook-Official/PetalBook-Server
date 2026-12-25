@@ -45,9 +45,11 @@ type PublishRow struct {
 	// DownLayer says whose takedown it is (ReportToOrganisation or ReportToSite).
 	DownLayer string
 	Github    GithubTarget
+	// TitleOK is the public title the word filter last let through.
+	TitleOK string
 }
 
-const publishCols = `p.space_id, p.slug, p.site, COALESCE(d.down_at, 0), COALESCE(d.down_by, ''), COALESCE(d.down_reason, ''), COALESCE(d.layer, ''), p.gh_repo, p.gh_branch, p.gh_via, p.gh_domain, p.gh_user`
+const publishCols = `p.space_id, p.slug, p.site, COALESCE(d.down_at, 0), COALESCE(d.down_by, ''), COALESCE(d.down_reason, ''), COALESCE(d.layer, ''), p.gh_repo, p.gh_branch, p.gh_via, p.gh_domain, p.gh_user, p.title_ok`
 
 // publishFrom joins a space's row with its takedown, which is kept apart (publish_takedowns).
 const publishFrom = `space_publish p LEFT JOIN publish_takedowns d ON d.space_id = p.space_id`
@@ -65,7 +67,7 @@ func GetPublish(ctx context.Context, q Q, spaceID string) (PublishRow, error) {
 	var r PublishRow
 	var site int64
 	err := q.QueryRow(ctx, `SELECT `+publishCols+` FROM `+publishFrom+` WHERE p.space_id = ?`, spaceID).
-		Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User)
+		Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.TitleOK)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -89,7 +91,7 @@ func PublishOfSpace(ctx context.Context, q Q, spaceID string) (PublishSite, erro
 func scanSite(row *sql.Row) (PublishSite, error) {
 	var r PublishSite
 	var site, disabled, archived int64
-	err := row.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.Tenant, &disabled, &archived)
+	err := row.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.TitleOK, &r.Tenant, &disabled, &archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -226,11 +228,20 @@ type PublicPage struct {
 	PageID string
 	Seq    int64
 	Slug   string
+	// The word filter's verdict on the version shown (schema.sql): a page with Matched is withheld, and is found by none
+	// of the queries a request for a public page makes.
+	Checked, Matched, Flags, Flagged string
+}
+
+const publicPageCols = `page_id, seq, slug, checked, matched, flags, flagged`
+
+func (p *PublicPage) dest() []any {
+	return []any{&p.PageID, &p.Seq, &p.Slug, &p.Checked, &p.Matched, &p.Flags, &p.Flagged}
 }
 
 // PublicPages lists a space's public pages in the order they were made public.
 func PublicPages(ctx context.Context, q Q, spaceID string) ([]PublicPage, error) {
-	rows, err := q.Query(ctx, `SELECT page_id, seq, slug FROM public_pages WHERE space_id = ? ORDER BY seq, page_id`, spaceID)
+	rows, err := q.Query(ctx, `SELECT `+publicPageCols+` FROM public_pages WHERE space_id = ? ORDER BY seq, page_id`, spaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -238,12 +249,61 @@ func PublicPages(ctx context.Context, q Q, spaceID string) ([]PublicPage, error)
 	var out []PublicPage
 	for rows.Next() {
 		var p PublicPage
-		if err := rows.Scan(&p.PageID, &p.Seq, &p.Slug); err != nil {
+		if err := rows.Scan(p.dest()...); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// PublicPageRow is the row of one page, withheld or not; ErrNotFound when it is not public.
+func PublicPageRow(ctx context.Context, q Q, spaceID, pageID string) (PublicPage, error) {
+	var p PublicPage
+	err := q.QueryRow(ctx, `SELECT `+publicPageCols+` FROM public_pages WHERE space_id = ? AND page_id = ?`, spaceID, pageID).Scan(p.dest()...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PublicPage{}, ErrNotFound
+	}
+	return p, err
+}
+
+// PageVerdict is what the word filter said of a page's version, for a row whose verdict was Was.
+type PageVerdict struct {
+	PageID, Was, Checked, Matched, Flags string
+}
+
+// SetPageVerdicts stores verdicts, in one transaction: each only where the row still has the one that was read, so that
+// of two servers that look at the same version one writes it. It returns the pages it wrote.
+func SetPageVerdicts(ctx context.Context, q Q, spaceID string, verdicts []PageVerdict) (map[string]bool, error) {
+	wrote := make(map[string]bool, len(verdicts))
+	err := Atomically(ctx, q, func(q Q) error {
+		for _, v := range verdicts {
+			res, err := q.Exec(ctx, `UPDATE public_pages SET checked = ?, matched = ?, flags = ? WHERE space_id = ? AND page_id = ? AND checked = ?`,
+				v.Checked, v.Matched, v.Flags, spaceID, v.PageID, v.Was)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n > 0 {
+				wrote[v.PageID] = true
+			}
+		}
+		return nil
+	})
+	return wrote, err
+}
+
+// SetPageFlagged notes the flagged words of a page a report was made for.
+func SetPageFlagged(ctx context.Context, q Q, spaceID, pageID, flagged string) error {
+	_, err := q.Exec(ctx, `UPDATE public_pages SET flagged = ? WHERE space_id = ? AND page_id = ?`, flagged, spaceID, pageID)
+	return err
+}
+
+// SetTitleOK notes the public title the word filter let through.
+func SetTitleOK(ctx context.Context, q Q, spaceID, title string) error {
+	_, err := q.Exec(ctx, `UPDATE space_publish SET title_ok = ? WHERE space_id = ?`, title, spaceID)
+	return err
 }
 
 // CountPublicPages is how many pages the space has made public.
@@ -269,11 +329,8 @@ func HasPublicPages(ctx context.Context, q Q, spaceID string) (bool, error) {
 func AddPublicPage(ctx context.Context, q Q, spaceID, pageID, slug string) (PublicPage, error) {
 	var out PublicPage
 	err := Atomically(ctx, q, func(q Q) error {
-		err := q.QueryRow(ctx, `SELECT page_id, seq, slug FROM public_pages WHERE space_id = ? AND page_id = ?`, spaceID, pageID).Scan(&out.PageID, &out.Seq, &out.Slug)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		var err error
+		if out, err = PublicPageRow(ctx, q, spaceID, pageID); !errors.Is(err, ErrNotFound) {
 			return err
 		}
 		var seq int64
@@ -364,10 +421,10 @@ func PublicRedirect(ctx context.Context, q Q, spaceID, slug string) (string, err
 	return pageID, err
 }
 
-// PublicSlugOf is the slug a page has now; ErrNotFound when it is not public.
+// PublicSlugOf is the slug a page has now; ErrNotFound when it is not public, or withheld.
 func PublicSlugOf(ctx context.Context, q Q, spaceID, pageID string) (string, error) {
 	var slug string
-	err := q.QueryRow(ctx, `SELECT slug FROM public_pages WHERE space_id = ? AND page_id = ?`, spaceID, pageID).Scan(&slug)
+	err := q.QueryRow(ctx, `SELECT slug FROM public_pages WHERE space_id = ? AND page_id = ? AND matched = ''`, spaceID, pageID).Scan(&slug)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -433,7 +490,7 @@ func PublishRowsOf(ctx context.Context, q Q, ids []string) (map[string]PublishRo
 	for rows.Next() {
 		var r PublishRow
 		var site int64
-		if err := rows.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User); err != nil {
+		if err := rows.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.TitleOK); err != nil {
 			return nil, err
 		}
 		r.Site = site != 0
@@ -461,21 +518,21 @@ func PublishRowsOf(ctx context.Context, q Q, ids []string) (map[string]PublishRo
 }
 
 // PublicPageBySlug is the page that has the slug now; ErrNotFound for none. A
-// request for a page is served only when this finds it.
+// request for a page is served only when this finds it, and a withheld page it never does.
 func PublicPageBySlug(ctx context.Context, q Q, spaceID, slug string) (string, error) {
 	var id string
-	err := q.QueryRow(ctx, `SELECT page_id FROM public_pages WHERE space_id = ? AND slug = ?`, spaceID, slug).Scan(&id)
+	err := q.QueryRow(ctx, `SELECT page_id FROM public_pages WHERE space_id = ? AND slug = ? AND matched = ''`, spaceID, slug).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
 	return id, err
 }
 
-// AnyPublicPage says whether one of the pages is public in the space.
+// AnyPublicPage says whether one of the pages is public in the space, and not withheld.
 func AnyPublicPage(ctx context.Context, q Q, spaceID string, ids []string) (bool, error) {
 	for _, id := range ids {
 		var one int
-		err := q.QueryRow(ctx, `SELECT 1 FROM public_pages WHERE space_id = ? AND page_id = ?`, spaceID, id).Scan(&one)
+		err := q.QueryRow(ctx, `SELECT 1 FROM public_pages WHERE space_id = ? AND page_id = ? AND matched = ''`, spaceID, id).Scan(&one)
 		if err == nil {
 			return true, nil
 		}

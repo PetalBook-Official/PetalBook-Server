@@ -719,7 +719,9 @@ CREATE TABLE space_publish (
   gh_branch   TEXT COLLATE "C" NOT NULL DEFAULT '',
   gh_via      TEXT COLLATE "C" NOT NULL DEFAULT '',
   gh_domain   TEXT COLLATE "C" NOT NULL DEFAULT '',
-  gh_user     TEXT COLLATE "C" NOT NULL DEFAULT ''
+  gh_user     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- The public title the word filter last let through: another one in the section is looked at before it is shown.
+  title_ok    TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 -- A row with no slug is a takedown of a space that has no public name (it holds until lifted),
 -- or a space that publishes to GitHub Pages alone.
@@ -793,6 +795,14 @@ CREATE TABLE public_pages (
   page_id  TEXT COLLATE "C" NOT NULL,
   seq      BIGINT NOT NULL,
   slug     TEXT COLLATE "C" NOT NULL,
+  -- What the word filter said of the version shown (Core's docs/design/moderation.md, 7). checked names what it is of:
+  -- the page's revision and what of it is shown, and for a refused one the words looked for; '' before the first.
+  -- matched are the refused words, one a line: the page is then withheld and answers as if it were not public. flags
+  -- are the flagged words of this version and flagged those a report was made for, normalised, one a line.
+  checked  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  matched  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  flags    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  flagged  TEXT COLLATE "C" NOT NULL DEFAULT '',
   PRIMARY KEY (space_id, page_id),
   UNIQUE (space_id, slug)
 );
@@ -2583,6 +2593,8 @@ CREATE TABLE report_entries (
   user_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
   category  TEXT COLLATE "C" NOT NULL,
   body      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- 1: made by the word filter, body being the words, one a line. It has no user_id, as an entry of a purged account.
+  filter    BIGINT NOT NULL DEFAULT 0,
   sends     BIGINT NOT NULL DEFAULT 1,
   last_at   BIGINT NOT NULL,
   created   BIGINT NOT NULL

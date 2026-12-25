@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -187,6 +188,81 @@ func TestAGitHubPagesTargetIsKeptWithTheRowAndTheStateOfItsPushes(t *testing.T) 
 		}
 		if n, _ := store.CountPublicPages(ctx, st.Q(), "S1"); n != 0 {
 			t.Fatalf("%d pages kept", n)
+		}
+	})
+}
+
+func TestAWithheldPageIsFoundByNoRequest(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutPublish(ctx, q, "S1", "h", true); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"P1", "P2"} {
+			if _, err := store.AddPublicPage(ctx, q, "S1", id, "s-"+id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Two servers looked at the same version: one writes.
+		v := []store.PageVerdict{{PageID: "P1", Checked: "k|r", Matched: "zzrefuse"}, {PageID: "P2", Checked: "k2", Flags: "zzflag"}, {PageID: "P9", Checked: "x"}}
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		n := map[string]int{}
+		for range 4 {
+			wg.Go(func() {
+				wrote, err := store.SetPageVerdicts(ctx, q, "S1", v)
+				if err != nil {
+					t.Error(err)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				for id := range wrote {
+					n[id]++
+				}
+			})
+		}
+		wg.Wait()
+		if n["P1"] != 1 || n["P2"] != 1 || n["P9"] != 0 {
+			t.Fatalf("written %v", n)
+		}
+		if _, err := store.PublicPageBySlug(ctx, q, "S1", "s-P1"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal("a withheld page is served")
+		}
+		if _, err := store.PublicSlugOf(ctx, q, "S1", "P1"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal("an old address leads to a withheld page")
+		}
+		if ok, _ := store.AnyPublicPage(ctx, q, "S1", []string{"P1"}); ok {
+			t.Fatal("the files of a withheld page are served")
+		}
+		if ok, _ := store.AnyPublicPage(ctx, q, "S1", []string{"P1", "P2"}); !ok {
+			t.Fatal("a file another page uses too")
+		}
+		if p, err := store.PublicPageRow(ctx, q, "S1", "P1"); err != nil || p.Slug != "s-P1" || p.Matched != "zzrefuse" {
+			t.Fatalf("%+v %v", p, err)
+		}
+		if n, _ := store.CountPublicPages(ctx, q, "S1"); n != 2 {
+			t.Fatal(n)
+		}
+		// Slugs and a page made public again leave the verdict.
+		if err := store.SetPublicSlugs(ctx, q, "S1", map[string]string{"P1": "n"}); err != nil {
+			t.Fatal(err)
+		}
+		if p, _ := store.AddPublicPage(ctx, q, "S1", "P1", "x"); p.Matched != "zzrefuse" || p.Slug != "n" {
+			t.Fatalf("%+v", p)
+		}
+		// The title let through stays with the row when the settings are saved.
+		if err := store.SetTitleOK(ctx, q, "S1", "Title"); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutPublish(ctx, q, "S1", "h2", true); err != nil {
+			t.Fatal(err)
+		}
+		if r, _ := store.GetPublish(ctx, q, "S1"); r.TitleOK != "Title" || r.Slug != "h2" {
+			t.Fatalf("%+v", r)
 		}
 	})
 }

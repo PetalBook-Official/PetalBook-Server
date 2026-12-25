@@ -45,6 +45,7 @@ const (
 	NotifyAttachmentsAutoRemoved = userstate.NotifyAttachmentsAutoRemoved
 	NotifyPublishingTakenDown    = userstate.NotifyPublishingTakenDown
 	NotifyPublishingFailed       = userstate.NotifyPublishingFailed
+	NotifyPublishingWithheld     = userstate.NotifyPublishingWithheld
 	NotifyPagesLeftOnGitHub      = userstate.NotifyPagesLeftOnGitHub
 	NotifySpaceMovedTenant       = userstate.NotifySpaceMovedTenant
 	NotifyTenantMerged           = userstate.NotifyTenantMerged
@@ -95,6 +96,7 @@ var NotifyKinds = []NotifyKind{
 	{NotifyAttachmentsAutoRemoved, false, "the daily automatic cleanup of a space removing attachments no page refers to"},
 	{NotifyPublishingTakenDown, false, "an administrator taking a space's publishing down"},
 	{NotifyPublishingFailed, false, "pushing a space's public pages to GitHub Pages failing for a day"},
+	{NotifyPublishingWithheld, false, "a public page no longer shown, as its latest version has a word the filter refuses"},
 	{NotifyPagesLeftOnGitHub, false, "the files a deleted space published to GitHub Pages not being removable for a week"},
 	{NotifySpaceMovedTenant, false, "an administrator moving a space to another organisation, or to or from the personal home"},
 	{NotifyTenantMerged, false, "an organisation being merged into another"},
@@ -201,7 +203,7 @@ func insertNotification(ctx context.Context, q Q, n Notification, by string) (st
 
 // spaceNotifications are the kinds whose ref is a space: what they say is the
 // space's (its name, who acted in it), so the row is the space's tenant's.
-var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, NotifySpaceTakenOver: true, NotifySpaceTransferred: true, NotifySpaceRefetched: true, NotifyAttachmentsAutoRemoved: true, NotifyPublishingTakenDown: true, NotifyPublishingFailed: true,
+var spaceNotifications = map[string]bool{NotifyInvite: true, NotifySync: true, NotifySpaceTakenOver: true, NotifySpaceTransferred: true, NotifySpaceRefetched: true, NotifyAttachmentsAutoRemoved: true, NotifyPublishingTakenDown: true, NotifyPublishingFailed: true, NotifyPublishingWithheld: true,
 	// Its ref is a space, or a person: no space's row is found then, and it is listed in the personal home.
 	NotifyModerationNotice: true,
 }

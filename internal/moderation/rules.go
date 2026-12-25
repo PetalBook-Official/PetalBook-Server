@@ -21,6 +21,7 @@ type Filter struct {
 	mu   sync.Mutex
 	kept map[string]*keptRules
 	uses uint64
+	seen func(Text)
 }
 
 type keptRules struct {
@@ -38,6 +39,13 @@ func FilterOf(st *store.Store) *Filter {
 // NewFilter makes the filter over the settings.
 func NewFilter(set *settings.Service) *Filter {
 	return &Filter{set: set, kept: map[string]*keptRules{}}
+}
+
+// Watch calls fn with every text that is looked at from now on: for tests of what never is.
+func (f *Filter) Watch(fn func(Text)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seen, f.kept = fn, map[string]*keptRules{}
 }
 
 // RulesOf are the rules for a tenant's spaces; the site's own for "" and for the default tenant. They are made again only
@@ -80,9 +88,11 @@ func (f *Filter) RulesOf(ctx context.Context, tenant string) (*Rules, error) {
 			break
 		}
 	}
+	seen := f.seen
 	f.mu.Unlock()
 	if k.rules == nil {
 		k.rules = Compile(how, Words(site), Words(own))
+		k.rules.seen = seen
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -90,7 +90,9 @@ func (s *Service) Snapshot(ctx context.Context, path string, siteOnly bool) (*Sn
 	cfg := sp.Publish()
 	out.SiteTitle = site.Slug
 	if cfg != nil && cfg.Title != "" {
-		out.SiteTitle = cfg.Title
+		if row, err := store.GetPublish(ctx, q, site.SpaceID); s.opt.Filter == nil || err == nil && row.TitleOK == cfg.Title {
+			out.SiteTitle = cfg.Title
+		}
 	}
 	out.Title = out.SiteTitle
 	if slug == "" && !siteOnly && cfg != nil && cfg.Home != nil {

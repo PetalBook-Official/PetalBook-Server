@@ -114,6 +114,7 @@ type Rules struct {
 	first [1 << (pairBits - 6)]uint64
 	roots map[pair]*node
 	hash  string
+	seen  func(Text)
 }
 
 //go:embed words/en.txt words/zh.txt
@@ -217,6 +218,9 @@ func (r *Rules) Check(texts ...Text) Verdict {
 		return f.out
 	}
 	for _, t := range texts {
+		if r.seen != nil {
+			r.seen(t)
+		}
 		if f.full() {
 			break
 		}
