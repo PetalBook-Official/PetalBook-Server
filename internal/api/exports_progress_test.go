@@ -61,7 +61,9 @@ func TestOnlyASiteAdministratorSeesTheProgressOfAnExport(t *testing.T) {
 		}
 		// Each job is asked at its own time: the order of the queue is the order of Created.
 		a.clock.Advance(time.Second)
-		queued := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: admA, MadeByName: "adm-a", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobQueued})
+		// (Not to be started yet, or the queue takes it before it is looked at.)
+		queued := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: admA, MadeByName: "adm-a", Capacity: "tenant_admin", Params: adminParams(f.spaceA), State: store.JobQueued,
+			NotBefore: a.clock.Now().Add(24 * time.Hour)})
 		a.clock.Advance(time.Second)
 		mine := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: f.userA, MadeByName: "mem-a", Capacity: store.MemberCapacity, Params: memberParams(f.spaceA),
 			State: store.JobRunning, Total: 3, Done: 1, BytesDone: 500, Attempt: 1, Started: started})
