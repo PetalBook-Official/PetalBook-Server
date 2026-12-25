@@ -34,3 +34,10 @@ paths = ['''^internal/forge/client_internal_test\.go$''']
 description = "Made-up webhook secrets and signatures the several-providers tests send to check that each is held to its own"
 targetRules = ["generic-api-key"]
 paths = ['''^internal/api/github_multi_test\.go$''']
+
+[[allowlists]]
+description = "The origin of an Android app whose made-up certificate fingerprint counts 00 11 22 up to FF twice"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^internal/(api|apphost)/apphost_test\.go$''']
+regexes = ['''^ABEiM0RVZneImaq7zN3u_wARIjNEVWZ3iJmqu8zd7v8$''']
