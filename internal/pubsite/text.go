@@ -126,8 +126,20 @@ func visibleText(body, dir string) string {
 	}
 }
 
-// addressOf says that a link's text is only its address (what is left of one: see bareAddress).
+// addressForm is what a web or mail address without its scheme looks like: its host has a dot.
+var addressForm = regexp.MustCompile(`^(?:[^\s/@]+@)?[^\s/@:.?#]+(?:\.[^\s/@:.?#]+)+(?:[:/?#]\S*)?$`)
+
+// addressOf says that a link's text is only its address (what is left of one: see bareAddress). Any other text is read,
+// also when the link leads to an address that was made to be the same.
 func addressOf(text, href string) bool {
 	text = strings.TrimSpace(text)
-	return text == "" || text == strings.TrimPrefix(href, "mailto:") || strings.EqualFold(strings.TrimPrefix(strings.TrimPrefix(href, "https://"), "http://"), text)
+	if text == "" {
+		return true
+	}
+	for _, scheme := range []string{"https://", "http://", "mailto:"} {
+		if to, ok := strings.CutPrefix(href, scheme); ok {
+			return strings.EqualFold(to, text) && addressForm.MatchString(text)
+		}
+	}
+	return false
 }

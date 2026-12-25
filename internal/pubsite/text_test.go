@@ -20,6 +20,9 @@ func TestVisibleTextIsWhatAReaderSees(t *testing.T) {
 		{"a <b>raw</b> <!-- zzrefuse --> b\n\n<div>\nzzrefuse\n</div>\n\nc", "a raw  b\nc"},
 		{"x $zzrefuse$ y\n\n$$\nzzrefuse\n$$\n\nz", "x  y\nz"},
 		{"a[^1]\n\n[^1]: foot", "a\nfoot"},
+		{"[zzrefuse](https://zzrefuse) [zzrefuse](mailto:zzrefuse) [zzrefuse](zzrefuse) [zz.refuse](zz.refuse)", "zzrefuse zzrefuse zzrefuse zz.refuse"},
+		{"[zzrefuse/a.b](https://zzrefuse/a.b) [a@zzrefuse](mailto:a@zzrefuse) [zzrefuse.](https://zzrefuse.)", "zzrefuse/a.b a@zzrefuse zzrefuse."},
+		{"a [zz.example/x](https://zz.example/x) b [i@zz.example](mailto:i@zz.example) c <i@zz.example> d [ZZ.example:80](http://zz.example:80) e", "a  b  c  d  e"},
 		{"```zzrefuse\nx := 1\ny\n```\n\nafter", "x := 1\ny\nafter"},
 		{"> quote\n\n[page](other.md \"01ABCDEFGH\")", "quote\npage"},
 	} {
