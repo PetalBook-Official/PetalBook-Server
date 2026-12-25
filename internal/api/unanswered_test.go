@@ -146,7 +146,7 @@ func TestARepeatIsForWhoeverMayStillAsk(t *testing.T) {
 		root := a.setup("kazuha", pw)
 		tang := a.addUser("tang", pw, "member")
 		sid := root.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
-		root.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "tang", "role": "editor"}).want(t, 201, "")
+		root.adds(t, sid, "tang", "editor")
 		pages := spacePath(sid) + "/pages"
 		p := titledPage("Once", "Text.\n")
 		made := tang.do("POST", pages, p, writeID, "a").want(t, 201, "")

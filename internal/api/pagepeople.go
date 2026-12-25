@@ -126,7 +126,8 @@ func (s *server) findPagePeople(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Q is 1 to 100 characters.")
 		return
 	}
-	if _, ok := s.sharedPageID(c); !ok {
+	id, ok := s.sharedPageID(c)
+	if !ok {
 		return
 	}
 	if wait, ok := s.peopleGate.Take(c.user().ID); !ok {
@@ -146,7 +147,7 @@ func (s *server) findPagePeople(c *call) {
 			return
 		}
 	}
-	l, err := s.spaces.FindForPage(ctx, c.user().ID, c.sp, name, exact, maxPeopleFound)
+	l, err := s.spaces.FindForPage(ctx, c.user().ID, c.sp, id, name, exact, maxPeopleFound)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -255,6 +256,7 @@ type pageSharedNote struct {
 	Title      string `json:"title"`
 	Access     string `json:"access"`
 	By         string `json:"by"`
+	ByID       string `json:"byId"`
 	ByUsername string `json:"byUsername"`
 	Invited    bool   `json:"invited"`
 }
@@ -270,9 +272,9 @@ func (s *server) tellPagePeople(c *call, id, title string, edit bool, did spaces
 	ref := spaceID + "/" + id
 	s.goBg(func(ctx context.Context) {
 		q := s.opt.Store.Q()
-		note := pageSharedNote{spaceID, id, title, accessWord(edit), by.Name, by.Username, false}
+		note := pageSharedNote{spaceID, id, title, accessWord(edit), by.Name, by.ID, by.Username, false}
 		tell := func(in, user string, n pageSharedNote) {
-			if err := store.NotifyUserIn(ctx, q, in, user, store.NotifyPageShared, ref, n, s.now()); err != nil {
+			if err := store.NotifyUserFrom(ctx, q, by.ID, in, user, store.NotifyPageShared, ref, n, s.now()); err != nil {
 				s.log.Warn("could not tell a person of a page shared with them", "space", spaceID, "error", err)
 			}
 		}
@@ -302,6 +304,8 @@ func (s *server) tellPagePeople(c *call, id, title string, edit bool, did spaces
 	})
 }
 
+// mailPageInvite mails an invitation, unless who holds the address blocked who sends
+// it or who invited: it counts as sent then, so that the inviter sees no difference.
 func (s *server) mailPageInvite(ctx context.Context, by store.User, tenant, lang, title string, i store.ShareInvite) {
 	if !s.auth.MailReadyFor(ctx, tenant) {
 		return
@@ -311,6 +315,19 @@ func (s *server) mailPageInvite(ctx context.Context, by store.User, tenant, lang
 			s.log.Warn("could not note the mail of an invitation", "space", i.SpaceID, "error", err)
 		}
 		return
+	}
+	s.queuePageInvite(ctx, by, tenant, lang, title, i)
+}
+
+func (s *server) queuePageInvite(ctx context.Context, by store.User, tenant, lang, title string, i store.ShareInvite) {
+	for _, from := range slices.Compact([]string{by.ID, i.By}) {
+		silent, err := store.SilencedAt(ctx, s.opt.Store.Q(), i.EmailKey, from)
+		if err != nil {
+			s.log.Warn("could not look for who holds an invited address", "space", i.SpaceID, "error", err)
+		}
+		if err != nil || silent {
+			return
+		}
 	}
 	if err := s.auth.PageInvite(ctx, tenant, by, i.Email, pageInvitePath(i), title, i.Edit, lang); err != nil {
 		s.log.Warn("could not queue the mail of an invitation", "space", i.SpaceID, "error", err)
@@ -324,7 +341,14 @@ func pageInvitePath(i store.ShareInvite) string {
 // failPagePeople answers the refusals of the routes about people.
 func (s *server) failPagePeople(c *call, err error) {
 	var none *spaces.NoSuchPersonError
+	var blocked *spaces.BlockedPersonError
 	switch {
+	case errors.As(err, &blocked):
+		writeJSON(c.w, http.StatusConflict, struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+			Index   int    `json:"index"`
+		}{"blocked_person", "You blocked this person. Unblock them first.", blocked.Index})
 	case errors.As(err, &none):
 		writeJSON(c.w, http.StatusNotFound, struct {
 			Error   string `json:"error"`
@@ -449,13 +473,13 @@ func (s *server) resendPageInvite(c *call) {
 		return
 	}
 	i, err := s.spaces.ResendPageInvite(ctx, c.sp, id, c.r.PathValue("invitation"))
-	if err == nil {
-		err = s.auth.PageInvite(ctx, in.TenantID, c.user(), i.Email, pageInvitePath(i), title, i.Edit, c.r.Header.Get("Accept-Language"))
-	}
 	if err != nil {
 		s.failPagePeople(c, err)
 		return
 	}
+	// After the answer, which does not say what became of the mail.
+	by, lang := c.user(), c.r.Header.Get("Accept-Language")
+	s.goBg(func(ctx context.Context) { s.queuePageInvite(ctx, by, in.TenantID, lang, title, i) })
 	s.answerPageSharing(c, id)
 }
 
@@ -463,6 +487,7 @@ func (s *server) resendPageInvite(c *call) {
 
 type invitedResp struct {
 	By     string `json:"by"`
+	ByID   string `json:"byId"`
 	Email  string `json:"email"`
 	Access string `json:"access"`
 }
@@ -475,7 +500,7 @@ type invitedItemResp struct {
 }
 
 func invitedOf(i store.ShareInvite) invitedResp {
-	return invitedResp{i.ByName, i.Email, accessWord(i.Edit)}
+	return invitedResp{i.ByName, i.ByID, i.Email, accessWord(i.Edit)}
 }
 
 func (s *server) sharedIDs(c *call) (spaceID, id string, ok bool) {

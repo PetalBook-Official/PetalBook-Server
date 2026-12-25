@@ -396,7 +396,7 @@ func TestWhoMayMoveASpace(t *testing.T) {
 		f, _ := targetFx(t, a, "")
 		sid := mkServerSpace(t, f.memB, "Who")
 		editor := newMemberB(t, f, "editor-b")
-		f.memB.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "editor-b", "role": "editor"}).want(t, 201, "")
+		f.memB.adds(t, sid, "editor-b", "editor")
 		stranger := newMemberB(t, f, "stranger-b")
 		// A member who is not an owner is refused; someone who cannot see the space, and another
 		// organisation's administrator, are told there is no such space.

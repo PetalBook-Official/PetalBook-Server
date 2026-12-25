@@ -29,7 +29,7 @@ func TestAConnectionThatIsDoneInTimeAnswersTheRemote(t *testing.T) {
 		mei := a.addUser("mei", pw, "member")
 		max := a.addUser("max", pw, "member")
 		sid := olive.do("POST", "/api/spaces", map[string]any{"name": "Notes"}).want(t, 201, "").body["id"].(string)
-		olive.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "mei", "role": "editor"}).want(t, 201, "")
+		olive.adds(t, sid, "mei", "editor")
 		base := "/api/spaces/" + sid + "/remote"
 		olive.do("GET", base+"/job", nil).want(t, 404, "no_connect")
 		olive.do("POST", base+"/job/retry", nil).want(t, 404, "no_connect")

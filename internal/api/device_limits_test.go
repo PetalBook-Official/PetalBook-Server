@@ -159,7 +159,7 @@ func TestADeviceOfSomebodySuspended(t *testing.T) {
 		tip := a.tip(f.spaceB)
 		own := f.memB.do("POST", "/api/spaces", obj{"name": "Mine"}).want(t, 201, "").body["id"].(string)
 		gone := f.admB.do("POST", "/api/spaces", obj{"name": "Left"}).want(t, 201, "").body["id"].(string)
-		f.admB.do("POST", spacePath(gone)+"/members", obj{"username": "mem-b", "role": "editor"}).want(t, 201, "")
+		f.admB.adds(t, spacePath(gone), "mem-b", "editor")
 		_, secret := mkToken(t, f.memB, "write", nil, f.spaceB, own, gone)
 		d := &device{t: t, a: a, url: a.listen(), tok: secret}
 		f.admB.do("DELETE", spacePath(gone)+"/members/"+f.userB, nil).want(t, 204, "")
@@ -285,7 +285,7 @@ func TestADeviceLosesItsAccessWhileItSends(t *testing.T) {
 		} {
 			switch x.want { // it has to be let in at first
 			case "403":
-				tm.owner.do("POST", spacePath(tm.sid)+"/members", obj{"username": "edith", "role": "editor"}).want(t, 201, "")
+				tm.owner.adds(t, spacePath(tm.sid), "edith", "editor")
 			case "401":
 				tm.owner.do("PATCH", member, obj{"role": "editor"}).want(t, 200, "")
 			}

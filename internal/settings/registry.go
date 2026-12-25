@@ -80,6 +80,12 @@ const (
 	SharingNewPeoplePerHour = "sharing.newPeoplePerHour"
 	SharingPeoplePerPage    = "sharing.peoplePerPage"
 	PeopleShowEmails        = "people.showEmails"
+	// PeopleHomeSearch is whom the people search of the personal home lists: all, or
+	// only those one shares a space with. A whole username or address finds its person
+	// either way.
+	PeopleHomeSearch = "people.homeSearch"
+	PeopleAll        = "all"
+	PeopleKnown      = "known"
 
 	SharingAnyone           = "anyone"
 	SharingSignedIn         = "signedIn"
@@ -487,6 +493,8 @@ func baseDefinitions() []*Def {
 		{Key: SharingNewPeoplePerHour, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(50), Min: 1, Max: 1000, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: SharingPeoplePerPage, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(100), Min: 1, Max: 1000, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: PeopleShowEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: PeopleHomeSearch, Kind: Choice, Layers: []Layer{Site}, Default: PeopleKnown, Choices: []string{PeopleAll, PeopleKnown}, Lower: Lower{Mode: Allow}, Strict: StrictOrder,
+			ServerWide: "the personal home is the site’s own"},
 		{Key: AttachmentsAutoCleanup, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: AttachmentsAutoCleanupDays, Kind: Limit, Layers: []Layer{Site, Tenant, Space}, Default: int64(30), Min: 7, Max: 365, Lower: Lower{Mode: Allow}},
 		// The default of the daily text: the shape of /api/admin/daily's default;

@@ -809,6 +809,9 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var rle *spaces.RateLimitedError
 	var cde *spaces.CooldownError
 	var full *spaces.SpaceFullError
+	var bfe *store.BlocksFullError
+	var ife *spaces.InvitesFullError
+	var tmn *tooManyNewError
 	var setErr *settings.Error
 	var secErr *secrets.Error
 	var rst *spaces.RestoringError
@@ -1012,6 +1015,18 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusNotFound, "user_not_found", "There is no such user.")
 	case errors.Is(err, spaces.ErrNotMember):
 		writeError(w, http.StatusNotFound, "not_found", "That user is not a member of this space.")
+	case errors.Is(err, spaces.ErrIsMember):
+		writeError(w, http.StatusConflict, "already_member", "That person is a member of this space already.")
+	case errors.Is(err, spaces.ErrAlreadyInvited):
+		writeError(w, http.StatusConflict, "already_invited", "That person has an open invitation to this space already.")
+	case errors.Is(err, spaces.ErrBlockedPerson):
+		writeError(w, http.StatusConflict, "blocked_person", "You blocked this person. Unblock them first.")
+	case errors.As(err, &bfe):
+		writeLimit(w, http.StatusConflict, "blocks_full", "You have blocked as many people as you can.", bfe.Limit)
+	case errors.As(err, &ife):
+		writeLimit(w, http.StatusConflict, "invites_full", "This space has as many open invitations as it may. Withdraw some first.", ife.Limit)
+	case errors.As(err, &tmn):
+		writeLimit(w, http.StatusBadRequest, "too_many_new_people", "The request names more new people than can be added in an hour.", tmn.limit)
 	case errors.Is(err, spaces.ErrAlreadyMember):
 		writeError(w, http.StatusConflict, "exists", "That user is a member of this space already.")
 	case errors.Is(err, spaces.ErrPersonal):

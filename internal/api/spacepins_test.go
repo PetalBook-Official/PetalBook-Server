@@ -135,7 +135,7 @@ func TestPinLimitAndLostAccess(t *testing.T) {
 				who = other
 			}
 			id := who.do("POST", "/api/spaces", map[string]any{"name": fmt.Sprintf("S%02d", i)}).want(t, 201, "").body["id"].(string)
-			who.do("POST", spacePath(id)+"/members", map[string]any{"username": "mei", "role": "viewer"}).want(t, 201, "")
+			who.adds(t, spacePath(id), "mei", "viewer")
 			ids = append(ids, id)
 		}
 		for _, id := range ids[:20] {
@@ -159,7 +159,7 @@ func TestPinLimitAndLostAccess(t *testing.T) {
 		if n := prefRows(t, a, `user_id = ? AND space_id = ?`, meiID, ids[0]); n != 1 {
 			t.Fatalf("the pin of a lost space is kept until the space or the account goes: %d", n)
 		}
-		owner.do("POST", spacePath(ids[0])+"/members", map[string]any{"username": "mei", "role": "viewer"}).want(t, 201, "")
+		owner.adds(t, spacePath(ids[0]), "mei", "viewer")
 		if m := spaceOfList(t, mei, ids[0]); m == nil || m["pinned"] != true {
 			t.Fatalf("%v", m)
 		}

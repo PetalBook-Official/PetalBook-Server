@@ -79,11 +79,17 @@ func (s *server) listMembers(c *call) {
 	for i, m := range l {
 		out[i] = memberListResp{toMember(m.Member, c.user().ID), m.ViaGroups, m.EffectiveRole, m.EffectiveRoleName, m.EffectivePerms.Names()}
 	}
+	invited, err := s.spaces.OpenInvites(c.r.Context(), c.sp)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Members []memberListResp  `json:"members"`
+		Invited []openInviteResp  `json:"invited"` // to a space of the personal home, for who manages its members
 		Groups  []groupMemberResp `json:"groups"`
 		General *openTo           `json:"general"` // beside the people with a role
-	}{out, toGroupMembers(groups), openToOf(c.sp.Info.OpenTo)})
+	}{out, toOpenInvites(invited), toGroupMembers(groups), openToOf(c.sp.Info.OpenTo)})
 }
 
 // listSpaceRoles is GET /api/spaces/{space}/roles: what may be chosen as a member's or a group's role here, the
@@ -120,20 +126,25 @@ func (s *server) addMember(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
-	m, err := s.spaces.AddMember(c.r.Context(), c.sp, c.user().ID, req.Username, req.Role)
+	m, invited, err := s.spaces.AddOrInvite(c.r.Context(), c.sp, c.user(), req.Username, req.Role, s.spendLookups(c, false))
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	// The person is told they were added (an invitation to the space, as far as
-	// there are any: the space is theirs to open from now on). Not when they added
-	// themselves, and a failure is only logged: the member is added.
+	if invited != nil {
+		s.tellAdded(c, invited.ID, req.Role, true)
+		d := map[string]any{"space": c.sp.Info.ID, "role": req.Role}
+		s.nameRoles(c.r.Context(), d, req.Role)
+		s.auditGroup(c, c.sp.Info.TenantID, "space_member_invited", invited.ID, d)
+		writeJSON(c.w, http.StatusAccepted, struct {
+			Invited bool `json:"invited"`
+		}{true})
+		return
+	}
+	// The person is told they were added: the space is theirs to open from now on.
+	// Not when they added themselves.
 	if m.UserID != c.user().ID {
-		err := store.NotifyUser(c.r.Context(), s.opt.Store.Q(), m.UserID, store.NotifyInvite, c.sp.Info.ID,
-			map[string]string{"space": c.sp.Info.Name, "role": s.roleLabel(c.r.Context(), m.Role), "by": c.user().Name}, s.now())
-		if err != nil {
-			s.log.Warn("could not write a notification", "error", err)
-		}
+		s.tellAdded(c, m.UserID, m.Role, false)
 	}
 	d := map[string]any{"space": c.sp.Info.ID, "role": m.Role, "via": s.spaceVia(c, m.UserID)}
 	s.nameRoles(c.r.Context(), d, m.Role)
@@ -163,9 +174,16 @@ func (s *server) patchMember(c *call) {
 
 func (s *server) removeMember(c *call) {
 	user := c.r.PathValue("user")
-	was, err := s.spaces.RemoveMemberRole(c.r.Context(), c.user(), c.sp, user)
+	was, invited, err := s.spaces.RemoveMemberRole(c.r.Context(), c.user(), c.sp, user)
 	if err != nil {
 		s.fail(c.w, err)
+		return
+	}
+	if invited {
+		d := map[string]any{"space": c.sp.Info.ID, "role": was}
+		s.nameRoles(c.r.Context(), d, was)
+		s.auditGroup(c, c.sp.Info.TenantID, "space_invite_withdrawn", user, d)
+		c.w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	d := map[string]any{"space": c.sp.Info.ID, "role": was, "via": s.spaceVia(c, user)}

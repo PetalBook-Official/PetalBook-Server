@@ -138,7 +138,7 @@ func TestRestoreIsNeverRefusedForAQuotaAndAnOwnerIsNeededWhenNoneIsLeft(t *testi
 		tang := a.addUser("tang", pw, "member")
 		li := a.addUser("li", pw, "member")
 		sid := tang.do("POST", "/api/spaces", map[string]any{"name": "First"}).want(t, 201, "").body["id"].(string)
-		tang.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "li", "role": "editor"}).want(t, 201, "")
+		tang.adds(t, sid, "li", "editor")
 		item := admin.do("DELETE", "/api/admin/spaces/"+sid, nil).want(t, 200, "").body["id"].(string)
 		// The space does not count while it is in the bin: its place under the limit (the personal space and one more) is free.
 		tang.do("POST", "/api/spaces", map[string]any{"name": "Second"}).want(t, 201, "")

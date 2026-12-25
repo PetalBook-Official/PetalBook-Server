@@ -733,7 +733,7 @@ func TestASpacesOwnerSeesItsSitesOpenings(t *testing.T) {
 		}
 		f.memA.do("GET", "/api/spaces/"+sid+"/publishing/traffic", nil).want(t, 404, "not_found")
 		f.admB.do("GET", "/api/spaces/"+sid+"/publishing/traffic", nil).want(t, 404, "not_found")
-		f.admA.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "mem-a", "role": "editor"}).want(t, 201, "")
+		f.admA.adds(t, sid, "mem-a", "editor")
 		f.memA.do("GET", "/api/spaces/"+sid+"/publishing/traffic", nil).want(t, 403, "no_permission")
 		// A person's own space too.
 		own := f.dual.personalSpace()

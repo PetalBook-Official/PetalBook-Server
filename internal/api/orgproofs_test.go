@@ -52,7 +52,7 @@ func newProofFx(t *testing.T, a *acc, idp *fakeIDP) *proofFx {
 	f.join(t, f.tenC, f.duoID, "member")
 	mk := func(adm *client, name string) string {
 		id := adm.do("POST", "/api/spaces", map[string]any{"name": name}).want(t, 201, "").body["id"].(string)
-		adm.do("POST", "/api/spaces/"+id+"/members", map[string]any{"username": "duo", "role": "editor"}).want(t, 201, "")
+		adm.adds(t, id, "duo", "editor")
 		return id
 	}
 	f.spaceB, f.spaceC = mk(f.admB, "Space B"), mk(f.admC, "Space C")
@@ -773,7 +773,7 @@ func TestAPersonOfOneOrganisationWithNoRulesSeesNoChange(t *testing.T) {
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newProofFx(t, a, idp)
 		f.member(t, f.admB, "bm")
-		f.admB.do("POST", "/api/spaces/"+f.spaceB+"/members", map[string]any{"username": "bm", "role": "editor"}).want(t, 201, "")
+		f.admB.adds(t, f.spaceB, "bm", "editor")
 		solo := a.addUser("solo", pw, "member")
 		bm := f.signIn(t, "bm")
 		if got := spaceNames(bm.do("GET", "/api/spaces", nil).want(t, 200, "")); !sameNames(got, "Space B") {

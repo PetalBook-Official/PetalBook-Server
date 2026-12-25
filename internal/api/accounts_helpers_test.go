@@ -520,6 +520,31 @@ func (r result) want(t *testing.T, code int, errCode string) result {
 	return r
 }
 
+// adds makes username a member of the space (its id or path): in the personal home
+// they are invited, and accept.
+func (c *client) adds(t *testing.T, space, username, role string) {
+	t.Helper()
+	space = strings.TrimPrefix(space, "/api/spaces/")
+	r := c.do("POST", "/api/spaces/"+space+"/members", map[string]any{"username": username, "role": role})
+	if r.code == 201 {
+		return
+	}
+	r.want(t, 202, "")
+	l, err := store.ListInvitesOfSpace(context.Background(), c.a.st.Q(), space)
+	who := ""
+	for _, i := range l {
+		if strings.EqualFold(i.User.Username, strings.TrimPrefix(strings.TrimSpace(username), "@")) {
+			who = i.User.ID
+		}
+	}
+	if err != nil || who == "" {
+		t.Fatalf("the invitations after adding %s: %+v %v", username, l, err)
+	}
+	if _, made, err := c.a.mgr.AcceptSpaceInvite(context.Background(), who, space); err != nil || !made {
+		t.Fatalf("%s accepts: %v %v", username, made, err)
+	}
+}
+
 func (r result) user() map[string]any {
 	u, _ := r.body["user"].(map[string]any)
 	return u

@@ -194,8 +194,12 @@ var registered = []Kind{
 	{Name: "space_group_changed", Category: Admin},
 	{Name: "space_group_removed", Category: Admin},
 	// A person added to a space directly, given another role, or taken out or leaving ("via": member, admin,
-	// self, move, merge); in the organisation the space belongs to (5.10 part 4).
+	// self, invite, move, merge); in the organisation the space belongs to (5.10 part 4).
 	{Name: "space_member_added", Category: Admin},
+	// Somebody invited to a space of the personal home, and the invitation taken back. Declining is not
+	// written, and nothing of a block ever is.
+	{Name: "space_member_invited", Category: Admin},
+	{Name: "space_invite_withdrawn", Category: Admin},
 	{Name: "space_sharing_changed", Category: Admin},
 	{Name: "page_sharing_changed", Category: Admin},
 	{Name: "link_created", Category: Admin},

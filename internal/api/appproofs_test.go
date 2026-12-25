@@ -29,7 +29,7 @@ func TestAScopedSignInInAnApp(t *testing.T) {
 		}
 		p := in()
 		team := f.admB.do("POST", "/api/spaces", obj{"name": "Acme's"}).want(t, 201, "").body["id"].(string)
-		f.admB.do("POST", "/api/spaces/"+team+"/members", obj{"username": "vera", "role": "editor"}).want(t, 201, "")
+		f.admB.adds(t, team, "vera", "editor")
 
 		if u := p.ask("GET", "/api/session", nil).want(t, 200, "").body["user"].(obj); u["scoped"] != f.tenB || u["email"] != "" {
 			t.Fatalf("%v", u)

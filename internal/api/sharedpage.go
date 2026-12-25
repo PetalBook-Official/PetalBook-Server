@@ -81,6 +81,7 @@ func sharedHeaders(h http.Header) {
 type sharedPages struct {
 	openGate, readGate *ratelimit.Bucket
 	newPeople          *ratelimit.Bucket
+	asked              *askedKeys
 	budget             *linkBudget
 	uploads            sharedUploads
 	given              givenTargets
@@ -95,7 +96,7 @@ func newSharedPages(opt Options, now func() time.Time) *sharedPages {
 	return &sharedPages{
 		openGate:  ratelimit.NewBucket(maxGateKeys, linkOpensPerMinute, linkOpensPerMinute, now).OnFull(ratelimit.Overflow),
 		readGate:  ratelimit.NewBucket(maxGateKeys, sharedPerMinute, sharedPerMinute, now).OnFull(ratelimit.Overflow),
-		newPeople: ratelimit.NewBudget(maxGateKeys, 1, time.Hour, now), budget: newLinkBudget(now),
+		newPeople: ratelimit.NewBudget(maxGateKeys, 1, time.Hour, now), asked: newAskedKeys(now), budget: newLinkBudget(now),
 		passKey: keyFor(opt, "pass of a shared page"), codeKey: keyFor(opt, "targets in a shared page"),
 		sending: map[string]int{}, files: map[string]map[string]string{},
 	}

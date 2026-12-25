@@ -71,6 +71,13 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	"GET /api/account/blocks":                   {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/account/blocks":                  {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/account/blocks/{user}":            {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/blocks/{user}":         {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/account/space-invites":            {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/account/space-invites/{space}":   {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/space-invites/{space}": {"ok", "ok", "ok", "403 token_scope"},
 	// Of devices with offline copies: a token and no session (device_test.go).
 	"GET /api/app/spaces/{space}/changes": {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
 	"POST /api/app/spaces/{space}/apply":  {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
@@ -565,7 +572,7 @@ func newRouteAccessFx(t *testing.T) *routeAccessFx {
 	f.mem = a.addUser("mem", pw, "member")
 	// A space neither administrator is a member of, the member an editor in it.
 	f.space = owner.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
-	owner.do("POST", "/api/spaces/"+f.space+"/members", map[string]any{"username": "mem", "role": "editor"}).want(t, 201, "")
+	owner.adds(t, f.space, "mem", "editor")
 	f.ownerID = mustUserID(t, a, "own")
 	r := f.mem.do("POST", "/api/account/tokens", map[string]any{"name": "t", "access": "write", "spaces": []string{f.space}}).want(t, 201, "")
 	f.tok = a.newClient("")

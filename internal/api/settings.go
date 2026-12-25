@@ -595,6 +595,13 @@ func (s *server) mySettings(c *call) {
 			out = append(out, item{Key: d.Key, Effective: e0(eff[d.Key].Value)})
 			continue
 		}
+		if d.Key == settings.PeopleHomeSearch {
+			// The field that finds people says whom it lists; in an organisation the setting means nothing.
+			if c.tenant() == store.DefaultTenantID {
+				out = append(out, item{Key: d.Key, Effective: eff[d.Key].Value})
+			}
+			continue
+		}
 		if d.Key == settings.StorageRemotesScope || d.Key == settings.StorageMoveCooldownHours {
 			// The site's alone, told so that the web app can word a move: whether a repository of one's
 			// own is asked for, and how long a moved space waits.

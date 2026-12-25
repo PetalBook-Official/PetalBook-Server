@@ -54,7 +54,7 @@ func newMvFx(t *testing.T, a *acc) *mvFx {
 	}
 	f.spaceX = f.spaceA
 	// The person of both organisations is an editor of Space A too.
-	f.admA.do("POST", "/api/spaces/"+f.spaceX+"/members", map[string]any{"username": "dual", "role": "editor"}).want(t, 201, "")
+	f.admA.adds(t, f.spaceX, "dual", "editor")
 	return f
 }
 
