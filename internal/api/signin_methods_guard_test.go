@@ -40,7 +40,7 @@ func TestRemovableIsWhatTheGuardsAllow(t *testing.T) {
 		c.do("DELETE", "/api/account/links/"+ms[0]["id"].(string), nil).want(t, 409, "last_method")
 		c.do("DELETE", "/api/account/passkeys/"+ms[1]["id"].(string), nil).want(t, 409, "conflict")
 		// With a password the dead ways may go, the guard and the list agreeing.
-		c.do("POST", "/api/account/password", map[string]any{"new": pw}).want(t, 204, "")
+		c.firstPassword(t, pw)
 		ms, _ = methodsOf(t, c)
 		if len(ms) != 3 || ms[1]["removable"] != true || ms[2]["removable"] != true {
 			t.Fatalf("%v", ms)

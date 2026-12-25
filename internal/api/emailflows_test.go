@@ -255,7 +255,7 @@ func TestAResetLinkExpiresAfterAnHourAndAPasswordChangeKillsIt(t *testing.T) {
 		tok2 := srv.Wait(2)[1].Token(t)
 		c := a.newClient("")
 		c.do("POST", "/api/login", map[string]any{"identifier": "tang", "password": pw}).want(t, 200, "")
-		c.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "changed by the person"}).want(t, 204, "")
+		c.changePassword(t, pw, "changed by the person")
 		anon.do("POST", "/api/password/reset", map[string]any{"token": tok2, "password": "a brand new password"}).want(t, 404, "not_found")
 	})
 }

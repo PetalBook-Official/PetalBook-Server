@@ -125,7 +125,7 @@ func TestUnlinkingASigninThatHoldsRepositoriesIsOneStep(t *testing.T) {
 			t.Fatalf("a refused removal dropped the tokens or the grant: %v", l)
 		}
 		c.do("GET", "/api/account/links/github/repos?mine=true", nil).want(t, 200, "")
-		c.do("POST", "/api/account/password", map[string]any{"new": pw}).want(t, 204, "")
+		c.firstPassword(t, pw)
 		c.do("DELETE", "/api/account/links/"+id, nil).want(t, 204, "")
 		if linkAt(t, c, "github") != nil || a.fake.AccessTokenOf("only-gh") != "" {
 			t.Fatal("the link or its grant survived")

@@ -22,6 +22,7 @@ var reverifyRoutes = []route{
 	{"POST", "/api/session/reverify/passkey/finish", signedIn.always(), true, false, false, (*server).reverifyPasskeyFinish},
 	{"POST", "/api/session/reverify/email/begin", signedIn.always(), true, false, false, (*server).reverifyEmailBegin},
 	{"POST", "/api/session/reverify/email/finish", signedIn.always(), true, false, false, (*server).reverifyEmailFinish},
+	{"POST", "/api/session/reverify/signin/start", signedIn.always(), true, false, false, (*server).reverifySignInStart},
 }
 
 func init() { routeTable = append(routeTable, reverifyRoutes...) }
@@ -79,6 +80,12 @@ var highRiskRoutes = map[string]bool{
 	"DELETE /api/admin/tenants/{tenant}/roles/{id}":                          true,
 	"PUT /api/admin/tenants/{tenant}/roles/{id}/holders/{kind}/{subject}":    true,
 	"DELETE /api/admin/tenants/{tenant}/roles/{id}/holders/{kind}/{subject}": true,
+}
+
+// highRiskPurpose are the routes of highRiskRoutes that ask for a verification made for them alone, every time,
+// which the act uses up (auth.FreshFor): neither the sign-in nor a verification for something else is enough.
+var highRiskPurpose = map[string]string{
+	"POST /api/account/password": auth.ForPassword,
 }
 
 // highRiskInHandler are the routes whose handler calls requireFresh itself, after its own checks: it asks only
@@ -165,9 +172,16 @@ func signInRule(key string) bool {
 }
 
 // reverifyBody is the 403 reverify_required: what the person can verify with.
-func (s *server) reverifyRequired(c *call) {
-	body := errorBody{Error: "reverify_required", Message: "Verify yourself again to do this: your sign-in is more than ten minutes old."}
-	if v, err := s.auth.ReverifyView(c.r.Context(), c.p); err == nil {
+// With a purpose, the verification has to be made for it.
+func (s *server) reverifyRequired(c *call, purpose string) {
+	body := struct {
+		errorBody
+		Purpose string `json:"purpose,omitempty"`
+	}{errorBody: errorBody{Error: "reverify_required", Message: "Verify yourself again to do this: your sign-in is more than ten minutes old."}}
+	if purpose != "" {
+		body.Message, body.Purpose = "Verify yourself to do this. It is asked every time.", purpose
+	}
+	if v, err := s.auth.ReverifyView(c.r.Context(), c.p, purpose); err == nil {
 		body.Methods = v.Methods
 		if len(v.SignIn) > 0 {
 			body.SignIn = v.SignIn
@@ -180,11 +194,14 @@ func (s *server) reverifyRequired(c *call) {
 // reverify_required, with the methods the person has, and returns false unless
 // the session is fresh (auth.Service.Fresh). A credential is never fresh;
 // single-user mode has no accounts to protect.
-func (s *server) requireFresh(c *call) bool {
-	if s.single || s.auth == nil || s.auth.Fresh(c.p).Fresh {
+func (s *server) requireFresh(c *call) bool { return s.requireFreshOf(c, "") }
+
+// requireFreshOf is requireFresh for a purpose: the session has to have been verified for it (auth.Service.FreshFor).
+func (s *server) requireFreshOf(c *call, purpose string) bool {
+	if s.single || s.auth == nil || s.auth.FreshFor(c.p, purpose).Fresh {
 		return true
 	}
-	s.reverifyRequired(c)
+	s.reverifyRequired(c, purpose)
 	return false
 }
 
@@ -193,7 +210,7 @@ func (s *server) requireFreshIn(c *call, tenant string) bool {
 	if s.single || s.auth == nil || s.auth.FreshIn(c.r.Context(), c.p, tenant) {
 		return true
 	}
-	s.reverifyRequired(c)
+	s.reverifyRequired(c, "")
 	return false
 }
 
@@ -216,7 +233,7 @@ func (s *server) highRiskGate(c *call, rt route) bool {
 	if orgHighRisk[key] {
 		return s.requireFreshIn(c, c.r.PathValue("tenant"))
 	}
-	return s.requireFresh(c)
+	return s.requireFreshOf(c, highRiskPurpose[key])
 }
 
 // --- the routes ---------------------------------------------------------------------------
@@ -231,13 +248,22 @@ type reverifyAnswer struct {
 	SignIn    []auth.SignInOption `json:"signin"`
 }
 
-func (s *server) reverifyAnswer(c *call) (*reverifyAnswer, bool) {
-	v, err := s.auth.ReverifyView(c.r.Context(), c.p)
+// purposeKnown answers 400 for a purpose there is no verification for.
+func purposeKnown(c *call, purpose string) bool {
+	if auth.KnownPurpose(purpose) {
+		return true
+	}
+	writeError(c.w, http.StatusBadRequest, "invalid", "Purpose is password, or left out.")
+	return false
+}
+
+func (s *server) reverifyAnswer(c *call, purpose string) (*reverifyAnswer, bool) {
+	v, err := s.auth.ReverifyView(c.r.Context(), c.p, purpose)
 	if err != nil {
 		s.fail(c.w, err)
 		return nil, false
 	}
-	out := &reverifyAnswer{Fresh: v.Fresh, Method: v.Method, Window: int(auth.StepUpWindow / time.Second), Methods: v.Methods, Addresses: v.Addresses, SignIn: v.SignIn}
+	out := &reverifyAnswer{Fresh: v.Fresh, Method: v.Method, Window: int(auth.Window(purpose) / time.Second), Methods: v.Methods, Addresses: v.Addresses, SignIn: v.SignIn}
 	if out.SignIn == nil {
 		out.SignIn = []auth.SignInOption{}
 	}
@@ -247,16 +273,19 @@ func (s *server) reverifyAnswer(c *call) (*reverifyAnswer, bool) {
 	return out, true
 }
 
-// getReverify is GET /api/session/reverify: the ways this person can verify again, and whether the session is fresh.
+// getReverify is GET /api/session/reverify: the ways this person can verify again, and whether the session is fresh,
+// for the purpose if one is named.
 func (s *server) getReverify(c *call) {
-	if out, ok := s.reverifyAnswer(c); ok {
-		writeJSON(c.w, http.StatusOK, out)
+	purpose := c.r.URL.Query().Get("purpose")
+	if !purposeKnown(c, purpose) {
+		return
 	}
+	s.answerReverified(c, purpose)
 }
 
 // answerReverified is the answer of every way that succeeded: the session's new state.
-func (s *server) answerReverified(c *call) {
-	if out, ok := s.reverifyAnswer(c); ok {
+func (s *server) answerReverified(c *call, purpose string) {
+	if out, ok := s.reverifyAnswer(c, purpose); ok {
 		writeJSON(c.w, http.StatusOK, out)
 	}
 }
@@ -264,31 +293,38 @@ func (s *server) answerReverified(c *call) {
 func (s *server) reverifyPassword(c *call) {
 	var req struct {
 		Password string `json:"password"`
+		Purpose  string `json:"purpose"`
 	}
-	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) || !purposeKnown(c, req.Purpose) {
 		return
 	}
-	if err := s.auth.ReverifyPassword(c.r.Context(), c.p, req.Password, s.auth.ClientAddr(c.r)); err != nil {
+	if err := s.auth.ReverifyPassword(c.r.Context(), c.p, req.Password, req.Purpose, s.auth.ClientAddr(c.r)); err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	s.answerFresh(c)
+	s.answerFresh(c, req.Purpose)
 }
 
 // answerFresh answers with the state the session has after it was made fresh. The principal of this request
 // holds the proofs as they were, so the state is read again.
-func (s *server) answerFresh(c *call) {
+func (s *server) answerFresh(c *call, purpose string) {
 	p, err := s.principal(c.r)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	c.p = p
-	s.answerReverified(c)
+	s.answerReverified(c, purpose)
 }
 
 func (s *server) reverifyPasskeyBegin(c *call) {
-	id, as, err := s.auth.ReverifyPasskeyBegin(c.r.Context(), c.p, s.auth.ClientAddr(c.r))
+	var req struct {
+		Purpose string `json:"purpose"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) || !purposeKnown(c, req.Purpose) {
+		return
+	}
+	id, as, err := s.auth.ReverifyPasskeyBegin(c.r.Context(), c.p, req.Purpose, s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -301,22 +337,24 @@ func (s *server) reverifyPasskeyBegin(c *call) {
 
 func (s *server) reverifyPasskeyFinish(c *call) {
 	c.r.Body = http.MaxBytesReader(c.w, c.r.Body, authBodyLimit)
-	if err := s.auth.ReverifyPasskeyFinish(c.r.Context(), c.p, c.r.URL.Query().Get("ceremony"), s.auth.ClientAddr(c.r), c.r); err != nil {
+	purpose, err := s.auth.ReverifyPasskeyFinish(c.r.Context(), c.p, c.r.URL.Query().Get("ceremony"), s.auth.ClientAddr(c.r), c.r)
+	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	s.answerFresh(c)
+	s.answerFresh(c, purpose)
 }
 
 func (s *server) reverifyEmailBegin(c *call) {
 	var req struct {
 		Address string `json:"address"`
+		Purpose string `json:"purpose"`
 		Lang    string `json:"lang"`
 	}
-	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) {
+	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) || !purposeKnown(c, req.Purpose) {
 		return
 	}
-	to, expires, err := s.auth.ReverifyEmailBegin(c.r.Context(), c.p, strings.TrimSpace(req.Address), langOf(c, req.Lang), s.auth.ClientAddr(c.r))
+	to, expires, err := s.auth.ReverifyEmailBegin(c.r.Context(), c.p, strings.TrimSpace(req.Address), req.Purpose, langOf(c, req.Lang), s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -335,9 +373,39 @@ func (s *server) reverifyEmailFinish(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
-	if err := s.auth.ReverifyEmailFinish(c.r.Context(), c.p, req.Code, s.auth.ClientAddr(c.r)); err != nil {
+	purpose, err := s.auth.ReverifyEmailFinish(c.r.Context(), c.p, req.Code, s.auth.ClientAddr(c.r))
+	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	s.answerFresh(c)
+	s.answerFresh(c, purpose)
+}
+
+// reverifySignInStart begins a verification at a linked provider, for a purpose: the address to send the browser to,
+// or, in the page of an app, the ticket the app begins it with, as for a link (accountLinkStart).
+func (s *server) reverifySignInStart(c *call) {
+	var req struct {
+		Provider string `json:"provider"`
+		Purpose  string `json:"purpose"`
+		Return   string `json:"return"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) || !purposeKnown(c, req.Purpose) {
+		return
+	}
+	res, err := s.auth.ReverifySignInBegin(c.r.Context(), c.p, req.Provider, req.Purpose, req.Return, s.auth.ClientAddr(c.r))
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if c.p.Device != "" {
+		s.linkInApp(c, res.Slug, req.Purpose)
+		return
+	}
+	http.SetCookie(c.w, res.Cookie)
+	if res.Binding != nil {
+		http.SetCookie(c.w, res.Binding)
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		URL string `json:"url"`
+	}{res.URL})
 }

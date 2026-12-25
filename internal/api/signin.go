@@ -43,7 +43,7 @@ func heldAllowed(holdBy, route string) bool {
 		return true
 	}
 	if holdBy == auth.HoldPassword {
-		return route == "POST /api/account/password"
+		return heldForPassword[route]
 	}
 	return heldForPasskey[route]
 }
@@ -54,6 +54,19 @@ var heldAlways = map[string]bool{
 	"GET /api/auth/providers": true,
 	"GET /api/account":        true,
 	"POST /api/logout":        true,
+}
+
+// A person who does not choose a password soon after the sign-in is asked to verify themselves for it
+// (auth.FreshFor), so the ways to do that are open too. They lift no hold.
+var heldForPassword = map[string]bool{
+	"POST /api/account/password":                true,
+	"GET /api/session/reverify":                 true,
+	"POST /api/session/reverify/password":       true,
+	"POST /api/session/reverify/passkey/begin":  true,
+	"POST /api/session/reverify/passkey/finish": true,
+	"POST /api/session/reverify/email/begin":    true,
+	"POST /api/session/reverify/email/finish":   true,
+	"POST /api/session/reverify/signin/start":   true,
 }
 
 var heldForPasskey = map[string]bool{

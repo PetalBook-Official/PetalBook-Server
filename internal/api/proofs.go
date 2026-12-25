@@ -57,6 +57,7 @@ var proofFree = map[string]bool{
 	"POST /api/session/reverify/passkey/finish": true,
 	"POST /api/session/reverify/email/begin":    true,
 	"POST /api/session/reverify/email/finish":   true,
+	"POST /api/session/reverify/signin/start":   true,
 	// Asked from an organisation that closes the way in: the person has no proof of it yet.
 	"POST /api/session/emergency/begin":  true,
 	"POST /api/session/emergency/finish": true,

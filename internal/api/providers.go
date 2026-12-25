@@ -725,7 +725,7 @@ func (s *server) accountLinkStart(c *call) {
 			return
 		}
 		if c.p.Device != "" {
-			s.linkInApp(c, res.Slug)
+			s.linkInApp(c, res.Slug, "")
 			return
 		}
 		http.SetCookie(c.w, res.Cookie)

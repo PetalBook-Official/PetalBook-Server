@@ -1,6 +1,9 @@
 package store
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // A link made by an organization's own single sign-on by its domain rule (3.7:
 // the identity's address is verified, on the organization's verified domain,
@@ -10,7 +13,7 @@ import "context"
 
 // MarkLinkScoped marks a link just inserted as made by the organization's rule.
 func MarkLinkScoped(ctx context.Context, q Q, id string) error {
-	_, err := q.Exec(ctx, `UPDATE linked_accounts SET scoped = 1 WHERE id = ?`, id)
+	_, err := q.Exec(ctx, `UPDATE linked_accounts SET scoped = 1, signin_since = 0 WHERE id = ?`, id)
 	return err
 }
 
@@ -22,9 +25,9 @@ func LinkScoped(ctx context.Context, q Q, id string) (bool, error) {
 	return n != 0, mapNoRows(err)
 }
 
-// ClearLinkScoped makes a scoped link the person's own: they proved the
+// ClearLinkScoped makes a scoped link the person's own from now on: they proved the
 // account is theirs by linking the same identity while signed in to it.
-func ClearLinkScoped(ctx context.Context, q Q, id, userID string) error {
-	_, err := q.Exec(ctx, `UPDATE linked_accounts SET scoped = 0 WHERE id = ? AND user_id = ?`, id, userID)
+func ClearLinkScoped(ctx context.Context, q Q, id, userID string, now time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE linked_accounts SET scoped = 0, signin_since = ? WHERE id = ? AND user_id = ?`, ms(now), id, userID)
 	return err
 }

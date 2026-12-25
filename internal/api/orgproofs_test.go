@@ -835,6 +835,7 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 			"POST /api/session/reverify/passkey/finish": true,
 			"POST /api/session/reverify/email/begin":    true,
 			"POST /api/session/reverify/email/finish":   true,
+			"POST /api/session/reverify/signin/start":   true,
 			// Pages opened by a link are had as any outsider has them: no organisation's proof opens them (TestAnOrganisationsProofAndASharedPage).
 			"GET /api/shared": true, "DELETE /api/shared/{space}/{id}/me": true,
 			// The drop area is the person's own, in no organisation: no organisation's proof is asked for it.

@@ -22,9 +22,11 @@ type Link struct {
 	// EmailTrusted: the provider's address passed the trust rules at the last sign-in.
 	EmailTrusted bool
 	SignIn       bool
-	Label        string
-	Created      time.Time
-	LastUsed     time.Time
+	// SigninSince is when the link became a way to sign in to the whole account; zero while it is none.
+	SigninSince time.Time
+	Label       string
+	Created     time.Time
+	LastUsed    time.Time
 }
 
 // Errors of InsertLink: the subject is already some other person's link at the
@@ -34,18 +36,18 @@ var (
 	ErrLinkProviderTaken = errors.New("store: the person already has an account linked at that provider")
 )
 
-const linkCols = `id, provider_id, user_id, subject, login, email, email_trusted, signin, label, created, last_used`
+const linkCols = `id, provider_id, user_id, subject, login, email, email_trusted, signin, label, created, last_used, signin_since`
 
 func scanLink(sc interface{ Scan(...any) error }) (*Link, error) {
 	var l Link
-	var tr, si, cr, lu int64
-	if err := sc.Scan(&l.ID, &l.ProviderID, &l.UserID, &l.Subject, &l.Login, &l.Email, &tr, &si, &l.Label, &cr, &lu); err != nil {
+	var tr, si, cr, lu, since int64
+	if err := sc.Scan(&l.ID, &l.ProviderID, &l.UserID, &l.Subject, &l.Login, &l.Email, &tr, &si, &l.Label, &cr, &lu, &since); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	l.EmailTrusted, l.SignIn, l.Created = tr != 0, si != 0, fromMS(cr)
+	l.EmailTrusted, l.SignIn, l.Created, l.SigninSince = tr != 0, si != 0, fromMS(cr), msOrZero(since)
 	if lu != 0 {
 		l.LastUsed = fromMS(lu)
 	}
@@ -55,10 +57,14 @@ func scanLink(sc interface{ Scan(...any) error }) (*Link, error) {
 // InsertLink adds a link. A subject that is already some person's at the
 // provider is ErrLinkSubjectTaken, a second link of the same person at the
 // provider ErrLinkProviderTaken: the unique indexes decide, so two sign-ins at
-// once cannot both win.
+// once cannot both win. A link that signs in does from Created on.
 func InsertLink(ctx context.Context, q Q, l Link) error {
-	_, err := q.Exec(ctx, `INSERT INTO linked_accounts(`+linkCols+`, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		l.ID, l.ProviderID, l.UserID, l.Subject, l.Login, l.Email, b2i(l.EmailTrusted), b2i(l.SignIn), l.Label, ms(l.Created), zeroMS(l.LastUsed), ms(l.Created))
+	var since time.Time
+	if l.SignIn {
+		since = l.Created
+	}
+	_, err := q.Exec(ctx, `INSERT INTO linked_accounts(`+linkCols+`, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.ID, l.ProviderID, l.UserID, l.Subject, l.Login, l.Email, b2i(l.EmailTrusted), b2i(l.SignIn), l.Label, ms(l.Created), zeroMS(l.LastUsed), zeroMS(since), ms(l.Created))
 	if on, ok := UniqueOn(err); ok {
 		switch {
 		case strings.Contains(on, "subject"):
@@ -150,14 +156,14 @@ const userLinkCols = linkCols + `, CASE WHEN access_enc <> '' OR state <> 'ok' T
 
 func scanUserLink(sc interface{ Scan(...any) error }) (*UserLink, error) {
 	var l UserLink
-	var tr, si, cr, lu, repos, re, admin int64
-	if err := sc.Scan(&l.ID, &l.ProviderID, &l.UserID, &l.Subject, &l.Login, &l.Email, &tr, &si, &l.Label, &cr, &lu, &repos, &l.State, &re, &admin); err != nil {
+	var tr, si, cr, lu, since, repos, re, admin int64
+	if err := sc.Scan(&l.ID, &l.ProviderID, &l.UserID, &l.Subject, &l.Login, &l.Email, &tr, &si, &l.Label, &cr, &lu, &since, &repos, &l.State, &re, &admin); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	l.EmailTrusted, l.SignIn, l.Created, l.Repos, l.Admin = tr != 0, si != 0, fromMS(cr), repos != 0, admin != 0
+	l.EmailTrusted, l.SignIn, l.Created, l.SigninSince, l.Repos, l.Admin = tr != 0, si != 0, fromMS(cr), msOrZero(since), repos != 0, admin != 0
 	if lu != 0 {
 		l.LastUsed = fromMS(lu)
 	}
@@ -191,11 +197,11 @@ func GetUserLink(ctx context.Context, q Q, id, userID string) (*UserLink, error)
 }
 
 // EnableLinkSignin lets a link that was made to connect repositories sign the
-// person in too, with the address the provider gave when they proved the
-// account. ErrNotFound when it is not the person's.
+// person in too, from now on, with the address the provider gave when they proved
+// the account. ErrNotFound when it is not the person's.
 func EnableLinkSignin(ctx context.Context, q Q, id, userID, email string, trusted bool, label string, now time.Time) error {
-	res, err := q.Exec(ctx, `UPDATE linked_accounts SET signin = 1, email = ?, email_trusted = ?, label = ?, last_used = ?, updated = ? WHERE id = ? AND user_id = ?`,
-		email, b2i(trusted), label, ms(now), ms(now), id, userID)
+	res, err := q.Exec(ctx, `UPDATE linked_accounts SET signin = 1, signin_since = ?, email = ?, email_trusted = ?, label = ?, last_used = ?, updated = ? WHERE id = ? AND user_id = ?`,
+		ms(now), email, b2i(trusted), label, ms(now), ms(now), id, userID)
 	return oneRow(res, err)
 }
 

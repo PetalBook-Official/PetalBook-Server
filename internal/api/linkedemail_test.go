@@ -345,7 +345,7 @@ func TestASAMLLinkEndsWithTheSessionThatStartedIt(t *testing.T) {
 			// Another session of the person changes the password: this one ends.
 			other := a.newClient("")
 			other.do("POST", "/api/login", good(user)).want(t, 200, "")
-			other.do("POST", "/api/account/password", map[string]any{"current": pw, "new": pw + "-2"}).want(t, 204, "")
+			other.changePassword(t, pw, pw+"-2")
 			c.do("GET", "/api/account", nil).want(t, 401, "")
 			if r := c.postACS(samlSlug, at.response, at.relay, at.cookie); r.resp.Header.Get("Location") != "/settings?sso_error=expired" {
 				t.Fatalf("%s: %d %s", user, r.code, r.resp.Header.Get("Location"))
