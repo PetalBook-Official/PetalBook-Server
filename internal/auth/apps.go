@@ -254,5 +254,6 @@ func SignInProofs(p *Principal) (map[string]store.Proof, error) {
 		return nil, errors.New("auth: the session has no proof of its sign-in")
 	}
 	home.Reverified, home.ReverifiedBy = 0, ""
+	home.For, home.ForAt, home.ForBy = "", 0, ""
 	return map[string]store.Proof{store.DefaultTenantID: home}, nil
 }

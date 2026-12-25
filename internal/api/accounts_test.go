@@ -347,10 +347,7 @@ func TestPasswordChangeEndsOtherSessions(t *testing.T) {
 		two.do("POST", "/api/login", map[string]any{"identifier": "kazuha", "password": pw}).want(t, 200, "")
 		two.do("GET", "/api/account", nil).want(t, 200, "")
 
-		one.do("POST", "/api/account/password", map[string]any{"current": "not it at all", "new": "a brand new password"}).want(t, 403, "forbidden")
-		one.do("POST", "/api/account/password", map[string]any{"new": "a brand new password"}).want(t, 400, "invalid")
-		one.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "short"}).want(t, 400, "invalid")
-		one.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "a brand new password"}).want(t, 204, "")
+		one.changePassword(t, pw, "a brand new password")
 
 		one.do("GET", "/api/account", nil).want(t, 200, "") // the one that asked stays signed in
 		two.do("GET", "/api/account", nil).want(t, 401, "unauthenticated")
@@ -619,9 +616,8 @@ func TestIdentityUnlinkRefusedWhenItIsTheOnlyWayIn(t *testing.T) {
 		pwc := a.newClient("")
 		pwc.do("POST", "/api/login", map[string]any{"identifier": "pw", "password": pw}).want(t, 200, "")
 		pwc.do("DELETE", path, nil).want(t, 404, "not_found")
-		// With a password set (no current needed: there is none) it can go.
-		c.do("POST", "/api/account/password", map[string]any{"current": "x", "new": "a first password"}).want(t, 400, "invalid")
-		c.do("POST", "/api/account/password", map[string]any{"new": "a first password"}).want(t, 204, "")
+		// With a password set it can go.
+		c.firstPassword(t, "a first password")
 		c.do("DELETE", path, nil).want(t, 204, "")
 		if r := c.do("GET", "/api/account/links", nil).want(t, 200, ""); len(r.body["links"].([]any)) != 0 || c.do("GET", "/api/account", nil).want(t, 200, "").body["hasPassword"] != true {
 			t.Fatal(r.raw)

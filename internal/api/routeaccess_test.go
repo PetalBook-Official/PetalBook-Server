@@ -62,6 +62,10 @@ func init() {
 	// A tenant's administrators pin their tenant's spaces within storage.pinnedBytes (3.6 limits); the
 	// exemption in the same request stays the site's.
 	routeAccessChanged["PUT /api/admin/spaces/{space}/storage"] = map[string]string{"tenant admin": "ok"}
+	// Changing the password asks for a verification made for it, however recent the sign-in.
+	routeAccessChanged["POST /api/account/password"] = map[string]string{
+		"site admin": "403 reverify_required", "tenant admin": "403 reverify_required", "member": "403 reverify_required",
+	}
 }
 
 // routeAccessAdded are the routes added after the golden file was written,
@@ -360,6 +364,7 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/session/reverify/passkey/finish": {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/session/reverify/email/begin":    {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/session/reverify/email/finish":   {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/session/reverify/signin/start":   {"ok", "ok", "ok", "403 token_scope"},
 	// Emergency entry to an organisation that requires its single sign-on (3.7 PR 9): a person's own session, never a token's.
 	"POST /api/session/emergency/begin":  {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/session/emergency/finish": {"ok", "ok", "ok", "403 token_scope"},

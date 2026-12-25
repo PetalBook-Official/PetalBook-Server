@@ -109,6 +109,9 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 			return fail("provider_unavailable")
 		}
 		p.Intent, p.User, p.Session = "link", a.who, a.link.session
+		if a.link.purpose != "" {
+			p.Intent, p.Purpose = "reverify", a.link.purpose
+		}
 	case a.tenant != "":
 		p.Intent, p.User, p.Tenant, p.Member = "verify", a.who, a.tenant, true // asked again with the answer
 	case a.who != nil:
@@ -223,9 +226,11 @@ func (s *server) appAsksFor(c *call, a *appAttempt, tenant, link string) bool {
 
 // appLink is a link to a provider that the page of an app asked for, in a session that is
 // fresh enough for it. The page gives its ticket to the app, which begins an attempt with it.
+// With a purpose nothing is linked: the session verifies itself for that at the provider.
 type appLink struct {
-	ticket, user, session, provider string
-	expires                         time.Time
+	ticket, user, session, provider, purpose string
+
+	expires time.Time
 }
 
 const appLinkTTL = 10 * time.Minute
@@ -259,8 +264,8 @@ func (l *appAttempts) takeLink(device, ticket string, now time.Time) *appLink {
 
 // linkInApp answers the start of a link in the page of an app: a ticket, and no address,
 // which the page could not open.
-func (s *server) linkInApp(c *call, provider string) {
-	k := &appLink{ticket: randomText(24), user: c.p.User.ID, session: c.p.SessionID, provider: provider, expires: s.now().Add(appLinkTTL)}
+func (s *server) linkInApp(c *call, provider, purpose string) {
+	k := &appLink{ticket: randomText(24), user: c.p.User.ID, session: c.p.SessionID, provider: provider, purpose: purpose, expires: s.now().Add(appLinkTTL)}
 	s.signIns.putLink(c.p.Device, k, s.now())
 	writeJSON(c.w, http.StatusOK, struct {
 		Link     string `json:"link"`

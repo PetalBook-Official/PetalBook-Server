@@ -493,13 +493,15 @@ func (s *server) patchAccount(c *call) {
 
 func (s *server) changePassword(c *call) {
 	var req struct {
-		Current *string `json:"current"`
-		New     string  `json:"new"`
+		New string `json:"new"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
-	if err := s.auth.ChangePassword(c.r.Context(), c.p, req.Current, req.New, s.auth.ClientAddr(c.r)); err != nil {
+	if err := s.auth.ChangePassword(c.r.Context(), c.p, req.New); errors.Is(err, auth.ErrNotVerified) {
+		s.reverifyRequired(c, auth.ForPassword) // another change used the verification since the gate
+		return
+	} else if err != nil {
 		s.fail(c.w, err)
 		return
 	}

@@ -138,9 +138,14 @@ func PutRepoLinkGuarded(ctx context.Context, q Q, a RepoLink, move SigninMove) (
 				}
 			}
 		}
-		if err := q.QueryRow(ctx, `INSERT INTO linked_accounts(`+repoLinkCols+`, last_used) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,0)
+		since := int64(0)
+		if a.SignIn {
+			since = ms(a.Connected)
+		}
+		if err := q.QueryRow(ctx, `INSERT INTO linked_accounts(`+repoLinkCols+`, signin_since, last_used) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,0)
 			ON CONFLICT (provider_id, user_id) DO UPDATE SET
 			signin = CASE WHEN linked_accounts.subject = excluded.subject THEN linked_accounts.signin ELSE excluded.signin END,
+			signin_since = CASE WHEN linked_accounts.subject = excluded.subject THEN linked_accounts.signin_since ELSE excluded.signin_since END,
 			email = CASE WHEN linked_accounts.subject = excluded.subject THEN linked_accounts.email ELSE '' END,
 			email_trusted = CASE WHEN linked_accounts.subject = excluded.subject THEN linked_accounts.email_trusted ELSE 0 END,
 			subject = excluded.subject, login = excluded.login, access_enc = excluded.access_enc,
@@ -149,7 +154,7 @@ func PutRepoLinkGuarded(ctx context.Context, q Q, a RepoLink, move SigninMove) (
 			created = excluded.created, updated = excluded.updated
 			RETURNING id`,
 			a.ID, a.ProviderID, a.UserID, a.Subject, a.Login, b2i(a.SignIn), a.AccessEnc, a.RefreshEnc, syncOrZero(a.AccessExpires), syncOrZero(a.RefreshExpires),
-			syncOrZero(a.RenewAt), a.State, b2i(a.Admin), ms(a.Connected), ms(a.Updated)).Scan(&id); err != nil {
+			syncOrZero(a.RenewAt), a.State, b2i(a.Admin), ms(a.Connected), ms(a.Updated), since).Scan(&id); err != nil {
 			return err
 		}
 		return settleConnected(ctx, q, a.UserID)

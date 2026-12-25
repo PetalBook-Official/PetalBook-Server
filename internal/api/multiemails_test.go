@@ -435,7 +435,7 @@ func TestTheLastAddressThatSignsInIsNotRemoved(t *testing.T) {
 			t.Fatalf("%v", got)
 		}
 		// With a password there is another way in.
-		c.do("POST", "/api/account/password", map[string]any{"new": "another long password"}).want(t, 204, "")
+		c.firstPassword(t, "another long password")
 		c.do("DELETE", old, nil).want(t, 204, "")
 	})
 }
