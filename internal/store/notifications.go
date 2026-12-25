@@ -57,6 +57,7 @@ const (
 	NotifyModerationNotice       = userstate.NotifyModerationNotice
 	NotifyAnnouncement           = userstate.NotifyAnnouncement
 	NotifyPageShared             = userstate.NotifyPageShared
+	NotifyOfflineCopyRemoval     = userstate.NotifyOfflineCopyRemoval
 )
 
 // NotifyKind is one entry of the registry.
@@ -106,6 +107,7 @@ var NotifyKinds = []NotifyKind{
 	{NotifyModerationNotice, false, "an action taken on a report, or its withdrawal, to whom it concerns"},
 	{NotifyAnnouncement, true, "the site's announcements, worked out for each person from the running ones"},
 	{NotifyPageShared, false, "somebody sharing a page with the person by name, or with an address they hold"},
+	{NotifyOfflineCopyRemoval, false, "an organisation's administrator asking for the removal of a device's copy of a space"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.

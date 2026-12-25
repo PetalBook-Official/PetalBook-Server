@@ -302,6 +302,8 @@ type SiteView struct {
 	Value    any   `json:"value"`
 	Lower    Lower `json:"lower"`
 	FromFlag bool  `json:"fromFlag,omitempty"`
+	// Set says that somebody chose the value, an administrator or the server's flags: it is not the default.
+	Set bool `json:"-"`
 }
 
 // TenantView is a tenant's layer of a setting.
@@ -631,7 +633,9 @@ func (s *Service) siteView(ctx context.Context, q store.Q, d *Def, r *store.Laye
 		}
 		v.Value = val
 		v.FromFlag = b.ReadOnly != nil && b.ReadOnly()
+		v.Set = true
 	case r != nil && r.Value != "":
+		v.Set = true
 		val, err := decode(r.Value)
 		if err != nil {
 			return v, err

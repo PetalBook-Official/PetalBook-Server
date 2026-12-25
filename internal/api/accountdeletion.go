@@ -234,7 +234,11 @@ func (s *server) postAccountDeletion(c *call) {
 	}
 	// Only a sign-in uses the account from here: every session ends (this one too), and so do its tokens and grants.
 	s.revokeTokensAndGrants(ctx, u.ID, "the person asked for their account to be deleted")
-	if err := s.auth.SignOutEverywhere(ctx, u.ID, ""); err != nil {
+	err = s.endApps(c, u.ID, "self")
+	if err == nil {
+		err = s.auth.SignOutEverywhere(ctx, u.ID, "")
+	}
+	if err != nil {
 		// A session may still be open, and using it would not cancel the deletion: the request is withdrawn.
 		if _, cerr := store.CancelAccountDeletion(context.WithoutCancel(ctx), s.opt.Store.Q(), u.ID); cerr != nil {
 			s.log.Warn("could not withdraw a deletion of an account whose sessions did not end", "user", u.ID, "error", cerr)

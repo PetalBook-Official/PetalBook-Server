@@ -1,0 +1,441 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/clientinfo"
+	"petalbook.app/server/internal/oauth"
+	"petalbook.app/server/internal/ratelimit"
+	"petalbook.app/server/internal/store"
+)
+
+// How an app gets its sign-in (Core's docs/design/milestones/native-sign-in.md, 4.2). It
+// begins an attempt and gets a secret; the person then signs in on the web's page and
+// routes, whose requests the app sends with the secret (signInHeader); the session this
+// makes is good for what a sign-in still needs and for nothing else (auth.ClientSignIn);
+// and finish turns it into the sign-in of a device (oauth.SignInApp). A session of a
+// browser is never turned into one: a script in a page could do it.
+//
+// Attempts are in memory: after a restart the app begins again.
+
+func init() { routeTable = append(routeTable, appSignInRoutes...) }
+
+const appFinishRoute = "POST /api/app/signin/finish"
+
+var appSignInRoutes = []route{
+	{"POST", "/api/app/signin", public.always(), true, false, false, (*server).appSignIn},
+	{"POST", "/api/app/signin/finish", public.always(), true, true, false, (*server).appSignInFinish},
+}
+
+const (
+	// signInHeader carries the secret of an attempt.
+	signInHeader = "PetalBook-Signin"
+	signInPrefix = "pbs_"
+
+	signInsPerMinute   = 30  // of an address
+	signInsOfAnAddress = 100 // at once
+	maxSignIns         = 10_000
+	finishesOfASignIn  = 10
+	finishRepeat       = time.Minute // a repeat of finish gets the same answer
+)
+
+// signInAlways are the routes that the session of an app's sign-in reaches. While it is
+// held it reaches what lifts the hold besides (heldAllowed).
+var signInAlways = map[string]bool{
+	"GET /api/session":        true,
+	"GET /api/meta":           true,
+	"GET /api/auth/providers": true,
+	"GET /api/account":        true,
+	"POST /api/account/terms": true,
+	"POST /api/logout":        true,
+	appFinishRoute:            true,
+}
+
+func signInReaches(route string) bool {
+	return signInAlways[route] || heldAllowed(auth.HoldPassword, route) || heldAllowed("", route)
+}
+
+// appAttempt is a sign-in that an app began.
+type appAttempt struct {
+	platform, os, name, was string
+	addr                    string // the address that began it
+	expires                 time.Time
+	// inUse: a person signed in in it, and it is not finished yet.
+	inUse atomic.Bool
+
+	mu sync.Mutex
+	// session is the id of the last session that was made in it.
+	session  string
+	finishes int
+	answer   *appSignedIn
+	answered time.Time
+}
+
+type appAttempts struct {
+	begins *ratelimit.Bucket
+	mu     sync.Mutex
+	m      map[attemptKey]*appAttempt
+	of     map[string]int // how many of m each address has
+}
+
+type attemptKey = [sha256.Size]byte
+
+func newAppAttempts(now ratelimit.Clock) *appAttempts {
+	return &appAttempts{begins: ratelimit.NewBucket(maxGateKeys, signInsPerMinute, signInsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}}
+}
+
+// put keeps an attempt. Anybody may begin one, so where there are too many, of its address
+// or in all, one that nobody signed in in makes room: in all, one of the address that has
+// the most, and of those the oldest. false when there is none.
+func (l *appAttempts) put(secret string, a *appAttempt, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.of[a.addr] >= signInsOfAnAddress || len(l.m) >= maxSignIns {
+		for k, o := range l.m {
+			if now.After(o.expires) {
+				l.drop(k)
+			}
+		}
+		own := l.of[a.addr] >= signInsOfAnAddress
+		if own || len(l.m) >= maxSignIns {
+			var last attemptKey
+			var is *appAttempt
+			for k, o := range l.m {
+				if o.inUse.Load() || own && o.addr != a.addr {
+					continue
+				}
+				if n := l.of[o.addr]; is == nil || n > l.of[is.addr] || n == l.of[is.addr] && o.expires.Before(is.expires) {
+					last, is = k, o
+				}
+			}
+			if is == nil {
+				return false
+			}
+			l.drop(last)
+		}
+	}
+	l.m[sha256.Sum256([]byte(secret))] = a
+	l.of[a.addr]++
+	return true
+}
+
+func (l *appAttempts) drop(k attemptKey) {
+	a := l.m[k]
+	delete(l.m, k)
+	if l.of[a.addr]--; l.of[a.addr] == 0 {
+		delete(l.of, a.addr)
+	}
+}
+
+func (l *appAttempts) get(secret string, now time.Time) *appAttempt {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	k := sha256.Sum256([]byte(secret))
+	a := l.m[k]
+	if a != nil && now.After(a.expires) {
+		l.drop(k)
+		return nil
+	}
+	return a
+}
+
+// ofAppSignIn is the request of a page in the sign-in of an app: it gets the attempt,
+// and what starts or judges a session under the request's context knows of it. false
+// when the secret is of none: the page is not to go on and make a session of a browser.
+func (s *server) ofAppSignIn(c *call, rt route) bool {
+	secret := c.r.Header.Get(signInHeader)
+	if secret == "" || s.single || rt.access.device {
+		return true
+	}
+	a := s.signIns.get(secret, s.now())
+	if a == nil {
+		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
+		return false
+	}
+	c.signIn = a
+	ctx := c.r.Context()
+	if rt.access.kind == kindPublic {
+		ctx = auth.WithClient(ctx, auth.ClientSignIn)
+	}
+	if signInReaches(rt.method + " " + rt.pattern) {
+		ctx = auth.WithSignInRoutes(ctx)
+	}
+	c.r = c.r.WithContext(ctx)
+	return true
+}
+
+// startedIn notes the session that was made in the attempt.
+func (a *appAttempt) startedIn(session string) {
+	a.mu.Lock()
+	a.session = session
+	a.mu.Unlock()
+	a.inUse.Store(true)
+}
+
+// appSystems are the systems of each platform, and appDefaults what a device is called
+// that has no name.
+var (
+	appSystems = map[string][]string{
+		"desktop": {"windows", "macos", "linux"},
+		"ios":     {"ios"},
+		"android": {"android"},
+	}
+	appDefaults = map[string]string{"windows": "Windows computer", "macos": "Mac", "linux": "Linux computer", "ios": "iPhone or iPad", "android": "Android device"}
+
+	appDeviceID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+func (s *server) refuseApps(w http.ResponseWriter) {
+	writeError(w, http.StatusForbidden, "app_refused", "This server does not allow the PetalBook app on this device. Open it in your browser.")
+}
+
+// appSignIn is POST /api/app/signin.
+func (s *server) appSignIn(c *call) {
+	if s.oauth == nil {
+		writeError(c.w, http.StatusNotFound, "not_found", "This server has no public address, so apps cannot sign in to it.")
+		return
+	}
+	addr := s.auth.ClientAddr(c.r)
+	if wait, ok := s.signIns.begins.Take(addr); !ok {
+		s.tooOften(c, wait)
+		return
+	}
+	var in struct {
+		Client     string `json:"client"`
+		OS         string `json:"os"`
+		DeviceName string `json:"deviceName"`
+		Device     string `json:"device"`
+	}
+	if !s.readJSONMax(c.w, c.r, &in, false, authBodyLimit) {
+		return
+	}
+	if !slices.Contains(appSystems[in.Client], in.OS) || in.Device != "" && !appDeviceID.MatchString(in.Device) {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Say which app it is (desktop, ios or android) and on which system.")
+		return
+	}
+	if s.auth.AppRefused(c.r.Context(), "", in.Client) {
+		s.refuseApps(c.w)
+		return
+	}
+	name := deviceName(in.DeviceName)
+	if name == "" {
+		name = appDefaults[in.OS]
+	}
+	secret, id := signInPrefix+randomText(32), randomText(12)
+	now := s.now()
+	a := &appAttempt{platform: in.Client, os: in.OS, name: name, was: in.Device, addr: addr, expires: now.Add(auth.SignInLifetime)}
+	if !s.signIns.put(secret, a, now) {
+		s.tooOften(c, time.Minute)
+		return
+	}
+	c.w.Header().Set("Cache-Control", "no-store")
+	writeJSON(c.w, http.StatusOK, struct {
+		Secret  string `json:"secret"`
+		Attempt string `json:"attempt"`
+		Expires string `json:"expires"`
+	}{secret, id, rfc3339(a.expires)})
+}
+
+func randomText(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b) // it does not fail
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// appSignedIn is the answer of finish.
+type appSignedIn struct {
+	Device struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"device"`
+	oauth.AppTokens
+}
+
+// unfinished says what a sign-in still needs: password, passkey or terms.
+func unfinished(w http.ResponseWriter, needs string) {
+	writeJSON(w, http.StatusConflict, struct {
+		errorBody
+		Needs string `json:"needs"`
+	}{errorBody{Error: "signin_unfinished", Message: "Finish signing in first."}, needs})
+}
+
+// appSignInFinish is POST /api/app/signin/finish. It is a public route so that a repeat
+// gets its answer, whose session has ended.
+func (s *server) appSignInFinish(c *call) {
+	a := c.signIn
+	if a == nil || s.oauth == nil {
+		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in took too long, or has ended. Start again.")
+		return
+	}
+	ck, err := c.r.Cookie(s.auth.SessionCookieName())
+	if err != nil {
+		writeError(c.w, http.StatusUnauthorized, "unauthenticated", "Sign in to continue.")
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := s.now()
+	c.w.Header().Set("Cache-Control", "no-store")
+	mine := a.session != "" && a.session == s.auth.SessionID(ck.Value)
+	if a.answer != nil {
+		if mine && now.Sub(a.answered) <= finishRepeat {
+			writeJSON(c.w, http.StatusOK, a.answer)
+			return
+		}
+		writeError(c.w, http.StatusConflict, "signin_expired", "This sign-in has ended. Start again.")
+		return
+	}
+	if a.finishes++; a.finishes > finishesOfASignIn {
+		s.tooOften(c, time.Until(a.expires))
+		return
+	}
+	if c.p == nil {
+		writeError(c.w, http.StatusUnauthorized, "unauthenticated", "Sign in to continue.")
+		return
+	}
+	if !mine || !c.p.SignIn {
+		writeError(c.w, http.StatusForbidden, "forbidden", "This session was not made in this sign-in.")
+		return
+	}
+	if c.p.Held {
+		needs := "passkey"
+		if c.p.HeldBy == auth.HoldPassword {
+			needs = "password"
+		}
+		unfinished(c.w, needs)
+		return
+	}
+	ctx := c.r.Context()
+	due, err := s.auth.TermsDue(ctx, c.p.User.ID, "")
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if due != nil {
+		unfinished(c.w, "terms")
+		return
+	}
+	if s.auth.AppRefused(ctx, "", a.platform) {
+		s.refuseApps(c.w)
+		return
+	}
+	proofs, err := auth.SignInProofs(c.p)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	d := &store.AppDevice{UserID: c.p.User.ID, Platform: a.platform, OS: a.os, Name: a.name, AppVersion: clientinfo.FromHeader(c.r.Header).Version, Proofs: proofs}
+	tok, again, err := s.oauth.SignInApp(ctx, d, a.was)
+	switch {
+	case errors.Is(err, store.ErrDeviceLimit):
+		writeError(c.w, http.StatusConflict, "device_limit", "You are signed in on too many devices, or added too many today. Sign out of one first.")
+		return
+	case errors.Is(err, store.ErrNotFound):
+		writeError(c.w, http.StatusUnauthorized, "unauthenticated", "Sign in to continue.")
+		return
+	case err != nil:
+		s.fail(c.w, err)
+		return
+	}
+	kind := "device_added"
+	if again {
+		kind = "device_reauthorized"
+	}
+	s.auditDevice(ctx, kind, d.UserID, s.auth.ClientAddr(c.r), *d, "device")
+	s.auth.Logout(context.WithoutCancel(ctx), ck.Value)
+	http.SetCookie(c.w, s.auth.ClearSessionCookie())
+	a.answer, a.answered = &appSignedIn{AppTokens: tok}, now
+	a.inUse.Store(false)
+	a.answer.Device.ID, a.answer.Device.Name = d.ID, d.Name
+	writeJSON(c.w, http.StatusOK, a.answer)
+}
+
+func (s *server) auditDevice(ctx context.Context, kind, actor, ip string, d store.AppDevice, by string) {
+	if s.auth == nil {
+		return
+	}
+	s.auth.AuditIn(ctx, auth.AuditEvent{Kind: kind, Actor: actor, User: d.UserID, Tenant: store.DefaultTenantID, IP: ip,
+		Detail: map[string]any{"device": d.ID, "name": d.Name, "client": d.Platform, "by": by}})
+}
+
+// appEnded is the audit row of a sign-in that ended without a request of a person.
+func appEnded(a *auth.Service) func(oauth.AppEnded) {
+	return func(e oauth.AppEnded) {
+		ev := auth.AuditEvent{User: e.Device.UserID, Tenant: store.DefaultTenantID,
+			Detail: map[string]any{"device": e.Device.ID, "name": e.Device.Name, "client": e.Device.Platform, "by": "system"}}
+		switch e.Reason {
+		case store.AppReuse:
+			ev.Kind = "app_token_reuse"
+		case store.AppExpired:
+			ev.Kind = "device_expired"
+		default:
+			ev.Kind, ev.Actor = "device_signed_out", e.Device.UserID
+			ev.Detail["by"] = "device"
+		}
+		a.Audit(ev)
+	}
+}
+
+// endApps signs a person out of the apps on all their devices, as what ends their
+// sessions everywhere does. by is self or admin. Their copies stay, read only.
+func (s *server) endApps(c *call, user, by string) error {
+	return s.endAppsOf(c.r.Context(), c.p.User.ID, s.auth.ClientAddr(c.r), user, by)
+}
+
+// endAppsOf is endApps for actor at ip, without a request.
+func (s *server) endAppsOf(ctx context.Context, actor, ip, user, by string) error {
+	var l []store.AppDevice
+	var err error
+	if s.oauth != nil {
+		l, err = s.oauth.EndApps(ctx, user, nil, by, store.AppSignedOut)
+	} else {
+		l, err = store.EndAppDevices(ctx, s.opt.Store.Q(), user, nil, by, store.AppSignedOut, s.now())
+	}
+	for _, d := range l {
+		s.auditDevice(ctx, "device_signed_out", actor, ip, d, by)
+	}
+	return err
+}
+
+// --- the credential --------------------------------------------------------------
+
+// appReaches says whether the sign-in of an app may be sent to the route: the routes of
+// a device, and the session, which tells the app whose it is.
+func appReaches(rt route) bool {
+	return rt.access.device || rt.method == http.MethodGet && rt.pattern == "/api/session"
+}
+
+// credential is who a bearer credential acts for: an app's access token, or an API token.
+// With a route a device reaches when its credential has ended, the refresh token of an app
+// will do: it may have nothing else left.
+func (s *server) credential(r *http.Request, rt route, secret string) (*auth.Principal, error) {
+	if s.oauth != nil && s.auth != nil {
+		if oauth.LooksLikeAccessToken(secret) {
+			return s.oauth.AuthenticateApp(r.Context(), secret, s.auth.ClientAddr(r))
+		}
+		if rt.access.ended && strings.HasPrefix(secret, oauth.RefreshPrefix) {
+			p, err := s.oauth.KnownApp(r.Context(), secret, s.auth.ClientAddr(r))
+			if err == nil && p == nil {
+				err = &auth.Error{Kind: auth.Unauthenticated, Msg: "This is not a token this server issued."}
+			}
+			return p, err
+		}
+	}
+	return s.tokenPrincipal(r, secret)
+}
+
+func isApp(p *auth.Principal) bool {
+	return p != nil && p.Grant != nil && p.Grant.Kind == auth.GrantApp
+}

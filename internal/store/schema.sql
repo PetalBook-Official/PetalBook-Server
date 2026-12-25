@@ -232,7 +232,8 @@ CREATE TABLE sessions (
   -- The default tenant's entry also holds when the person last verified themselves
   -- again in this session (rv, epoch ms) and how (rvby: password|passkey|email):
   -- the step-up of high-risk actions, which counts for ten minutes and never slides.
-  -- Times are epoch milliseconds. client is web|app.
+  -- Times are epoch milliseconds. client is web, or signin for the unfinished
+  -- sign-in of an app, which reaches only what the sign-in still needs (internal/api/appsignin.go).
   current_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
   proofs         TEXT COLLATE "C" NOT NULL DEFAULT '{}',
   client         TEXT COLLATE "C" NOT NULL DEFAULT 'web',
@@ -1058,7 +1059,11 @@ CREATE TABLE api_tokens (
   created   BIGINT NOT NULL,
   expires   BIGINT NOT NULL DEFAULT 0,
   last_used BIGINT NOT NULL DEFAULT 0,
-  revoked   BIGINT NOT NULL DEFAULT 0
+  revoked   BIGINT NOT NULL DEFAULT 0,
+  -- Why the token ended and what that says of the offline copies made with it: 'keep', 'release' or 'remove', '' while it
+  -- has not ended or has only expired. A later ending only raises the value.
+  end_reason TEXT COLLATE "C" NOT NULL DEFAULT '',
+  end_copies TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX api_tokens_hash ON api_tokens(hash);
 CREATE INDEX api_tokens_user ON api_tokens(user_id, created);
@@ -1072,6 +1077,86 @@ CREATE TABLE api_token_spaces (
   space_id TEXT COLLATE "C" NOT NULL,
   PRIMARY KEY (token_id, space_id)
 );
+
+-- What the refusal of a token says after its row is gone: written in the transaction that deletes the row. It names nobody
+-- once the account is gone. until is when the row may go (later while a removal is pending, or its person can be restored).
+CREATE TABLE credential_ends (
+  hash       TEXT COLLATE "C" PRIMARY KEY,
+  credential TEXT COLLATE "C" NOT NULL,
+  user_id    TEXT COLLATE "C" NOT NULL,
+  tenant_id  TEXT COLLATE "C" NOT NULL,
+  reason     TEXT COLLATE "C" NOT NULL,
+  copies     TEXT COLLATE "C" NOT NULL,
+  ended      BIGINT NOT NULL,
+  until      BIGINT NOT NULL
+);
+CREATE INDEX credential_ends_user ON credential_ends(user_id, tenant_id);
+CREATE INDEX credential_ends_until ON credential_ends(until);
+
+-- One installed app that signed in, and the sign-in it holds: there is one for each, so both are one row, and the id is what
+-- its tokens name. platform is desktop, ios or android; signed_in is when the person last signed in on it (what the longest
+-- age counts from), last_seen its last refresh. proofs is as in sessions: what the sign-in proved, and what an organization no
+-- longer counts. refresh_hash is the one live refresh token's, of the generation refresh_gen; refresh_prev the one's it took
+-- the place of, which stays good until the live one is presented, since its answer may have been lost; tokens of a generation
+-- below refresh_floor are of an earlier sign-in on the same device. An ended row is kept 90 days (400 when its copies are to
+-- be removed) to tell the device why (end_reason) and what becomes of its copies (end_copies: keep, release or remove).
+CREATE TABLE app_devices (
+  id            TEXT COLLATE "C" PRIMARY KEY,
+  user_id       TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  platform      TEXT COLLATE "C" NOT NULL,
+  os            TEXT COLLATE "C" NOT NULL DEFAULT '',
+  name          TEXT COLLATE "C" NOT NULL,
+  app_version   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created       BIGINT NOT NULL,
+  signed_in     BIGINT NOT NULL,
+  last_seen     BIGINT NOT NULL,
+  proofs        TEXT COLLATE "C" NOT NULL DEFAULT '{}',
+  refresh_hash  TEXT COLLATE "C" NOT NULL,
+  refresh_gen   BIGINT NOT NULL DEFAULT 0,
+  refresh_prev  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  refresh_floor BIGINT NOT NULL DEFAULT 0,
+  ended         BIGINT NOT NULL DEFAULT 0,
+  ended_by      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  end_reason    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  end_copies    TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+CREATE INDEX app_devices_user ON app_devices(user_id, ended, created);
+CREATE INDEX app_devices_seen ON app_devices(last_seen) WHERE ended = 0;
+CREATE INDEX app_devices_signed_in ON app_devices(signed_in) WHERE ended = 0;
+CREATE INDEX app_devices_ended ON app_devices(ended) WHERE ended > 0;
+
+-- The copies of spaces that devices keep to read without a network: one row for a person, a space and an installation of an
+-- app (install, an id the app made). The space and its organization are no foreign keys: the row outlives both, and so tells
+-- a device that a space is no longer shared from one the server does not know. credential_kind ('token' or 'app') and
+-- credential are what the copy was last registered with. unsent is what the device last reported, seen when it was last
+-- heard of (to the day). A removal an administrator asked for (removal_asked, removal_by) holds until it is allowed again;
+-- removal_done is when the device said that the copy is gone. lost is 'membership' while the person is out of the
+-- organization by an ending of their membership, which is the one reason that lets a device delete the copy at once.
+CREATE TABLE offline_copies (
+  user_id         TEXT COLLATE "C" NOT NULL,
+  space_id        TEXT COLLATE "C" NOT NULL,
+  install         TEXT COLLATE "C" NOT NULL,
+  tenant_id       TEXT COLLATE "C" NOT NULL,
+  personal        BIGINT NOT NULL DEFAULT 0,
+  credential_kind TEXT COLLATE "C" NOT NULL,
+  credential      TEXT COLLATE "C" NOT NULL,
+  device_name     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created         BIGINT NOT NULL,
+  seen            BIGINT NOT NULL,
+  last_fetch      BIGINT NOT NULL DEFAULT 0,
+  unsent          BIGINT NOT NULL DEFAULT 0,
+  unsent_at       BIGINT NOT NULL DEFAULT 0,
+  removal_asked   BIGINT NOT NULL DEFAULT 0,
+  removal_by      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  removal_done    BIGINT NOT NULL DEFAULT 0,
+  lost            TEXT COLLATE "C" NOT NULL DEFAULT '',
+  lost_at         BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, space_id, install)
+);
+CREATE INDEX offline_copies_credential ON offline_copies(credential_kind, credential);
+CREATE INDEX offline_copies_tenant ON offline_copies(tenant_id, user_id);
+CREATE INDEX offline_copies_space ON offline_copies(space_id);
+CREATE INDEX offline_copies_seen ON offline_copies(seen);
 
 -- The authorization server for MCP clients (2.6): the signing key, the clients
 -- that registered themselves, and the grants (one approval of one client by

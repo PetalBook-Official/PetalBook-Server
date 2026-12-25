@@ -507,7 +507,10 @@ func TestExpiredTokens(t *testing.T) {
 		if l[0].(map[string]any)["state"] != "expired" {
 			t.Fatalf("%v", l)
 		}
-		// Kept for 90 days, then gone: the answer changes from expired to invalid.
+		// The row is kept for 90 days, and what the refusal says for as long again: then it is an unknown one.
+		a.clock.Advance(91 * 24 * time.Hour)
+		a.tokens.Sweep(context.Background())
+		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 401, "token_expired")
 		a.clock.Advance(91 * 24 * time.Hour)
 		a.tokens.Sweep(context.Background())
 		a.bearer(secret, "198.51.100.77").do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 401, "token_invalid")

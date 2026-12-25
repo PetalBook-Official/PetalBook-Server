@@ -1,0 +1,206 @@
+package store
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"time"
+)
+
+// AppDevice is an app that a person signed in to on a device, with the sign-in it
+// holds (see app_devices in schema.sql).
+type AppDevice struct {
+	ID, UserID                     string
+	Platform, OS, Name, AppVersion string
+	Created, SignedIn, LastSeen    time.Time
+	Proofs                         map[string]Proof
+	RefreshHash, RefreshPrev       string
+	RefreshGen, RefreshFloor       int64
+	// Ended is zero while the sign-in holds. EndedBy is device, self, admin or system.
+	Ended                      time.Time
+	EndedBy, EndReason, Copies string
+}
+
+// Holds says that a refresh token is good, by its hash: it is the live one, or the one
+// that took its place has not been presented yet.
+func (d *AppDevice) Holds(hash string) bool {
+	is := func(h string) bool { return h != "" && subtle.ConstantTimeCompare([]byte(h), []byte(hash)) == 1 }
+	return is(d.RefreshHash) || is(d.RefreshPrev)
+}
+
+// Why the sign-in of an app ended, in the words the app is told.
+const (
+	AppSignedOut      = "device_signed_out"
+	AppExpired        = "expired"
+	AppReuse          = "reuse_detected"
+	AppAccountDeleted = "account_deleted"
+)
+
+const (
+	// MaxAppDevices is how many devices a person may be signed in on, and
+	// MaxNewAppDevices how many they may add in 24 hours.
+	MaxAppDevices    = 20
+	MaxNewAppDevices = 10
+)
+
+// ErrDeviceLimit: the person is signed in on as many devices as they may.
+var ErrDeviceLimit = errors.New("too many devices")
+
+const appDeviceCols = `id, user_id, platform, os, name, app_version, created, signed_in, last_seen, proofs, refresh_hash, refresh_prev, refresh_gen, refresh_floor, ended, ended_by, end_reason, end_copies`
+
+func appDevices(ctx context.Context, q Q, query string, args ...any) ([]AppDevice, error) {
+	rows, err := q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AppDevice
+	for rows.Next() {
+		var d AppDevice
+		var proofs string
+		var created, signedIn, seen, ended int64
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Platform, &d.OS, &d.Name, &d.AppVersion, &created, &signedIn, &seen, &proofs,
+			&d.RefreshHash, &d.RefreshPrev, &d.RefreshGen, &d.RefreshFloor, &ended, &d.EndedBy, &d.EndReason, &d.Copies); err != nil {
+			return nil, err
+		}
+		d.Created, d.SignedIn, d.LastSeen, d.Proofs = fromMS(created), fromMS(signedIn), fromMS(seen), decodeProofs(proofs)
+		if ended > 0 {
+			d.Ended = fromMS(ended)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// GetAppDevice finds a device, ended or not; ErrNotFound when there is none.
+func GetAppDevice(ctx context.Context, q Q, id string) (*AppDevice, error) {
+	l, err := appDevices(ctx, q, `SELECT `+appDeviceCols+` FROM app_devices WHERE id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(l) == 0 {
+		return nil, ErrNotFound
+	}
+	return &l[0], nil
+}
+
+// AppDevicesOf lists the devices of a person, those that ended lately as well.
+func AppDevicesOf(ctx context.Context, q Q, user string) ([]AppDevice, error) {
+	return appDevices(ctx, q, `SELECT `+appDeviceCols+` FROM app_devices WHERE user_id = ? ORDER BY created, id`, user)
+}
+
+// SignInAppDevice stores a sign-in that was finished. With was, the id the app had, and
+// a device of the person's that is signed in under it, that device goes on with the new
+// sign-in, and the tokens of the one before are void (again). Else d is a new device:
+// ErrDeviceLimit when the person has too many.
+func SignInAppDevice(ctx context.Context, q Q, d *AppDevice, was string) (again bool, err error) {
+	err = atomically(ctx, q, func(q Q) error {
+		// Two at once must not both find room.
+		var one int
+		if err := q.QueryRow(ctx, `SELECT 1 FROM users WHERE id = ? AND deleted_at IS NULL AND disabled = 0`+forUpdate(q), d.UserID).Scan(&one); err != nil {
+			return mapNoRows(err)
+		}
+		again = false
+		if was != "" {
+			l, err := appDevices(ctx, q, `SELECT `+appDeviceCols+` FROM app_devices WHERE id = ? AND user_id = ? AND platform = ? AND ended = 0`+forUpdate(q), was, d.UserID, d.Platform)
+			if err != nil {
+				return err
+			}
+			if len(l) == 1 {
+				again = true
+				d.ID, d.Created, d.RefreshGen = l[0].ID, l[0].Created, l[0].RefreshGen+1
+				d.RefreshFloor = d.RefreshGen
+				_, err := q.Exec(ctx, `UPDATE app_devices SET os = ?, name = ?, app_version = ?, signed_in = ?, last_seen = ?, proofs = ?,
+					refresh_hash = ?, refresh_prev = '', refresh_gen = ?, refresh_floor = ? WHERE id = ?`,
+					d.OS, d.Name, d.AppVersion, ms(d.SignedIn), ms(d.LastSeen), encodeProofs(d.Proofs), d.RefreshHash, d.RefreshGen, d.RefreshFloor, d.ID)
+				return err
+			}
+		}
+		var active, fresh int
+		if err := q.QueryRow(ctx, `SELECT COALESCE(SUM(CASE WHEN ended = 0 THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN created > ? THEN 1 ELSE 0 END), 0)
+			FROM app_devices WHERE user_id = ?`, ms(d.Created.Add(-24*time.Hour)), d.UserID).Scan(&active, &fresh); err != nil {
+			return err
+		}
+		if active >= MaxAppDevices || fresh >= MaxNewAppDevices {
+			return ErrDeviceLimit
+		}
+		_, err := q.Exec(ctx, `INSERT INTO app_devices(id, user_id, platform, os, name, app_version, created, signed_in, last_seen, proofs, refresh_hash)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d.ID, d.UserID, d.Platform, d.OS, d.Name, d.AppVersion, ms(d.Created), ms(d.SignedIn), ms(d.LastSeen), encodeProofs(d.Proofs), d.RefreshHash)
+		return err
+	})
+	return again, err
+}
+
+// RotateAppRefresh gives a device its next refresh token, whose hash is hash: d is the
+// row as it was read, and prev the hash of the token that asked, which stays good until
+// the new one is presented. false when the row has changed since: of two requests at
+// once one wins. What d has as version, proofs and LastSeen is written with it.
+func RotateAppRefresh(ctx context.Context, q Q, d *AppDevice, prev, hash string) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE app_devices SET refresh_hash = ?, refresh_prev = ?, refresh_gen = refresh_gen + 1, app_version = ?, proofs = ?, last_seen = ?
+		WHERE id = ? AND refresh_gen = ? AND refresh_hash = ? AND ended = 0`, hash, prev, d.AppVersion, encodeProofs(d.Proofs), ms(d.LastSeen), d.ID, d.RefreshGen, d.RefreshHash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// EndAppDevices ends sign-ins of a person, those of the devices ids or (nil) all of
+// them, and gives the ones that held until now. by says who did it: device, self,
+// admin or system.
+func EndAppDevices(ctx context.Context, q Q, user string, ids []string, by, reason string, now time.Time) ([]AppDevice, error) {
+	cond, args := `user_id = ? AND ended = 0`, []any{user}
+	if ids != nil {
+		if len(ids) == 0 {
+			return nil, nil
+		}
+		cond, args = cond+` AND id IN (`+placeholders(len(ids))+`)`, withStrings(args, ids)
+	}
+	return endAppDevices(ctx, q, by, reason, now, cond, args...)
+}
+
+func endAppDevices(ctx context.Context, q Q, by, reason string, now time.Time, cond string, args ...any) (out []AppDevice, err error) {
+	err = atomically(ctx, q, func(q Q) error {
+		if out, err = appDevices(ctx, q, `SELECT `+appDeviceCols+` FROM app_devices WHERE `+cond+` ORDER BY id`+forUpdate(q), args...); err != nil || len(out) == 0 {
+			return err
+		}
+		for _, d := range out {
+			if _, err := q.Exec(ctx, `UPDATE app_devices SET ended = ?, ended_by = ?, end_reason = ?, end_copies = '`+CopiesKeep+`', proofs = '{}' WHERE id = ? AND ended = 0`, ms(now), by, reason, d.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// ExpireAppDevices ends the sign-ins that were not used since idle, or that were made
+// before old (zero: at any time), a batch at a time.
+func ExpireAppDevices(ctx context.Context, q Q, idle, old, now time.Time) ([]AppDevice, error) {
+	const some = `id IN (SELECT id FROM app_devices WHERE ended = 0 AND `
+	out, err := endAppDevices(ctx, q, "system", AppExpired, now, some+`last_seen < ? ORDER BY last_seen LIMIT 500)`, ms(idle))
+	if err != nil || old.IsZero() {
+		return out, err
+	}
+	more, err := endAppDevices(ctx, q, "system", AppExpired, now, some+`signed_in < ? ORDER BY signed_in LIMIT 500)`, ms(old))
+	return append(out, more...), err
+}
+
+// purgeAppDevices is what the purge of a person does here: what their devices keep is
+// to be removed, whenever their sign-ins ended, and nothing says any more what they were.
+func purgeAppDevices(ctx context.Context, q Q, user string, now time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE app_devices SET name = '', os = '', proofs = '{}', ended = ?, ended_by = 'system', end_reason = '`+AppAccountDeleted+`', end_copies = '`+CopiesRemove+`' WHERE user_id = ?`, ms(now), user)
+	return err
+}
+
+// SweepAppDevices forgets the sign-ins that ended 90 days ago, and those whose copies
+// are to be removed after 400. Those of an account that may be restored or purged yet
+// stay: a purge has something to tell their devices.
+func SweepAppDevices(ctx context.Context, q Q, now time.Time) error {
+	_, err := q.Exec(ctx, `DELETE FROM app_devices WHERE id IN (SELECT d.id FROM app_devices d WHERE d.ended > 0 AND d.ended < ?
+		AND (d.ended < ? OR d.end_copies <> '`+CopiesRemove+`'
+			AND NOT EXISTS (SELECT 1 FROM offline_copies c WHERE c.credential_kind = 'app' AND c.credential = d.id AND c.removal_asked > 0 AND c.removal_done = 0))
+		AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = d.user_id AND u.deleted_at IS NOT NULL AND u.recycle_item <> '')
+		ORDER BY d.ended LIMIT 1000)`, ms(now.Add(-endsKept)), ms(now.Add(-removalsKept)))
+	return err
+}

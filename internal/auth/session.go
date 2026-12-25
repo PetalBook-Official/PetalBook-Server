@@ -68,7 +68,7 @@ func (s *Service) authenticateID(ctx context.Context, id string) (*Principal, er
 		if err != nil {
 			return nil, err
 		}
-		snap = cachedSession{userID: row.UserID, created: row.Created, lastUsed: row.LastUsed, persisted: row.LastUsed, loaded: now, held: row.Held, holdBy: holdOf(row.Method), restricted: restrictedMethod(row.Method),
+		snap = cachedSession{userID: row.UserID, created: row.Created, lastUsed: row.LastUsed, persisted: row.LastUsed, loaded: now, held: row.Held, holdBy: holdOf(row.Method), restricted: restrictedMethod(row.Method), signIn: row.Client == ClientSignIn,
 			currentTenant: row.CurrentTenant, proofs: row.Proofs, client: row.Info, clientDay: row.ClientDay}
 	}
 	u, access, err := s.cachedEntry(ctx, snap.userID)
@@ -93,6 +93,9 @@ func (s *Service) authenticateID(ctx context.Context, id string) (*Principal, er
 			return nil, ended(store.EndDisabled, "Sign in to continue.")
 		}
 	}
+	if snap.signIn {
+		idle, max = min(idle, SignInLifetime), min(max, SignInLifetime)
+	}
 	gap := now.Sub(snap.lastUsed)
 	if gap > idle || now.Sub(snap.created) > max {
 		s.endSession(ctx, id, snap.userID, store.EndExpired)
@@ -104,6 +107,10 @@ func (s *Service) authenticateID(ctx context.Context, id string) (*Principal, er
 	if u.Disabled && !snap.restricted {
 		s.endSession(ctx, id, u.ID, store.EndDisabled)
 		return nil, ended(store.EndDisabled, "Sign in to continue.")
+	}
+	// The unfinished sign-in of an app is a session nowhere but where it is asked for by name.
+	if snap.signIn && ctx.Value(signInRouteKey{}) == nil {
+		return nil, ErrSignInUnfinished()
 	}
 	// A session that sat idle longer than an organisation lets its people
 	// loses that organisation's proof (not the session). No organisation's
@@ -176,7 +183,7 @@ func (s *Service) authenticateID(ctx context.Context, id string) (*Principal, er
 			s.log.Warn("could not record a person's last use", "error", err)
 		}
 	}
-	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy, Restricted: snap.restricted,
+	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy, Restricted: snap.restricted, SignIn: snap.signIn,
 		CurrentTenant: snap.currentTenant, Proofs: snap.proofs}, nil
 }
 
@@ -526,7 +533,7 @@ func SignInLanguage(ctx context.Context) string {
 type clientKey struct{}
 
 // WithClient says, for the sessions that start under ctx, which client signs
-// in: "app" or (the default) "web". It picks the site-set session lifetime in 3.7.
+// in: ClientSignIn, for the sign-in of an app, or (the default) "web".
 func WithClient(ctx context.Context, client string) context.Context {
 	return context.WithValue(ctx, clientKey{}, client)
 }
@@ -555,7 +562,7 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 	now := s.now().UTC()
 	ua, _ := ctx.Value(userAgentKey{}).(string)
 	client, _ := ctx.Value(clientKey{}).(string)
-	if client != "app" {
+	if client != ClientSignIn {
 		client = "web"
 	}
 	// The sign-in is the proof of the personal home, and what every

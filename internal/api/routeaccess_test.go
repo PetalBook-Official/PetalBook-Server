@@ -72,6 +72,20 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/app/spaces/{space}/apply":  {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
 	"PUT /api/app/blobs/{sha256}":         {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
 	"HEAD /api/app/blobs/{sha256}":        {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"GET /api/app/copies":                 {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"GET /api/app/copies/{space}":         {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"PUT /api/app/copies/{space}":         {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"DELETE /api/app/copies/{space}":      {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"POST /api/app/copies/heads":          {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"POST /api/app/copies/removed":        {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"POST /api/app/spaces/{space}/files":  {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	// The sign-in of an app: anybody begins one, and only the session made in it finishes it (appsignin_test.go).
+	"POST /api/app/signin":        {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/app/signin/finish": {"ok", "ok", "ok", "403 token_scope"},
+	// The offline copies of an organisation's spaces: its administrators (copies_test.go).
+	"GET /api/admin/offline-copies":         {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/offline-copies/remove": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/offline-copies/allow":  {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// A person's own sign-ins (clientinfo_test.go).
 	"GET /api/account/sessions":         {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/account/sessions":      {"ok", "ok", "ok", "403 token_scope"},

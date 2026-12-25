@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tokens"
@@ -82,6 +83,9 @@ type Config struct {
 	// Gates judges a grant's recorded proof against its tenant's sign-in rules
 	// (auth.Service); nil in single-user mode, where nothing is gated.
 	Gates Gates
+	// Apps is what the sign-in of PetalBook's apps needs (auth.Service); nil is a server
+	// that has none.
+	Apps Apps
 	// Issuer is the public origin of the server; tokens are bound to
 	// Issuer+ResourcePath.
 	Issuer string
@@ -140,6 +144,12 @@ type Service struct {
 	verified map[[32]byte]verifiedToken
 
 	onGrant atomic.Pointer[func(GrantCreated)]
+
+	// Of the sign-ins of apps (app.go).
+	apps         map[string]*appEntry // guarded by gmu
+	appRefreshes *ratelimit.Bucket    // per device
+	revokes      *ratelimit.Bucket    // per address
+	onAppEnded   atomic.Pointer[func(AppEnded)]
 }
 
 // GrantCreated is what is told of a grant when it is made, at the exchange of
@@ -183,7 +193,8 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	}
 	s := &Service{cfg: cfg, st: cfg.Store, log: cfg.Logger, now: cfg.Now, issuer: cfg.Issuer, resource: cfg.Issuer + ResourcePath, key: key,
 		pending: map[string]*pendingAuth{}, pendingOf: map[string]int{}, codes: map[string]*authCode{}, used: map[string]*usedCode{}, replay: map[string]replayEntry{},
-		grants: map[string]*grantEntry{}, gone: map[string]time.Time{}, verified: map[[32]byte]verifiedToken{}}
+		grants: map[string]*grantEntry{}, gone: map[string]time.Time{}, verified: map[[32]byte]verifiedToken{}, apps: map[string]*appEntry{},
+		appRefreshes: ratelimit.NewBucket(maxCached, appRefreshPerMinute, appRefreshPerMinute, cfg.Now), revokes: ratelimit.NewBucket(maxCached, revokePerMinute, revokePerMinute, cfg.Now)}
 	if s.genKey, err = genKeyFrom(key); err != nil {
 		return nil, err
 	}
@@ -286,6 +297,7 @@ func (s *Service) Sweep(ctx context.Context) {
 	if _, err := store.PruneOAuthClients(ctx, s.st.Q(), now.Add(-unusedClientTTL), now.Add(-idleClientTTL)); err != nil {
 		s.log.Warn("could not delete unused oauth clients", "error", err)
 	}
+	s.sweepApps(ctx)
 }
 
 // randomToken is n random bytes in base64url.

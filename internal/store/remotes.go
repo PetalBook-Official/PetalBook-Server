@@ -327,6 +327,39 @@ func RemoteStates(ctx context.Context, q Q) (map[string]string, error) {
 	return out, rows.Err()
 }
 
+// RemoteTip is where a space that follows a remote stands: the branch, and the last
+// commit that the row says the remote has ("" for one that was not reached yet). An open
+// space writes its row when its state changes, and at least every half an hour.
+type RemoteTip struct{ Branch, LastGood string }
+
+// RemoteTips gives those of the spaces that follow a remote.
+func RemoteTips(ctx context.Context, q Q, ids []string) (map[string]RemoteTip, error) {
+	out := map[string]RemoteTip{}
+	for len(ids) > 0 {
+		n := min(len(ids), sizesChunk)
+		rows, err := q.Query(ctx, `SELECT space_id, branch, last_good FROM remotes WHERE role = 'content' AND url <> '' AND space_id IN (`+placeholders(n)+`)`, withStrings(nil, ids[:n])...)
+		if err != nil {
+			return nil, err
+		}
+		ids = ids[n:]
+		for rows.Next() {
+			var id string
+			var t RemoteTip
+			if err := rows.Scan(&id, &t.Branch, &t.LastGood); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = t
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // MarkAssetsUsed records that an attachment has gone to the space's attachment
 // repository: it cannot be removed from the space any more.
 func MarkAssetsUsed(ctx context.Context, q Q, spaceID string) error {

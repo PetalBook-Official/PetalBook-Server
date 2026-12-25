@@ -149,6 +149,9 @@ func (s *server) deviceMayAsk(c *call, rt route) bool {
 	if !rt.access.device || rt.access.kind != kindSpace {
 		return true
 	}
+	if s.removalHolds(c) {
+		return false
+	}
 	named, _, shut, err := s.deviceKnows(c.r, c.p)
 	switch {
 	case err != nil:
@@ -266,7 +269,7 @@ func (s *server) deviceChanges(c *call) {
 	err := c.sp.Space.Changes(c.r.Context(), req, out)
 	switch {
 	case err == nil:
-		return
+		s.noteFetched(c)
 	case out.to != nil:
 		// It is cut off, which the device sees: the last line is not there.
 		if c.r.Context().Err() == nil && !errors.Is(err, errReaderTooSlow) {
@@ -426,10 +429,11 @@ func (s *server) changeArrives(c *call, rt route) (done func(), ok bool) {
 		_ = rc.SetWriteDeadline(time.Now().Add(applyTime + 2*time.Minute))
 		// What was asked before is so no more, maybe: the token, and then the space.
 		secret, _ := bearerToken(c.r)
-		if _, err := s.tokenPrincipal(c.r, secret); err == nil {
+		if _, err := s.credential(c.r, rt, secret); err == nil {
 			ok = s.deviceMayAsk(c, rt)
-		} else if ok = false; !s.deviceOfDisabled(c.w, c.r, rt, err) {
-			s.fail(c.w, err)
+		} else {
+			ok = false
+			s.failCredential(c.w, c.r, rt, err)
 		}
 	}
 	if !ok {

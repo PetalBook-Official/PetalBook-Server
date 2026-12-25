@@ -22,7 +22,7 @@ type Session struct {
 	// UserAgent and Method are what the administrator's list of a person's
 	// sessions shows (see the schema); empty when not known.
 	UserAgent, Method string
-	// 3.7 (see the schema): the client ("web" or "app", "" is "web"), the
+	// 3.7 (see the schema): the client ("web" or ClientSignIn, "" is "web"), the
 	// organisation the session last chose ("" is none) and its proofs by tenant
 	// id: the personal home's is the sign-in itself, an organisation's a
 	// verification made for it afterwards.

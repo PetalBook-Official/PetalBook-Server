@@ -33,6 +33,12 @@ var registered = []Kind{
 	{Name: "identity_linked", Category: Security},
 	{Name: "identity_unlinked", Category: Security},
 	{Name: "sessions_ended", Category: Security},
+	// The sign-ins of apps: made, made again on a device that has one, ended, over by its age, and a token used twice.
+	{Name: "device_added", Category: Security},
+	{Name: "device_reauthorized", Category: Security},
+	{Name: "device_signed_out", Category: Security},
+	{Name: "device_expired", Category: Security},
+	{Name: "app_token_reuse", Category: Security},
 	// An administrator looked at another person's sessions: at most one row an hour for the two.
 	{Name: "sessions_viewed", Category: Security, Visibility: Site},
 	{Name: "password_reset_requested", Category: Security},
@@ -208,6 +214,11 @@ var registered = []Kind{
 	{Name: "space_member_removed", Category: Admin},
 	{Name: "token_created", Category: Admin},
 	{Name: "token_revoked", Category: Admin},
+	// The copies of spaces that devices keep: kept, gone (on the device's word), and what an administrator asked for.
+	{Name: "offline_copy_added", Category: Admin},
+	{Name: "offline_copy_removed", Category: Admin},
+	{Name: "offline_copy_removal_requested", Sensitive: true, Category: Admin},
+	{Name: "offline_copy_allowed", Category: Admin},
 	{Name: "grant_created", Category: Admin},
 	{Name: "grant_revoked", Category: Admin},
 	{Name: "quota_exceeded", Category: Admin},

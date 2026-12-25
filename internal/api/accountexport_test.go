@@ -52,6 +52,12 @@ func newAcctFx(t *testing.T, a *acc) *acctFx {
 	// The person's own: a passkey, a token, a linked account, a notification, sign-in rows, an address.
 	f.creds["passkeyKey"] = "PASSKEY-PUBLIC-KEY-OF-X"
 	f.creds["passkeyID"] = "PASSKEY-CRED-ID-OF-X"
+	if _, err := store.SignInAppDevice(ctx, a.st.Q(), &store.AppDevice{ID: "dev-x", UserID: f.userX, Platform: "ios", OS: "ios", Name: "Phone of X", Created: now, SignedIn: now, LastSeen: now, RefreshHash: "refresh-of-x"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutOfflineCopy(ctx, a.st.Q(), store.OfflineCopy{UserID: f.userX, SpaceID: f.spaceA, Install: "install-0001", TenantID: f.tenA, Kind: "app", Credential: "dev-x", DeviceName: "Phone of X"}, now); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.InsertPasskey(ctx, a.st.Q(), store.PasskeyRow{ID: "pk-x", UserID: f.userX, CredentialID: f.creds["passkeyID"], Credential: f.creds["passkeyKey"], Name: "Laptop key", Created: now, LastUsed: now}); err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +179,10 @@ func TestAccountDataIsMadeAsAJobAndHoldsTheFiles(t *testing.T) {
 		toks := acct["apiTokens"].([]any)
 		if len(toks) != 1 || toks[0].(map[string]any)["name"] != "script" || toks[0].(map[string]any)["access"] != "write" || toks[0].(map[string]any)["spaces"].([]any)[0] != f.spaceA {
 			t.Fatalf("tokens: %v", toks)
+		}
+		devices, copies := acct["devices"].([]any), acct["offlineCopies"].([]any)
+		if len(devices) != 1 || devices[0].(map[string]any)["name"] != "Phone of X" || len(copies) != 1 || copies[0].(map[string]any)["space"] != f.spaceA || strings.Contains(files["account.json"], "refresh-of-x") {
+			t.Fatalf("devices: %v, copies: %v", devices, copies)
 		}
 
 		mem := parse("memberships.json")

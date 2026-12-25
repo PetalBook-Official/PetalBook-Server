@@ -861,8 +861,9 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			err := st.Tx(ctx, func(tx store.Q) error {
-				if _, err := store.MergedMemberGone(ctx, tx, src, m.UserID, now); err != nil {
+			var gone store.Removed
+			err := st.Tx(ctx, func(tx store.Q) (err error) {
+				if gone, err = store.MergedMemberGone(ctx, tx, src, dst, m.UserID, now); err != nil {
 					return err
 				}
 				return store.NotifyUser(ctx, tx, m.UserID, store.NotifyTenantMerged, dst, map[string]any{"from": s.tenantName(src), "to": s.tenantName(dst)}, now)
@@ -874,6 +875,12 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 			}
 			s.auth.Forget(m.UserID)
 			s.spaces.MembershipChanged(m.UserID)
+			if s.tokens != nil {
+				s.tokens.Ended(gone.Tokens)
+			}
+			if s.oauth != nil {
+				s.oauth.Ended(gone.Grants, "the organization was merged into another")
+			}
 			progress++
 			moved++
 			p.Step(1, 0)

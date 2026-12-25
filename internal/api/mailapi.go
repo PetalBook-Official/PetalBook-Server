@@ -534,9 +534,19 @@ func (s *server) passwordReset(c *call) {
 	if !s.tokenOnHost(c, "", req.Token) {
 		return
 	}
-	if err := s.auth.ResetPassword(c.r.Context(), req.Token, req.Password, s.auth.ClientAddr(c.r)); err != nil {
+	addr := s.auth.ClientAddr(c.r)
+	ended, err := s.auth.ResetPassword(c.r.Context(), req.Token, req.Password, addr)
+	if err != nil {
 		s.fail(c.w, err)
 		return
+	}
+	if len(ended) > 0 {
+		if s.oauth != nil {
+			s.oauth.AppsEnded(ended)
+		}
+		for _, d := range ended {
+			s.auditDevice(c.r.Context(), "device_signed_out", d.UserID, addr, d, "self")
+		}
 	}
 	c.w.WriteHeader(http.StatusNoContent)
 }

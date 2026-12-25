@@ -314,6 +314,14 @@ func (m *Manager) accountData(ctx context.Context, userID string, gates acctGate
 	if err != nil {
 		return nil, err
 	}
+	devices, err := store.AppDevicesOf(ctx, q, userID)
+	if err != nil {
+		return nil, err
+	}
+	copies, err := store.OfflineCopiesOf(ctx, q, userID)
+	if err != nil {
+		return nil, err
+	}
 
 	type emailOut struct {
 		Email    string `json:"email"`
@@ -367,6 +375,33 @@ func (m *Manager) accountData(ctx context.Context, userID string, gates acctGate
 		}
 		to = append(to, tokOut{t.Name, t.Access, tn.slug(t.Tenant), sp, rfc(t.Created), rfc(t.Expires), rfc(t.LastUsed), t.Revoked})
 	}
+	type devOut struct {
+		Name       string `json:"name"`
+		Platform   string `json:"platform"`
+		System     string `json:"system"`
+		AppVersion string `json:"appVersion,omitempty"`
+		Added      string `json:"added"`
+		SignedIn   string `json:"signedIn"`
+		LastUsed   string `json:"lastUsed"`
+		Ended      string `json:"ended,omitempty"`
+	}
+	do := []devOut{}
+	for _, d := range devices {
+		do = append(do, devOut{d.Name, d.Platform, d.OS, d.AppVersion, rfc(d.Created), rfc(d.SignedIn), rfc(d.LastSeen), rfc(d.Ended)})
+	}
+	type copyOut struct {
+		Space        string `json:"space"`
+		Organization string `json:"organization"`
+		Device       string `json:"device"`
+		Added        string `json:"added"`
+		LastSeen     string `json:"lastSeen"`
+	}
+	co := []copyOut{}
+	for _, c := range copies {
+		if gates.open(c.TenantID) {
+			co = append(co, copyOut{c.SpaceID, tn.slug(c.TenantID), c.DeviceName, rfc(c.Created), rfc(c.Seen)})
+		}
+	}
 	account := map[string]any{
 		"exported": rfc(now),
 		"created":  rfc(u.Created),
@@ -379,6 +414,8 @@ func (m *Manager) accountData(ctx context.Context, userID string, gates acctGate
 		"linkedAccounts": lo,
 		"passkeys":       ko,
 		"apiTokens":      to,
+		"devices":        do,
+		"offlineCopies":  co,
 	}
 
 	memberships, err := m.accountMemberships(ctx, u, tn, gates)

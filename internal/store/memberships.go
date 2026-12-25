@@ -280,6 +280,9 @@ func AddMembership(ctx context.Context, q Q, m NewMembership) (added bool, err e
 		if _, err := q.Exec(ctx, `DELETE FROM join_declined WHERE user_id = ? AND tenant_id = ?`, m.User, m.Tenant); err != nil {
 			return err
 		}
+		if err := foundAgain(ctx, q, m.Tenant, m.User); err != nil {
+			return err
+		}
 		// One more person of the tenant (its row is locked above), with what
 		// they are (connected, dormant); a person of the home who is in no other
 		// organisation leaves the home's people.
@@ -714,6 +717,12 @@ func SoleOwnedSpaces(ctx context.Context, q Q, tenant, user string) ([]string, e
 // through: a space that turns out to be theirs alone and was not locked yet
 // refuses the removal as well (ErrHeirRequired: asked again, it is locked).
 func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdmin bool, now time.Time, by ...authz.Subject) (Removed, error) {
+	return removeMembership(ctx, q, tenant, user, "", keepAdmin, now, by...)
+}
+
+// removeMembership is RemoveMembershipFull, and with into (the organization the
+// tenant is merged into) MergedMemberGone.
+func removeMembership(ctx context.Context, q Q, tenant, user, into string, keepAdmin bool, now time.Time, by ...authz.Subject) (Removed, error) {
 	var out Removed
 	if tenant == DefaultTenantID {
 		return out, ErrDefaultTenantMembership
@@ -832,10 +841,24 @@ func RemoveMembershipFull(ctx context.Context, q Q, tenant, user string, keepAdm
 		if out.Grants, err = strCol(ctx, q, `SELECT id FROM oauth_grants WHERE user_id = ? AND tenant_id = ?`, user, tenant); err != nil {
 			return err
 		}
-		if len(out.Tokens) > 0 {
-			if _, err := q.Exec(ctx, `UPDATE api_tokens SET revoked = ? WHERE user_id = ? AND tenant_id = ? AND revoked = 0`, ms(now), user, tenant); err != nil {
+		// What becomes of the copies devices keep of its spaces: they are released, but
+		// for somebody a merge took to another organization with the spaces.
+		reason, copies := CredLeft, CopiesRelease
+		if into != "" {
+			reason = CredMerged
+			if _, err := GetMembership(ctx, q, into, user); err == nil {
+				copies = CopiesKeep
+			} else if !errors.Is(err, ErrNotFound) {
 				return err
 			}
+		} else if err := setLost(ctx, q, tenant, user, now); err != nil {
+			return err
+		}
+		if err := endTokens(ctx, q, now, reason, copies, `user_id = ? AND tenant_id = ?`, user, tenant); err != nil {
+			return err
+		}
+		if err := raiseEnds(ctx, q, now, reason, copies, `user_id = ? AND tenant_id = ?`, user, tenant); err != nil {
+			return err
 		}
 		if len(out.Grants) > 0 {
 			if _, err := q.Exec(ctx, `DELETE FROM oauth_grants WHERE user_id = ? AND tenant_id = ?`, user, tenant); err != nil {

@@ -67,6 +67,7 @@ func TestNoHandlerChecksAFeatureTheTableCouldDeclare(t *testing.T) {
 		"scim.go":             "the SCIM endpoints sit outside the route table (a token names the organisation, not a person): the organisation's switch is asked there, once the token has named it",
 		"scimtokens.go":       "the console's page says whether the organisation has it on, to show the switch; no request of it is gated by that (the tokens are listed and revoked while it is off)",
 		"device.go":           "its route table declares features.offline on what a device takes in; what it wrote before is taken while it is off",
+		"copies.go":           "features.offline is a state of each space there: an app's sign-in reaches spaces of several organisations, and heads answers it for each",
 		"feedback.go":         "its route table declares features.feedback on the two sending routes; the administrators' reads are open while it is off, so what was sent stays in reach",
 		"capabilities.go":     "the preview of switching a feature off counts what each tenant uses of it: it reads the switch to know who has it, and gates nothing",
 	}

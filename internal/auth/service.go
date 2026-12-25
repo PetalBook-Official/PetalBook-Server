@@ -282,6 +282,7 @@ type cachedSession struct {
 	holdBy    string // what a held session waits for: "" a passkey, HoldPassword a new password
 	// restricted: the session of a disabled account (restricted.go).
 	restricted bool
+	signIn     bool // of ClientSignIn
 	loaded     time.Time
 	// The organisation the session last chose and its proofs (3.7), as read
 	// with the session. The map is replaced whole, never changed in place: a
@@ -322,6 +323,9 @@ type Principal struct {
 	// (restricted.go). It reaches only what the API's allow-list names: its own
 	// session, its account data, and signing out.
 	Restricted bool
+	// SignIn: the session is an app's sign-in on its way (apps.go). It reaches only what
+	// finishing that needs.
+	SignIn bool
 	// Access is what the person holds outside the content of spaces: their
 	// permission keys (internal/authz). A grant never widens it, and no route
 	// outside a space takes a grant.
@@ -359,6 +363,10 @@ type Grant struct {
 	// Tenant (see store.APIToken.Proof): what GrantGate judges at a request.
 	Proof store.Proof
 	set   map[string]struct{}
+	// Platform is the platform of an app (GrantApp), and all says that the grant names
+	// every space its person reaches.
+	Platform string
+	all      bool
 }
 
 // BoundTo sets the tenant the grant acts in, on a grant just made (before it
@@ -397,7 +405,7 @@ func NewGrant(kind, id, name string, write bool, spaceIDs []string) *Grant {
 }
 
 // Names reports whether the grant names the space.
-func (g *Grant) Names(spaceID string) bool { _, ok := g.set[spaceID]; return ok }
+func (g *Grant) Names(spaceID string) bool { _, ok := g.set[spaceID]; return ok || g.all }
 
 // Access is "read" or "write".
 func (g *Grant) Access() string {

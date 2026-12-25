@@ -166,6 +166,9 @@ func (s *server) endUserSessions(c *call) {
 		return
 	}
 	n, err := s.auth.EndUserSessions(c.r.Context(), c.p, c.r.PathValue("id"), s.auth.ClientAddr(c.r))
+	if err == nil {
+		err = s.endApps(c, c.r.PathValue("id"), "admin")
+	}
 	if err != nil {
 		s.fail(c.w, err)
 		return

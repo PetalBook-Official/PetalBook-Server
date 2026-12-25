@@ -64,11 +64,12 @@ var refusedOverQuota = map[string]bool{
 // allowedOverQuota are the routes of a space that change something and are not
 // refused while it is read only.
 var allowedOverQuota = map[string]bool{
-	"PUT /api/spaces/{space}/pin":      true,
-	"DELETE /api/spaces/{space}/pin":   true,
-	"PUT /api/spaces/{space}/added":    true, // the person's own list
-	"DELETE /api/spaces/{space}/added": true,
-	"PUT /api/spaces/{space}/sharing":  true, // a row of the state database
+	"PUT /api/spaces/{space}/pin":        true,
+	"DELETE /api/spaces/{space}/pin":     true,
+	"PUT /api/spaces/{space}/added":      true, // the person's own list
+	"DELETE /api/spaces/{space}/added":   true,
+	"PUT /api/spaces/{space}/sharing":    true, // a row of the state database
+	"POST /api/app/spaces/{space}/files": true, // a read
 	// Rows of the state database; putting a page on the public site is refused by the change itself.
 	"PUT /api/spaces/{space}/pages/{id}/sharing":                              true,
 	"PATCH /api/spaces/{space}/pages/{id}/sharing/link":                       true,

@@ -714,7 +714,7 @@ func TestMachineAccessSwitchTurnsOAuthOff(t *testing.T) {
 		tm.owner.do("GET", "/oauth/authorize?"+params(g.cid, ch).query(), nil).want(t, 404, "not_found")
 		form(t, a, "grant_type", "refresh_token", "client_id", g.cid, "refresh_token", g.refresh).want(t, 404, "not_found")
 		anon.do("POST", "/oauth/register", map[string]any{"client_name": "x", "redirect_uris": []string{cbURI}}).want(t, 404, "not_found")
-		anon.do("OPTIONS", "/oauth/token", nil).want(t, 404, "not_found")
+		anon.do("OPTIONS", "/oauth/register", nil).want(t, 404, "not_found") // (the token endpoint is there for the apps: TestAnAppSignsIn)
 		tm.owner.do("GET", "/api/oauth/consent?req=x", nil).want(t, 403, "feature_off")
 		tm.owner.do("POST", "/api/oauth/consent", map[string]any{"req": "x"}).want(t, 403, "feature_off")
 		// /mcp is not there for anybody (404); API tokens on /api are a switch of their own.

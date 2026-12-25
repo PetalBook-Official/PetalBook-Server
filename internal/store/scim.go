@@ -335,10 +335,8 @@ func EndSCIMCredentials(ctx context.Context, q Q, tenant, user string, now time.
 		if out.Grants, err = strCol(ctx, q, `SELECT id FROM oauth_grants WHERE user_id = ? AND tenant_id = ?`, user, tenant); err != nil {
 			return err
 		}
-		if len(out.Tokens) > 0 {
-			if _, err := q.Exec(ctx, `UPDATE api_tokens SET revoked = ? WHERE user_id = ? AND tenant_id = ? AND revoked = 0`, ms(now), user, tenant); err != nil {
-				return err
-			}
+		if err := endTokens(ctx, q, now, CredSuspended, CopiesKeep, `user_id = ? AND tenant_id = ?`, user, tenant); err != nil {
+			return err
 		}
 		if len(out.Grants) > 0 {
 			if _, err := q.Exec(ctx, `DELETE FROM oauth_grants WHERE user_id = ? AND tenant_id = ?`, user, tenant); err != nil {

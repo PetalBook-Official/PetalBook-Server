@@ -24,6 +24,12 @@ func (s *Service) Public() map[string]http.Handler {
 	for p, h := range m {
 		m[p] = s.gate(cors(h))
 	}
+	// The apps' sign-in does not depend on MCP: token asks for itself (open), and a token
+	// may be given up at any time.
+	if s.cfg.Apps != nil {
+		m[PathToken] = cors(http.HandlerFunc(s.token))
+	}
+	m[PathRevoke] = cors(http.HandlerFunc(s.revoke))
 	return m
 }
 
@@ -33,18 +39,23 @@ func (s *Service) Gate(next http.Handler) http.Handler { return s.gate(next) }
 
 func (s *Service) gate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		on, err := s.On(r.Context())
-		if err != nil {
-			s.fail(w, "reading the machine access setting", err)
-			return
+		if s.open(w, r) { // even the preflight: nothing here exists while it is off
+			next.ServeHTTP(w, r)
 		}
-		if !on {
-			// Even the preflight: nothing here exists while it is off.
-			oauthError(w, http.StatusNotFound, "not_found", "no such endpoint")
-			return
-		}
-		next.ServeHTTP(w, r)
 	})
+}
+
+// open says whether MCP is on, and answers 404 when it is not.
+func (s *Service) open(w http.ResponseWriter, r *http.Request) bool {
+	on, err := s.On(r.Context())
+	if err != nil {
+		s.fail(w, "reading the machine access setting", err)
+		return false
+	}
+	if !on {
+		oauthError(w, http.StatusNotFound, "not_found", "no such endpoint")
+	}
+	return on
 }
 
 // cors opens a public endpoint to every origin. These endpoints take no cookies
@@ -94,6 +105,7 @@ func (s *Service) metadata(w http.ResponseWriter, r *http.Request) {
 		"issuer":                                         s.issuer,
 		"authorization_endpoint":                         s.issuer + PathAuthorize,
 		"token_endpoint":                                 s.issuer + PathToken,
+		"revocation_endpoint":                            s.issuer + PathRevoke,
 		"registration_endpoint":                          s.issuer + PathRegister,
 		"response_types_supported":                       []string{"code"},
 		"response_modes_supported":                       []string{"query"},

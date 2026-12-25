@@ -366,6 +366,9 @@ func MoveSpaceTenant(ctx context.Context, q Q, mv SpaceMove) (SpaceMoved, error)
 		if _, err := q.Exec(ctx, `UPDATE space_measure SET tenant_id = ? WHERE space_id = ?`, mv.To, mv.Space); err != nil {
 			return err
 		}
+		if err := offlineMoved(ctx, q, mv.Space, mv.To); err != nil {
+			return err
+		}
 		// A credential of a person bound to another tenant no longer reaches it.
 		if _, err := q.Exec(ctx, `DELETE FROM api_token_spaces WHERE space_id = ? AND token_id IN (SELECT id FROM api_tokens WHERE tenant_id <> ?)`, mv.Space, mv.To); err != nil {
 			return err
@@ -653,9 +656,10 @@ func (s *Store) SetTenantDisabled(ctx context.Context, id string, disabled bool,
 
 // MergedMemberGone takes one person out of the merged tenant after their place
 // is in the target (CopyMembership) and their spaces are: what RemoveMembershipFull
-// does. It reports the credentials it ended.
-func MergedMemberGone(ctx context.Context, q Q, source, user string, now time.Time) (Removed, error) {
-	return RemoveMembershipFull(ctx, q, source, user, false, now)
+// does, but for the copies that devices keep: nobody took the person's access away. It
+// reports the credentials it ended.
+func MergedMemberGone(ctx context.Context, q Q, source, target, user string, now time.Time) (Removed, error) {
+	return removeMembership(ctx, q, source, user, target, false, now)
 }
 
 // NotCarried is what a merge does not bring over from the organisation: its

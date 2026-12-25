@@ -178,6 +178,81 @@ unused. See docs/api.md, "More than one email address".
   the draft and commit rules. The commit author is the person the token
   belongs to, and the commit message notes that it came from MCP.
 
+### 6.4 Apps on devices, and the copies they keep
+
+What an app sends and gets is in Core's `docs/api.md` ("Offline copies: the routes of
+a device") and `docs/design/milestones/native-sign-in.md`. This is how the server does it.
+
+**The sign-in of an app.** `POST /api/app/signin` gives a secret. The person signs in on
+the web's routes, whose requests carry the secret (`PetalBook-Signin`). The session made
+on the way is good for what a sign-in still needs (a new password, a passkey, the terms)
+and is refused everywhere else, by the accounts service itself. `finish` turns it into a
+device: one row of `app_devices`, with one live refresh token. A session of a browser
+cannot be turned into one.
+
+- The device and its sign-in are one row, not a device and an OAuth grant: there is
+  exactly one of each for the other, and every statement about the grants of MCP clients
+  would have had to leave the apps out.
+- The access token (10 minutes, audience `<origin>/api/app`) is accepted on the routes of
+  a device and on `GET /api/session`, nowhere else, `/mcp` included. The token of an MCP
+  client is not accepted there. The app's sign-in does not depend on `features.mcp`.
+- A refresh token that was replaced stays good until the one that replaced it is
+  presented: a phone loses answers. After that, an older one ends the sign-in.
+- The sign-in is the person's and bound to no organization. Its proofs are kept as a
+  session's are, and the same gate (`GateOf`) judges them at every request, so an
+  organization that asks for its single sign-on closes its spaces to an app that did not
+  prove it, and the others stay open.
+- `apps.access` and `apps.platforms` say whether apps may sign in, or enter an
+  organization. `apps.idleDays` and `apps.maxDays` say how long the sign-in lasts.
+  `sessions.idleDays` and `sessions.maxDays` count for apps only where an administrator set
+  them, not by their defaults.
+- Signing out everywhere, a temporary password, a password reset by a mailed link and the
+  deletion of the account, by its person or an administrator, end every device of the
+  person, and a restored account does not bring them back. One's own new password does not
+  end them: the person holds the account, and is usually on one of the devices.
+- Anybody may begin a sign-in, so what was begun is bounded: 100 at once for an address
+  and 10,000 in all. Where there are too many, one in which nobody signed in makes room:
+  one of the address that has the most, and of those the oldest.
+
+**The copies.** `offline_copies` has a row for a person, a space and an installation of an
+app. The space is no foreign key: a row outlives it, and so a device is told that a space
+is no longer shared (`unshared`) and not only that the server does not know it (`gone`).
+The reason `membership`, which makes a device delete the copy, is said only when an ending
+of the membership was recorded. The end of a credential says what becomes of the copies
+made with it: `keep`, `release` or `remove`, where the strongest wins and stays, also after
+the row of the credential is gone (`credential_ends`). A removal that an administrator asked
+for is told to the device at every request about the space until the device confirms it, for
+which a credential that has ended will do.
+
+**Which installation is asking** is said by the header `PetalBook-Install`, the id with
+which it registers its copies, on every request of an app. Several installations may use
+one token, and nothing else tells them apart. With the header an answer is about the copies
+of that installation alone, whichever credential they were registered with: a removal asked
+for it is in its next heads, refuses it the content at once, and is named when its
+credential has ended, and the others go on. A registration names the installation in its body
+too, and there the body counts. For a request that names none, or one that is not registered
+for the space, the credential decides: it is told only what is asked of all the copies
+registered with it, as the wrong one must not be told to delete what it keeps. So a removal
+is not got round with an id nobody knows, and a device that lost its id still hears it. Only
+the information about one space (`GET /api/app/copies/{space}`), which has no content, is
+given to an installation that is not registered: it may be about to take its first copy.
+The header is taken as said. It opens nothing: what may be read is decided by the credential.
+An app that registers under another id keeps its access to the space, as one that hides a
+copy does, and that registration is in the organization's list and in its log. Git sends no such header, so its routes, which are
+not built yet, will go by the credential.
+
+**An organization that is closed to the app** is not in the list of what may be copied, and
+none of its names is: its rules keep the app out, it is disabled, or its terms changed and
+the person has not agreed to them. A copy that a device has of it is `disabled` in heads, and
+every other request about it gets the refusal that says what is missing.
+
+`POST /api/app/copies/heads` is asked every minute by every phone. It opens no space and
+starts no git process: the rights are in memory, one query reads the copies and one the
+remotes, and the commit is read from the repository's files. A credential may ask 40 times a
+minute, 100 spaces at a time, which is twice all the copies a person may have (2,000). A
+device that is refused one part of its question keeps the answers to the parts before it,
+and asks for the rest when it is told to.
+
 ## 16. Reserved: custom roles and permissions
 
 Not done for now (the owner asked on 2026-11-23 to reserve it). In the future

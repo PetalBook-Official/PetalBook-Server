@@ -161,7 +161,7 @@ func (s *server) session(c *call) (any, error) {
 		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
 		out.Restricted = c.p.Restricted
-		if g := c.p.Grant; g != nil {
+		if g := c.p.Grant; g != nil && !isApp(c.p) {
 			out.Token = &struct {
 				ID     string   `json:"id"`
 				Name   string   `json:"name"`
@@ -202,6 +202,9 @@ func (s *server) defaultLanguageOf(c *call) string {
 // startSession sends the cookie of a new session.
 func (s *server) startSession(c *call, token string) {
 	c.started = token
+	if c.signIn != nil {
+		c.signIn.startedIn(s.auth.SessionID(token))
+	}
 	http.SetCookie(c.w, s.auth.SessionCookie(c.r.Context(), token))
 }
 
@@ -809,6 +812,10 @@ func (s *server) setTemporaryPassword(c *call) {
 	// did. A change of one's own password (POST /api/account/password) keeps
 	// them: the person chose to change it and still holds the account.
 	s.revokeTokensAndGrants(c.r.Context(), id, "an administrator set a temporary password")
+	if err := s.endApps(c, id, "admin"); err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
