@@ -472,6 +472,11 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 		if p.Purpose == "" || p.User == nil || p.Session == "" {
 			return nil, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
 		}
+		if ok, err := s.providerServes(ctx, p.User.ID, p.Purpose); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, errf(NotFound, "Single sign-on is not configured.")
+		}
 	default:
 		return nil, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
 	}
@@ -523,6 +528,9 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 			// Apple posts its answer (it must, when the name or the address
 			// is asked for); the post is turned back into the callback here.
 			u = withParam(u, "response_mode", "form_post")
+		}
+		if p.Intent == "reverify" && askAgain(rt) {
+			u = withParam(withParam(u, "prompt", "login"), "max_age", "0")
 		}
 		return &BeginResult{Slug: rt.row.Slug, URL: u, Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
 	case KindGitHub:
@@ -1471,7 +1479,7 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, e *pen
 			if scoped, err := store.LinkScoped(ctx, s.st.Q(), ident.ID); err != nil || !scoped {
 				return err
 			}
-			got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error { return store.ClearLinkScoped(ctx, q, ident.ID, userID) })
+			got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error { return store.ClearLinkScoped(ctx, q, ident.ID, userID, s.now()) })
 			if err != nil || got.email == "" {
 				return err
 			}

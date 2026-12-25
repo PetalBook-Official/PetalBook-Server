@@ -381,8 +381,7 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, newPassword 
 	if err := CheckPassword(newPassword); err != nil {
 		return err
 	}
-	held := p.Held && p.HeldBy == HoldPassword
-	if held {
+	if p.Held && p.HeldBy == HoldPassword {
 		// The temporary password again is not a password of one's own: the
 		// administrator who chose it would still know it.
 		hash, err := store.GetPasswordHash(ctx, s.st.Q(), p.User.ID)
@@ -403,6 +402,8 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, newPassword 
 	if err != nil {
 		return err
 	}
+	keyRequired := s.passkeyRequiredOf(ctx, s.sec(ctx), p.User)
+	needKey, lifted := false, false
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.SetPasswordHash(ctx, q, p.User.ID, nh, s.now()); err != nil {
 			return err
@@ -411,38 +412,52 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, newPassword 
 		if err := store.DeleteResetTokens(ctx, q, p.User.ID); err != nil {
 			return err
 		}
-		// After the password's row, which every change of it takes first. A held session may
-		// go by its sign-in, which the end of the hold uses up; a verification goes either way.
-		if err := s.useVerification(ctx, q, p.SessionID, ForPassword); err != nil && !(errors.Is(err, ErrNotVerified) && s.heldSignIn(p).Fresh) {
+		// After the password's row, which every change of it takes first. A session held for a
+		// new password may go by its sign-in; the hold is read from the row, locked now, and
+		// ends here, so that of two changes at once only one finds it.
+		home, unverified := s.useVerification(ctx, q, p.SessionID, ForPassword)
+		if unverified != nil && !errors.Is(unverified, ErrNotVerified) {
+			return unverified
+		}
+		held, method, err := store.SessionHold(ctx, q, p.SessionID)
+		if err != nil {
 			return err
+		}
+		held = held && holdOf(method) == HoldPassword
+		if unverified != nil && !(held && s.heldSignIn(home).Fresh) {
+			return unverified
+		}
+		if held {
+			// Choosing a password of one's own ends the hold a temporary one put on
+			// this session, unless the person must have a passkey and has none of this
+			// host: then the session is held for one, as a password sign-in would be.
+			if keyRequired {
+				n, err := store.CountPasskeysForRP(ctx, q, p.User.ID, s.pk.rpID)
+				if err != nil {
+					return err
+				}
+				needKey = n == 0
+			}
+			if needKey {
+				err = store.HoldSessionForPasskey(ctx, q, p.SessionID)
+			} else {
+				lifted, err = store.ReleaseSession(ctx, q, p.SessionID)
+			}
+			if err != nil {
+				return err
+			}
 		}
 		return store.DeleteUserSessions(ctx, q, p.User.ID, p.SessionID, store.EndPassword, s.now())
 	})
 	if err != nil {
 		return err
 	}
-	// Choosing a password of one's own ends the hold a temporary one put on
-	// this session, unless the person must have a passkey and has none of this
-	// host: then the session is held for one, as a password sign-in would be.
-	if held {
-		needKey := false
-		if s.passkeyRequiredOf(ctx, s.sec(ctx), p.User) {
-			n, err := store.CountPasskeysForRP(ctx, s.st.Q(), p.User.ID, s.pk.rpID)
-			if err != nil {
-				return err
-			}
-			needKey = n == 0
-		}
-		if needKey {
-			if err := store.HoldSessionForPasskey(ctx, s.st.Q(), p.SessionID); err != nil {
-				return err
-			}
-			s.holdForPasskey(p.SessionID)
-		} else {
-			if err := s.releaseHeld(ctx, p); err != nil {
-				return err
-			}
-		}
+	switch {
+	case needKey:
+		s.holdForPasskey(p.SessionID)
+	case lifted:
+		s.releaseHold(p.SessionID)
+		s.afterSignIn(ctx, p.User.ID, "")
 	}
 	// The session that asked is read anew too: its verification is gone.
 	s.evictUser(p.User.ID, "")

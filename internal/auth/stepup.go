@@ -5,10 +5,12 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -144,17 +146,16 @@ func (s *Service) FreshFor(p *Principal, purpose string) FreshState {
 	if verifiedFor(home, purpose, s.now()) {
 		return FreshState{Fresh: true, Until: time.UnixMilli(home.ForAt).Add(PurposeWindow), Method: home.ForBy}
 	}
-	if purpose == ForPassword {
-		return s.heldSignIn(p)
+	if purpose == ForPassword && p.Held && p.HeldBy == HoldPassword {
+		return s.heldSignIn(home)
 	}
 	return FreshState{}
 }
 
 // heldSignIn is the sign-in of a session held for a new password, while it counts for
-// choosing one (FreshFor); nothing for any other session.
-func (s *Service) heldSignIn(p *Principal) FreshState {
-	home := p.Proofs[store.DefaultTenantID]
-	if !p.Held || p.HeldBy != HoldPassword || home.At <= 0 {
+// choosing one (FreshFor).
+func (s *Service) heldSignIn(home store.Proof) FreshState {
+	if home.At <= 0 {
 		return FreshState{}
 	}
 	until := time.UnixMilli(home.At).Add(StepUpWindow)
@@ -167,22 +168,23 @@ func verifiedFor(home store.Proof, purpose string, now time.Time) bool {
 
 // useVerification takes the verification for the purpose away from the session, in the
 // transaction of the act it is for: ErrNotVerified when there is none, whatever the
-// copy of the session in memory says, so of two acts at once only one has it.
-func (s *Service) useVerification(ctx context.Context, q store.Q, session, purpose string) error {
+// copy of the session in memory says, so of two acts at once only one has it. The
+// session's row is locked from then on; home is its proof of the account.
+func (s *Service) useVerification(ctx context.Context, q store.Q, session, purpose string) (home store.Proof, err error) {
 	good := false
-	_, err := store.ChangeSessionProofs(ctx, q, session, func(m map[string]store.Proof) {
-		home := m[store.DefaultTenantID]
+	_, err = store.ChangeSessionProofs(ctx, q, session, func(m map[string]store.Proof) {
+		home = m[store.DefaultTenantID]
 		good = verifiedFor(home, purpose, s.now())
 		home.For, home.ForAt, home.ForBy = "", 0, ""
 		m[store.DefaultTenantID] = home
 	})
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return errf(Unauthenticated, "Sign in to continue.")
+		return home, errf(Unauthenticated, "Sign in to continue.")
 	case err == nil && !good:
-		return ErrNotVerified
+		return home, ErrNotVerified
 	}
-	return err
+	return home, err
 }
 
 // serves says whether a way to verify that the account has since created counts for the
@@ -191,6 +193,26 @@ func (s *Service) useVerification(ctx context.Context, q store.Q, session, purpo
 // what it added must not stand in for the person. Another sign-in may use it.
 func serves(p *Principal, purpose string, created time.Time) bool {
 	return purpose == "" || created.UnixMilli() <= p.Proofs[store.DefaultTenantID].At
+}
+
+// linkServes is serves for a linked provider: from when it became a way to sign in to the
+// whole account, not from when it was linked (for repositories, say).
+func linkServes(p *Principal, purpose string, l *store.Link) bool {
+	return purpose == "" || l.SignIn && !l.SigninSince.IsZero() && serves(p, purpose, l.SigninSince)
+}
+
+// providerServes says whether an account may verify for the purpose at a provider: only one
+// without a password. A browser that is still signed in at the provider may come back
+// without a question, and that must not stand in for a password the account has.
+func (s *Service) providerServes(ctx context.Context, userID, purpose string) (bool, error) {
+	if purpose == "" {
+		return true, nil
+	}
+	_, err := store.GetPasswordHash(ctx, s.st.Q(), userID)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	return false, err
 }
 
 // FreshIn is Fresh for an act in an organisation: a valid single sign-on of
@@ -264,12 +286,16 @@ func (s *Service) ReverifyView(ctx context.Context, p *Principal, purpose string
 			v.Addresses = addrs
 		}
 	}
-	links, err := store.ListLinks(ctx, s.st.Q(), p.User.ID)
-	if err != nil {
+	var links []store.Link
+	if ok, err := s.providerServes(ctx, p.User.ID, purpose); err != nil {
 		return nil, err
+	} else if ok {
+		if links, err = store.ListLinks(ctx, s.st.Q(), p.User.ID); err != nil {
+			return nil, err
+		}
 	}
 	for _, l := range links {
-		if purpose != "" && (!l.SignIn || !serves(p, purpose, l.Created)) {
+		if !linkServes(p, purpose, &l) {
 			continue
 		}
 		if rt := s.provs.getID(l.ProviderID); rt != nil && rt.row.Enabled {
@@ -772,7 +798,7 @@ func (s *Service) ReverifyEmailFinish(ctx context.Context, p *Principal, code, i
 // --- the provider ---------------------------------------------------------------
 
 // ReverifySignInBegin sends the person to one of their linked providers (its slug) to
-// verify the session for the purpose. A sign-in would make another session, which
+// verify the session for the purpose, where the account has no password. A sign-in would make another session, which
 // nothing ties to the one that asked; here the answer is for this session alone, as that
 // of a link is, and it signs nobody in.
 func (s *Service) ReverifySignInBegin(ctx context.Context, p *Principal, slug, purpose, ret, ip string) (*BeginResult, error) {
@@ -795,8 +821,32 @@ func (s *Service) ReverifySignInBegin(ctx context.Context, p *Principal, slug, p
 	return nil, errf(NotFound, "Single sign-on is not configured.")
 }
 
+// askAgain says whether a provider is asked to sign the person in anew when a session
+// verifies itself there (prompt=login, max_age=0): OpenID Connect's own parameters, which
+// Google and Apple do not have.
+func askAgain(rt *providerRT) bool {
+	if rt.row.Kind != KindOIDC || rt.row.Template == TemplateGoogle || rt.row.Template == TemplateApple {
+		return false
+	}
+	iss, err := url.Parse(rt.cfg.Issuer)
+	return err == nil && iss.Host != "accounts.google.com" && iss.Host != "appleid.apple.com"
+}
+
+// authTimeSkew is how far a provider's clock may be behind.
+const authTimeSkew = 2 * time.Minute
+
+// signedInBefore says whether the token tells of a sign-in made before the given time
+// (auth_time). One that does not say is not held against the person.
+func signedInBefore(claims map[string]json.RawMessage, begun time.Time) bool {
+	var at float64
+	if json.Unmarshal(claims["auth_time"], &at) != nil || at <= 0 {
+		return false
+	}
+	return time.Unix(int64(at), 0).Before(begun.Add(-authTimeSkew))
+}
+
 // ssoReverify verifies the session that asked, by the identity its person has at the
-// provider: theirs, one that signs in to the whole account, and had before the session.
+// provider: theirs, one that signs in to the whole account, and did before the session.
 func (s *Service) ssoReverify(ctx context.Context, rt *providerRT, c claimed, e *pendingEntry, sessionToken, ip string) error {
 	p, err := s.askingSession(ctx, rt, e, sessionToken)
 	if err != nil {
@@ -808,17 +858,19 @@ func (s *Service) ssoReverify(ctx context.Context, rt *providerRT, c claimed, e 
 	if !rt.allowedByGroups(c.groups) {
 		return notAllowed(&p.User)
 	}
+	// The account may have got a password since this began.
+	if ok, err := s.providerServes(ctx, p.User.ID, e.purpose); err != nil {
+		return err
+	} else if !ok || askAgain(rt) && signedInBefore(c.src.claims, e.expires.Add(-pendingTTL)) {
+		return ssoErr("expired")
+	}
 	l, err := store.FindLink(ctx, s.st.Q(), rt.row.ID, c.subject)
 	if errors.Is(err, store.ErrNotFound) || err == nil && l.UserID != p.User.ID {
 		return &ssoError{code: "different_account", user: &p.User}
 	} else if err != nil {
 		return err
 	}
-	scoped, err := store.LinkScoped(ctx, s.st.Q(), l.ID)
-	if err != nil {
-		return err
-	}
-	if !l.SignIn || scoped || !serves(p, e.purpose, l.Created) {
+	if !linkServes(p, e.purpose, l) {
 		return ssoErr("not_for_signin")
 	}
 	err = s.markReverified(ctx, p, ReverifySignIn, e.purpose, ip)

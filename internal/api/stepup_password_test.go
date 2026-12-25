@@ -3,6 +3,9 @@ package api_test
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -248,10 +251,29 @@ func TestAFirstPasswordIsVerifiedAtTheProvider(t *testing.T) {
 		}
 		wantForPassword(t, c.do("POST", "/api/account/password", newPass(1)))
 
-		before := c.session(t)
-		if loc, _ := finish(t, c, idp.beginAt(t, c, start, back, "sso", body).cb); loc != "/settings/security" || c.session(t) != before {
+		// The provider is asked for a new sign-in, and one that says it made none is refused.
+		says := func(at time.Time) { idp.idp.Mutate = func(m map[string]any) { m["auth_time"] = at.Unix() } }
+		says(a.clock.Now().Add(-time.Hour))
+		asked := idp.beginAt(t, c, start, back, "sso", body)
+		u, _ := url.Parse(asked.start.body["url"].(string))
+		if q := u.Query(); q.Get("prompt") != "login" || q.Get("max_age") != "0" {
+			t.Fatal(u)
+		}
+		if loc, _ := finish(t, c, asked.cb); loc != "/settings/security?reverify_error=expired" {
 			t.Fatal(loc)
 		}
+		wantForPassword(t, c.do("POST", "/api/account/password", newPass(1)))
+		says(a.clock.Now())
+		verify := func() {
+			t.Helper()
+			before := c.session(t)
+			if loc, _ := finish(t, c, idp.beginAt(t, c, start, back, "sso", body).cb); loc != "/settings/security" || c.session(t) != before {
+				t.Fatal(loc)
+			}
+		}
+		verify()
+		idp.idp.Mutate = nil // it does not say when: not refused for that
+		verify()
 		c.do("POST", "/api/account/password", newPass(1)).want(t, 204, "")
 		wantForPassword(t, c.do("POST", "/api/account/password", newPass(2)))
 		if r := c.do("GET", "/api/account", nil).want(t, 200, ""); r.body["hasPassword"] != true {
@@ -278,7 +300,9 @@ func TestThePasswordInTheAppOfAPerson(t *testing.T) {
 			t.Fatalf("%d %s", r.code, r.raw)
 		}
 
-		// At a provider: a ticket for the app, as to link one, and the page stays as it is.
+		// At a provider: a ticket for the app, as to link one, and the page stays as it is. Only without a password.
+		twin.do("POST", "/api/session/reverify/signin/start", obj{"provider": "acme-sso", "purpose": forPassword}).want(t, 404, "not_found")
+		a.noPassword(t, mustUserID(t, a, "duo"))
 		r := twin.do("POST", "/api/session/reverify/signin/start", obj{"provider": "acme-sso", "purpose": forPassword}).want(t, 200, "")
 		if r.body["url"] != nil || r.body["provider"] != "acme-sso" || len(r.resp.Cookies()) > 0 {
 			t.Fatal(r.raw)
@@ -329,5 +353,124 @@ func TestATemporaryPasswordIsReplaced(t *testing.T) {
 		c.do("GET", "/api/spaces", nil).want(t, 403, "password_change_required") // verifying lifts no hold
 		c.do("POST", "/api/account/password", newPass(2)).want(t, 204, "")
 		c.do("GET", "/api/spaces", nil).want(t, 200, "")
+	})
+}
+
+// noPassword takes the password of an account away, as of one that was made at a provider.
+func (a *acc) noPassword(t *testing.T, user string) {
+	t.Helper()
+	a.exec(t, `DELETE FROM passwords WHERE user_id = ?`, user)
+	a.auth.Forget(user)
+}
+
+// A browser may still be signed in at the provider, which then answers without a question: it does not stand in for a
+// password that the account has.
+func TestAProviderDoesNotStandInForThePassword(t *testing.T) {
+	t.Parallel()
+	idp := newIDPFor(t, "one")
+	idp.addUser("tang", testidp.Claims{"sub": "s-tang", "preferred_username": "tang", "email": "tang@example.test", "email_verified": true})
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		const start, back = "/api/session/reverify/signin/start", "/api/auth/oidc/one/callback"
+		body := map[string]any{"provider": "one", "purpose": forPassword}
+		admin := a.setup("root", pw)
+		admin.do("POST", "/api/admin/providers", idp.providerBody("one", nil)).want(t, 201, "")
+		c := a.addUser("tang", pw, "member")
+		finish(t, c, idp.beginAt(t, c, "/api/account/links/one/start", back, "tang", map[string]any{"purpose": "signin"}).cb)
+		a.clock.Advance(time.Second)
+		c = a.newClient("")
+		c.do("POST", "/api/login", good("tang")).want(t, 200, "")
+
+		if r := wantForPassword(t, c.do("POST", "/api/account/password", newPass(1))); waysOf(r) != "[password]" || r.body["signin"] != nil {
+			t.Fatal(r.raw)
+		}
+		c.do("POST", start, body).want(t, 404, "not_found")
+		// For anything else it is a way, as before.
+		if r := c.do("GET", "/api/session/reverify", nil).want(t, 200, ""); waysOf(r) != "[password signin]" {
+			t.Fatal(r.raw)
+		}
+
+		// Nor when the password came while the person was at the provider.
+		a.noPassword(t, mustUserID(t, a, "tang"))
+		at := idp.beginAt(t, c, start, back, "tang", body)
+		c.firstPassword(t, pw)
+		if loc, _ := finish(t, c, at.cb); loc != "/settings/security?reverify_error=expired" {
+			t.Fatal(loc)
+		}
+		wantForPassword(t, c.do("POST", "/api/account/password", newPass(1)))
+	})
+}
+
+// A link for repositories only, made before the session, is a way to sign in from when it was made one.
+func TestALinkVerifiesFromWhenItSignsIn(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
+		admin := a.setup("root", pw)
+		saveGitHub(t, a, admin, nil)
+		bob := a.addUser("bob", pw, "member")
+		a.fake.AddUser("other-gh")
+		ghLink(t, a, bob, "repos", "other-gh")
+		session := func() *client {
+			t.Helper()
+			a.clock.Advance(time.Second)
+			c := a.newClient("")
+			c.do("POST", "/api/login", good("bob")).want(t, 200, "")
+			a.clock.Advance(time.Second)
+			return c
+		}
+		c, later := session(), (*client)(nil)
+		ghLink(t, a, c, "signin", "other-gh")
+		later = session()
+		a.noPassword(t, mustUserID(t, a, "bob"))
+		offered := func(c *client) int {
+			t.Helper()
+			providers, _ := wantForPassword(t, c.do("POST", "/api/account/password", newPass(1))).body["signin"].([]any)
+			return len(providers)
+		}
+		body := map[string]any{"provider": "github", "purpose": forPassword}
+		if n := offered(c); n != 0 {
+			t.Fatalf("%d providers", n)
+		}
+		c.do("POST", "/api/session/reverify/signin/start", body).want(t, 404, "not_found")
+		if n := offered(later); n != 1 {
+			t.Fatalf("%d providers", n)
+		}
+		later.do("POST", "/api/session/reverify/signin/start", body).want(t, 200, "")
+	})
+}
+
+// slowBody does something before it is read: after the request was let in.
+type slowBody struct {
+	before func()
+	io.Reader
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	if f := b.before; f != nil {
+		b.before = nil
+		f()
+	}
+	return b.Reader.Read(p)
+}
+
+// A request of a held session that was let in before the change, and read after it, does not change the password again.
+func TestAHeldSessionChoosesItsPasswordOnce(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		a.addUser("tang", pw, "member")
+		root.reverify(t)
+		root.do("POST", "/api/users/"+mustUserID(t, a, "tang")+"/password", map[string]any{"password": "temporary-pass-1"}).want(t, 204, "")
+		c := a.newClient("")
+		c.do("POST", "/api/login", map[string]any{"identifier": "tang", "password": "temporary-pass-1"}).want(t, 200, "")
+		d := a.newClient("")
+		for k, v := range c.cookies {
+			d.cookies[k] = v
+		}
+		wantForPassword(t, d.do("POST", "/api/account/password", io.Reader(&slowBody{func() {
+			c.do("POST", "/api/account/password", newPass(1)).want(t, 204, "")
+			c.do("GET", "/api/spaces", nil).want(t, 200, "")
+		}, strings.NewReader(`{"new":"the password of another"}`)})))
+		a.newClient("").do("POST", "/api/login", map[string]any{"identifier": "tang", "password": "the password of another"}).want(t, 401, "")
+		a.newClient("").do("POST", "/api/login", map[string]any{"identifier": "tang", "password": "a brand new password 1"}).want(t, 200, "")
 	})
 }

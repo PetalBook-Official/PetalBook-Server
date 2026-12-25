@@ -597,6 +597,14 @@ func ReleaseSession(ctx context.Context, q Q, id string) (bool, error) {
 	return n > 0, err
 }
 
+// SessionHold says whether a session is held, and by the method of what (sessions.method): asked in a
+// transaction that has the session's row locked, it holds for the rest of it.
+func SessionHold(ctx context.Context, q Q, id string) (held bool, method string, err error) {
+	var n int64
+	err = q.QueryRow(ctx, `SELECT held, method FROM sessions WHERE id = ?`, id).Scan(&n, &method)
+	return n != 0, method, mapNoRows(err)
+}
+
 // HoldSessionForPasskey keeps a session held, now for a passkey: its method
 // becomes "password" (the sign-in it was), which is no hold for a new password.
 func HoldSessionForPasskey(ctx context.Context, q Q, id string) error {
