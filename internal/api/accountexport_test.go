@@ -141,12 +141,12 @@ func TestAccountDataIsMadeAsAJobAndHoldsTheFiles(t *testing.T) {
 			t.Fatalf("headers: %q", cd)
 		}
 		files := unzipped(t, []byte(dl.raw))
-		for _, name := range []string{"account.json", "memberships.json", "notifications.json", "sign-ins.json", "todos.json", "README.txt"} {
+		for _, name := range []string{"account.json", "memberships.json", "notifications.json", "sign-ins.json", "todos.json", "blocks.json", "README.txt"} {
 			if _, ok := files[name]; !ok {
 				t.Fatalf("no %s in %v", name, files)
 			}
 		}
-		if len(files) != 6 {
+		if len(files) != 7 {
 			t.Fatalf("files: %v", files)
 		}
 		if !strings.Contains(files["README.txt"], "English") || !strings.Contains(files["README.txt"], "中文") || !strings.Contains(files["README.txt"], "Export each space") {
