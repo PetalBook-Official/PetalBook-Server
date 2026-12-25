@@ -721,7 +721,9 @@ CREATE TABLE space_publish (
   gh_domain   TEXT COLLATE "C" NOT NULL DEFAULT '',
   gh_user     TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- The public title the word filter last let through: another one in the section is looked at before it is shown.
-  title_ok    TEXT COLLATE "C" NOT NULL DEFAULT ''
+  title_ok    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Set with a public title or address that has flagged words, emptied when they are reported.
+  flag_due    TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 -- A row with no slug is a takedown of a space that has no public name (it holds until lifted),
 -- or a space that publishes to GitHub Pages alone.

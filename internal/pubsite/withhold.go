@@ -210,8 +210,12 @@ func (s *Service) withhold(ctx context.Context, sp *space.Space, site store.Publ
 }
 
 // titleShown is the section's public title when the filter lets it through, else "": the public name of the space then
-// stands for it. One that was let through is not looked at again.
+// stands for it. One that was let through is not looked at again; the report of its flagged words, or the address's, is
+// made now when it is still due.
 func (s *Service) titleShown(ctx context.Context, site store.PublishSite, cfg space.PublishConfig) (string, error) {
+	if site.FlagDue != "" {
+		s.queueFlag(site.SpaceID, "")
+	}
 	if s.opt.Filter == nil || cfg.Title == "" || cfg.Title == site.TitleOK {
 		return cfg.Title, nil
 	}
@@ -223,12 +227,16 @@ func (s *Service) titleShown(ctx context.Context, site store.PublishSite, cfg sp
 	if len(found.Refused) > 0 {
 		return "", nil
 	}
+	due := ""
+	if len(found.Flagged) > 0 {
+		due = store.NewNotificationID(s.opt.Now())
+	}
 	if moderation.Clean(cfg.Title) == cfg.Title { // else the database does not take it, and it is looked at each time
-		if err := store.SetTitleOK(ctx, s.opt.Store.Q(), site.SpaceID, cfg.Title); err != nil {
+		if err := store.SetTitleOK(ctx, s.opt.Store.Q(), site.SpaceID, cfg.Title, due); err != nil {
 			return "", err
 		}
 	}
-	if len(found.Flagged) > 0 {
+	if due != "" {
 		s.queueFlag(site.SpaceID, "")
 	}
 	return cfg.Title, nil
@@ -320,7 +328,8 @@ func (s *Service) checkSection(ctx context.Context, tenant string, cur *space.Pu
 type flagKey struct{ space, page string }
 
 // queueFlag has a page's flagged words reported in the background (page "": the public title and address), one at a time.
-// What a stop of the server leaves is found again by the next rendering, as the row does not have the words as flagged.
+// What a stop of the server or an error leaves is found again by the next rendering: a page's row does not have the words
+// as flagged, and the space's has the report as due.
 func (s *Service) queueFlag(spaceID, pageID string) {
 	if s.opt.Flagged == nil {
 		return
@@ -369,9 +378,49 @@ func (s *Service) runFlags() {
 	}
 }
 
+// flagSection has the flagged words of the public title and address reported, and notes that they are.
+func (s *Service) flagSection(ctx context.Context, spaceID string) error {
+	q := s.opt.Store.Q()
+	// SetSection writes the row before the section: what is due is read when both are written.
+	l := s.spaceLock(spaceID)
+	l.Lock()
+	site, err := store.PublishOfSpace(ctx, q, spaceID)
+	l.Unlock()
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	sp, release, err := s.opt.Spaces.AcquireQuiet(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	cfg := sectionShown(sp)
+	rules, err := s.opt.Filter.RulesOf(ctx, site.Tenant)
+	if err != nil {
+		return err
+	}
+	found := rules.Check(moderation.Text{Field: "title", Value: cfg.Title}, moderation.Text{Field: "slug", Value: cfg.Slug})
+	if len(found.Flagged) > 0 {
+		if err := s.opt.Flagged(ctx, Flag{SpaceID: spaceID, Tenant: site.Tenant, Slug: site.Slug, Title: cfg.Title,
+			Words: moderation.WordsOf(found.Flagged), Entries: moderation.EntriesOf(found.Flagged), OwnOnly: found.OwnOnly}); err != nil {
+			return err
+		}
+	}
+	if site.FlagDue == "" {
+		return nil
+	}
+	return store.ClearFlagDue(ctx, q, spaceID, site.FlagDue)
+}
+
 // flag has the flagged words of a page's version reported, and notes them on the row. It holds no lock: a version that
 // changed meanwhile is left to its own rendering.
 func (s *Service) flag(ctx context.Context, spaceID, pageID string) error {
+	if pageID == "" {
+		return s.flagSection(ctx, spaceID)
+	}
 	q := s.opt.Store.Q()
 	site, err := store.PublishOfSpace(ctx, q, spaceID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -391,14 +440,6 @@ func (s *Service) flag(ctx context.Context, spaceID, pageID string) error {
 		return err
 	}
 	f := Flag{SpaceID: spaceID, Tenant: site.Tenant, PageID: pageID, Slug: site.Slug}
-	if pageID == "" {
-		found := rules.Check(moderation.Text{Field: "title", Value: cfg.Title}, moderation.Text{Field: "slug", Value: cfg.Slug})
-		if len(found.Flagged) == 0 {
-			return nil
-		}
-		f.Title, f.Words, f.Entries, f.OwnOnly = cfg.Title, moderation.WordsOf(found.Flagged), moderation.EntriesOf(found.Flagged), found.OwnOnly
-		return s.opt.Flagged(ctx, f)
-	}
 	row, err := store.PublicPageRow(ctx, q, spaceID, pageID)
 	if errors.Is(err, store.ErrNotFound) || err == nil && (row.Matched != "" || within(lines(row.Flags), lines(row.Flagged))) {
 		return nil

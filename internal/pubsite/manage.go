@@ -336,7 +336,13 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 			return nil, err
 		}
 	}
-	if err := store.PutPublishGithub(ctx, q, spaceID, c.Slug, c.Site, row); err != nil {
+	if err := store.Atomically(ctx, q, func(q store.Q) error {
+		err := store.PutPublishGithub(ctx, q, spaceID, c.Slug, c.Site, row)
+		if err == nil && flagged {
+			err = store.SetFlagDue(ctx, q, spaceID, store.NewNotificationID(s.opt.Now()))
+		}
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	got, err := h.Space.SetPublish(by, &c)

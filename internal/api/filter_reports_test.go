@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/store"
 )
 
@@ -143,6 +144,77 @@ func TestWhoHandlesWhatAnOrganisationsWordsFlag(t *testing.T) {
 		publishPage(t, a, f.admB, own, mkPage(t, f.admB, own, "Three", "zzours", nil), "")
 		if site := filterReportsOf(t, f.root); len(site) != 2 {
 			t.Fatalf("%v", site)
+		}
+	})
+}
+
+// A report about the public title or address that could not be written is written after a later rendering.
+func TestAFlaggedTitleOrAddressIsNotForgotten(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newFltFx(t, a)
+		id := mkPage(t, f.owner, f.sid, "Welcome", "fine", nil)
+		publishPage(t, a, f.owner, f.sid, id, "")
+		// While fn runs no report can be written, as when the server stops or the database is busy.
+		without := func(fn func()) {
+			t.Helper()
+			a.h.WaitPublic()
+			for i, stmt := range []string{`ALTER TABLE reports RENAME TO reports_away`, `ALTER TABLE reports_away RENAME TO reports`} {
+				if _, err := a.st.Q().Exec(ctxBG, stmt); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 {
+					fn()
+					a.h.WaitPublic()
+				}
+			}
+			if rs := f.filterReports(); len(rs) != 0 {
+				t.Fatalf("reported while no report could be: %v", rs)
+			}
+		}
+		n := 0
+		reported := func(want string) {
+			t.Helper()
+			n++
+			f.save(id, "Welcome", strings.Repeat("fine ", n+1))
+			rs := f.filterReports()
+			if len(rs) != 1 || rs[0]["kind"] != "publisher" || strings.Join(entriesOfReport(rs[0]), "/") != want {
+				t.Fatalf("%s: %v", want, rs)
+			}
+			if row, err := store.GetPublish(ctxBG, a.st.Q(), f.sid); err != nil || row.FlagDue != "" {
+				t.Fatalf("%+v %v", row, err)
+			}
+			wantClosed(t, f.root, rs[0]["id"].(string), []string{"warn"})
+		}
+		pull := func(title string) {
+			t.Helper()
+			sp, release, err := a.mgr.Acquire(ctxBG, f.sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			cfg := *sp.Publish()
+			cfg.Title = title
+			if _, err := sp.SetPublish(space.Author{}, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if err := sp.Flush(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		without(func() { pull("Pulled zzflag") })
+		if got := a.wantPage(t, "/p/handbook/", 200); !strings.Contains(got, "Pulled zzflag") {
+			t.Fatal(got)
+		}
+		reported("zzflag")
+		without(func() { goPublic(t, f.owner, f.sid, "handbook", map[string]any{"title": "Our 待查示例"}) })
+		reported("待查示例")
+		without(func() { goPublic(t, f.owner, f.sid, "my-zzflag", map[string]any{"title": "Fine"}) })
+		reported("zzflag")
+		// Reported once, whatever is rendered later.
+		f.save(id, "Welcome", "the last")
+		if rs := f.filterReports(); len(rs) != 0 {
+			t.Fatalf("%v", rs)
 		}
 	})
 }

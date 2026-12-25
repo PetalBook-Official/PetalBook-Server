@@ -255,14 +255,32 @@ func TestAWithheldPageIsFoundByNoRequest(t *testing.T) {
 			t.Fatalf("%+v", p)
 		}
 		// The title let through stays with the row when the settings are saved.
-		if err := store.SetTitleOK(ctx, q, "S1", "Title"); err != nil {
+		if err := store.SetTitleOK(ctx, q, "S1", "Title", ""); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutPublish(ctx, q, "S1", "h2", true); err != nil {
 			t.Fatal(err)
 		}
-		if r, _ := store.GetPublish(ctx, q, "S1"); r.TitleOK != "Title" || r.Slug != "h2" {
+		if r, _ := store.GetPublish(ctx, q, "S1"); r.TitleOK != "Title" || r.Slug != "h2" || r.FlagDue != "" {
 			t.Fatalf("%+v", r)
+		}
+		// A report that is due stays so until that very one is written.
+		for i, step := range []struct {
+			do   func() error
+			want string
+		}{
+			{func() error { return store.SetTitleOK(ctx, q, "S1", "Title 2", "d1") }, "d1"},
+			{func() error { return store.SetTitleOK(ctx, q, "S1", "Title 3", "") }, "d1"},
+			{func() error { return store.SetFlagDue(ctx, q, "S1", "d2") }, "d2"},
+			{func() error { return store.ClearFlagDue(ctx, q, "S1", "d1") }, "d2"},
+			{func() error { return store.ClearFlagDue(ctx, q, "S1", "d2") }, ""},
+		} {
+			if err := step.do(); err != nil {
+				t.Fatal(err)
+			}
+			if r, err := store.GetPublish(ctx, q, "S1"); err != nil || r.FlagDue != step.want {
+				t.Fatalf("step %d: %+v %v", i, r, err)
+			}
 		}
 	})
 }

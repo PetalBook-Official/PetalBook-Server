@@ -47,9 +47,11 @@ type PublishRow struct {
 	Github    GithubTarget
 	// TitleOK is the public title the word filter last let through.
 	TitleOK string
+	// FlagDue is not empty while flagged words of the public title or address are to be reported (SetFlagDue).
+	FlagDue string
 }
 
-const publishCols = `p.space_id, p.slug, p.site, COALESCE(d.down_at, 0), COALESCE(d.down_by, ''), COALESCE(d.down_reason, ''), COALESCE(d.layer, ''), p.gh_repo, p.gh_branch, p.gh_via, p.gh_domain, p.gh_user, p.title_ok`
+const publishCols = `p.space_id, p.slug, p.site, COALESCE(d.down_at, 0), COALESCE(d.down_by, ''), COALESCE(d.down_reason, ''), COALESCE(d.layer, ''), p.gh_repo, p.gh_branch, p.gh_via, p.gh_domain, p.gh_user, p.title_ok, p.flag_due`
 
 // publishFrom joins a space's row with its takedown, which is kept apart (publish_takedowns).
 const publishFrom = `space_publish p LEFT JOIN publish_takedowns d ON d.space_id = p.space_id`
@@ -67,7 +69,7 @@ func GetPublish(ctx context.Context, q Q, spaceID string) (PublishRow, error) {
 	var r PublishRow
 	var site int64
 	err := q.QueryRow(ctx, `SELECT `+publishCols+` FROM `+publishFrom+` WHERE p.space_id = ?`, spaceID).
-		Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.TitleOK)
+		Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.TitleOK, &r.FlagDue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -91,7 +93,7 @@ func PublishOfSpace(ctx context.Context, q Q, spaceID string) (PublishSite, erro
 func scanSite(row *sql.Row) (PublishSite, error) {
 	var r PublishSite
 	var site, disabled, archived int64
-	err := row.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.TitleOK, &r.Tenant, &disabled, &archived)
+	err := row.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.TitleOK, &r.FlagDue, &r.Tenant, &disabled, &archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -300,9 +302,23 @@ func SetPageFlagged(ctx context.Context, q Q, spaceID, pageID, flagged string) e
 	return err
 }
 
-// SetTitleOK notes the public title the word filter let through.
-func SetTitleOK(ctx context.Context, q Q, spaceID, title string) error {
-	_, err := q.Exec(ctx, `UPDATE space_publish SET title_ok = ? WHERE space_id = ?`, title, spaceID)
+// SetTitleOK notes the public title the word filter let through, and with due, when not "", that its flagged words are
+// to be reported.
+func SetTitleOK(ctx context.Context, q Q, spaceID, title, due string) error {
+	_, err := q.Exec(ctx, `UPDATE space_publish SET title_ok = ?, flag_due = CASE WHEN ? <> '' THEN ? ELSE flag_due END WHERE space_id = ?`, title, due, due, spaceID)
+	return err
+}
+
+// SetFlagDue notes that flagged words of the space's public title or address are to be reported. due is a new id each
+// time, so that a report that was on its way settles only what it was made for (ClearFlagDue).
+func SetFlagDue(ctx context.Context, q Q, spaceID, due string) error {
+	_, err := q.Exec(ctx, `UPDATE space_publish SET flag_due = ? WHERE space_id = ?`, due, spaceID)
+	return err
+}
+
+// ClearFlagDue notes that the report due was written, or is not needed; a later one stays due.
+func ClearFlagDue(ctx context.Context, q Q, spaceID, due string) error {
+	_, err := q.Exec(ctx, `UPDATE space_publish SET flag_due = '' WHERE space_id = ? AND flag_due = ?`, spaceID, due)
 	return err
 }
 
@@ -490,7 +506,7 @@ func PublishRowsOf(ctx context.Context, q Q, ids []string) (map[string]PublishRo
 	for rows.Next() {
 		var r PublishRow
 		var site int64
-		if err := rows.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.TitleOK); err != nil {
+		if err := rows.Scan(&r.SpaceID, &r.Slug, &site, &r.DownAt, &r.DownBy, &r.DownReason, &r.DownLayer, &r.Github.Repo, &r.Github.Branch, &r.Github.Via, &r.Github.Domain, &r.Github.User, &r.TitleOK, &r.FlagDue); err != nil {
 			return nil, err
 		}
 		r.Site = site != 0
