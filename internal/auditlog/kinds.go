@@ -186,6 +186,8 @@ var registered = []Kind{
 	{Name: "report_closed", Category: Admin, Sensitive: true},
 	{Name: "report_held", Category: Admin},
 	{Name: "report_overturned", Category: Admin},
+	// The words of the word filter were changed: which list, how many, and the first of them.
+	{Name: "moderation_words_changed", Category: Admin},
 	{Name: "profile_cleared", Category: Admin, Sensitive: true},
 	{Name: "role_from_idp", Category: Admin},
 	{Name: "groups_claim_missing", Category: Admin},
@@ -282,6 +284,8 @@ var registered = []Kind{
 	{Name: "publishing_taken_down", Sensitive: true, Category: Admin},
 	{Name: "publishing_takedown_lifted", Category: Admin},
 	{Name: "publishing_failed", Category: Admin},
+	// A public page is no longer shown, since its latest version has a word the filter refuses (the page, the words).
+	{Name: "publishing_withheld", Category: Admin},
 	{Name: "pages_left_on_github", Category: Admin},
 	// A space's icon was set or removed (3.9).
 	{Name: "space_icon_changed", Category: Admin},

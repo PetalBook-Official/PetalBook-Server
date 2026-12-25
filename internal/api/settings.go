@@ -126,6 +126,9 @@ func (s *server) adminGetSettings(c *call) {
 	}
 	out := []siteSettingResp{}
 	for _, d := range s.settings.Defs() {
+		if d.OwnRoute != "" {
+			continue
+		}
 		e := eff[d.Key]
 		out = append(out, siteSettingResp{d.Key, d.Kind, d.Layers, e.Site, d.Choices, d.ForTenant, d.ServerWide, d.Strict, d.TenantDefault != nil})
 	}
@@ -344,7 +347,7 @@ func (s *server) tenantSettingsOf(ctx context.Context, tenant string, showSetBy 
 	}
 	out := []tenantSettingResp{}
 	for _, d := range s.settings.Defs() {
-		if !d.PerTenant() {
+		if !d.PerTenant() || d.OwnRoute != "" {
 			continue
 		}
 		e := eff[d.Key]

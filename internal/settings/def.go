@@ -165,6 +165,17 @@ type Def struct {
 	// site's own people (the default tenant) only and never flows into a
 	// tenant (registration.mode). The tenant layer shows it as the site's.
 	TenantDefault any
+	// OwnRoute, when set, is the only route that reads and writes the setting (Change of a document): it is in no
+	// list of the settings, and the generic writes of a layer, a rule and a plan refuse it.
+	OwnRoute string
+}
+
+// refuseGeneric is the error of a generic write of a setting with a route of its own; nil for any other.
+func (d *Def) refuseGeneric() error {
+	if d.OwnRoute == "" {
+		return nil
+	}
+	return bad("%s is changed with PATCH %s only", d.Key, d.OwnRoute)
 }
 
 // looser reports whether v is looser than above under the key's strictness;
