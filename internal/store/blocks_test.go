@@ -67,6 +67,9 @@ func invite(st *store.Store, space, user, by string) (ok bool, err error) {
 		if err := store.LockPeopleShared(ctx, q, []string{user}); err != nil {
 			return err
 		}
+		if err := store.DropLapsedInvites(ctx, q, space); err != nil {
+			return err
+		}
 		var err error
 		ok, err = store.InviteToSpace(ctx, q, space, user, "editor", by, blockT0)
 		return err
@@ -215,6 +218,7 @@ func TestSpaceInviteRows(t *testing.T) {
 		if got := names(store.ListInvitesOfSpace(ctx, q, "HOME")); got != "HOME:a:b" {
 			t.Fatal(got)
 		}
+		exec(t, st, `UPDATE space_members SET role = 'owner' WHERE space_id = 'HOME2' AND user_id = 'b'`)
 		mustInvite(t, st, "HOME2", "a", "b", true)
 		if got := names(store.ListInvitesOfPerson(ctx, q, "a", 200)); got != "HOME2:a:b HOME:a:b" {
 			t.Fatal(got)
@@ -224,6 +228,7 @@ func TestSpaceInviteRows(t *testing.T) {
 			{`UPDATE spaces SET disabled = 1 WHERE id = 'HOME'`, `UPDATE spaces SET disabled = 0 WHERE id = 'HOME'`},
 			{`UPDATE users SET disabled = 1 WHERE id = 'b'`, `UPDATE users SET disabled = 0 WHERE id = 'b'`},
 			{`UPDATE users SET deleted_at = 1 WHERE id = 'b'`, `UPDATE users SET deleted_at = NULL WHERE id = 'b'`},
+			{`UPDATE space_members SET role = 'editor' WHERE space_id = 'HOME' AND user_id = 'b'`, `UPDATE space_members SET role = 'owner' WHERE space_id = 'HOME' AND user_id = 'b'`},
 			{`INSERT INTO person_blocks(user_id, blocked, created) VALUES ('a', 'b', 1)`, `DELETE FROM person_blocks WHERE user_id = 'a'`},
 			{`INSERT INTO tenant_members(tenant_id, user_id, role, state, via, joined) VALUES ('` + tenB + `', 'a', 'member', 'active', 'admin', 1)`, `DELETE FROM tenant_members WHERE user_id = 'a' AND tenant_id = '` + tenB + `'`},
 		} {
@@ -254,6 +259,42 @@ func TestSpaceInviteRows(t *testing.T) {
 		}))
 		if inviteRows(t, st) != 0 {
 			t.Fatal("an invitation of a member is left")
+		}
+	})
+}
+
+// An invitation lasts while who sent it could send it: as an owner themselves or
+// through a group. One that lapsed is nowhere, and does not stand in the way.
+func TestInvitesLapseWithTheirSender(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		blockWorld(t, st)
+		q := st.Q()
+		noErr(t, store.InsertGroup(ctx, q, store.Group{ID: "G", Name: "Owners", Source: "local", Created: blockT0, Updated: blockT0}))
+		exec(t, st, `INSERT INTO group_members(group_id, user_id, created) VALUES ('G', 'c', 1)`)
+		exec(t, st, `INSERT INTO space_groups(space_id, group_id, role, created) VALUES ('HOME', 'G', 'owner', 1)`)
+		mustInvite(t, st, "HOME", "a", "c", true)
+		mustInvite(t, st, "HOME", "d", "b", true)
+		holds := func(want bool) {
+			t.Helper()
+			_, err := store.SpaceInviteFor(ctx, q, "HOME", "a")
+			l, lerr := store.ListInvitesOfSpace(ctx, q, "HOME")
+			s, _, serr := store.StandingByUsername(ctx, q, "HOME", "b", "user-a", false)
+			noErr(t, errors.Join(lerr, serr))
+			if (err == nil) != want || (len(l) == 2) != want || s.Invited != want {
+				t.Fatalf("%v, %d of the space, %+v, want %v", err, len(l), s, want)
+			}
+		}
+		holds(true)
+		exec(t, st, `DELETE FROM group_members WHERE group_id = 'G'`)
+		holds(false)
+		mustInvite(t, st, "HOME", "a", "b", true)
+		holds(true)
+		// The change of a member takes the rows with it.
+		noErr(t, store.AddMember(ctx, q, "HOME", "e", "owner", blockT0))
+		noErr(t, st.Tx(ctx, func(q store.Q) error { return store.SetMemberRole(ctx, q, "HOME", "b", "viewer") }))
+		if n := inviteRows(t, st); n != 0 {
+			t.Fatalf("%d rows left", n)
 		}
 	})
 }
@@ -411,6 +452,16 @@ func TestStandings(t *testing.T) {
 		if mail("a@example.test") || !strings.HasPrefix(by("user-a"), "false") {
 			t.Fatal("a disabled account")
 		}
+		// But whom one blocked oneself, whatever became of them: that and nothing else.
+		block(t, st, "b", "a")
+		block(t, st, "b", "f")
+		if got := by("user-a") + by("user-f"); got != "truea-minetruef-mine" || mail("a@example.test") {
+			t.Fatal(got)
+		}
+		if l, err := store.Standings(ctx, q, "HOME", "b", []string{"a", "f"}); err != nil || len(l) != 2 || !l["a"].Gone || !l["f"].Gone {
+			t.Fatal(l, err)
+		}
+		exec(t, st, `DELETE FROM person_blocks WHERE user_id = 'b' AND blocked IN ('a', 'f')`)
 		l, err := store.Standings(ctx, q, "HOME", "b", []string{"c", "d", "f", "a", "nobody"})
 		if err != nil || len(l) != 2 || !l["d"].Mine || !l["c"].Known {
 			t.Fatal(l, err)

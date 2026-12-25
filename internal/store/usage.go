@@ -432,9 +432,13 @@ func firstOwnerOf(ctx context.Context, q Q, spaceID string) (string, error) {
 // from one row to the other. It is called after every change of who owns a
 // space, in the same transaction, and may be called any number of times. It
 // takes the space's lock first (as every change of members does), so two
-// changes of one space are one after the other.
+// changes of one space are one after the other. The invitations of who owns the
+// space no longer go with it (DropLapsedInvites).
 func settleOwner(ctx context.Context, q Q, spaceID string) error {
 	if err := LockSpace(ctx, q, spaceID); err != nil {
+		return err
+	}
+	if err := DropLapsedInvites(ctx, q, spaceID); err != nil {
 		return err
 	}
 	r, err := readSpaceUsage(ctx, q, spaceID)

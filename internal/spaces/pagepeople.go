@@ -249,14 +249,13 @@ func (m *Manager) AddPagePeople(ctx context.Context, actorID string, h *Handle, 
 	var mails []PageAdd
 	var fail, blocked error
 	found := make([]store.PersonRef, len(adds))
+	gone := make([]bool, len(adds)) // disabled, and found because the actor blocked them
 	ids := make([]string, len(adds))
 	for i, a := range adds {
 		p := &found[i]
 		switch {
-		case a.ID != "":
-			*p, err = store.PersonByID(ctx, q, a.ID)
-		case a.Username != "":
-			*p, err = store.PersonByUsername(ctx, q, a.Username)
+		case a.ID != "" || a.Username != "":
+			*p, gone[i], err = store.PersonToShare(ctx, q, actorID, a.ID, a.Username)
 		case hasOrg(st) && rule.ShowEmails:
 			var c store.Colleague
 			c, err = store.ColleagueByEmail(ctx, q, st.TenantID, a.Key)
@@ -289,6 +288,12 @@ func (m *Manager) AddPagePeople(ctx context.Context, actorID string, h *Handle, 
 			}
 		}
 		_, on := had[p.ID]
+		off = off || gone[i]
+		if off && mine[p.ID] && !on {
+			// Whom the actor blocked is told as that, as somebody outside who blocked them
+			// too is: never what became of the account.
+			in, off = false, false
+		}
 		stranger := p.ID != "" && !in && !on
 		if p.ID == "" || off || stranger && theirs[p.ID] && !mine[p.ID] {
 			if fail == nil {

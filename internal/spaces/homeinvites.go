@@ -47,9 +47,18 @@ func invites(h *Handle) bool {
 // not block them. A member of the space is in its list.
 func free(s store.Standing) bool { return s.Member || s.Known && !s.Theirs }
 
+// byAddress is a standing found by an address: that it is the address of somebody who
+// blocked the caller is not said, also when the caller blocked them.
+func byAddress(s store.Standing) store.Standing {
+	s.Mine = s.Mine && !s.Theirs
+	return s
+}
+
 // standingAnswer is the one rule that makes an answer of how a person stands to who
 // names them; nil: they can be invited. ErrUserNotFound is also the answer for a
-// person who blocked the caller, and nothing of them may be told with it.
+// person who blocked the caller, and nothing of them may be told with it. Whom the
+// caller blocked is ErrBlockedPerson whatever became of them (store.Standing.Gone) and
+// whomever they blocked: it says what the caller's own list says.
 func standingAnswer(s store.Standing, found bool) error {
 	switch {
 	case !found:
@@ -136,7 +145,11 @@ func (m *Manager) lockInvites(ctx context.Context, q store.Q, h *Handle, ids []s
 		return err
 	}
 	m.at("space.invite.locked")
-	return store.LockPeopleShared(ctx, q, ids)
+	if err := store.LockPeopleShared(ctx, q, ids); err != nil {
+		return err
+	}
+	// After the people, as a block takes its person and then their invitations.
+	return store.DropLapsedInvites(ctx, q, h.Info.ID)
 }
 
 // lateAnswer says why an invitation was not written: what changed since the person
@@ -167,6 +180,8 @@ func (m *Manager) inviteBatch(ctx context.Context, h *Handle, actorID string, ro
 	for _, r := range res {
 		if r.Hit != nil {
 			ids = append(ids, r.Hit.ID)
+		} else if r.named != "" { // for a block of the caller's
+			ids = append(ids, r.named)
 		}
 	}
 	people, err := store.Standings(ctx, q, h.Info.ID, actorID, ids)
@@ -189,6 +204,12 @@ func (m *Manager) inviteBatch(ctx context.Context, h *Handle, actorID string, ro
 		found := false
 		if hit := res[i].Hit; hit != nil {
 			p, found = people[hit.ID]
+		} else if id := res[i].named; id != "" {
+			p, found = people[id]
+			found = found && p.Gone
+		}
+		if asked[i].Email != "" {
+			p = byAddress(p)
 		}
 		if (!found || !free(p)) && !counted[asked[i]] {
 			counted[asked[i]] = true
@@ -287,6 +308,9 @@ func (m *Manager) inviteBatch(ctx context.Context, h *Handle, actorID string, ro
 			}
 			for _, i := range late {
 				p, found := now[out[i].UserID]
+				if asked[i].Email != "" {
+					p = byAddress(p)
+				}
 				answer := standingAnswer(p, found)
 				if answer == nil {
 					answer = ErrUserNotFound
@@ -544,7 +568,8 @@ func (m *Manager) namesOpen(ctx context.Context, userID string, st store.PageSta
 
 // BlockByKey is BlockPerson for a whole username or address: a username finds any
 // account that is not disabled, an address a person of the personal home.
-// ErrUserNotFound also for one who blocked the person and whom they did not.
+// ErrUserNotFound also for one who blocked the person. Whom they blocked already is
+// answered as that by username, whatever became of the account, and not by address.
 func (m *Manager) BlockByKey(ctx context.Context, userID string, key PersonKey, spend Spend) (Blocked, error) {
 	if m.single != nil {
 		return Blocked{}, ErrNotFound
@@ -555,6 +580,7 @@ func (m *Manager) BlockByKey(ctx context.Context, userID string, key PersonKey, 
 	var err error
 	if key.Email != "" {
 		p, found, err = store.StandingByEmail(ctx, q, "", userID, key.Email)
+		p = byAddress(p)
 	} else {
 		p, found, err = store.StandingByUsername(ctx, q, "", userID, key.Username, true)
 	}
@@ -592,7 +618,7 @@ func (m *Manager) FindInHome(ctx context.Context, userID string, key PersonKey, 
 			return nil, err
 		}
 	}
-	if !found || p.Theirs {
+	if !found || p.Theirs || p.Gone {
 		return nil, nil
 	}
 	return []store.PersonRef{p.PersonRef}, nil

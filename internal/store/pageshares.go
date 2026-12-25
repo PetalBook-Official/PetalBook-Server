@@ -473,19 +473,26 @@ func ColleagueByEmail(ctx context.Context, q Q, tenant, key string) (Colleague, 
 	return Colleague{}, ErrNotFound
 }
 
-// PersonByUsername and PersonByID are an account that can sign in; ErrNotFound for every other.
+// PersonByUsername is an account that can sign in; ErrNotFound for every other.
 func PersonByUsername(ctx context.Context, q Q, username string) (PersonRef, error) {
-	return personBy(ctx, q, "username", username)
-}
-
-func PersonByID(ctx context.Context, q Q, id string) (PersonRef, error) {
-	return personBy(ctx, q, "id", id)
-}
-
-func personBy(ctx context.Context, q Q, col, v string) (PersonRef, error) {
 	var p PersonRef
-	err := q.QueryRow(ctx, `SELECT id, username, name FROM users WHERE `+col+` = ? AND deleted_at IS NULL AND disabled = 0`, v).Scan(&p.ID, &p.Username, &p.Name)
+	err := q.QueryRow(ctx, `SELECT id, username, name FROM users WHERE username = ? AND deleted_at IS NULL AND disabled = 0`, username).Scan(&p.ID, &p.Username, &p.Name)
 	return p, mapNoRows(err)
+}
+
+// PersonToShare is the account with the id, or else the username, for me to share a
+// page with: one that can sign in, and one me blocked also when it is disabled (gone),
+// so that their own block answers alike whatever became of the person. One statement
+// whoever it is.
+func PersonToShare(ctx context.Context, q Q, me, id, username string) (p PersonRef, gone bool, err error) {
+	col, v := "id", id
+	if id == "" {
+		col, v = "username", username
+	}
+	var off int64
+	err = q.QueryRow(ctx, `SELECT u.id, u.username, u.name, u.disabled FROM users u WHERE u.`+col+` = ? AND u.deleted_at IS NULL
+		AND (u.disabled = 0 OR EXISTS (SELECT 1 FROM person_blocks b WHERE b.user_id = ? AND b.blocked = u.id))`, v, me).Scan(&p.ID, &p.Username, &p.Name, &off)
+	return p, off != 0, mapNoRows(err)
 }
 
 // EmailHolder is the account that holds the address (EmailKey) verified and can

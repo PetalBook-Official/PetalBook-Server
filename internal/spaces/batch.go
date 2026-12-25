@@ -76,6 +76,7 @@ type BatchResult struct {
 type Resolved struct {
 	Hit    *store.PersonHit
 	Status string
+	named  string // the id of whoever has the username, in any state; "" for an address
 }
 
 // ResolveKeys looks the keys up (a key with an @ is an address, any other a
@@ -144,6 +145,7 @@ func lookUp(ctx context.Context, q store.Q, tenant string, keys []string) ([]Res
 			ok = ok && h.Held
 		} else {
 			h, ok = byName[asked[i].Username]
+			out[i].named = h.ID
 		}
 		switch {
 		case !ok:

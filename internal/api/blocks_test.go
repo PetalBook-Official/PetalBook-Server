@@ -143,6 +143,133 @@ func TestABlockIsAsNobody(t *testing.T) {
 	})
 }
 
+// Whoever is blocked and blocks back learns nothing by it: with their own block, and
+// after it, one who blocked them answers as one whose account is disabled, on every way.
+func TestBlockingBackTellsNothing(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newBlockFx(t, a)
+		f.root.putSetting("sharing.newPeoplePerHour", 4).want(t, 200, "")
+		verifiedUser(t, a, "gonny", "gonny@example.test")
+		gone := mustUserID(t, a, "gonny")
+		if _, err := a.st.Q().Exec(ctxBG, `UPDATE users SET disabled = 1 WHERE id = ?`, gone); err != nil {
+			t.Fatal(err)
+		}
+		made := regexp.MustCompile(`"created":"[^"]*"`) // when the asker blocked them
+		type target struct{ sid, page, who, id, mail string }
+		person := 0
+		for _, way := range []struct {
+			name, own string // own: the word while the caller's own block is there
+			ask       func(c *client, x target) result
+		}{
+			{"adding one", "blocked_person", func(c *client, x target) result {
+				return c.do("POST", "/api/spaces/"+x.sid+"/members", inviteBody(x.who))
+			}},
+			{"a batch", "blocked_person", func(c *client, x target) result {
+				return c.do("POST", "/api/spaces/"+x.sid+"/members/batch", map[string]any{"rows": batchRows(x.who, "@"+x.who, x.mail)})
+			}},
+			{"a batch, checked", "blocked_person", func(c *client, x target) result {
+				return c.do("POST", "/api/spaces/"+x.sid+"/members/batch", map[string]any{"dryRun": true, "rows": batchRows(x.mail, x.who)})
+			}},
+			{"the search", "[]", func(c *client, x target) result { return c.do("GET", "/api/people?q=@"+x.who, nil) }},
+			{"the search by address", "[]", func(c *client, x target) result {
+				return c.do("GET", "/api/people?q="+url.QueryEscape(x.mail), nil)
+			}},
+			{"a page, by id", "blocked_person", func(c *client, x target) result {
+				return c.do("POST", x.page+"/people", map[string]any{"people": []any{map[string]any{"id": x.id}}, "access": "read"})
+			}},
+			{"a page, by username", "blocked_person", func(c *client, x target) result {
+				return c.do("POST", x.page+"/people", map[string]any{"people": []any{byName(x.who)}, "access": "read"})
+			}},
+			{"blocking by username", `"block"`, func(c *client, x target) result {
+				return c.do("POST", "/api/account/blocks", map[string]any{"user": "@" + x.who})
+			}},
+			{"blocking by address", "user_not_found", func(c *client, x target) result {
+				return c.do("POST", "/api/account/blocks", map[string]any{"user": x.mail})
+			}},
+		} {
+			var got [2][2]string
+			for i, who := range []string{"alice", "gonny"} {
+				person++
+				name := fmt.Sprintf("asker%d", person)
+				c := a.addUser(name, pw, "member")
+				x := target{who: who, id: mustUserID(t, a, who), mail: who + "@example.test"}
+				x.sid = c.do("POST", "/api/spaces", map[string]any{"name": "Own"}).want(t, 201, "").body["id"].(string)
+				id := c.do("POST", "/api/spaces/"+x.sid+"/pages", map[string]any{"title": "Plan"}).want(t, 201, "").body["id"].(string)
+				x.page = "/api/spaces/" + x.sid + "/pages/" + id + "/sharing"
+				f.alice.blocks(t, mustUserID(t, a, name))
+				c.blocks(t, x.id)
+				for step := range 2 {
+					r := way.ask(c, x)
+					if step == 0 && !strings.Contains(r.raw, way.own) {
+						t.Errorf("%s of %s: %s, want %s", way.name, who, r.raw, way.own)
+					}
+					// What is left of the budget: so many strangers more.
+					left := ""
+					for k := range 5 {
+						left += fmt.Sprint(" ", c.do("GET", fmt.Sprintf("/api/people?q=@another%d%d", step, k), nil).code)
+					}
+					got[i][step] = made.ReplaceAllString(comparable(r, who, x.id), "") + left
+					c.do("DELETE", "/api/account/blocks/"+x.id, nil).want(t, 204, "")
+				}
+			}
+			for step, when := range []string{"with their own block", "after it"} {
+				if x, y := got[0][step], got[1][step]; x != y {
+					t.Errorf("%s, %s, tells of a block:\n%s\n--- disabled:\n%s", way.name, when, x, y)
+				}
+			}
+		}
+	})
+}
+
+// An invitation gives what who sent it could still give: with the role goes the invitation.
+func TestAnInvitationEndsWithTheInvitersRole(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newBlockFx(t, a)
+		mallory, mule := a.addUser("mallory", pw, "member"), a.addUser("mule", pw, "member")
+		malloryID, muleID := mustUserID(t, a, "mallory"), mustUserID(t, a, "mule")
+		for _, c := range []struct {
+			name string
+			ends func(sid string)
+		}{
+			{"removed", func(sid string) {
+				f.olive.do("DELETE", "/api/spaces/"+sid+"/members/"+malloryID, nil).want(t, 204, "")
+			}},
+			{"demoted", func(sid string) {
+				f.olive.do("PATCH", "/api/spaces/"+sid+"/members/"+malloryID, map[string]any{"role": "viewer"}).want(t, 200, "")
+			}},
+			{"left", func(sid string) {
+				mallory.do("DELETE", "/api/spaces/"+sid+"/members/"+malloryID, nil).want(t, 204, "")
+			}},
+		} {
+			sid := f.olive.do("POST", "/api/spaces", map[string]any{"name": "Hers"}).want(t, 201, "").body["id"].(string)
+			members := "/api/spaces/" + sid + "/members"
+			f.olive.adds(t, sid, "mallory", "owner")
+			mallory.do("POST", members, map[string]any{"username": "mule", "role": "owner"}).want(t, 202, "")
+			f.olive.do("POST", members, inviteBody("alice")).want(t, 202, "")
+			c.ends(sid)
+			if l := mule.do("GET", "/api/account/space-invites", nil).want(t, 200, "").body["invites"].([]any); len(l) != 0 {
+				t.Errorf("%s: the invited person still sees %v", c.name, l)
+			}
+			if r := mule.do("POST", "/api/account/space-invites/"+sid, map[string]any{}); r.code != 404 {
+				t.Errorf("%s: accepting answers %d", c.name, r.code)
+			}
+			l := f.olive.do("GET", members, nil).want(t, 200, "").body["invited"].([]any)
+			if len(l) != 1 || l[0].(map[string]any)["user"].(map[string]any)["id"] != f.aliceID {
+				t.Errorf("%s: invited are %v", c.name, l)
+			}
+			// The others' invitations stay, and the person can be invited by who may.
+			f.olive.do("POST", members, inviteBody("mule")).want(t, 202, "")
+			mule.do("POST", "/api/account/space-invites/"+sid, map[string]any{}).want(t, 204, "")
+			f.alice.do("POST", "/api/account/space-invites/"+sid, map[string]any{}).want(t, 204, "")
+			if n := rowCount(t, a, `SELECT COUNT(*) FROM space_members WHERE space_id = ? AND user_id = ? AND role = 'editor'`, sid, muleID); n != 1 {
+				t.Errorf("%s: not an editor", c.name)
+			}
+		}
+	})
+}
+
 // Inviting somebody again and again leaves them one notice of the space, and one person's
 // invitations never push out what else they were told.
 func TestInvitingAgainFloodsNobody(t *testing.T) {

@@ -23,20 +23,33 @@ type Standing struct {
 	// Known: a direct member of a space of the personal home the one who asks is a
 	// direct member of, or the one who asks.
 	Known bool
+	// Gone: no account that is found by its name (disabled, or not of the personal
+	// home), and here only because the one who asks blocked them (Mine; nothing else
+	// is said). Whoever makes an answer of Theirs makes the same one of Gone.
+	Gone bool
 }
 
-// standingSelect reads the rows of the users row u (arguments: standingArgs).
-const standingSelect = `SELECT u.id, u.username, u.name,
+// standingSelect reads the rows of the users row u; the condition that they are found
+// by their name (foundSQL) comes after it.
+var standingSelect = `SELECT u.id, u.username, u.name,
 	CASE WHEN EXISTS (SELECT 1 FROM space_members x WHERE x.space_id = ? AND x.user_id = u.id) THEN 1 ELSE 0 END,
-	CASE WHEN EXISTS (SELECT 1 FROM space_invites x WHERE x.space_id = ? AND x.user_id = u.id) THEN 1 ELSE 0 END,
+	CASE WHEN EXISTS (SELECT 1 FROM space_invites i WHERE i.space_id = ? AND i.user_id = u.id AND ` + inviterHolds + `) THEN 1 ELSE 0 END,
 	CASE WHEN EXISTS (SELECT 1 FROM person_blocks b WHERE b.user_id = ? AND b.blocked = u.id) THEN 1 ELSE 0 END,
 	CASE WHEN EXISTS (SELECT 1 FROM person_blocks b WHERE b.user_id = u.id AND b.blocked = ?) THEN 1 ELSE 0 END,
 	CASE WHEN u.id = ? OR EXISTS (SELECT 1 FROM space_members k JOIN spaces s ON s.id = k.space_id AND s.tenant_id = '` + DefaultTenantID + `' AND s.personal_of IS NULL
-		JOIN space_members o ON o.space_id = k.space_id AND o.user_id = u.id WHERE k.user_id = ?) THEN 1 ELSE 0 END
-	FROM `
+		JOIN space_members o ON o.space_id = k.space_id AND o.user_id = u.id WHERE k.user_id = ?) THEN 1 ELSE 0 END, `
 
-func standings(ctx context.Context, q Q, spaceID, me, from string, args ...any) ([]Standing, error) {
-	rows, err := q.Query(ctx, standingSelect+from, append([]any{spaceID, spaceID, me, me, me, me}, args...)...)
+// foundSQL is the condition that a whole username finds the users row u, who is not
+// deleted: people of the personal home, or of anywhere.
+func foundSQL(anywhere bool) string {
+	if anywhere {
+		return `u.disabled = 0`
+	}
+	return `u.disabled = 0 AND ` + homePersonSQL("u")
+}
+
+func standings(ctx context.Context, q Q, spaceID, me, found, from string, args ...any) ([]Standing, error) {
+	rows, err := q.Query(ctx, standingSelect+`CASE WHEN `+found+` THEN 0 ELSE 1 END FROM `+from, append([]any{spaceID, spaceID, me, me, me, me}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -44,11 +57,17 @@ func standings(ctx context.Context, q Q, spaceID, me, from string, args ...any) 
 	var out []Standing
 	for rows.Next() {
 		var s Standing
-		var f [5]int64
-		if err := rows.Scan(&s.ID, &s.Username, &s.Name, &f[0], &f[1], &f[2], &f[3], &f[4]); err != nil {
+		var f [6]int64
+		if err := rows.Scan(&s.ID, &s.Username, &s.Name, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5]); err != nil {
 			return nil, err
 		}
 		s.Member, s.Invited, s.Mine, s.Theirs, s.Known = f[0] != 0, f[1] != 0, f[2] != 0, f[3] != 0, f[4] != 0
+		if f[5] != 0 {
+			if !s.Mine {
+				continue
+			}
+			s = Standing{PersonRef: s.PersonRef, Mine: true, Gone: true}
+		}
 		out = append(out, s)
 	}
 	return out, rows.Err()
@@ -63,24 +82,22 @@ func oneStanding(l []Standing, err error) (Standing, bool, error) {
 
 // StandingByUsername is the person with exactly this username (lower case) as me
 // finds them, in one statement whoever has it; ok is false for nobody and for a
-// disabled account. Only the people of the personal home are found, unless anywhere.
+// disabled account, unless me blocked them (Gone). Only the people of the personal
+// home are found, unless anywhere.
 func StandingByUsername(ctx context.Context, q Q, spaceID, me, username string, anywhere bool) (s Standing, ok bool, err error) {
-	where := `users u WHERE u.username = ? AND u.deleted_at IS NULL AND u.disabled = 0`
-	if !anywhere {
-		where += ` AND ` + homePersonSQL("u")
-	}
-	return oneStanding(standings(ctx, q, spaceID, me, where, username))
+	return oneStanding(standings(ctx, q, spaceID, me, foundSQL(anywhere), `users u WHERE u.username = ? AND u.deleted_at IS NULL`, username))
 }
 
 // StandingByEmail is StandingByUsername for the person of the personal home who
-// holds the address (EmailKey) verified.
+// holds the address (EmailKey) verified. Nobody is Gone: whose an address is, a block
+// does not say.
 func StandingByEmail(ctx context.Context, q Q, spaceID, me, key string) (s Standing, ok bool, err error) {
-	return oneStanding(standings(ctx, q, spaceID, me, `user_emails e JOIN users u ON u.id = e.user_id
+	return oneStanding(standings(ctx, q, spaceID, me, foundSQL(false), `user_emails e JOIN users u ON u.id = e.user_id
 		WHERE e.email_key = ? AND e.email_key <> '' AND e.verified = 1 AND e.verified_by <> '`+VerifiedByTenantAdmin+`' AND u.deleted_at IS NULL AND u.disabled = 0 AND `+homePersonSQL("u"), key))
 }
 
-// Standings are these people of the personal home as me finds them, by id: one
-// statement for 200 of them, and one also for none.
+// Standings are these people of the personal home as me finds them, by id, and
+// whom me blocked whatever became of them (Gone): one statement for 200 of them, and one also for none.
 func Standings(ctx context.Context, q Q, spaceID, me string, ids []string) (map[string]Standing, error) {
 	out := map[string]Standing{}
 	for i := 0; i == 0 || i < len(ids); i += 200 {
@@ -92,7 +109,7 @@ func Standings(ctx context.Context, q Q, spaceID, me string, ids []string) (map[
 		if len(args) == 0 {
 			args = append(args, "")
 		}
-		l, err := standings(ctx, q, spaceID, me, `users u WHERE u.id IN (`+placeholders(len(args))+`) AND u.deleted_at IS NULL AND u.disabled = 0 AND `+homePersonSQL("u"), args...)
+		l, err := standings(ctx, q, spaceID, me, foundSQL(false), `users u WHERE u.id IN (`+placeholders(len(args))+`) AND u.deleted_at IS NULL`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -103,10 +120,27 @@ func Standings(ctx context.Context, q Q, spaceID, me string, ids []string) (map[
 	return out, nil
 }
 
+// inviterHolds is the condition that who sent the invitation of the row i could send
+// it now: they own the space, themselves or through a group (the spaces of the
+// personal home have the built-in roles only, and of these the owner's alone manages
+// members), and are no viewer, who owns nothing (authz.SpaceCeiling). An invitation
+// that lost this has lapsed: it is not listed, not accepted and in nobody's way.
+const inviterHolds = `(EXISTS (SELECT 1 FROM space_members im WHERE im.space_id = i.space_id AND im.user_id = i.invited_by AND im.role = 'owner')
+		OR EXISTS (SELECT 1 FROM space_groups ig JOIN group_members gm ON gm.group_id = ig.group_id AND gm.user_id = i.invited_by WHERE ig.space_id = i.space_id AND ig.role = 'owner'))
+	AND NOT EXISTS (SELECT 1 FROM tenant_members iv WHERE iv.tenant_id = '` + DefaultTenantID + `' AND iv.user_id = i.invited_by AND iv.role = 'viewer')`
+
+// DropLapsedInvites removes the invitations of a space that lapsed (inviterHolds), so
+// that a role given back brings none of them back. It reads the rows of one space, at
+// most MaxSpaceInvites. Call it under LockSpace.
+func DropLapsedInvites(ctx context.Context, q Q, spaceID string) error {
+	_, err := q.Exec(ctx, `DELETE FROM space_invites WHERE space_id = ? AND user_id IN (SELECT i.user_id FROM space_invites i WHERE i.space_id = ? AND NOT (`+inviterHolds+`))`, spaceID, spaceID)
+	return err
+}
+
 // InviteToSpace invites a person to a space of the personal home. The statement
 // itself asks that they are one the space may take, no member, not invited, and
 // that they have not blocked by; ok is false, and nothing written, otherwise. Call
-// it under LockSpace and, for a block made at the same moment, LockPeopleShared.
+// it under LockSpace, after DropLapsedInvites, and, for a block made at the same moment, LockPeopleShared.
 func InviteToSpace(ctx context.Context, q Q, spaceID, userID, role, by string, now time.Time) (ok bool, err error) {
 	res, err := q.Exec(ctx, `INSERT INTO space_invites(space_id, user_id, role, invited_by, created)
 		SELECT s.id, u.id, ?, ?, ? FROM spaces s JOIN users u ON `+inSpaceTenantSQL("u", "s")+`
@@ -157,16 +191,16 @@ func spaceInvites(ctx context.Context, q Q, where string, args ...any) ([]SpaceI
 }
 
 // ListInvitesOfSpace are the open invitations of a space, the last first: of the
-// people it may take now.
+// people it may take now, without those that lapsed.
 func ListInvitesOfSpace(ctx context.Context, q Q, spaceID string) ([]SpaceInvite, error) {
-	return spaceInvites(ctx, q, `i.space_id = ? AND `+inSpaceTenantSQL("u", "s")+` ORDER BY i.created DESC, i.user_id DESC LIMIT ?`, spaceID, MaxSpaceInvites)
+	return spaceInvites(ctx, q, `i.space_id = ? AND `+inviterHolds+` AND `+inSpaceTenantSQL("u", "s")+` ORDER BY i.created DESC, i.user_id DESC LIMIT ?`, spaceID, MaxSpaceInvites)
 }
 
 // invitationHolds is what makes an invitation one its person can accept now: the
-// space is on and still takes them, and who invited them can sign in and is not
-// blocked by them. Who invited may have left the space: the invitation was its.
+// space is on and still takes them, and who invited them can sign in, could still
+// invite them (inviterHolds) and is not blocked by them.
 var invitationHolds = `s.disabled = 0 AND s.tenant_id = '` + DefaultTenantID + `' AND s.personal_of IS NULL AND u.disabled = 0 AND b.id IS NOT NULL AND b.disabled = 0
-	AND ` + inSpaceTenantSQL("u", "s") + ` AND NOT EXISTS (SELECT 1 FROM person_blocks pb WHERE pb.user_id = i.user_id AND pb.blocked = i.invited_by)`
+	AND ` + inviterHolds + ` AND ` + inSpaceTenantSQL("u", "s") + ` AND NOT EXISTS (SELECT 1 FROM person_blocks pb WHERE pb.user_id = i.user_id AND pb.blocked = i.invited_by)`
 
 // ListInvitesOfPerson are the invitations a person can accept now, the last first,
 // at most limit.
