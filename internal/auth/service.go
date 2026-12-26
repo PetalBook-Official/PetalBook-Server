@@ -241,7 +241,8 @@ type Service struct {
 	// for tests (TrustTenantMailForTests).
 	tenantMailMu   sync.Mutex
 	tenantMailOpen atomic.Bool
-	mailCaps       *ratelimit.Window // messages per address and per caller
+	mailCaps       *ratelimit.Window // messages per typed address, per caller, per account for its own addresses
+	heldCaps       *ratelimit.Window // messages that only the holder of an account is sent
 	testCaps       *ratelimit.Window // test messages
 	invitePairs    *ratelimit.Window // invitation mails of one person to one address, a day (invitemail.go)
 	inviteRunKey   []byte            // stands in for the server's key where there is none (inviteKey)

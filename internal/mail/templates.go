@@ -16,8 +16,11 @@ const (
 	// KindEmailClaimPrimary is the same for an address the person asked to make their primary one (the
 	// address they sign in with); Vars.Replaces says that it takes the place of the current one.
 	KindEmailClaimPrimary = "email_claim_primary"
-	KindRegister          = "register"
-	KindRegisterDup       = "register_exists"
+	// KindEmailHeld tells an address somebody asked to add to an account that another account has it:
+	// no link, and no name of either.
+	KindEmailHeld   = "email_held"
+	KindRegister    = "register"
+	KindRegisterDup = "register_exists"
 	// KindRegisterOrg confirms a registration that makes an organisation;
 	// KindRegisterOrgRefused says that none was made (a cap was reached).
 	KindRegisterOrg        = "register_org"
@@ -87,7 +90,7 @@ const (
 )
 
 // Kinds is every kind of message, for the code that classifies them.
-var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
+var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindEmailHeld, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
 	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindSignInCode, KindSignUpCode, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged, KindSpaceInvite, KindPageInvite}
@@ -247,6 +250,8 @@ func en(kind string, v Vars) body {
 			what = "it replaces the current address of that account as the one you sign in with and where notices go"
 		}
 		return body{subject: "Confirm this as the address of an account", paras: []string{fmt.Sprintf("Someone asked to make %s the primary address of the account %s on %s. Follow this link to confirm that it is yours: %s, and if another account has it without having confirmed it, it is moved away from that account. It works once and for %d hours.", v.Email, account(v), v.Site, what, v.Hours)}, link: v.Link, foot: ignore}
+	case KindEmailHeld:
+		return body{subject: "This address is already in use", paras: []string{fmt.Sprintf("Someone asked to add %s to an account on %s. The address already belongs to an account there, so nothing was changed and no link was made. If this was you, sign in to the account that has the address, or remove the address from that account first.", v.Email, v.Site)}, foot: ignore}
 	case KindRegister:
 		return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to finish making your account on %s. It works once and for %d hours.", v.Site, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterOrg:
@@ -325,7 +330,7 @@ func en(kind string, v Vars) body {
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
 	case KindEmailAdded:
-		return body{subject: "An email address was added to your account", paras: []string{fmt.Sprintf("%s was added to your account on %s. It counts once the link sent to it is followed. If this was not you, remove it and change your password.", v.Email, v.Site)}}
+		return body{subject: "An email address is being added to your account", paras: []string{fmt.Sprintf("A request was made to add %s to your account on %s. It is added once the link sent to it is followed. If this was not you, cancel the request on your profile page and change your password.", v.Email, v.Site)}}
 	case KindEmailRemoved:
 		return body{subject: "An email address was removed from your account", paras: []string{fmt.Sprintf("%s was removed from your account on %s. If this was not you, tell an administrator.", v.Email, v.Site)}}
 	case KindEmailPrimary:
@@ -355,6 +360,8 @@ func zh(kind string, v Vars) body {
 			what = "它会取代该账号现在的邮箱，成为登录用的主邮箱，通知也发到这里"
 		}
 		return body{subject: "确认这个邮箱作为账号的主邮箱", paras: []string{fmt.Sprintf("有人要把 %s 设为 %s 上账号 %s 的主邮箱。点开下面的链接确认它是你的：%s；如果另一个账号持有它但没有确认过，它会从那个账号移走。链接只能用一次，%d 小时内有效。", v.Email, v.Site, account(v), what, v.Hours)}, link: v.Link, foot: ignore}
+	case KindEmailHeld:
+		return body{subject: "这个邮箱已被使用", paras: []string{fmt.Sprintf("有人要把 %s 添加到 %s 上的一个账号。该邮箱已经属于那里的一个账号，因此没有任何改动，也没有生成链接。如果是你本人操作，请登录持有该邮箱的账号，或先将邮箱从该账号删除。", v.Email, v.Site)}, foot: ignore}
 	case KindRegister:
 		return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，完成在 %s 上创建账号。链接只能用一次，%d 小时内有效。", v.Site, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterOrg:
@@ -432,7 +439,7 @@ func zh(kind string, v Vars) body {
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}
 	case KindEmailAdded:
-		return body{subject: "你的账号添加了一个邮箱", paras: []string{fmt.Sprintf("%s 被添加到你在 %s 上的账号。点开发到它的链接后它才生效。如果不是你本人，请删掉它并修改密码。", v.Email, v.Site)}}
+		return body{subject: "有一个邮箱正在添加到你的账号", paras: []string{fmt.Sprintf("有请求要把 %s 添加到你在 %s 上的账号。点开发到它的链接后才会添加。如果不是你本人，请在个人资料页撤销该请求并修改密码。", v.Email, v.Site)}}
 	case KindEmailRemoved:
 		return body{subject: "你的账号删掉了一个邮箱", paras: []string{fmt.Sprintf("%s 已从你在 %s 上的账号删除。如果不是你本人，请告诉管理员。", v.Email, v.Site)}}
 	case KindEmailPrimary:

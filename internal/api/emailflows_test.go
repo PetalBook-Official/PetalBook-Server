@@ -19,7 +19,7 @@ func TestAPersonVerifiesTheirAddressWithALinkThatWorksOnAnotherDevice(t *testing
 		enableMail(t, root, srv)
 		c := a.addUser("tang", pw, "member")
 		c.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 400, "invalid")
-		c.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
+		c.unproved("tang@example.test")
 		c.do("POST", "/api/account/email/verify", map[string]any{"lang": "zh-Hans"}).want(t, 202, "")
 		m := srv.Wait(1)[0]
 		tok := m.Token(t)
@@ -51,10 +51,10 @@ func TestAVerificationLinkOnlyConfirmsTheAddressItWasSentTo(t *testing.T) {
 		root := a.setup("root", pw)
 		enableMail(t, root, srv)
 		c := a.addUser("tang", pw, "member")
-		c.do("PATCH", "/api/account", map[string]any{"email": "old@example.test"}).want(t, 200, "")
+		c.unproved("old@example.test")
 		c.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 		tok := srv.Wait(1)[0].Token(t)
-		c.do("PATCH", "/api/account", map[string]any{"email": "new@example.test"}).want(t, 200, "")
+		root.do("PATCH", "/api/users/"+mustUserID(t, a, "tang"), map[string]any{"email": "new@example.test"}).want(t, 200, "")
 		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 404, "not_found")
 		if c.do("GET", "/api/account", nil).user()["emailVerified"] != false {
 			t.Fatal("the old link verified the new address")
@@ -69,7 +69,7 @@ func TestVerificationIsLimitedToThreeAnHourAndAskingAgainReplacesTheLink(t *test
 		root := a.setup("root", pw)
 		enableMail(t, root, srv)
 		c := a.addUser("tang", pw, "member")
-		c.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
+		c.unproved("tang@example.test")
 		for i := 0; i < 3; i++ {
 			c.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 			srv.Wait(i + 1) // messages go out side by side: the third asked for is to be the third here
@@ -91,7 +91,7 @@ func TestVerifyNeedsMail(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		a.setup("root", pw)
 		c := a.addUser("tang", pw, "member")
-		c.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
+		c.unproved("tang@example.test")
 		c.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 409, "mail_not_configured")
 	})
 }
@@ -106,18 +106,31 @@ func TestChangingAVerifiedAddressTellsTheOldOneWithNoLink(t *testing.T) {
 		c := a.newClient("")
 		c.do("POST", "/api/login", map[string]any{"identifier": "tang", "password": pw}).want(t, 200, "")
 		c.do("PATCH", "/api/account", map[string]any{"email": "new@example.test"}).want(t, 200, "")
-		m := srv.Wait(1)[0]
-		if m.To != "old@example.test" || strings.Contains(m.Text, "http") || strings.Contains(m.HTML, "href") {
-			t.Fatalf("%+v", m)
+		// The old address is told at once, and again when the change takes effect.
+		ms := srv.Wait(2)
+		for _, m := range ms {
+			if m.To == "old@example.test" && (strings.Contains(m.Text, "http") || strings.Contains(m.HTML, "href")) {
+				t.Fatalf("%+v", m)
+			}
 		}
-		if c.do("GET", "/api/account", nil).user()["emailVerified"] != false {
-			t.Fatal("the new address is verified")
+		if countTo(srv, "old@example.test") != 1 {
+			t.Fatalf("%+v", ms)
 		}
-		// An address that was never verified is not told; a name change tells nobody.
-		c.do("PATCH", "/api/account", map[string]any{"email": "third@example.test"}).want(t, 200, "")
+		var tok string
+		for _, m := range ms {
+			if m.To == "new@example.test" {
+				tok = m.Token(t)
+			}
+		}
+		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")
+		srv.Wait(4)
+		if n := countTo(srv, "old@example.test"); n != 2 {
+			t.Fatalf("%d messages to the old address", n)
+		}
+		// A name change tells nobody.
 		c.do("PATCH", "/api/account", map[string]any{"name": "Tang Two"}).want(t, 200, "")
 		settle()
-		if len(srv.Messages()) != 1 {
+		if len(srv.Messages()) != 4 {
 			t.Fatalf("%d messages", len(srv.Messages()))
 		}
 	})
@@ -131,7 +144,7 @@ func TestTheLinkClearsAMarkOnlyATenantAdministratorMade(t *testing.T) {
 		root := a.setup("root", pw)
 		enableMail(t, root, srv)
 		c := a.addUser("tang", pw, "member")
-		c.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
+		c.unproved("tang@example.test")
 		uid := mustUserID(t, a, "tang")
 		ctx := context.Background()
 		if err := store.SetEmail(ctx, a.st.Q(), uid, "tang@example.test", true, store.VerifiedByTenantAdmin); err != nil {

@@ -313,17 +313,24 @@ func (s *Service) RunMail(ctx context.Context) { s.mail.Run(ctx) }
 // --- caps --------------------------------------------------------------------
 
 // newHourCaps is a table of counts per key in a fixed window of an hour that
-// starts at the key's first event. A full table refuses a new key and never
+// starts at the key's first event. A full table refuses a new key (unless the
+// table is made Open) and never
 // forgets a live one (that would give a capped key its allowance back); a key
 // whose hour is over makes room.
 func newHourCaps(max int, now ratelimit.Clock) *ratelimit.Window {
 	return ratelimit.NewWindow(max, time.Hour, ratelimit.KeepLive, now)
 }
 
-// MailCapPerAddress and MailCapPerCaller are the caps of docs/api.md ("Abuse basics").
+// The caps of docs/api.md ("Abuse basics"), an hour each.
 const (
 	mailCapPerAddress = 3
 	mailCapPerCaller  = 5
+	mailCapPerAccount = 10
+	// mailCapOwnTo is what an address gets from everybody who types it as their
+	// own (ownSlot). It is above what one account (mailCapPerAddress) and one
+	// caller (mailCapPerCaller) may ask for, so that neither can use it up and
+	// keep the mailbox's owner from proving it, who is not told why.
+	mailCapOwnTo = 6
 )
 
 // The counts of mail to an address, each of its own so that one kind of request
@@ -353,21 +360,23 @@ func (s *Service) mailSlot(email, ip string) (time.Duration, bool) {
 
 // takeMail is mailSlot in one of the counts of an address.
 func (s *Service) takeMail(count, email, ip string) (time.Duration, bool) {
-	key, ok := store.EmailKey(email)
-	if !ok {
-		key = email
-	}
-	to := ratelimit.Cost{Key: count + key, Limit: mailCapPerAddress}
+	to := ratelimit.Cost{Key: count + addressKey(email), Limit: mailCapPerAddress}
 	if ip == "" {
 		return s.mailCaps.TakeAll(to)
 	}
 	return s.mailCaps.TakeAll(to, ratelimit.Cost{Key: "by:" + ip, Limit: mailCapPerCaller})
 }
 
-// holderSlot is mailSlot for a message to an address because an account holds
-// it, or held it until now (heldBy).
-func (s *Service) holderSlot(email, ip string) (time.Duration, bool) {
-	return s.takeMail(heldBy, email, ip)
+// holderSlot spends one message of those an address is sent because an account
+// holds it, or held it until now (heldBy). Neither the caller nor anything a
+// stranger types counts here, so nobody can keep a notice from its holder.
+func (s *Service) holderSlot(email string) (time.Duration, bool) {
+	return s.takeHeld(heldBy, email)
+}
+
+// takeHeld spends one of the address's allowance in a count of heldCaps.
+func (s *Service) takeHeld(count, email string) (time.Duration, bool) {
+	return s.heldCaps.TakeAll(ratelimit.Cost{Key: count + addressKey(email), Limit: mailCapPerAddress})
 }
 
 // resetSlot holds the reset messages of a mailbox to its hour's allowance,
@@ -375,8 +384,36 @@ func (s *Service) holderSlot(email, ip string) (time.Duration, bool) {
 // own, which no other request meets: moving a count that a typed address is
 // charged to would tell which username an address belongs to.
 func (s *Service) resetSlot(email string) bool {
-	_, ok := s.takeMail("reset:", email, "")
+	_, ok := s.takeHeld("reset:", email)
 	return ok
+}
+
+// ownSlot is the allowance of a message to an address a signed-in person has
+// not proved, asked for by that person: theirs for the address, theirs for all
+// addresses, and their caller's address. Over one of those ok is false, with
+// the wait. send is false when the address has had its hour's messages from
+// everybody who typed it: that is said to nobody, as it would tell what others
+// did (a reset of an account by its username would move it, and so name the
+// address as the account's).
+func (s *Service) ownSlot(userID, email, ip string) (wait time.Duration, send, ok bool) {
+	key := addressKey(email)
+	if wait, ok = s.mailCaps.TakeAll(
+		ratelimit.Cost{Key: "own:" + userID + " " + key, Limit: mailCapPerAddress},
+		ratelimit.Cost{Key: "own:" + userID, Limit: mailCapPerAccount},
+		ratelimit.Cost{Key: "by:" + ip, Limit: mailCapPerCaller},
+	); !ok {
+		return wait, false, false
+	}
+	_, send = s.mailCaps.TakeAll(ratelimit.Cost{Key: "own-to:" + key, Limit: mailCapOwnTo})
+	return 0, send, true
+}
+
+// addressKey is the key an address is counted by.
+func addressKey(email string) string {
+	if key, ok := store.EmailKey(email); ok {
+		return key
+	}
+	return email
 }
 
 // UseUsage gives the service the meter that counts the mail of each tenant.
@@ -405,7 +442,7 @@ func (s *Service) UseUsage(m *usage.Meter) { s.meter.Store(m) }
 type mailClass struct{ security, unheld, durable bool }
 
 var mailKinds = map[string]mailClass{
-	mail.KindVerify: {true, true, false}, mail.KindEmailClaim: {true, true, false}, mail.KindEmailClaimPrimary: {true, true, false}, mail.KindReset: {true, true, false}, mail.KindResetSSO: {true, true, false},
+	mail.KindVerify: {true, true, false}, mail.KindEmailClaim: {true, true, false}, mail.KindEmailClaimPrimary: {true, true, false}, mail.KindEmailHeld: {true, true, false}, mail.KindReset: {true, true, false}, mail.KindResetSSO: {true, true, false},
 	mail.KindRegister: {true, true, false}, mail.KindRegisterDup: {true, true, false}, mail.KindRegisterOrg: {true, true, false}, mail.KindRegisterOrgRefused: {true, true, false},
 	mail.KindRegisterJoin: {true, true, false}, mail.KindRegisterJoinRequest: {true, true, false},
 	// The administrator's welcome carries the link that sets the password: memory-only. The answers to a
@@ -469,7 +506,7 @@ func bySite(kind string) bool {
 func urgencyOf(kind string) mail.Urgency {
 	switch kind {
 	case mail.KindSignInCode, mail.KindSignUpCode, mail.KindReverifyCode,
-		mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindReset, mail.KindResetSSO,
+		mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindEmailHeld, mail.KindReset, mail.KindResetSSO,
 		mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin, mail.KindRegisterJoinRequest,
 		mail.KindAccountNotice, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary,
 		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction,

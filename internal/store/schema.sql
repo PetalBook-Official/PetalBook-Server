@@ -2079,9 +2079,9 @@ CREATE INDEX session_handoffs_expires ON session_handoffs(expires);
 -- (provider_id, subject, identity_label) the approval links to the account,
 -- cleared with the password hash when the request is decided. email_unverified
 -- marks a request held for an organisation's single sign-on (5.14 part 2) whose
--- provider did not vouch for the address (or gave none: email '', and email_key
--- names the identity instead): the account the approval makes then has the
--- address unverified, or none. email_relay marks an address the provider vouched
+-- provider did not vouch for an address or gave none: the address is not kept
+-- (email '', and email_key names the identity instead), and the account the
+-- approval makes has none. email_relay marks an address the provider vouched
 -- for that is a relay (Apple's): it never takes the address from an account that
 -- holds it unverified, as a sign-in that made the account at once would not.
 CREATE TABLE join_requests (

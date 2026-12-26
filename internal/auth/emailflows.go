@@ -735,18 +735,7 @@ func (s *Service) RequestEmailVerify(ctx context.Context, u store.User, lang, ip
 			return coded(409, "email_verified", "This address is already verified.")
 		}
 	}
-	if wait, ok := s.mailSlot(u.Email, ip); !ok {
-		return retryAfter(wait)
-	}
-	var tok string
-	err := s.st.Tx(ctx, func(q store.Q) (err error) {
-		tok, err = s.newEmailToken(ctx, q, store.TokenVerify, u.ID, u.Email, verifyTTL)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	return s.sendMail(store.DefaultTenantID, mail.KindVerify, s.mailLang(ctx, store.DefaultTenantID, &u, lang), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Email: u.Email, Link: s.link("/verify-email", tok), Hours: 24})
+	return s.sendOwn(ctx, u, store.TokenVerify, u.Email, lang, ip)
 }
 
 // ConfirmEmail marks the address a link was sent to as verified, by the person
@@ -832,6 +821,10 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 // it stays as another address), and the old address is told.
 func (s *Service) primaryClaimed(ctx context.Context, old store.User, email string, keptOld bool, ip string) {
 	if keptOld {
+		// A reset link made before the change stops working, as with every change of the address.
+		if err := store.DeleteResetTokens(ctx, s.st.Q(), old.ID); err != nil {
+			s.log.Warn("could not drop the reset links of an account", "error", err)
+		}
 		// As MakePrimaryEmail audits it: the old address stays on the account.
 		s.Audit(AuditEvent{Kind: "email_primary_changed", Actor: old.ID, User: old.ID, Username: old.Username, IP: ip, Detail: map[string]any{"email": email, "old": old.Email}})
 		s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailPrimary, s.mailLang(ctx, store.DefaultTenantID, &old, ""), email, email, old.Email)
@@ -839,20 +832,27 @@ func (s *Service) primaryClaimed(ctx context.Context, old store.User, email stri
 	}
 	s.Audit(AuditEvent{Kind: "user_changed", Actor: old.ID, User: old.ID, Username: old.Username, IP: ip, Detail: map[string]any{"email": email, "old": map[string]any{"email": old.Email}}})
 	// A link sent to the old address neither confirms the new one nor resets the password.
-	if err := store.DeleteEmailTokens(ctx, s.st.Q(), old.ID, ""); err != nil {
+	// With several addresses the links of those that wait stay.
+	var err error
+	if s.MultipleEmails(ctx, store.DefaultTenantID) {
+		err = errors.Join(store.DeleteResetTokens(ctx, s.st.Q(), old.ID), store.DeleteEmailTokensFor(ctx, s.st.Q(), old.ID, old.Email))
+	} else {
+		err = store.DeleteEmailTokens(ctx, s.st.Q(), old.ID, "")
+	}
+	if err != nil {
 		s.log.Warn("could not drop the links of the old address", "error", err)
 	}
-	s.NoteEmailChange(old, "", ip)
+	s.NoteEmailChange(old, "")
 }
 
 // NoteEmailChange tells the old, verified address that the account's address
 // was changed. The note has no link; nothing is said when mail is off or the
 // address has had its messages for the hour.
-func (s *Service) NoteEmailChange(old store.User, lang, ip string) {
+func (s *Service) NoteEmailChange(old store.User, lang string) {
 	if !s.MailEnabled() || old.Email == "" || !s.mailable(context.Background(), old.Email) || !old.EmailVerified {
 		return
 	}
-	if _, ok := s.holderSlot(old.Email, ip); !ok {
+	if _, ok := s.holderSlot(old.Email); !ok {
 		return
 	}
 	if err := s.sendMail(store.DefaultTenantID, mail.KindEmailChanged, s.mailLang(context.Background(), store.DefaultTenantID, &old, lang), old.Email, mail.Vars{}); err != nil {
@@ -1223,7 +1223,7 @@ func (s *Service) AdminPasswordReset(ctx context.Context, actor store.User, acce
 	if !ok || u.Disabled {
 		return errf(Conflict, "This account has no password it could sign in with.")
 	}
-	if wait, ok := s.holderSlot(u.Email, ""); !ok {
+	if wait, ok := s.holderSlot(u.Email); !ok {
 		return retryAfter(wait)
 	}
 	links, _, err := s.resetLinks(ctx, []store.User{*u}, "admin", actor.ID, ip)
