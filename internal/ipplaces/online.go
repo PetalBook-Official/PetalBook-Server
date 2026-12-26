@@ -2,23 +2,27 @@ package ipplaces
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
-	"petalbook.app/server/internal/secrets"
+	"petalbook.app/server/internal/dailyfetch"
+	"petalbook.app/server/internal/settings"
 )
 
+// Asking an online source about one address. An address with a key filled in
+// exists only in do, and no error of net/http leaves it (a *url.Error holds the
+// address): what comes out is a code and a status.
+
 const (
-	providerName  = "ipinfo"
 	onlineTimeout = 5 * time.Second
 	maxAnswer     = 64 << 10
 	keepAnswers   = 1000
@@ -26,18 +30,24 @@ const (
 	maxText       = 200
 )
 
+// TestAddress is what a source is tried with: a public name server's, which is
+// no person's.
+const TestAddress = "9.9.9.9"
+
 // Errors of the online details.
 var (
-	ErrToken       = errors.New("the provider did not accept the token")
-	ErrLimit       = errors.New("the provider's limit is reached")
-	ErrUnreachable = errors.New("the provider did not answer")
+	ErrToken       = errors.New("the source did not accept the key")
+	ErrLimit       = errors.New("the source's limit is reached")
+	ErrUnreachable = errors.New("the source did not answer")
 	ErrNotPublic   = errors.New("not a public address")
 )
 
-// Details is what the provider said of an address. Absent is not said.
+// Details is what the source said of an address. Absent is not said.
 type Details struct {
 	IP       string     `json:"ip"`
 	Provider string     `json:"provider"`
+	Source   string     `json:"source"`
+	Credit   string     `json:"credit"`
 	Asked    string     `json:"asked"`
 	Place    *DeepPlace `json:"place,omitempty"`
 	Network  *Network   `json:"network,omitempty"`
@@ -46,7 +56,7 @@ type Details struct {
 	Service  string     `json:"service,omitempty"`
 }
 
-// DeepPlace is the place as the provider knows it.
+// DeepPlace is the place as the source knows it.
 type DeepPlace struct {
 	Country    string   `json:"country,omitempty"`
 	Region     string   `json:"region,omitempty"`
@@ -65,11 +75,12 @@ type Network struct {
 	Type   string `json:"type,omitempty"`
 }
 
-// answers keeps the last answers for a day. Service.mu guards it.
+// answers keeps the last answers for a day, of one way of asking: print names
+// it. Service.mu guards it.
 type answers struct {
+	print string
 	m     map[netip.Addr]kept
 	order []netip.Addr
-	gen   int
 }
 
 type kept struct {
@@ -77,7 +88,12 @@ type kept struct {
 	until time.Time
 }
 
-func (a *answers) clear() { a.m, a.order, a.gen = nil, nil, a.gen+1 }
+// of forgets everything when the way of asking is another one.
+func (a *answers) of(print string) {
+	if a.print != print {
+		*a = answers{print: print}
+	}
+}
 
 func (a *answers) put(ip netip.Addr, k kept) {
 	if a.m == nil {
@@ -93,13 +109,26 @@ func (a *answers) put(ip netip.Addr, k kept) {
 	}
 }
 
+// asking is what of the document an answer depends on.
+func asking(p settings.Places) string {
+	spec, _ := onlineSpecOf(p.Online.Provider)
+	b, _ := json.Marshal([]any{p.Online, p.MaxmindAccount, p.Rev[spec.secret]})
+	return string(b)
+}
+
 // Kept is an answer from memory: nothing is sent.
-func (s *Service) Kept(ip netip.Addr) (Details, bool) {
+func (s *Service) Kept(ctx context.Context, ip netip.Addr) (Details, bool) {
 	if s == nil {
 		return Details{}, false
 	}
+	p, _, err := s.opt.Settings.PlacesOf(ctx)
+	if err != nil {
+		return Details{}, false
+	}
+	print := asking(p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.kept.of(print)
 	k, ok := s.kept.m[ip]
 	if !ok || s.now().After(k.until) {
 		return Details{}, false
@@ -107,58 +136,240 @@ func (s *Service) Kept(ip netip.Addr) (Details, bool) {
 	return k.d, true
 }
 
-// Ask asks the provider about ip, a public address. asked says a request went
-// out. Failures are not kept.
+// Ask asks the chosen source about ip, a public address. asked says a request
+// went out. Details name the source also with an error. Failures are not kept.
 func (s *Service) Ask(ctx context.Context, ip netip.Addr) (d Details, asked bool, err error) {
 	if s == nil {
 		return d, false, ErrUnreachable
 	}
-	s.mu.Lock()
-	gen := s.kept.gen
-	s.mu.Unlock()
-	token, _, err := s.opt.Secrets.Open(ctx, s.opt.Query, "", secrets.IPInfoToken)
+	p, _, err := s.opt.Settings.PlacesOf(ctx)
 	if err != nil {
 		return d, false, err
 	}
-	d, err = s.online.look(ctx, ip, token)
-	if err != nil {
-		return d, true, err
+	d.Provider = p.Online.Provider
+	spec, ok := onlineSpecOf(p.Online.Provider)
+	if !ok {
+		return d, false, ErrUnreachable
+	}
+	key := ""
+	if spec.id != custom || takesSecret(p.Online.Address, p.Online.Header) {
+		if key, _, err = s.secretFor(ctx, s.opt.Query, p, spec.secret); err != nil {
+			return d, false, err
+		}
+	}
+	print := asking(p)
+	s.mu.Lock()
+	s.kept.of(print)
+	s.mu.Unlock()
+	got := s.send(ctx, s.ipinfo, p, ip, key)
+	if got.err != nil {
+		return d, got.asked, got.err
 	}
 	now := s.now()
-	d.IP, d.Provider, d.Asked = ip.String(), providerName, stamp(now)
+	got.d.Asked = stamp(now)
 	s.mu.Lock()
-	if s.kept.gen == gen {
-		s.kept.put(ip, kept{d, now.Add(keepFor)})
+	// One that was under way when the settings changed is answered, not kept.
+	if s.kept.print == print {
+		s.kept.put(ip, kept{got.d, now.Add(keepFor)})
 	}
 	s.mu.Unlock()
-	return d, true, nil
+	return got.d, got.asked, nil
 }
 
-// The hosts are fixed: nothing configured names where an address is sent.
+// Tried is what one try of a source gave.
+type Tried struct {
+	// Asked: a request went out; Status is what it was answered with, 0 for no
+	// answer.
+	Asked   bool
+	Status  int
+	Details Details
+	// Empty: it answered, and nothing of it could be read.
+	Empty bool
+	// Err is one of the errors of the online details.
+	Err error
+	// Answer is every value of a custom source's JSON.
+	Answer []Leaf
+}
+
+// Try asks the source p names once about TestAddress, with key. Nothing is
+// stored or kept.
+func (s *Service) Try(ctx context.Context, p settings.Places, key string) Tried {
+	ip := netip.MustParseAddr(TestAddress)
+	if s == nil {
+		return Tried{Err: ErrUnreachable}
+	}
+	got := s.send(ctx, newIPInfo(), p, ip, key)
+	t := Tried{Asked: got.asked, Status: got.status, Details: got.d, Err: got.err}
+	if p.Online.Provider == custom && got.json != nil {
+		t.Answer = leaves(got.json, got.repeats)
+	}
+	if t.Err == nil {
+		t.Details.Asked = stamp(s.now())
+		t.Empty = got.d.empty()
+	}
+	return t
+}
+
+// sent is what came of one question.
+type sent struct {
+	d       Details
+	asked   bool
+	status  int
+	json    any
+	repeats func(string) bool
+	err     error
+}
+
+// send asks the source of p about ip with key, "" for none.
+func (s *Service) send(ctx context.Context, memory *interfaces, p settings.Places, ip netip.Addr, key string) sent {
+	o := p.Online
+	spec, ok := onlineSpecOf(o.Provider)
+	if !ok {
+		return sent{err: ErrUnreachable}
+	}
+	out := sent{d: Details{IP: ip.String(), Provider: spec.id, Source: spec.source}}
+	if spec.needs && key == "" || spec.account && p.MaxmindAccount == "" {
+		out.err = ErrToken
+		return out
+	}
+	secretTexts := []string{key}
+	if spec.account && key != "" {
+		secretTexts = append(secretTexts, base64.StdEncoding.EncodeToString([]byte(p.MaxmindAccount+":"+key)))
+	}
+	out.repeats = dailyfetch.Repeats(secretTexts...)
+
+	switch spec.id {
+	case ipinfo:
+		s.sendIPInfo(ctx, memory, &out, ip, key)
+		return out
+	case custom:
+		// Checked again: a server can be started without --remote-unsafe over
+		// settings saved with it.
+		if checkOwn("online", o.Address, o.Header, "", true, true, s.opt.Unsafe) != nil {
+			out.err = ErrUnreachable
+			return out
+		}
+		if takesSecret(o.Address, o.Header) && key == "" {
+			out.err = ErrToken
+			return out
+		}
+		u, err := url.Parse(fill(o.Address, "0", "0"))
+		if err != nil {
+			out.err = ErrUnreachable
+			return out
+		}
+		out.d.Source, out.d.Credit = u.Host, o.Credit
+		h := http.Header{}
+		if o.Header != "" {
+			h = header(o.Header, key)
+		}
+		s.read(ctx, s.custom, &out, spec, detection, o.Fields, ip, fill(o.Address, ip.String(), key), h)
+		return out
+	}
+	address, h := spec.request(ip, p.MaxmindAccount, key)
+	s.read(ctx, s.online, &out, spec, spec.paths, nil, ip, address, h)
+	return out
+}
+
+// read sends one request and reads its answer into out.
+func (s *Service) read(ctx context.Context, client *http.Client, out *sent, spec onlineSpec, paths table, given map[string]string, ip netip.Addr, address string, h http.Header) {
+	out.asked = true
+	status, body, err := do(ctx, client, address, h)
+	out.status = status
+	if err != nil {
+		out.err = ErrUnreachable
+		return
+	}
+	var doc obj
+	if json.Unmarshal(body, &out.json) == nil {
+		doc, _ = out.json.(obj)
+	} else {
+		out.json = nil
+	}
+	if status != http.StatusOK {
+		if spec.status != nil {
+			if handled, err := spec.status(status, doc); handled {
+				out.err = err
+				return
+			}
+		}
+		switch status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			out.err = ErrToken
+		case http.StatusPaymentRequired, http.StatusTooManyRequests:
+			out.err = ErrLimit
+		default:
+			out.err = ErrUnreachable
+		}
+		return
+	}
+	if doc == nil {
+		out.err = ErrUnreachable
+		return
+	}
+	if b, _ := doc["bogon"].(bool); b {
+		out.err = ErrNotPublic
+		return
+	}
+	d := normalise(doc, paths, given, ip, out.repeats)
+	if d.Place == nil || d.Place.Country == "" {
+		if err := softError(doc); err != nil {
+			out.err = err
+			return
+		}
+	}
+	d.IP, d.Provider, d.Source, d.Credit = out.d.IP, out.d.Provider, out.d.Source, out.d.Credit
+	out.d = d
+}
+
+// do sends one GET. status is 0 when nothing answered; the error says nothing
+// of the address.
+func do(ctx context.Context, client *http.Client, address string, h http.Header) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return 0, nil, ErrUnreachable
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "PetalBook")
+	for name, values := range h {
+		req.Header[name] = values
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, ErrUnreachable
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	if err != nil || len(b) > maxAnswer {
+		return resp.StatusCode, nil, ErrUnreachable
+	}
+	return resp.StatusCode, b, nil
+}
+
+// onlineClient follows no redirect.
+func onlineClient(t http.RoundTripper) *http.Client {
+	return &http.Client{Transport: t, Timeout: onlineTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// The three interfaces of ipinfo.io.
 const (
 	urlJSON   = "https://ipinfo.io/{ip}/json"
 	urlLookup = "https://api.ipinfo.io/lookup/{ip}"
 	urlLite   = "https://api.ipinfo.io/lite/{ip}"
 )
 
-// provider asks ipinfo.io. It remembers for a day which of its interfaces the
-// token is good for.
-type provider struct {
-	client *http.Client
-	now    func() time.Time
-
+// interfaces remembers for a day which of ipinfo.io's the token is good for.
+type interfaces struct {
 	mu    sync.Mutex
 	token string
 	good  string
 	until time.Time
 }
 
-func newProvider(t http.RoundTripper, now func() time.Time) *provider {
-	return &provider{now: now, client: &http.Client{Transport: t, Timeout: onlineTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-}
+func newIPInfo() *interfaces { return &interfaces{} }
 
-func (p *provider) forget() {
+func (p *interfaces) forget() {
 	p.mu.Lock()
 	p.token, p.good = "", ""
 	p.mu.Unlock()
@@ -175,12 +386,15 @@ func notInPlan(address string, status int) bool {
 	return false
 }
 
-func (p *provider) look(ctx context.Context, ip netip.Addr, token string) (Details, error) {
+func (s *Service) sendIPInfo(ctx context.Context, p *interfaces, out *sent, ip netip.Addr, token string) {
+	spec, _ := onlineSpecOf(ipinfo)
 	order := []string{urlJSON}
+	h := http.Header{}
 	if token != "" {
 		order = []string{urlLookup, urlJSON, urlLite}
+		h = header("Authorization", "Bearer "+token)
 		p.mu.Lock()
-		if p.token == token && p.now().Before(p.until) {
+		if p.token == token && s.now().Before(p.until) {
 			if i := slices.Index(order, p.good); i >= 0 {
 				order = order[i:]
 			}
@@ -188,153 +402,18 @@ func (p *provider) look(ctx context.Context, ip netip.Addr, token string) (Detai
 		p.mu.Unlock()
 	}
 	for i, address := range order {
-		status, body, err := p.get(ctx, strings.ReplaceAll(address, "{ip}", ip.String()), token)
-		if err != nil {
-			return Details{}, ErrUnreachable
+		s.read(ctx, s.online, out, spec, spec.paths, nil, ip, strings.ReplaceAll(address, markIP, ip.String()), h)
+		if out.err != nil && i < len(order)-1 && notInPlan(address, out.status) {
+			out.err = nil
+			continue
 		}
-		if status != http.StatusOK {
-			if i < len(order)-1 && notInPlan(address, status) {
-				continue
-			}
+		if out.status != http.StatusOK {
 			p.forget()
-			switch status {
-			case http.StatusUnauthorized, http.StatusForbidden:
-				return Details{}, ErrToken
-			case http.StatusTooManyRequests:
-				return Details{}, ErrLimit
-			}
-			return Details{}, ErrUnreachable
-		}
-		d, err := normalise(body)
-		if err == nil && token != "" {
+		} else if out.err == nil && token != "" {
 			p.mu.Lock()
-			p.token, p.good, p.until = token, address, p.now().Add(keepFor)
+			p.token, p.good, p.until = token, address, s.now().Add(keepFor)
 			p.mu.Unlock()
 		}
-		return d, err
+		return
 	}
-	return Details{}, ErrUnreachable
-}
-
-func (p *provider) get(ctx context.Context, address, token string) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "PetalBook")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
-	if err != nil || len(b) > maxAnswer {
-		return 0, nil, ErrUnreachable
-	}
-	return resp.StatusCode, b, nil
-}
-
-type obj = map[string]any
-
-// text is the first of the values that is a text, without control characters
-// and cut.
-func text(values ...any) string {
-	for _, v := range values {
-		s, _ := v.(string)
-		s = strings.TrimSpace(strings.Map(func(r rune) rune {
-			if unicode.IsControl(r) {
-				return -1
-			}
-			return r
-		}, s))
-		if r := []rune(s); len(r) > maxText {
-			s = string(r[:maxText])
-		}
-		if s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-func countryCode(values ...any) string {
-	for _, v := range values {
-		if s := strings.ToUpper(text(v)); len(s) == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z' {
-			return s
-		}
-	}
-	return ""
-}
-
-// normalise reads the answer of any of the three interfaces.
-func normalise(body []byte) (Details, error) {
-	var a obj
-	if err := json.Unmarshal(body, &a); err != nil || a == nil {
-		return Details{}, ErrUnreachable
-	}
-	if b, _ := a["bogon"].(bool); b {
-		return Details{}, ErrNotPublic
-	}
-	geo, _ := a["geo"].(obj)
-	as, _ := a["as"].(obj)
-	if as == nil {
-		as, _ = a["asn"].(obj)
-	}
-	anon, _ := a["anonymous"].(obj)
-	privacy, _ := a["privacy"].(obj)
-	var d Details
-
-	place := DeepPlace{
-		Country:    countryCode(geo["country_code"], a["country_code"], a["country"]),
-		Region:     text(geo["region"], a["region"]),
-		City:       text(geo["city"], a["city"]),
-		PostalCode: text(geo["postal_code"], a["postal"]),
-		Timezone:   text(geo["timezone"], a["timezone"]),
-	}
-	lat, latOK := geo["latitude"].(float64)
-	lon, lonOK := geo["longitude"].(float64)
-	if loc := text(a["loc"]); !latOK || !lonOK {
-		x, y, _ := strings.Cut(loc, ",")
-		var errX, errY error
-		lat, errX = strconv.ParseFloat(x, 64)
-		lon, errY = strconv.ParseFloat(y, 64)
-		latOK, lonOK = errX == nil, errY == nil
-	}
-	if latOK && lonOK && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 {
-		place.Latitude, place.Longitude = &lat, &lon
-	}
-	if place != (DeepPlace{}) {
-		d.Place = &place
-	}
-
-	network := Network{ASN: text(as["asn"], a["asn"]), Name: text(as["name"], a["as_name"]), Domain: text(as["domain"], a["as_domain"]), Type: text(as["type"])}
-	if org := text(a["org"]); org != "" && network.ASN == "" && network.Name == "" {
-		// "AS64500 Example Networks"
-		first, rest, _ := strings.Cut(org, " ")
-		if n, ok := strings.CutPrefix(first, "AS"); ok {
-			if _, err := strconv.ParseUint(n, 10, 32); err == nil {
-				network.ASN, org = first, strings.TrimSpace(rest)
-			}
-		}
-		network.Name = org
-	}
-	if network != (Network{}) {
-		d.Network = &network
-	}
-
-	d.Hostname = text(a["hostname"])
-	d.Service = text(anon["name"], privacy["service"])
-	for _, m := range []string{"hosting", "vpn", "proxy", "tor", "relay", "mobile", "satellite", "anycast"} {
-		for _, v := range []any{a["is_"+m], a[m], anon["is_"+m], privacy[m]} {
-			if on, _ := v.(bool); on {
-				d.Marks = append(d.Marks, m)
-				break
-			}
-		}
-	}
-	return d, nil
 }

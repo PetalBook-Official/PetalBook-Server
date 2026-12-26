@@ -246,17 +246,18 @@ func (s *server) adminAudit(c *call) {
 		return v
 	}
 	redact, redactAddr, content := s.pathRedactor(c), s.addressRedactor(c), contentRedactor(c)
-	online, err := s.places.Online(c.r.Context())
+	source, credit, online, err := s.places.About(c.r.Context())
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	places := s.places.Places(langOf(c, ""))
 	var about struct {
-		Source  any  `json:"source"`
-		Details bool `json:"details"`
+		Source  any    `json:"source"`
+		Credit  string `json:"credit"`
+		Details bool   `json:"details"`
 	}
-	about.Source, about.Details = nullable(s.places.Source()), online && c.siteWide(authz.TenantAuditRead)
+	about.Source, about.Credit, about.Details = nullable(source), credit, online && c.siteWide(authz.TenantAuditRead)
 	items := make([]item, len(rows))
 	for i, r := range rows {
 		items[i] = item{r.ID, rfc3339(r.At), r.Kind, r.Category, nullable(r.Capacity), nullable(r.Actor), nullable(r.User), r.Username, r.IP, places.Of(r.IP), redactAddr(r.Kind, r.User, r.Tenant, redact(r.Kind, content(r.Category, r.Detail))), r.Sensitive}

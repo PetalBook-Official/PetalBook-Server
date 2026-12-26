@@ -50,6 +50,9 @@ type Options struct {
 	Free func() (uint64, bool)
 	// Transport replaces the network (tests); nil: the guarded one.
 	Transport http.RoundTripper
+	// Unsafe lets the addresses of the site's own be http and private ones
+	// (--remote-unsafe).
+	Unsafe bool
 	// Public says an address is a public one; nil: dailyfetch.Public.
 	Public func(netip.Addr) bool
 	Now    func() time.Time
@@ -64,13 +67,16 @@ var (
 
 // Service is the places of one server.
 type Service struct {
-	opt      Options
-	log      *slog.Logger
-	now      func() time.Time
-	public   func(netip.Addr) bool
-	download http.RoundTripper
-	online   *provider
-	wake     chan struct{}
+	opt    Options
+	log    *slog.Logger
+	now    func() time.Time
+	public func(netip.Addr) bool
+	// download and online reach public addresses only; ownDownload and custom
+	// are for the addresses of the site's own, which with Unsafe may be private.
+	download, ownDownload http.RoundTripper
+	online, custom        *http.Client
+	ipinfo                *interfaces
+	wake                  chan struct{}
 
 	// mu guards everything below.
 	mu      sync.Mutex
@@ -79,15 +85,19 @@ type Service struct {
 	pending bool           // Update asked for a fetch
 	running bool
 	first   time.Time // nothing is fetched by itself before it
-	seen    string    // the source, account and secret last looked at
+	seen    string    // what of the settings the database was last fetched for
 	kept    answers
 }
 
 // stateFile is state.json.
 type stateFile struct {
 	// The database in use, when there is one.
-	File        string    `json:"file,omitempty"`
-	Source      string    `json:"source,omitempty"`
+	File   string `json:"file,omitempty"`
+	Source string `json:"source,omitempty"`
+	// Origin is the address a file of the site's own address came from, and
+	// Credit the line written for the file in use.
+	Origin      string    `json:"origin,omitempty"`
+	Credit      string    `json:"credit,omitempty"`
 	Month       string    `json:"month,omitempty"`
 	Granularity string    `json:"granularity,omitempty"`
 	Built       time.Time `json:"built,omitzero"`
@@ -99,6 +109,7 @@ type stateFile struct {
 	// The last try.
 	LastTry   time.Time `json:"lastTry,omitzero"`
 	TrySource string    `json:"trySource,omitempty"`
+	TryOrigin string    `json:"tryOrigin,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	Tries     int       `json:"tries,omitempty"`
 }
@@ -115,13 +126,16 @@ func New(opt Options) (*Service, error) {
 	if s.public == nil {
 		s.public = dailyfetch.Public
 	}
-	s.download = opt.Transport
-	onlineTransport := opt.Transport
-	if s.download == nil {
-		s.download = guarded(30 * time.Second)
-		onlineTransport = guarded(onlineTimeout)
+	s.download, s.ownDownload = opt.Transport, opt.Transport
+	online, own := opt.Transport, opt.Transport
+	if opt.Transport == nil {
+		s.download, online = guarded(30*time.Second), guarded(onlineTimeout)
+		s.ownDownload, own = s.download, online
+		if opt.Unsafe {
+			s.ownDownload, own = unguarded(30*time.Second), unguarded(onlineTimeout)
+		}
 	}
-	s.online = newProvider(onlineTransport, s.now)
+	s.online, s.custom, s.ipinfo = onlineClient(online), onlineClient(own), newIPInfo()
 	if err := os.MkdirAll(opt.Dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -142,7 +156,9 @@ func New(opt Options) (*Service, error) {
 	s.sweep(s.st.File)
 	// A few minutes after the start, at a different moment on every server.
 	s.first = s.now().Add(3*time.Minute + time.Duration(randomN(int64(5*time.Minute))))
-	s.seen, _ = s.fingerprint(context.Background())
+	if p, _, err := opt.Settings.PlacesOf(context.Background()); err == nil {
+		s.seen = fingerprint(p)
+	}
 	opt.Settings.OnInvalidate(func(string) { s.poke() })
 	return s, nil
 }
@@ -152,6 +168,13 @@ func guarded(headerTimeout time.Duration) *http.Transport {
 	d := &net.Dialer{Timeout: 15 * time.Second, Control: dailyfetch.RefuseAddrs(func(ip netip.Addr) bool { return !dailyfetch.Public(ip) })}
 	return &http.Transport{DialContext: d.DialContext, Proxy: nil, TLSHandshakeTimeout: 15 * time.Second,
 		ResponseHeaderTimeout: headerTimeout, MaxResponseHeaderBytes: dailyfetch.MaxResponseHeaderBytes, DisableKeepAlives: true}
+}
+
+// unguarded is guarded without the check of the address, for --remote-unsafe.
+func unguarded(headerTimeout time.Duration) *http.Transport {
+	t := guarded(headerTimeout)
+	t.DialContext = (&net.Dialer{Timeout: 15 * time.Second}).DialContext
+	return t
 }
 
 // sweep deletes what a stopped fetch left, and every database but keep and
@@ -176,18 +199,6 @@ func (s *Service) poke() {
 	}
 }
 
-// Changed says that one of the two secrets changed.
-func (s *Service) Changed() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	s.kept.clear()
-	s.mu.Unlock()
-	s.online.forget()
-	s.poke()
-}
-
 // Close releases the database.
 func (s *Service) Close() {
 	if s == nil {
@@ -198,33 +209,6 @@ func (s *Service) Close() {
 	s.watcher = nil
 	s.mu.Unlock()
 	_ = w.Close()
-}
-
-// config is what the settings say.
-type config struct {
-	source, account string
-	update, online  bool
-}
-
-func (s *Service) config(ctx context.Context) (config, error) {
-	eff, _, err := s.opt.Settings.Site(ctx)
-	if err != nil {
-		return config{}, err
-	}
-	c := config{source: DBIPCity, update: true}
-	if e := eff[settings.AuditPlacesSource]; e != nil {
-		c.source, _ = e.Value.(string)
-	}
-	if e := eff[settings.AuditPlacesUpdate]; e != nil {
-		c.update, _ = e.Value.(bool)
-	}
-	if e := eff[settings.AuditPlacesAccount]; e != nil {
-		c.account, _ = e.Value.(string)
-	}
-	if e := eff[settings.AuditPlacesOnline]; e != nil {
-		c.online, _ = e.Value.(bool)
-	}
-	return c, nil
 }
 
 // Source is the source of the database in use, "" for none.
@@ -240,13 +224,42 @@ func (s *Service) Source() string {
 	return s.st.Source
 }
 
+// creditLocked is the line written for the database in use: the setting's while
+// its address is the one the file came from, else the one it was fetched under.
+func (s *Service) creditLocked(p settings.Places) string {
+	st := s.st
+	switch {
+	case s.watcher == nil || st.Source != Own && st.Source != URL:
+		return ""
+	case p.Database.Source == st.Source && (st.Source == Own || origin(p.Database.Address) == st.Origin):
+		return p.Database.Credit
+	}
+	return st.Credit
+}
+
+// About is what the log says of the places it shows: the source of the database
+// in use ("" for none), its credit line, and whether the details of an address
+// may be asked for.
+func (s *Service) About(ctx context.Context) (source, credit string, details bool, err error) {
+	if s == nil {
+		return "", "", false, nil
+	}
+	p, _, err := s.opt.Settings.PlacesOf(ctx)
+	if err != nil {
+		return "", "", false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.watcher != nil {
+		source = s.st.Source
+	}
+	return source, s.creditLocked(p), p.Online.On, nil
+}
+
 // Online says whether the details of an address may be asked for.
 func (s *Service) Online(ctx context.Context) (bool, error) {
-	if s == nil {
-		return false, nil
-	}
-	c, err := s.config(ctx)
-	return c.online, err
+	_, _, on, err := s.About(ctx)
+	return on, err
 }
 
 // PublicAddr reads an address and says whether it is a public one, which alone
@@ -338,19 +351,14 @@ func named(names map[string]string, lang, english string) string {
 	return english
 }
 
-// State is GET /api/admin/ip-places.
+// State is the state of the database, as GET /api/admin/ip-places gives it
+// beside the settings.
 type State struct {
-	Source    string    `json:"source"`
 	Database  *Database `json:"database"`
 	Automatic string    `json:"automatic"`
 	Running   bool      `json:"running"`
 	LastTry   *Try      `json:"lastTry"`
 	NextTry   *string   `json:"nextTry"`
-	Online    struct {
-		On       bool   `json:"on"`
-		Provider string `json:"provider"`
-		Token    bool   `json:"token"`
-	} `json:"online"`
 }
 
 // Database is the database in use.
@@ -360,6 +368,7 @@ type Database struct {
 	Built       string `json:"built"`
 	Fetched     string `json:"fetched"`
 	Bytes       int64  `json:"bytes"`
+	Credit      string `json:"credit"`
 }
 
 // Try is the last try to fetch.
@@ -370,23 +379,18 @@ type Try struct {
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
-// State is the state of the database and of the online details.
+// State is the state of the database.
 func (s *Service) State(ctx context.Context) (State, error) {
-	out := State{Source: DBIPCity, Automatic: "local"}
-	out.Online.Provider = providerName
+	out := State{Automatic: "local"}
 	if s == nil {
 		return out, nil
 	}
-	c, err := s.config(ctx)
+	p, _, err := s.opt.Settings.PlacesOf(ctx)
 	if err != nil {
 		return out, err
 	}
-	if out.Online.Token, err = s.opt.Secrets.Has(ctx, s.opt.Query, "", secrets.IPInfoToken); err != nil {
-		return out, err
-	}
-	out.Source, out.Online.On = c.source, c.online
 	switch {
-	case !c.update || c.source == Off:
+	case !p.Database.Automatic || p.Database.Source == Off:
 		out.Automatic = "off"
 	case s.opt.Automatic:
 		out.Automatic = "on"
@@ -396,7 +400,7 @@ func (s *Service) State(ctx context.Context) (State, error) {
 	st := s.st
 	out.Running = s.running
 	if s.watcher != nil {
-		out.Database = &Database{Source: st.Source, Granularity: st.Granularity, Built: stamp(st.Built), Fetched: stamp(st.Fetched), Bytes: st.Bytes}
+		out.Database = &Database{Source: st.Source, Granularity: st.Granularity, Built: stamp(st.Built), Fetched: stamp(st.Fetched), Bytes: st.Bytes, Credit: s.creditLocked(p)}
 	}
 	if !st.LastTry.IsZero() {
 		out.LastTry = &Try{At: stamp(st.LastTry)}
@@ -405,7 +409,7 @@ func (s *Service) State(ctx context.Context) (State, error) {
 		}
 	}
 	if out.Automatic == "on" && !s.running {
-		next := stamp(s.nextLocked(c.source))
+		next := stamp(s.nextLocked(p))
 		out.NextTry = &next
 	}
 	return out, nil

@@ -121,16 +121,27 @@ func (f *fx) open() {
 	f.t.Cleanup(s.Close)
 }
 
-func (f *fx) set(key string, v any) {
+// doc changes the settings, as the route does but unchecked.
+func (f *fx) doc(change func(*settings.Places)) {
 	f.t.Helper()
-	if _, err := f.opt.Settings.SetSite(context.Background(), key, settings.Change{Value: v, HasValue: true}); err != nil {
+	if _, err := f.opt.Settings.ChangePlaces(context.Background(), "u", func(_ store.Q, p settings.Places) (settings.Places, error) {
+		change(&p)
+		return p, nil
+	}); err != nil {
 		f.t.Fatal(err)
 	}
 }
 
+func (f *fx) source(id string) { f.doc(func(p *settings.Places) { p.Database.Source = id }) }
+
+// secret sets the secret of the API's name, bound to the document's address.
 func (f *fx) secret(name, value string) {
 	f.t.Helper()
-	if err := f.st.Tx(context.Background(), func(q store.Q) error { return f.opt.Secrets.Set(context.Background(), q, "", name, value, "u") }); err != nil {
+	ctx := context.Background()
+	if _, err := f.opt.Settings.ChangePlaces(ctx, "u", func(q store.Q, p settings.Places) (settings.Places, error) {
+		err := PutSecret(ctx, f.opt.Secrets, q, &p, name, &value, "u")
+		return p, err
+	}); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -205,7 +216,7 @@ func TestPlaces(t *testing.T) {
 	if p := f.s.Places("en").Of("198.51.100.1"); p != nil {
 		t.Errorf("an address the database does not know: %+v", p)
 	}
-	f.set(settings.AuditPlacesSource, Off)
+	f.source(Off)
 	f.s.tick(context.Background())
 	if f.s.Source() != "" || f.city() != "" || f.files() != stateName {
 		t.Errorf("off: source %q, files %q", f.s.Source(), f.files())
@@ -233,7 +244,7 @@ func TestReplacedWhileLookedUp(t *testing.T) {
 		})
 	}
 	time.Sleep(10 * time.Millisecond)
-	f.set(settings.AuditPlacesSource, DBIPCountry)
+	f.source(DBIPCountry)
 	f.ok(gz(database(t, "Second")))
 	f.update()
 	close(stop)
@@ -249,12 +260,12 @@ func TestFailuresKeepTheDatabaseAndTellNoSecret(t *testing.T) {
 	f.ok(gz(good))
 	f.update()
 	const key, signed = "the-license-key", "https://storage.example/file?signature=hidden"
-	f.set(settings.AuditPlacesSource, MaxMindCity)
-	f.set(settings.AuditPlacesAccount, "12345")
+	f.source(MaxMindCity)
+	f.doc(func(p *settings.Places) { p.MaxmindAccount = "12345" })
 	if got := f.update().LastTry.Error; got == nil || *got != whyMissingKey {
 		t.Fatalf("without the key: %v", got)
 	}
-	f.secret(secrets.MaxMindLicenseKey, key)
+	f.secret("maxmind", key)
 	old := maxUnpacked
 	t.Cleanup(func() { maxUnpacked = old })
 	body := func(status int, b []byte) func(*http.Request) (*http.Response, error) {
@@ -351,9 +362,9 @@ func TestMaxMindKeepsItsKeyFromStorage(t *testing.T) {
 		}
 		return answer(r, 200, gz(tarred.Bytes())), nil
 	}
-	f.set(settings.AuditPlacesSource, MaxMindCity)
-	f.set(settings.AuditPlacesAccount, "12345")
-	f.secret(secrets.MaxMindLicenseKey, "key")
+	f.source(MaxMindCity)
+	f.doc(func(p *settings.Places) { p.MaxmindAccount = "12345" })
+	f.secret("maxmind", "key")
 	f.update()
 	if f.city() != "Tarred" || len(seen) != 2 || !strings.Contains(seen[0], "Basic ") || seen[1] != "storage.example " {
 		t.Errorf("city %q, requests %q, state %+v", f.city(), seen, f.s.st)
@@ -405,7 +416,7 @@ func TestByItself(t *testing.T) {
 func TestOwnFile(t *testing.T) {
 	t.Parallel()
 	f := newFx(t)
-	f.set(settings.AuditPlacesSource, Own)
+	f.source(Own)
 	if got := f.update().LastTry.Error; got == nil || *got != whyMissingFile {
 		t.Fatalf("%v", got)
 	}
@@ -444,7 +455,8 @@ func TestDetails(t *testing.T) {
 		return answer(r, 200, []byte(bodies[key])), nil
 	}
 	ask := func() (Details, error) {
-		f.s.Changed()
+		f.s.kept = answers{}
+		f.s.ipinfo.forget()
 		d, asked, err := f.s.Ask(context.Background(), ip)
 		if !asked {
 			t.Error("nothing was asked")
@@ -456,10 +468,10 @@ func TestDetails(t *testing.T) {
 		d.Network.Name != "Example Networks" || d.Hostname != "host7.example.net" || strings.Join(d.Marks, " ") != "anycast" {
 		t.Errorf("without a token: %+v %v", d, err)
 	}
-	if k, ok := f.s.Kept(ip); !ok || k.Asked != d.Asked {
+	if k, ok := f.s.Kept(context.Background(), ip); !ok || k.Asked != d.Asked {
 		t.Error("the answer was not kept")
 	}
-	f.secret(secrets.IPInfoToken, "tok")
+	f.secret("ipinfo", "tok")
 	d, err = ask()
 	if err != nil || d.Network.Name != "Example Networks" || d.Service != "Example VPN" || strings.Join(d.Marks, " ") != "hosting vpn" {
 		t.Errorf("paid: %+v %v", d, err)
@@ -488,7 +500,7 @@ func TestDetails(t *testing.T) {
 	if _, err := ask(); err != ErrUnreachable {
 		t.Errorf("too large: %v", err)
 	}
-	if _, ok := f.s.Kept(ip); ok {
+	if _, ok := f.s.Kept(context.Background(), ip); ok {
 		t.Error("a failure was kept")
 	}
 }
@@ -506,8 +518,8 @@ func TestIPInfoKeepsItsTokenFromStorage(t *testing.T) {
 		}
 		return answer(r, 200, db), nil
 	}
-	f.set(settings.AuditPlacesSource, IPInfoLite)
-	f.secret(secrets.IPInfoToken, "tok")
+	f.source(IPInfoLite)
+	f.secret("ipinfo", "tok")
 	f.update()
 	if f.city() != "Sent on" || len(seen) != 2 || !strings.Contains(seen[0], "Basic ") || seen[1] != "storage.example " {
 		t.Errorf("city %q, requests %q, state %+v", f.city(), seen, f.s.st)
@@ -557,7 +569,7 @@ func TestAFileWithoutPlacesIsRefused(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.opt.Dir, ownFile), b.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.set(settings.AuditPlacesSource, Own)
+	f.source(Own)
 	st := f.update()
 	if st.LastTry.Error == nil || *st.LastTry.Error != whyNotDatabase || f.city() != "Kept" || st.Database.Source != DBIPCity {
 		t.Errorf("last try %+v, city %q, database %+v", st.LastTry, f.city(), st.Database)
