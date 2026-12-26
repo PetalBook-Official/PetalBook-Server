@@ -1,0 +1,577 @@
+{
+  "format": {
+    "colon": ": ",
+    "decimal": ".",
+    "sizeUnits": [
+      "B",
+      "KiB",
+      "MiB",
+      "GiB",
+      "TiB",
+      "PiB"
+    ],
+    "size": "{value} {unit}",
+    "weekdays": [
+      "Sunday",
+      "Monday",
+      "Tuesday",
+      "Wednesday",
+      "Thursday",
+      "Friday",
+      "Saturday"
+    ],
+    "weekdaysShort": [
+      "Sun",
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat"
+    ],
+    "months": [
+      "January",
+      "February",
+      "March",
+      "April",
+      "May",
+      "June",
+      "July",
+      "August",
+      "September",
+      "October",
+      "November",
+      "December"
+    ],
+    "monthsShort": [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec"
+    ],
+    "codeTime": "{year}-{month2}-{day2} {hour}:{minute} UTC",
+    "deletionTime": "{monthName} {day}, {year}, {hour}:{minute} UTC",
+    "reminderTime": "{weekdayShort}, {day} {monthShort} {year}, {hour}:{minute}",
+    "reminderZone": "{when} ({zone})",
+    "reminderSpace": "{space} · {when}"
+  },
+  "common": {
+    "copyHint": "If the button does not work, copy this link:",
+    "account": "{name} ({username})",
+    "inviter": "{handle}",
+    "inviterNamed": "{name} ({handle})",
+    "ignore": "If you did not ask for this, you can ignore this message; nothing was changed.",
+    "linkOnce": {
+      "plural": "hours",
+      "one": "The link works once, for {hours} hour.",
+      "other": "The link works once, for {hours} hours."
+    },
+    "codePreheader": {
+      "plural": "minutes",
+      "one": "Code {code}, works for {minutes} minute",
+      "other": "Code {code}, works for {minutes} minutes"
+    },
+    "requestedFrom": "Requested from {from} at {at}.",
+    "unknownAddress": "an unknown address",
+    "pageCount": {
+      "plural": "count",
+      "one": "{count} page",
+      "other": "{count} pages"
+    },
+    "spaceCount": {
+      "plural": "count",
+      "one": "{count} space",
+      "other": "{count} spaces"
+    }
+  },
+  "verify": {
+    "subject": "Confirm your email address",
+    "title": "Confirm your email address",
+    "paragraph": "Confirm that {email} is your address on {site}. {linkOnce}",
+    "paragraphAccount": "Confirm that {email} is your address on {site}, for the account {account}. {linkOnce}",
+    "button": "Confirm address",
+    "footer": "{ignore}"
+  },
+  "email_claim": {
+    "subject": "Confirm adding this address to an account",
+    "title": "Add this address to an account",
+    "paragraph": "Someone asked to add {email} to the account {account} on {site}. Confirm only if the address is yours. {linkOnce}",
+    "paragraph2": "If another account has this address without having confirmed it, it is moved away from that account.",
+    "button": "Confirm address",
+    "footer": "{ignore}"
+  },
+  "email_claim_primary": {
+    "subject": "Confirm this as the address of an account",
+    "title": "Confirm a primary address",
+    "paragraph": "Someone asked to make {email} the primary address of the account {account} on {site}. Once you confirm, it becomes the address you sign in with and where notices go. {linkOnce}",
+    "paragraphReplaces": "Someone asked to make {email} the primary address of the account {account} on {site}. Once you confirm, it replaces the current address of that account as the one you sign in with and where notices go. {linkOnce}",
+    "paragraph2": "If another account has this address without having confirmed it, it is moved away from that account.",
+    "button": "Confirm address",
+    "footer": "{ignore}"
+  },
+  "email_held": {
+    "subject": "This address is already in use",
+    "title": "This address is already in use",
+    "paragraph": "Someone asked to add {email} to an account on {site}. The address already belongs to an account there, so nothing was changed and no link was made.",
+    "footer": "If this was you, sign in to the account that has the address, or remove the address from that account first. Otherwise you can ignore this message."
+  },
+  "register": {
+    "subject": "Confirm your registration",
+    "title": "Confirm your registration",
+    "paragraph": "Finish making your account on {site}. {linkOnce}",
+    "button": "Create account",
+    "footer": "{ignore}"
+  },
+  "register_org": {
+    "subject": "Confirm your registration",
+    "title": "Confirm your registration",
+    "paragraph": "Finish making your account and your organization \"{org}\" on {site}. You will be its administrator. {linkOnce}",
+    "button": "Create account and organization",
+    "footer": "{ignore}"
+  },
+  "register_org_refused": {
+    "subject": "Your organization was not made",
+    "title": "Your organization was not made",
+    "paragraph": "Someone asked to register this address on {site} and to make the organization \"{org}\". No organization can be made right now, so nothing was made. You can try again later.",
+    "footer": "{ignore}"
+  },
+  "register_join": {
+    "subject": "Confirm your registration",
+    "title": "Confirm your registration",
+    "paragraph": "Finish making your account on {site}. Your address is on a domain of the organization \"{org}\", so the account joins it. {linkOnce}",
+    "button": "Create account",
+    "footer": "{ignore}"
+  },
+  "register_join_request": {
+    "subject": "Confirm your request to join {org}",
+    "title": "Confirm your request to join",
+    "paragraph": "Confirm your address and ask to join the organization \"{org}\" on {site}. Its administrators then approve or deny it, and you get a message either way. {linkOnce}",
+    "button": "Confirm request",
+    "footer": "{ignore}",
+    "site": {
+      "subject": "Confirm your registration",
+      "title": "Confirm your registration",
+      "paragraph": "Confirm your address and your registration on {site}. Its administrators then approve or deny it, and you get a message either way; no account is made before. {linkOnce}",
+      "button": "Confirm registration",
+      "footer": "{ignore}"
+    }
+  },
+  "join_approved": {
+    "subject": "You joined {org}",
+    "title": "You joined {org}",
+    "paragraph": "Your request to join the organization \"{org}\" on {site} was approved. Sign in as \"{username}\" with the password you chose.",
+    "button": "Sign in"
+  },
+  "join_denied": {
+    "subject": "Your request to join {org} was not approved",
+    "title": "Your request was not approved",
+    "paragraph": "Your request to join the organization \"{org}\" on {site} was not approved, so no account was made.",
+    "footer": "Ask the organization if you think this is a mistake."
+  },
+  "register_exists": {
+    "subject": "You already have an account",
+    "title": "You already have an account",
+    "paragraph": "Someone tried to register this address on {site}, but it already has an account. If it was you, you can reset the password. {linkOnce}",
+    "button": "Reset password",
+    "footer": "{ignore}"
+  },
+  "reset": {
+    "subject": "Reset your password",
+    "title": "Reset your password",
+    "paragraph": "Choose a new password on {site}. {linkOnce} Asking again makes earlier links stop working.",
+    "button": "Reset password",
+    "footer": "If you did not ask for this, you can ignore this message; your password is not changed.",
+    "accounts": {
+      "paragraph": {
+        "plural": "hours",
+        "one": "Several accounts on {site} use this address. Each link works once, for {hours} hour; asking again makes earlier links stop working.",
+        "other": "Several accounts on {site} use this address. Each link works once, for {hours} hours; asking again makes earlier links stop working."
+      },
+      "button": "Reset password"
+    }
+  },
+  "reset_sso": {
+    "subject": "Sign in with {provider}",
+    "title": "Sign in with {provider}",
+    "paragraph": "Someone asked to reset the password of your account on {site}. Your account signs in with {provider}, so there is no password to reset: sign in with {provider} instead.",
+    "footer": "{ignore}",
+    "generic": {
+      "subject": "Sign in with single sign-on",
+      "title": "Sign in with single sign-on",
+      "paragraph": "Someone asked to reset the password of your account on {site}. Your account signs in with single sign-on, so there is no password to reset: sign in with single sign-on instead.",
+      "footer": "{ignore}"
+    }
+  },
+  "invite": {
+    "subject": "You are invited to {site}",
+    "title": "You are invited to {site}",
+    "paragraph": {
+      "plural": "days",
+      "one": "You were invited to join {site}. Sign in if you have an account, or create one. The link works once, for {days} day.",
+      "other": "You were invited to join {site}. Sign in if you have an account, or create one. The link works once, for {days} days."
+    },
+    "button": "Accept invitation",
+    "footer": "If you were not expecting this, you can ignore this message; nothing happens until you accept."
+  },
+  "invite_code": {
+    "subject": "Your invitation code: {code}",
+    "title": "Invitation code",
+    "paragraph": {
+      "plural": "minutes",
+      "one": "Enter this code to confirm this address for an invitation on {site}. It works once, for {minutes} minute.",
+      "other": "Enter this code to confirm this address for an invitation on {site}. It works once, for {minutes} minutes."
+    },
+    "footer": "If you did not request this code, you can ignore this message: nobody can use the invitation with your address without it. Do not give the code to anyone."
+  },
+  "welcome": {
+    "subject": "An account was made for you on {site}",
+    "title": "Your account is ready",
+    "paragraph": {
+      "plural": "days",
+      "one": "An administrator made the account {account} for you on {site}. Choose your password. The link works once, for {days} day.",
+      "other": "An administrator made the account {account} for you on {site}. Choose your password. The link works once, for {days} days."
+    },
+    "button": "Set password",
+    "footer": "If you were not expecting this, you can ignore this message; the account stays closed until a password is chosen."
+  },
+  "emergency_signin": {
+    "subject": "An emergency account entered {org}",
+    "title": "An emergency account was used",
+    "paragraph": {
+      "plural": "hours",
+      "one": "{name} ({username}) entered {org} on {site} with an emergency account, in place of its single sign-on. The entry reaches the organization's administration only and ends after {hours} hour.",
+      "other": "{name} ({username}) entered {org} on {site} with an emergency account, in place of its single sign-on. The entry reaches the organization's administration only and ends after {hours} hours."
+    },
+    "footer": "If this was not agreed, sign in through the single sign-on and review the organization's members and settings."
+  },
+  "emergency_unready": {
+    "subject": "The emergency account of {org} is no longer ready",
+    "title": "No emergency account is ready",
+    "paragraph": "{name} ({username}) was the only emergency account of {org} on {site} that could be used, and no longer is: its last passkey was deleted, or the account was disabled.",
+    "footer": "The organization requires single sign-on, so if the identity provider fails no administrator can get in. Name another emergency account, or ask them to add a passkey again."
+  },
+  "emergency_action": {
+    "subject": "Emergency access changed how {org} is entered",
+    "title": "Sign-in settings were changed",
+    "paragraph2": "Emergency access reaches administration only and for one hour while single sign-on is required; this change ends that limit.",
+    "footer": "If this was not agreed, review the organization's sign-in settings and members.",
+    "sso_only_off": {
+      "paragraph": "{name} ({username}), in {org} on {site} with an emergency account, turned single sign-on only off."
+    },
+    "provider_disabled": {
+      "paragraph": "{name} ({username}), in {org} on {site} with an emergency account, disabled a sign-in provider."
+    },
+    "provider_deleted": {
+      "paragraph": "{name} ({username}), in {org} on {site} with an emergency account, deleted a sign-in provider."
+    },
+    "sign_in_off": {
+      "paragraph": "{name} ({username}), in {org} on {site} with an emergency account, made a change that left single sign-on unable to sign anyone in."
+    },
+    "other": {
+      "paragraph": "{name} ({username}), in {org} on {site} with an emergency account, changed how it is entered."
+    }
+  },
+  "reverify_code": {
+    "subject": "Your verification code: {code}",
+    "title": "Verification code",
+    "paragraph": {
+      "plural": "minutes",
+      "one": "Enter this code to verify yourself again on {site}. It works for {minutes} minute.",
+      "other": "Enter this code to verify yourself again on {site}. It works for {minutes} minutes."
+    },
+    "footer": "Do not give the code to anyone: it is only for the page you asked it on. If you did not ask for this, you can ignore this message; nothing was changed. If it keeps coming, change your password."
+  },
+  "signin_code": {
+    "subject": "Your sign-in code: {code}",
+    "title": "Sign-in code",
+    "paragraph": {
+      "plural": "minutes",
+      "one": "Enter this code to sign in to {account} on {site}. It works once, for {minutes} minute.",
+      "other": "Enter this code to sign in to {account} on {site}. It works once, for {minutes} minutes."
+    },
+    "footer": "If you did not request this code, you can ignore this message: nobody can sign in with it without access to this mailbox. Do not give the code to anyone."
+  },
+  "signup_code": {
+    "subject": "Your sign-up code: {code}",
+    "title": "Sign-up code",
+    "paragraph": {
+      "plural": "minutes",
+      "one": "Enter this code to create an account with this address on {site}. It works once, for {minutes} minute.",
+      "other": "Enter this code to create an account with this address on {site}. It works once, for {minutes} minutes."
+    },
+    "footer": "If you did not request this code, you can ignore this message: no account is created without it. Do not give the code to anyone."
+  },
+  "account_notice": {
+    "subject": "A security change was made to your account",
+    "footer": "If this was not you, change your password and tell an administrator.",
+    "password_changed": {
+      "title": "Your password was changed",
+      "paragraph": "The password of your account was changed, and your other sessions were ended. This happened on {site}."
+    },
+    "passkey_added": {
+      "title": "A passkey was added",
+      "paragraph": "A passkey was added to your account. This happened on {site}."
+    },
+    "passkey_removed": {
+      "title": "A passkey was removed",
+      "paragraph": "A passkey was removed from your account. This happened on {site}."
+    },
+    "signin_linked": {
+      "title": "A sign-in provider was linked",
+      "paragraph": "A sign-in provider was linked to your account. This happened on {site}."
+    },
+    "signin_linked_email": {
+      "title": "A sign-in provider was linked",
+      "paragraph": "A sign-in provider was linked to your account, and its email address, {email}, is now a verified address of the account. The address stays when the provider is unlinked, until it is removed. This happened on {site}."
+    },
+    "signin_unlinked": {
+      "title": "A sign-in provider was unlinked",
+      "paragraph": "A sign-in provider was unlinked from your account. This happened on {site}."
+    },
+    "token_created": {
+      "title": "An API token was created",
+      "paragraph": "An API token was created for your account. This happened on {site}."
+    },
+    "grant_approved": {
+      "title": "An application was given access",
+      "paragraph": "An application was given access to your account. This happened on {site}."
+    },
+    "other": {
+      "title": "A security change was made",
+      "paragraph": "This happened on {site}."
+    }
+  },
+  "storage_alert": {
+    "subject": "The storage of {site} is nearly full",
+    "title": "Storage is nearly full",
+    "paragraph": "The storage of {site} is {percent}% used. New attachments and new spaces are paused until it falls again; saving text still works.",
+    "paragraph2": "Raise the site's storage budget or add disk. The page \"Storage and sync\" in the administration shows the largest tenants and spaces.",
+    "footer": "This message is sent at most once a day."
+  },
+  "storage_waits_alert": {
+    "subject": "People wait for spaces to be restored on {site}",
+    "title": "People wait for spaces to be restored",
+    "paragraph": {
+      "plural": "seconds",
+      "one": "On {site}, {percent}% of the spaces opened in the last 30 days had to be restored first, and the slowest 5% of those waited {seconds} second or more.",
+      "other": "On {site}, {percent}% of the spaces opened in the last 30 days had to be restored first, and the slowest 5% of those waited {seconds} seconds or more."
+    },
+    "paragraph2": "The server has slowed its reclaiming until the waits fall back. Raise the site's storage budget or add disk. The page \"Storage and sync\" in the administration shows the waits.",
+    "footer": "This message is sent at most once a day."
+  },
+  "quota_near": {
+    "bytes": {
+      "subject": "Close to the limit of storage on {site}",
+      "title": "Close to the limit of storage",
+      "paragraphPerson": "On {site}, you use {used} of the {limit} of storage allowed (80 % or more).",
+      "paragraphTenant": "On {site}, the organization {org} uses {used} of the {limit} of storage allowed (80 % or more)."
+    },
+    "pages": {
+      "subject": "Close to the limit of pages on {site}",
+      "title": "Close to the limit of pages",
+      "paragraphPerson": "On {site}, you use {used} of the {limit} of pages allowed (80 % or more).",
+      "paragraphTenant": "On {site}, the organization {org} uses {used} of the {limit} of pages allowed (80 % or more)."
+    },
+    "spaces": {
+      "subject": "Close to the limit of spaces on {site}",
+      "title": "Close to the limit of spaces",
+      "paragraphPerson": "On {site}, you use {used} of the {limit} of spaces allowed (80 % or more).",
+      "paragraphTenant": "On {site}, the organization {org} uses {used} of the {limit} of spaces allowed (80 % or more).",
+      "next": "No new space can be made until some is deleted or the limit is raised."
+    },
+    "person": {
+      "next": "Over the limit, your spaces become read only: they can be read, and pages and attachments deleted, but nothing can be saved or added. Free some room, or ask an administrator for more."
+    },
+    "tenant": {
+      "next": "Over the limit, its spaces become read only: they can be read, and pages and attachments deleted, but nothing can be saved or added. Free some room, or ask an administrator for more."
+    }
+  },
+  "quota_over": {
+    "bytes": {
+      "subject": "Over the limit of storage on {site}",
+      "title": "Over the limit of storage",
+      "paragraphPerson": "On {site}, you use {used}, over the {limit} of storage allowed.",
+      "paragraphTenant": "On {site}, the organization {org} uses {used}, over the {limit} of storage allowed."
+    },
+    "pages": {
+      "subject": "Over the limit of pages on {site}",
+      "title": "Over the limit of pages",
+      "paragraphPerson": "On {site}, you use {used}, over the {limit} of pages allowed.",
+      "paragraphTenant": "On {site}, the organization {org} uses {used}, over the {limit} of pages allowed."
+    },
+    "spaces": {
+      "subject": "Over the limit of spaces on {site}",
+      "title": "Over the limit of spaces",
+      "paragraphPerson": "On {site}, you use {used}, over the {limit} of spaces allowed.",
+      "paragraphTenant": "On {site}, the organization {org} uses {used}, over the {limit} of spaces allowed.",
+      "next": "No new space can be made until some is deleted or the limit is raised."
+    },
+    "next": "Until it is under the limit again, the spaces that count toward it are read only: they can be read, and pages and attachments deleted, but nothing can be saved or added. Delete what is not needed, move a space to your own storage, or ask an administrator for more room."
+  },
+  "terms_changed": {
+    "subject": "The terms changed on {site}",
+    "title": "The terms changed",
+    "paragraph": "The terms of {site} changed. The next time you open {site} you will be asked to read them and agree again before you go on. Nothing else is needed now.",
+    "paragraphOrg": "The terms of the organization {org} on {site} changed. The next time you open {site} you will be asked to read them and agree again before you go on. Nothing else is needed now."
+  },
+  "space_invite": {
+    "subject": "@{username} invited you to a space",
+    "title": "{handle} invited you to a space",
+    "paragraph": "{inviter} invited you to a space on {site}. To see the invitation, sign in with an account that has the address {email}.",
+    "paragraphRegister": "{inviter} invited you to a space on {site}. To see the invitation, sign in with an account that has the address {email}, or create one with this address.",
+    "button": "See the invitation",
+    "footer": "If you were not expecting this, you can ignore this message.",
+    "stop": "Stop invitations to this address"
+  },
+  "page_invite": {
+    "subject": "@{username} shared a page with you",
+    "title": "{handle} shared a page with you",
+    "paragraph": "{inviter} shared a page with you on {site}. To open it, sign in with an account that has the address {email}.",
+    "paragraphRegister": "{inviter} shared a page with you on {site}. To open it, sign in with an account that has the address {email}, or create one with this address.",
+    "button": "Open the page",
+    "footer": "If you were not expecting this, you can ignore this message.",
+    "stop": "Stop invitations to this address"
+  },
+  "email_changed": {
+    "subject": "The email address of your account was changed",
+    "title": "Your email address was changed",
+    "paragraph": "The email address of your account on {site} was changed.",
+    "footer": "If this was not you, tell an administrator."
+  },
+  "email_added": {
+    "subject": "An email address is being added to your account",
+    "title": "An address is being added",
+    "paragraph": "A request was made to add {email} to your account on {site}. It is added once the link sent to it is followed.",
+    "footer": "If this was not you, cancel the request on your profile page and change your password."
+  },
+  "email_removed": {
+    "subject": "An email address was removed from your account",
+    "title": "An email address was removed",
+    "paragraph": "{email} was removed from your account on {site}.",
+    "footer": "If this was not you, tell an administrator."
+  },
+  "email_primary": {
+    "subject": "The primary email address of your account was changed",
+    "title": "Your primary address was changed",
+    "paragraph": "{email} is now the primary email address of your account on {site}: you sign in with it, and notices go to it.",
+    "footer": "If this was not you, tell an administrator."
+  },
+  "test": {
+    "subject": "A test message",
+    "title": "Mail is working",
+    "paragraph": "This is a test message from {site}."
+  },
+  "todo_reminder": {
+    "subject": "Reminder",
+    "title": "Reminder",
+    "why": "You receive this email because you set a reminder in PetalBook.",
+    "stop": "Manage reminders",
+    "pageGone": "This page was deleted.",
+    "openPage": "Open the page",
+    "openTodos": "Open your to-dos",
+    "single": "Reminder: {title}",
+    "several": {
+      "plural": "count",
+      "one": "{count} reminder",
+      "other": "{count} reminders"
+    },
+    "more": "and {count} more."
+  },
+  "report_received": {
+    "subject": "New report on {site}",
+    "title": "New report",
+    "button": "View reports",
+    "site": {
+      "paragraph": "There is a new report for the site administrators on {site}. Review it in the administration."
+    },
+    "org": {
+      "paragraph": "There is a new report for your organization on {site}. Review it in the administration."
+    }
+  },
+  "moderation_notice": {
+    "withdrawn": {
+      "subject": "The decision on “{title}” was withdrawn",
+      "title": "A decision was withdrawn",
+      "paragraph": "An administrator of {site} withdrew the decision on “{title}”."
+    },
+    "taken": {
+      "subject": "An administrator took action on “{title}”",
+      "title": "An administrator took action",
+      "paragraph": "An administrator of {site} took action on “{title}”: {actions}. Reason: {category}."
+    },
+    "newUsername": "Your new username is {username}. Sign in with it or with your email address.",
+    "objectFeedback": "To object, use Feedback.",
+    "objectContact": "To object, write to {contact}.",
+    "actionSeparator": "; ",
+    "category": {
+      "spam": "Spam, fraud, or malware",
+      "harassment": "Harassment, bullying, or threats",
+      "hate": "Hatred against a group of people",
+      "sexual": "Sexual content",
+      "child_safety": "Sexual content involving minors",
+      "violence": "Violence or self-harm",
+      "privacy": "Private information or impersonation",
+      "copyright": "Used without permission",
+      "other": "Something else, or against the law"
+    },
+    "action": {
+      "warn": "Warning",
+      "unpublish_space": "The public pages of the space were taken down",
+      "disable_space": "The space was disabled",
+      "suspend_member": "Your membership of the organization was suspended",
+      "clear_profile": "Your picture, name, and username were removed",
+      "disable_account": "Your account was disabled"
+    }
+  },
+  "account_deletion_scheduled": {
+    "subject": "Your account is scheduled for deletion",
+    "title": "Your account will be deleted",
+    "paragraph": {
+      "plural": "days",
+      "one": "You asked for your account {account} on {site} to be deleted. It will be deleted on {when}, {days} day after your request.",
+      "other": "You asked for your account {account} on {site} to be deleted. It will be deleted on {when}, {days} days after your request."
+    },
+    "paragraph2": "To cancel, sign in to {site} before that time; nothing else is needed.",
+    "paragraph3": "You have been signed out on every device, and your API tokens and the access of connected applications were revoked.",
+    "paragraph4": "Once the account is deleted, your personal space, your drafts and the data held about your account cannot be recovered. Pages you wrote in shared spaces remain in those spaces.",
+    "footer": "If you did not ask for this, sign in to cancel the deletion and change your password."
+  },
+  "account_deletion_canceled": {
+    "subject": "The deletion of your account was canceled",
+    "title": "Deletion canceled",
+    "paragraph": "The scheduled deletion of your account {account} on {site} was canceled because you signed in. The account remains as it is.",
+    "paragraph2": "API tokens and application access revoked when the deletion was requested remain revoked. Create new ones if you need them.",
+    "footer": "If you did not sign in, change your password."
+  },
+  "account_deletion_blocked": {
+    "subject": "Your account could not be deleted",
+    "title": "Your account could not be deleted",
+    "paragraph2": "To resolve this, sign in (which cancels the scheduled deletion), make the change in the account settings, and request the deletion again.",
+    "last_admin": {
+      "paragraph": "The deletion of your account {account} on {site}, due on {when}, could not be carried out: you are the last site administrator, and the site must keep at least one. It is tried again once a day."
+    },
+    "last_org_admin": {
+      "paragraph": "The deletion of your account {account} on {site}, due on {when}, could not be carried out: you are the only administrator of an organization that has other members. It is tried again once a day."
+    },
+    "needs_heir": {
+      "paragraph": "The deletion of your account {account} on {site}, due on {when}, could not be carried out: you are the only owner of a shared space that no other member can take over. It is tried again once a day."
+    },
+    "other": {
+      "paragraph": "The deletion of your account {account} on {site}, due on {when}, could not be carried out: something still depends on this account. It is tried again once a day."
+    }
+  },
+  "account_deleted": {
+    "subject": "Your account was deleted",
+    "title": "Your account was deleted",
+    "paragraph": "Your account {account} on {site} was deleted at your request. Your personal space, your drafts and the data held about your account were removed, and this address is no longer linked to an account on {site}.",
+    "footer": "This is the last message about this account."
+  }
+}

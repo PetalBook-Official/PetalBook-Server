@@ -22,17 +22,3 @@ type ReportMail struct {
 	Note, Username, Contact string
 	Overturned              bool
 }
-
-// reportDone is the words of the actions taken, and of the reason.
-func reportDone(r *ReportMail, categories, actions map[string]string) (done []string, category string) {
-	category = categories[r.Category]
-	if category == "" {
-		category = categories["other"]
-	}
-	for _, a := range r.Actions {
-		if w := actions[a]; w != "" {
-			done = append(done, w)
-		}
-	}
-	return done, category
-}

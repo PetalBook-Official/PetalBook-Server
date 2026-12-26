@@ -1,7 +1,6 @@
 package mail
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -108,19 +107,19 @@ type Vars struct {
 	Stop     string // space_invite, page_invite: the link that stops such mail to the address
 	Link     string
 	Links    []Link // reset: one per account sharing the address
-	Provider string // "sign in with {provider}"
+	Provider string // "sign in with {provider}", "" when none has a name
 	Hours    int
-	Replaces bool   // email_claim_primary: the address takes the place of the account's current one
-	What     string // emergency_action: sso_only_off, provider_disabled, provider_deleted or sign_in_off; account_notice: see the notices below
-	Code     string // the codes: the six digits
-	Minutes  int    // the codes: how long it works
-	From     string // signin_code, signup_code, invite_code: the network address the code was asked from
-	At       string // signin_code, signup_code, invite_code: when it was asked for, in UTC
-	Percent  int    // storage_alert: how full the storage is; storage_waits_alert: the share of opens that needed a restore
-	Seconds  int    // storage_waits_alert: the p95 of the restore waits
-	Quota    string // quota_near, quota_over: spaces, bytes or pages
-	Scope    string // quota_near, quota_over: person (the person's own limit) or tenant (the organisation's total)
-	Limit    int64  // quota_near, quota_over: the limit and what is used (bytes for bytes)
+	Replaces bool      // email_claim_primary: the address takes the place of the account's current one
+	What     string    // emergency_action: sso_only_off, provider_disabled, provider_deleted or sign_in_off; account_notice: see the notices below
+	Code     string    // the codes: the six digits
+	Minutes  int       // the codes: how long it works
+	From     string    // signin_code, signup_code, invite_code: the network address the code was asked from, "" if unknown
+	At       time.Time // signin_code, signup_code, invite_code: when it was asked for
+	Percent  int       // storage_alert: how full the storage is; storage_waits_alert: the share of opens that needed a restore
+	Seconds  int       // storage_waits_alert: the p95 of the restore waits
+	Quota    string    // quota_near, quota_over: spaces, bytes or pages
+	Scope    string    // quota_near, quota_over: person (the person's own limit) or tenant (the organisation's total)
+	Limit    int64     // quota_near, quota_over: the limit and what is used (bytes for bytes)
 	Used     int64
 	Due      time.Time // account_deletion_*: when the account is (or was to be) deleted
 	Days     int       // account_deletion_scheduled: the days between the request and the deletion
@@ -157,22 +156,12 @@ func contentTags() []string {
 	return out
 }
 
-// templateSet is everything one language says. Adding a language is adding a
-// set (templates_en.go, templates_zh.go) and its entry below.
+// templateSet is the words of the layout itself, from the catalogue of the language.
 type templateSet struct {
-	// body gives the parts of every kind.
-	body func(kind string, v Vars) body
 	// copyHint stands above a link with a token, printed below its button.
 	copyHint string
 	// colon joins the words of a footer link and its address in the text part.
 	colon string
-}
-
-// templateSets holds the set of each tag with content. A test requires one for
-// every tag of Langs, and a title, and words for every link, of every kind.
-var templateSets = map[string]templateSet{
-	locale.EnUS: {body: en, copyHint: "If the button does not work, copy this link:", colon: ": "},
-	locale.ZhCN: {body: zh, copyHint: "按钮无法打开？请复制此链接：", colon: "："},
 }
 
 // body is what a message says, in parts. The text part and the HTML part (see
@@ -203,19 +192,19 @@ type row struct{ title, detail, link, button string }
 
 // Render builds a message of the kind in the language.
 func Render(kind, lang string, v Vars) Message {
-	tag, set := setFor(lang)
-	b := set.body(kind, v)
-	return Message{Subject: b.subject, Text: textPart(b, set), HTML: htmlPart(b, set, tag, v.Site)}
+	c := catalogueFor(lang)
+	b, set := compose(c, kind, v), templateSet{copyHint: c.text("common.copyHint", nil), colon: c.text("format.colon", nil)}
+	return Message{Subject: b.subject, Text: textPart(b, set), HTML: htmlPart(b, set, c.tag, v.Site)}
 }
 
-// setFor is the set of the language, or of what it falls back to.
-func setFor(lang string) (string, templateSet) {
+// catalogueFor is the catalogue of the language, or of what it falls back to.
+func catalogueFor(lang string) *catalogue {
 	for _, t := range locale.Fallback(lang, "") {
-		if set, ok := templateSets[t]; ok {
-			return t, set
+		if c, ok := catalogues[t]; ok {
+			return c
 		}
 	}
-	return locale.EnUS, templateSets[locale.EnUS]
+	return catalogues[locale.EnUS]
 }
 
 // textPart is the plain-text form of the body: every link stands whole after the words of its button. The title is
@@ -260,53 +249,4 @@ func textPart(b body, set templateSet) string {
 		s.WriteString(b.stopLabel + set.colon + b.stop + "\n")
 	}
 	return s.String()
-}
-
-// account names the account a verification link is for: "Name (username)".
-func account(v Vars) string {
-	switch {
-	case v.Name != "" && v.Name != v.Username && v.Username != "":
-		return fmt.Sprintf("%s (%s)", v.Name, v.Username)
-	case v.Username != "":
-		return v.Username
-	}
-	return v.Name
-}
-
-// size is a number of bytes as people read it.
-func size(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	f, i := float64(n), -1
-	for f >= unit && i < 4 {
-		f /= unit
-		i++
-	}
-	return fmt.Sprintf("%.1f %s", f, []string{"KiB", "MiB", "GiB", "TiB", "PiB"}[i])
-}
-
-func quotaAmount(quota string, n int64, zhCN bool) string {
-	switch quota {
-	case "bytes":
-		return size(n)
-	case "pages":
-		if zhCN {
-			return fmt.Sprintf("%d 页", n)
-		}
-		return fmt.Sprintf("%d pages", n)
-	}
-	if zhCN {
-		return fmt.Sprintf("%d 个空间", n)
-	}
-	return fmt.Sprintf("%d spaces", n)
-}
-
-// capitalize makes the first letter of a sentence a capital.
-func capitalize(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
 }

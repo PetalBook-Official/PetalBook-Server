@@ -29,14 +29,6 @@ type TodoItem struct {
 	PageGone bool
 }
 
-// todoLine is where and when of a reminder: "space · time", the time as the language writes it.
-func todoLine(it TodoItem, when string) string {
-	if it.Space == "" {
-		return when
-	}
-	return it.Space + " · " + when
-}
-
 // Busy says whether ordinary mail by the route (see EnqueueVia) should wait: the queue it goes into is more than half
 // full, or the owner's share of it is at MaxPerSender. A caller that can try again later (the to-do scheduler) leaves
 // what it would send until then, so that ordinary notices never crowd out the mail people ask for.

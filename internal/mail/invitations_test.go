@@ -73,7 +73,7 @@ func TestAnInvitationTitleHasTheUsernameOnly(t *testing.T) {
 	v := Vars{Site: "notes.example.test", Name: "Your account is locked. Call 1-800-555-0100", Username: "liwen", Email: "sam@example.test"}
 	for _, kind := range []string{KindSpaceInvite, KindPageInvite} {
 		for _, lang := range Langs {
-			if title := templateSets[lang].body(kind, v).title; !strings.HasPrefix(title, "@liwen ") || strings.Contains(title, v.Name) {
+			if title := compose(catalogues[lang], kind, v).title; !strings.HasPrefix(title, "@liwen ") || strings.Contains(title, v.Name) {
 				t.Errorf("%s %s: the title is %q", lang, kind, title)
 			}
 		}

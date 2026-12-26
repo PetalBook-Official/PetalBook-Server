@@ -19,12 +19,3 @@ const (
 var accountDeletionKinds = []string{KindAccountDeletionScheduled, KindAccountDeletionCanceled, KindAccountDeletionBlocked, KindAccountDeleted}
 
 func init() { Kinds = append(Kinds, accountDeletionKinds...) }
-
-func isAccountDeletionKind(kind string) bool {
-	for _, k := range accountDeletionKinds {
-		if k == kind {
-			return true
-		}
-	}
-	return false
-}

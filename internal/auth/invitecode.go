@@ -147,10 +147,7 @@ func (s *Service) mailInviteCode(ctx context.Context, inv *store.Invite, lang, i
 		return
 	}
 	code := newCode()
-	v := mail.Vars{Code: code, Minutes: int(emailCodeTTL / time.Minute), From: ip, At: at.Format("2006-01-02 15:04 UTC")}
-	if v.From == "" {
-		v.From = "an unknown address"
-	}
+	v := mail.Vars{Code: code, Minutes: int(emailCodeTTL / time.Minute), From: ip, At: at}
 	// Of no tenant: it is charged to no organisation's day and names none.
 	if err := s.sendMail("", mail.KindInviteCode, s.mailLang(ctx, inv.TenantID, nil, lang), inv.Email, v); err != nil {
 		s.log.Warn("could not queue the code of an invitation", "reason", err.Error())

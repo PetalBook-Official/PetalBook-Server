@@ -21,19 +21,19 @@ func sampleVars() Vars {
 	at := time.Date(2026, 12, 26, 15, 0, 0, 0, time.UTC)
 	return Vars{Site: "pb.example.test", Name: "Tang Mei", Username: "tang", Org: "Acme", Email: "tang@example.test",
 		Stop: "https://pb.example.test/mail/stop#s", Link: "https://pb.example.test/verify-email#tok", Provider: "Home IdP",
-		Hours: 48, Minutes: 10, Code: "482915", From: "203.0.113.24", At: "2026-12-26 14:05 UTC", Percent: 97, Seconds: 30,
+		Hours: 48, Minutes: 10, Code: "482915", From: "203.0.113.24", At: time.Date(2026, 12, 26, 14, 5, 0, 0, time.UTC), Percent: 97, Seconds: 30,
 		Quota: "bytes", Scope: "person", Limit: 1 << 30, Used: 1 << 29, Due: at, Days: 14,
 		Todo:   &TodoMail{List: "https://pb.example.test/todos", Items: []TodoItem{{Title: "Pay the bill", Space: "Home", At: at, Link: "https://pb.example.test/todos"}}},
 		Report: &ReportMail{Title: "Notes", Category: "spam", Actions: []string{"warn"}, Link: "https://pb.example.test/reports"}}
 }
 
-// Every language has a set, and every kind in it a subject, a title and, where it has a link, words for its button.
+// Every language has its catalogue, and every kind in it a subject, a title and, where it has a link, words for its button.
 func TestEveryLanguageIsComplete(t *testing.T) {
 	t.Parallel()
 	for _, lang := range Langs {
-		set, ok := templateSets[lang]
-		if !ok || set.copyHint == "" || set.colon == "" {
-			t.Fatalf("%s has no whole set", lang)
+		c := catalogues[lang]
+		if c == nil || c.text("common.copyHint", nil) == "" || c.text("format.colon", nil) == "" {
+			t.Fatalf("%s has no whole catalogue", lang)
 		}
 		for _, kind := range Kinds {
 			for _, what := range []string{"", NoticePasswordChanged, NoticePasskeyAdded, NoticePasskeyRemoved, NoticeSignInLinked, NoticeSignInUnlinked, NoticeTokenCreated, NoticeGrantApproved} {
@@ -42,7 +42,7 @@ func TestEveryLanguageIsComplete(t *testing.T) {
 				}
 				v := sampleVars()
 				v.What = what
-				b := set.body(kind, v)
+				b := compose(c, kind, v)
 				if b.subject == "" || b.title == "" {
 					t.Errorf("%s %s: no subject or title", lang, kind)
 				}
@@ -56,7 +56,7 @@ func TestEveryLanguageIsComplete(t *testing.T) {
 		}
 		v := sampleVars()
 		v.Links = []Link{{"a", "https://pb.example.test/reset-password#a"}, {"b", "https://pb.example.test/reset-password#b"}}
-		for _, r := range set.body(KindReset, v).rows {
+		for _, r := range compose(c, KindReset, v).rows {
 			if r.button == "" {
 				t.Errorf("%s: a reset row without a button", lang)
 			}
@@ -78,7 +78,7 @@ func TestHTMLEscapesWhatPeopleType(t *testing.T) {
 	t.Parallel()
 	v := sampleVars()
 	v.Name, v.Username, v.Org, v.Email, v.Provider, v.Site = hostile, hostile, hostile, hostile, hostile, hostile
-	v.From, v.At, v.Code = hostile, hostile, hostile
+	v.From, v.Code = hostile, hostile
 	v.Link, v.Stop = "javascript:alert(1)", "data:text/html,x"
 	v.Links = []Link{{hostile, "javascript:alert(2)"}}
 	v.Todo = &TodoMail{List: "javascript:alert(3)", Items: []TodoItem{{Title: hostile, Space: hostile, Zone: hostile, Link: "javascript:alert(4)"}}}
