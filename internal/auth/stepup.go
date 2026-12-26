@@ -236,6 +236,7 @@ func (s *Service) FreshIn(ctx context.Context, p *Principal, tenant string) bool
 type SignInOption struct {
 	Slug  string `json:"slug"`
 	Name  string `json:"name"`
+	Icon  string `json:"icon"`
 	Start string `json:"start"`
 }
 
@@ -299,7 +300,7 @@ func (s *Service) ReverifyView(ctx context.Context, p *Principal, purpose string
 			continue
 		}
 		if rt := s.provs.getID(l.ProviderID); rt != nil && rt.row.Enabled {
-			v.SignIn = append(v.SignIn, SignInOption{Slug: rt.row.Slug, Name: rt.row.Name, Start: "/api/auth/" + rt.row.Kind + "/" + rt.row.Slug + "/start"})
+			v.SignIn = append(v.SignIn, SignInOption{Slug: rt.row.Slug, Name: rt.row.Name, Icon: rt.row.Icon, Start: "/api/auth/" + rt.row.Kind + "/" + rt.row.Slug + "/start"})
 		}
 	}
 	// Someone whose only way in is a provider re-verifies by signing in through
