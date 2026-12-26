@@ -144,6 +144,9 @@ func (s *Service) providerByID(id string) (name, slug, kind string) {
 // address: 409 mail_not_configured, and a site administrator sets it. Set at
 // once: "" (removed), an address the account holds already, and another
 // spelling of its primary one.
+//
+// An error with a nil account changed nothing. With an account, the rest was
+// stored as it says and only the link could not be sent.
 func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, username, email *string, newLang *string, lang, ip string) (*store.User, string, error) {
 	// newLang, when given, is written with the rest, in one transaction: a
 	// refused change leaves the language as it was too.
@@ -197,6 +200,7 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 		}
 	}
 	var tok string
+	send := false
 	multiple := s.MultipleEmails(ctx, store.DefaultTenantID)
 	typed := e
 	verified := false
@@ -226,6 +230,16 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			if verified, err = s.typedPrimary(ctx, q, u, e, multiple); err != nil {
 				return err
 			}
+			// A link sent to the old address neither confirms the new one nor resets the password.
+			// With several addresses the links that confirm the others stay.
+			if multiple {
+				err = errors.Join(store.DeleteResetTokens(ctx, q, u.ID), store.DeleteEmailTokensFor(ctx, q, u.ID, u.Email))
+			} else {
+				err = store.DeleteEmailTokens(ctx, q, u.ID, "")
+			}
+			if err != nil {
+				return err
+			}
 		}
 		if setLang != "" {
 			if err := store.SetUserLang(ctx, q, u.ID, setLang); err != nil {
@@ -249,21 +263,17 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 				if err := s.roomToAdd(ctx, q, u.ID, claim); err != nil {
 					return err
 				}
-				// One that waits to be added waits as the primary one instead.
-				add, _, err := s.waiting(ctx, q, u.ID)
-				if err != nil {
-					return err
-				}
-				for _, c := range add {
-					if sameAddress(c.Email, claim) {
-						if err := store.DeleteEmailTokensFor(ctx, q, u.ID, c.Email); err != nil {
-							return err
-						}
-					}
-				}
 			}
-			var err error
-			tok, err = s.newEmailToken(ctx, q, store.TokenPrimaryClaim, u.ID, claim, verifyTTL)
+			// The link goes to an address the person typed: held to the limits of
+			// one's own addresses. They are asked last, so that a request refused
+			// for another reason spends none, and before the links that wait are
+			// touched: one over them is refused whole, and changes nothing.
+			wait, may, ok := s.ownSlot(u.ID, claim, ip)
+			if !ok {
+				return retryAfter(wait)
+			}
+			send = may
+			tok, err = s.claimPrimary(ctx, q, u.ID, claim, multiple, send)
 			return err
 		}
 		// Asking for the current address, or one set at once, ends a claim not yet followed.
@@ -289,18 +299,6 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 		changed["old"] = old
 		s.Audit(AuditEvent{Kind: "user_changed", Actor: u.ID, User: u.ID, Username: un, IP: ip, Detail: changed})
 	}
-	if e != u.Email {
-		// A link sent to the old address neither confirms the new one nor resets the password.
-		// With several addresses the links that confirm the others stay.
-		if multiple {
-			err = errors.Join(store.DeleteResetTokens(ctx, s.st.Q(), u.ID), store.DeleteEmailTokensFor(ctx, s.st.Q(), u.ID, u.Email))
-		} else {
-			err = store.DeleteEmailTokens(ctx, s.st.Q(), u.ID, "")
-		}
-		if err != nil {
-			return nil, "", err
-		}
-	}
 	s.dropUser(u.ID)
 	u.Name, u.Username, u.Email, u.EmailVerified = n, un, e, verified
 	if setLang != "" {
@@ -308,27 +306,60 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 	}
 	s.cfg.Spaces.UserChanged(ctx, u)
 	if claim != "" {
-		// The link goes to an address the person typed: held to the address's
-		// and the caller's caps. The slot is taken once the rest was stored (a
-		// request refused for another reason spends none); a request over the
-		// caps keeps what else it changed and sends nothing.
-		wait, send, ok := s.ownSlot(u.ID, claim, ip)
-		if !ok {
-			s.dropClaim(ctx, u.ID)
-			return nil, "", retryAfter(wait)
-		}
 		lang = s.mailLang(ctx, store.DefaultTenantID, &u, lang)
 		if send {
 			if err := s.sendLink(ctx, u, claim, tok, lang, true); err != nil {
 				// No link went: nothing may show as waiting for one.
 				s.dropClaim(ctx, u.ID)
-				return nil, "", err
+				return &u, "", err
 			}
 		}
 		s.Audit(AuditEvent{Kind: "email_added", Actor: u.ID, User: u.ID, Username: un, IP: ip, Detail: map[string]any{"email": claim, "primary": true}})
 		s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailAdded, lang, claim, u.Email)
 	}
 	return &u, claim, nil
+}
+
+// claimPrimary makes email the account's one pending primary address, in the
+// transaction of the change, and returns the token of its link. One that waits
+// to be added waits as the primary one instead. When no message may go to the
+// address just now (send is false), the link it was sent earlier, as either,
+// becomes the one waited for, so that it keeps working (as in sendOwn).
+func (s *Service) claimPrimary(ctx context.Context, q store.Q, userID, email string, multiple, send bool) (string, error) {
+	add, primary, err := s.waiting(ctx, q, userID)
+	if err != nil {
+		return "", err
+	}
+	if !multiple {
+		add = nil
+	}
+	kind, from := "", "" // the link to keep
+	if !send {
+		if sameMailbox(primary, email) {
+			kind, from = store.TokenPrimaryClaim, primary
+		} else if i := slices.IndexFunc(add, func(c store.EmailClaim) bool { return sameMailbox(c.Email, email) }); i >= 0 {
+			kind, from = store.TokenVerify, add[i].Email
+		}
+	}
+	for _, c := range add {
+		if sameAddress(c.Email, email) && (kind != store.TokenVerify || c.Email != from) {
+			if err := store.DeleteEmailTokensFor(ctx, q, userID, c.Email); err != nil {
+				return "", err
+			}
+		}
+	}
+	if kind == store.TokenVerify {
+		if err := store.DeleteEmailTokens(ctx, q, userID, store.TokenPrimaryClaim); err != nil {
+			return "", err
+		}
+	}
+	if kind != "" {
+		now := s.now().UTC()
+		if kept, err := store.MoveEmailToken(ctx, q, userID, kind, from, store.TokenPrimaryClaim, email, now, now.Add(verifyTTL)); err != nil || kept {
+			return "", err
+		}
+	}
+	return s.newEmailToken(ctx, q, store.TokenPrimaryClaim, userID, email, verifyTTL)
 }
 
 // setAtOnce says whether an address the person typed as their primary one

@@ -177,7 +177,7 @@ func TestAPendingPrimaryClaimIsReplacedWithdrawnOrLost(t *testing.T) {
 
 // The link goes to an address someone typed: it is held to the address's cap,
 // the allowance is spent only once the rest of the request was stored, and a
-// request over the cap sends nothing and leaves no claim waiting.
+// request over the cap changes nothing: the claim made before still waits.
 func TestAPrimaryClaimIsRateLimited(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
@@ -190,9 +190,9 @@ func TestAPrimaryClaimIsRateLimited(t *testing.T) {
 		for _, nm := range []string{"One", "Two", "Three"} {
 			bee.do("PATCH", "/api/account", map[string]any{"name": nm, "email": "x@example.test"}).want(t, 200, "")
 		}
-		bee.do("PATCH", "/api/account", map[string]any{"email": "x@example.test"}).want(t, 429, "rate_limited")
-		if got := bee.do("GET", "/api/account", nil).want(t, 200, ""); got.body["emailPending"] != nil {
-			t.Fatalf("a claim waits for a link that was not sent: %v", got.body)
+		bee.do("PATCH", "/api/account", map[string]any{"name": "Four", "email": "x@example.test"}).want(t, 429, "rate_limited")
+		if got := bee.do("GET", "/api/account", nil).want(t, 200, ""); got.body["emailPending"] != "x@example.test" || got.user()["name"] != "Three" {
+			t.Fatalf("a refused request changed something: %v", got.body)
 		}
 	})
 }

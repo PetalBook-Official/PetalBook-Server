@@ -198,8 +198,14 @@ func ReplaceEmailToken(ctx context.Context, q Q, t EmailToken) error {
 // RenewEmailToken starts the time of the person's waiting link of a kind and
 // address again, the link itself unchanged; false when none waits.
 func RenewEmailToken(ctx context.Context, q Q, userID, kind, email string, now, expires time.Time) (bool, error) {
-	res, err := q.Exec(ctx, `UPDATE email_tokens SET created = ?, expires = ? WHERE user_id = ? AND kind = ? AND email = ? AND used = 0 AND expires > ?`,
-		ms(now), ms(expires), userID, kind, email, ms(now))
+	return MoveEmailToken(ctx, q, userID, kind, email, kind, email, now, expires)
+}
+
+// MoveEmailToken is RenewEmailToken for a link that is to be of the kind toKind
+// from now on, for toEmail: another spelling of the same mailbox.
+func MoveEmailToken(ctx context.Context, q Q, userID, kind, email, toKind, toEmail string, now, expires time.Time) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE email_tokens SET kind = ?, email = ?, created = ?, expires = ? WHERE user_id = ? AND kind = ? AND email = ? AND used = 0 AND expires > ?`,
+		toKind, toEmail, ms(now), ms(expires), userID, kind, email, ms(now))
 	if err != nil {
 		return false, err
 	}
