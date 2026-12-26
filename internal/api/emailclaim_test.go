@@ -27,7 +27,7 @@ func claimSetup(t *testing.T, a *acc, multi bool) (root, bee, squat *client, srv
 	bee = a.newClient("")
 	bee.do("POST", "/api/login", good("bee")).want(t, 200, "")
 	squat = a.addUser("squat", pw, "member")
-	squat.do("PATCH", "/api/account", map[string]any{"email": "x@example.test"}).want(t, 200, "")
+	squat.unproved("x@example.test")
 	return root, bee, squat, srv
 }
 
@@ -94,9 +94,9 @@ func TestPatchToAnAddressHeldUnverifiedWaitsForItsLink(t *testing.T) {
 					t.Fatalf("email_released: %d", n)
 				}
 				// As each mode's ordinary change is audited: off, a change of the address; on, a change of the primary.
-				wantChanged, wantPrimary := 2, 0 // squat's own change of address, then bee's
+				wantChanged, wantPrimary := 1, 0
 				if multi {
-					wantChanged, wantPrimary = 1, 1
+					wantChanged, wantPrimary = 0, 1
 				}
 				if n := len(auditKinds(t, root, "user_changed")); n != wantChanged {
 					t.Fatalf("user_changed: %d", n)
@@ -113,32 +113,8 @@ func TestPatchToAnAddressHeldUnverifiedWaitsForItsLink(t *testing.T) {
 	}
 }
 
-// An address another account holds verified stays 409 email_taken, and so does
-// one held unverified while mail is off (nothing can prove it).
-func TestPatchToAVerifiedOrUnprovableAddressIsStill409(t *testing.T) {
-	t.Parallel()
-	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
-		_, bee, _, srv := claimSetup(t, a, false)
-		verifiedUser(t, a, "vee", "vee@example.test")
-		n := len(srv.Messages())
-		bee.do("PATCH", "/api/account", map[string]any{"email": "VEE@example.test"}).want(t, 409, "email_taken")
-		if got := bee.do("GET", "/api/account", nil).want(t, 200, ""); got.body["emailPending"] != nil || got.user()["email"] != "bee@example.test" {
-			t.Fatalf("%v", got.body)
-		}
-		srv.Quiet(100 * time.Millisecond)
-		if len(srv.Messages()) != n {
-			t.Fatal("a link went to the holder's address")
-		}
-	})
-	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
-		root, bee, _, _ := claimSetup(t, a, false)
-		root.do("PUT", "/api/admin/mail", map[string]any{"enabled": false}).want(t, 200, "")
-		bee.do("PATCH", "/api/account", map[string]any{"email": "x@example.test"}).want(t, 409, "email_taken")
-	})
-}
-
 // A later PATCH replaces or withdraws the pending claim (there is one), a free
-// address is set at once as before, and a holder that proved the address first
+// address waits like any other, and a holder that proved the address first
 // wins.
 func TestAPendingPrimaryClaimIsReplacedWithdrawnOrLost(t *testing.T) {
 	t.Parallel()
@@ -148,7 +124,7 @@ func TestAPendingPrimaryClaimIsReplacedWithdrawnOrLost(t *testing.T) {
 			eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 				_, bee, squat, srv := claimSetup(t, a, multi)
 				other := a.addUser("other", pw, "member")
-				other.do("PATCH", "/api/account", map[string]any{"email": "z@example.test"}).want(t, 200, "")
+				other.unproved("z@example.test")
 				bee.do("PATCH", "/api/account", map[string]any{"email": "x@example.test"}).want(t, 200, "")
 				first := lastTo(t, srv, "x@example.test").Token(t)
 				// Another claim replaces the first: its link stops working.
@@ -171,10 +147,12 @@ func TestAPendingPrimaryClaimIsReplacedWithdrawnOrLost(t *testing.T) {
 				// The holder proves the address before the link is followed: it stays theirs.
 				n := len(srv.Messages())
 				bee.do("PATCH", "/api/account", map[string]any{"email": "x@example.test"}).want(t, 200, "")
-				if got := srv.Wait(n + 1); got[len(got)-1].To != "x@example.test" {
-					t.Fatalf("%+v", got[len(got)-1])
+				late := ""
+				for _, m := range srv.Wait(n + 2)[n:] {
+					if m.To == "x@example.test" {
+						late = m.Token(t)
+					}
 				}
-				late := srv.Messages()[n].Token(t)
 				if err := store.SetEmailRowVerified(context.Background(), a.st.Q(), mustUserID(t, a, "squat"), "x@example.test", true, ""); err != nil {
 					t.Fatal(err)
 				}
@@ -185,9 +163,11 @@ func TestAPendingPrimaryClaimIsReplacedWithdrawnOrLost(t *testing.T) {
 				if squat.do("GET", "/api/account", nil).user()["email"] != "x@example.test" {
 					t.Fatal("the holder lost a proved address")
 				}
-				// A free address is set at once, with no link.
+				// A free address waits for its link too.
+				a.clock.Advance(time.Hour + time.Minute)
+				bee.do("POST", "/api/login", good("bee")).want(t, 200, "")
 				r = bee.do("PATCH", "/api/account", map[string]any{"email": "free@example.test"}).want(t, 200, "")
-				if _, ok := r.body["emailPending"]; ok || r.user()["email"] != "free@example.test" || r.user()["emailVerified"] != false {
+				if r.body["emailPending"] != "free@example.test" || r.user()["email"] != "bee@example.test" {
 					t.Fatalf("%v", r.body)
 				}
 			})

@@ -54,7 +54,7 @@ func TestANoticeSurvivesARestartAndAMessageWithALinkDoesNot(t *testing.T) {
 		enableMail(t, root, srv)
 		verifiedUser(t, a, "vera", "vera@example.test")
 		// A link mail (the verification of root's address) and a notice (the password was changed).
-		root.do("PATCH", "/api/account", map[string]any{"email": "root@example.test"}).want(t, 200, "")
+		root.unproved("root@example.test")
 		root.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 		a.auth.NoteAccount(context.Background(), userNamed(t, a, "vera"), mail.NoticePasswordChanged, "en")
 		// Both were refused, and the server knows it (a stop in the middle of one is another test's).

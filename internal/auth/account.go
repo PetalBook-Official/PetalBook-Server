@@ -136,12 +136,14 @@ func (s *Service) providerByID(id string) (name, slug, kind string) {
 // UpdateProfile changes the signed-in user's name, username and email; a nil
 // field is left alone. A change is audited with what it replaced.
 //
-// An address another account holds unverified is not refused: it is claimed.
-// The address stays as it was, a link goes to the new one (mail.KindEmailClaimPrimary),
-// and pending is that address; following the link moves it to this account as
-// its primary one (ConfirmEmail). Asking for the current address, or another
-// one, replaces or withdraws a claim not yet followed. With mail off nothing
-// can prove the address and it is 409 email_taken as before.
+// A new address is pending, whoever holds it: the account keeps its own, a
+// link goes to the new one (sendLink), and pending is that address; following
+// the link makes it the primary one (ConfirmEmail). The answer is the same for
+// every address. Asking for the current address, or another one, replaces or
+// withdraws a claim not yet followed. With mail off nothing can prove an
+// address: 409 mail_not_configured, and a site administrator sets it. Set at
+// once: "" (removed), an address the account holds already, and another
+// spelling of its primary one.
 func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, username, email *string, newLang *string, lang, ip string) (*store.User, string, error) {
 	// newLang, when given, is written with the rest, in one transaction: a
 	// refused change leaves the language as it was too.
@@ -178,18 +180,22 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			return nil, "", err
 		}
 		if e != "" && e != u.Email {
-			ok, err := s.claimablePrimary(ctx, u.ID, e)
+			rows, err := store.UserEmails(ctx, s.st.Q(), u.ID)
 			if err != nil {
 				return nil, "", err
 			}
-			if ok {
+			if !setAtOnce(ownEmail(rows, e), e) {
 				// The address waits for its link; the account keeps its own.
+				if err := s.needMail(); err != nil {
+					return nil, "", err
+				}
+				if !plainAddress(e) || !s.mailable(ctx, e) {
+					return nil, "", errf(Invalid, "That does not look like an email address.")
+				}
 				claim = e
 			}
 		}
 	}
-	// Another account holding the address verified (or deleted) is 409
-	// email_taken: an address held unverified moves only to who proves it.
 	var tok string
 	multiple := s.MultipleEmails(ctx, store.DefaultTenantID)
 	typed := e
@@ -239,6 +245,23 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			return nil
 		}
 		if claim != "" {
+			if multiple {
+				if err := s.roomToAdd(ctx, q, u.ID, claim); err != nil {
+					return err
+				}
+				// One that waits to be added waits as the primary one instead.
+				add, _, err := s.waiting(ctx, q, u.ID)
+				if err != nil {
+					return err
+				}
+				for _, c := range add {
+					if sameAddress(c.Email, claim) {
+						if err := store.DeleteEmailTokensFor(ctx, q, u.ID, c.Email); err != nil {
+							return err
+						}
+					}
+				}
+			}
 			var err error
 			tok, err = s.newEmailToken(ctx, q, store.TokenPrimaryClaim, u.ID, claim, verifyTTL)
 			return err
@@ -289,29 +312,38 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 		// and the caller's caps. The slot is taken once the rest was stored (a
 		// request refused for another reason spends none); a request over the
 		// caps keeps what else it changed and sends nothing.
-		if wait, ok := s.mailSlot(claim, ip); !ok {
+		wait, send, ok := s.ownSlot(u.ID, claim, ip)
+		if !ok {
 			s.dropClaim(ctx, u.ID)
 			return nil, "", retryAfter(wait)
 		}
-		vars := mail.Vars{Name: u.Name, Username: u.Username, Email: claim, Link: s.link("/verify-email", tok), Hours: 24, Replaces: !s.MultipleEmails(ctx, store.DefaultTenantID)}
-		if err := s.sendMail(store.DefaultTenantID, mail.KindEmailClaimPrimary, s.mailLang(ctx, store.DefaultTenantID, &u, lang), claim, vars); err != nil {
-			// No link went: nothing may show as waiting for one.
-			s.dropClaim(ctx, u.ID)
-			return nil, "", err
+		lang = s.mailLang(ctx, store.DefaultTenantID, &u, lang)
+		if send {
+			if err := s.sendLink(ctx, u, claim, tok, lang, true); err != nil {
+				// No link went: nothing may show as waiting for one.
+				s.dropClaim(ctx, u.ID)
+				return nil, "", err
+			}
 		}
 		s.Audit(AuditEvent{Kind: "email_added", Actor: u.ID, User: u.ID, Username: un, IP: ip, Detail: map[string]any{"email": claim, "primary": true}})
+		s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailAdded, lang, claim, u.Email)
 	}
 	return &u, claim, nil
 }
 
-// typedPrimary writes an address the person typed as their primary one ("" for
-// none) over the current one, in the transaction of the change. It is verified
-// only when it is an address the account holds already, or another spelling of
-// the same mailbox. While an account may have several, a current one that they
-// hold stays as another address, so that it goes on signing in until the new one
-// is proved. 409 email_limit when there is no room
-// for both, primary_email for "" while there are others, and last_method when a
-// held address goes and nothing else signs the person in.
+// setAtOnce says whether an address the person typed as their primary one
+// takes effect without a link: one of theirs that they hold, or another
+// spelling of their primary one. own is their row of it (nil when none).
+func setAtOnce(own *store.EmailRow, e string) bool {
+	return own != nil && (own.Primary || own.Holds()) && sameMailbox(own.Email, e)
+}
+
+// typedPrimary writes a primary address that takes effect at once (setAtOnce,
+// or "" for none) over the current one, in the transaction of the change. It
+// is verified only when the account holds it. While an account may have
+// several, a current one that they hold stays as another address. 409
+// primary_email for "" while there are others, and last_method when a held
+// address goes and nothing else signs the person in.
 func (s *Service) typedPrimary(ctx context.Context, q store.Q, u store.User, e string, multiple bool) (verified bool, err error) {
 	rows, err := store.UserEmails(ctx, q, u.ID)
 	if err != nil {
@@ -322,18 +354,15 @@ func (s *Service) typedPrimary(ctx context.Context, q store.Q, u store.User, e s
 	}
 	by := ""
 	own := ownEmail(rows, e)
+	if e != "" && !setAtOnce(own, e) {
+		// It left the account since the request began.
+		return false, errf(Conflict, "The primary address was being changed at the same moment; try again.")
+	}
 	if own != nil && own.Holds() {
-		a, _ := store.EmailExactKey(own.Email)
-		b, _ := store.EmailExactKey(e)
-		if verified = a == b; verified {
-			by = own.VerifiedBy
-		}
+		verified, by = true, own.VerifiedBy
 	}
 	heldPrimary := slices.ContainsFunc(rows, func(r store.EmailRow) bool { return r.Primary && r.Holds() })
-	keepOld := multiple && e != "" && heldPrimary && (own == nil || !own.Primary)
-	if keepOld && own == nil && len(rows) >= maxEmails {
-		return false, errEmailLimit()
-	}
+	keepOld := multiple && e != "" && heldPrimary && !own.Primary
 	if _, err := store.SetPrimaryEmail(ctx, q, u.ID, e, verified, by, store.PrimaryOpts{KeepOld: keepOld, Now: s.now()}); err != nil {
 		return false, emailErr(err)
 	}

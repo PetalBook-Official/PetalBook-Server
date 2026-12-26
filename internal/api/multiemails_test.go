@@ -142,40 +142,43 @@ func TestTheFirstAddressProvedIsThePrimaryOne(t *testing.T) {
 	})
 }
 
-// A new primary address typed in the profile is not proved yet. The old one, if
-// it was, stays on the account and goes on signing in; one that was not proved
-// is replaced, and with the switch off an account has one address, as before.
+// A new primary address typed in the profile waits for its link. The old one,
+// if it was proved, then stays on the account and goes on signing in, and with
+// the switch off an account has one address, as before.
 func TestATypedPrimaryKeepsTheProvedOne(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		root, c, srv := multiSetup(t, a)
-		c.do("PATCH", "/api/account", map[string]any{"email": "typo@example.test"}).want(t, 200, "")
+		follow := func(email string) {
+			t.Helper()
+			a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": lastTo(t, srv, email).Token(t)}).want(t, 204, "")
+		}
+		r := c.do("PATCH", "/api/account", map[string]any{"email": "right@example.test"}).want(t, 200, "")
+		if got := emailsOf(t, c); len(got) != 1 || got["tang@example.test"]["primary"] != true || r.body["emailPending"] != "right@example.test" {
+			t.Fatalf("%v %v", got, r.body)
+		}
+		follow("right@example.test")
 		got := emailsOf(t, c)
-		if len(got) != 2 || got["typo@example.test"]["primary"] != true || got["typo@example.test"]["verified"] != false ||
+		if len(got) != 2 || got["right@example.test"]["primary"] != true || got["right@example.test"]["verified"] != true ||
 			got["tang@example.test"]["primary"] != false || got["tang@example.test"]["verified"] != true {
 			t.Fatalf("%v", got)
 		}
 		a.newClient("").do("POST", "/api/login", map[string]any{"identifier": "tang@example.test", "password": pw}).want(t, 200, "")
-		// The typo was never proved: it goes.
-		c.do("PATCH", "/api/account", map[string]any{"email": "right@example.test"}).want(t, 200, "")
-		if got = emailsOf(t, c); len(got) != 2 || got["typo@example.test"] != nil || got["tang@example.test"] == nil {
-			t.Fatalf("%v", got)
-		}
-		// Back to the proved one: it is the primary again, proved as it was.
+		// Back to the other proved one: it is the primary again at once, proved as it was.
 		c.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
-		if got = emailsOf(t, c); len(got) != 1 || got["tang@example.test"]["primary"] != true || got["tang@example.test"]["verified"] != true {
+		if got = emailsOf(t, c); len(got) != 2 || got["tang@example.test"]["primary"] != true || got["tang@example.test"]["verified"] != true {
 			t.Fatalf("%v", got)
 		}
 		// No address over the limit.
-		for i := range 9 {
+		for i := range 8 {
 			if _, err := store.AddEmail(context.Background(), a.st.Q(), mustUserID(t, a, "tang"), fmt.Sprintf("n%d@example.test", i), true, "", false, a.clock.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}
 		c.do("PATCH", "/api/account", map[string]any{"email": "eleventh@example.test"}).want(t, 409, "email_limit")
-		_ = srv
 		root.putSetting("accounts.multipleEmails", false).want(t, 200, "")
 		c.do("PATCH", "/api/account", map[string]any{"email": "only@example.test"}).want(t, 200, "")
+		follow("only@example.test")
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM user_emails WHERE email = 'tang@example.test'`); n != 0 {
 			t.Fatal("with the switch off the old address stayed")
 		}
@@ -229,7 +232,7 @@ func TestALateProfileChangeBringsNoAddressBack(t *testing.T) {
 		addAndConfirm(t, a, c, srv, "d@example.test")
 		late(`{"email":"typed@example.test"}`, swap("d@example.test", "c@example.test")).want(t, 200, "")
 		got := emailsOf(t, c)
-		if len(got) != 2 || got["typed@example.test"]["primary"] != true || got["typed@example.test"]["verified"] != false || got["d@example.test"]["verified"] != true {
+		if len(got) != 1 || got["d@example.test"]["primary"] != true || c.do("GET", "/api/account", nil).body["emailPending"] != "typed@example.test" {
 			t.Fatalf("%v", got)
 		}
 		// Nor does the name go back to what it was.
@@ -259,9 +262,12 @@ func TestTheProfileKeepsAWayIn(t *testing.T) {
 		if got := emailsOf(t, c); len(got) != 1 || got["Code@Example.test"]["verified"] != true {
 			t.Fatalf("%v", got)
 		}
-		// With one address only, a typed one would take its place unproved.
+		// With one address only, a typed one waits for its link: the proved one stays.
 		root.putSetting("accounts.multipleEmails", false).want(t, 200, "")
-		c.do("PATCH", "/api/account", map[string]any{"email": "typo@example.test"}).want(t, 409, "last_method")
+		c.do("PATCH", "/api/account", map[string]any{"email": "typo@example.test"}).want(t, 200, "")
+		if got := emailsOf(t, c); got["Code@Example.test"] == nil {
+			t.Fatalf("%v", got)
+		}
 		root.putSetting("accounts.multipleEmails", true).want(t, 200, "")
 		// The primary is not removed while there are others.
 		addAndConfirm(t, a, c, srv, "two@example.test")
@@ -383,7 +389,8 @@ func TestATypedPrimaryAndAnAddedAddressStayWithinTheLimit(t *testing.T) {
 		})
 		close(start)
 		wg.Wait()
-		if n := rowCount(t, a, `SELECT COUNT(*) FROM user_emails WHERE user_id = ?`, uid); n != 10 {
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM user_emails WHERE user_id = ?`, uid) +
+			rowCount(t, a, `SELECT COUNT(*) FROM email_tokens WHERE user_id = ? AND used = 0`, uid); n != 10 {
 			t.Fatalf("%d addresses", n)
 		}
 	})
@@ -410,7 +417,8 @@ func TestAddressesAddedAtOnceStayWithinTheLimit(t *testing.T) {
 		}
 		close(start)
 		wg.Wait()
-		if n := rowCount(t, a, `SELECT COUNT(*) FROM user_emails WHERE user_id = ?`, uid); n != 10 {
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM user_emails WHERE user_id = ?`, uid) +
+			rowCount(t, a, `SELECT COUNT(*) FROM email_tokens WHERE user_id = ? AND used = 0`, uid); n != 10 {
 			t.Fatalf("%d addresses", n)
 		}
 	})
@@ -428,7 +436,7 @@ func TestTheLastAddressThatSignsInIsNotRemoved(t *testing.T) {
 		c := a.newClient("")
 		codeBegin(c, "code@example.test").want(t, 202, "")
 		codeFinish(c, "code@example.test", mailedCode(t, a, srv, "code@example.test", 1)).want(t, 200, "")
-		c.do("PATCH", "/api/account", map[string]any{"email": "typo@example.test"}).want(t, 200, "")
+		c.unproved("typo@example.test")
 		old := "/api/account/emails/" + url.PathEscape("code@example.test")
 		c.do("DELETE", old, nil).want(t, 409, "last_method")
 		if got := emailsOf(t, c); got["code@example.test"] == nil {
@@ -529,18 +537,24 @@ func TestASecondAddressSignsInOnceConfirmed(t *testing.T) {
 }
 
 // The rule of who holds an address applies to every address: one held
-// verified elsewhere cannot be added; one held unverified elsewhere can be
-// claimed, and goes to whoever proves it first.
+// verified elsewhere waits like any other and gets no link; one held
+// unverified elsewhere goes to whoever proves it first.
 func TestAnotherAccountsAddressAndTheRaceToProveIt(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		_, c, srv := multiSetup(t, a)
 		verifiedUser(t, a, "mei", "mei@example.test")
-		c.do("POST", "/api/account/emails", map[string]any{"email": "MEI@example.test"}).want(t, 409, "email_taken")
+		// Held verified elsewhere: answered as any other, and the address is told it is in use.
+		c.do("POST", "/api/account/emails", map[string]any{"email": "MEI@example.test"}).want(t, 202, "")
+		if m := lastTo(t, srv, "MEI@example.test"); strings.Contains(m.Text, "verify-email") {
+			t.Fatalf("%+v", m)
+		}
+		srv.Wait(2)
+		c.do("DELETE", "/api/account/emails/"+url.PathEscape("MEI@example.test"), nil).want(t, 204, "")
 		// Held unverified by an account that is not the person's: the claim
 		// waits as a link, with no row until it is followed.
 		squat := a.addUser("squat", pw, "member")
-		squat.do("PATCH", "/api/account", map[string]any{"email": "wanted@example.test"}).want(t, 200, "")
+		squat.unproved("wanted@example.test")
 		n := len(srv.Messages())
 		c.do("POST", "/api/account/emails", map[string]any{"email": "wanted@example.test"}).want(t, 202, "")
 		var tangTok string
@@ -570,13 +584,8 @@ func TestAnotherAccountsAddressAndTheRaceToProveIt(t *testing.T) {
 				raceTok = m.Token(t)
 			}
 		}
-		// tang's row is unverified; lee's PATCH to it is a claim that waits for its own link, not a refusal.
 		lee.do("PATCH", "/api/account", map[string]any{"email": "race@example.test"}).want(t, 200, "")
-		uid := mustUserID(t, a, "tang")
 		ctx := context.Background()
-		if err := store.RemoveEmail(ctx, a.st.Q(), uid, "race@example.test"); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := store.AddEmail(ctx, a.st.Q(), mustUserID(t, a, "lee"), "race@example.test", true, "", true, a.clock.Now()); err != nil {
 			t.Fatal(err)
 		}
@@ -700,7 +709,10 @@ func TestTheDomainRequirementCountsASecondAddress(t *testing.T) {
 		if has() {
 			t.Fatal("no address in the domain yet")
 		}
-		c.do("POST", "/api/account/emails", map[string]any{"email": "tang@eng.acme.example"}).want(t, 202, "")
+		if _, err := store.AddEmail(ctx, a.st.Q(), uid, "tang@eng.acme.example", false, "", false, a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		_ = c
 		if has() {
 			t.Fatal("an unverified address met the requirement")
 		}
@@ -716,8 +728,7 @@ func TestTheDomainRequirementCountsASecondAddress(t *testing.T) {
 		if has() {
 			t.Fatal("an address of a subdomain met the requirement: the domain counts exactly")
 		}
-		c.do("POST", "/api/account/emails", map[string]any{"email": "tang@acme.example"}).want(t, 202, "")
-		if err := store.SetEmailRowVerified(ctx, a.st.Q(), uid, "tang@acme.example", true, ""); err != nil {
+		if _, err := store.AddEmail(ctx, a.st.Q(), uid, "tang@acme.example", true, "", false, a.clock.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if !has() {

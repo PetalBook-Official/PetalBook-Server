@@ -348,7 +348,7 @@ func codeOf(t *testing.T, m mailtest.Message) string {
 func verified(t *testing.T, srv *mailtest.Server, c *client, addr string) {
 	t.Helper()
 	before := len(srv.Messages())
-	c.do("PATCH", "/api/account", map[string]any{"email": addr}).want(t, 200, "")
+	c.unproved(addr)
 	c.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 	tok := verifyLinkTo(t, srv, before, addr)
 	c.a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")

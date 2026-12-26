@@ -159,7 +159,7 @@ func (s *Service) ssoCanVouch(ctx context.Context, tenantID, email string) bool 
 // mailWelcome sends the person the link that sets their password and proves
 // their address, and says how it went.
 func (s *Service) mailWelcome(ctx context.Context, u store.User, tenant, lang string) string {
-	if _, ok := s.holderSlot(u.Email, ""); !ok {
+	if _, ok := s.holderSlot(u.Email); !ok {
 		return MailLimited
 	}
 	var tok string

@@ -119,9 +119,9 @@ func (s *Service) TenantAddressRule(ctx context.Context, tenant string) func(pri
 	}
 }
 
-// PendingClaims lists the claims the account waits on: addresses it asked to
-// add that another account holds unverified, which have no row until the link
-// sent to them is followed. None while the switch is off.
+// PendingClaims lists the addresses the account asked to add and waits on:
+// none has a row until the link sent to it is followed, whoever holds it, and
+// each stays listed until its link expires. None while the switch is off.
 func (s *Service) PendingClaims(ctx context.Context, u store.User) ([]store.EmailClaim, error) {
 	if !s.MultipleEmails(ctx, store.DefaultTenantID) {
 		return nil, nil
@@ -176,14 +176,74 @@ func errEmailLimit() *Error {
 	return coded(409, "email_limit", "An account can have at most 10 email addresses.")
 }
 
+func errNotProved() *Error {
+	return coded(409, "email_unverified", "Only a verified address can be the primary one; confirm it first.")
+}
+
 func errNoSuchEmail() *Error { return errf(NotFound, "This account has no such email address.") }
 
-// AddEmail adds an address to the person's account and sends it a link that
-// proves it; the primary address is told. An address free on the server
-// becomes an unverified row at once; one another account holds unverified (or
-// that only a tenant administrator marked) waits as the link alone and moves
-// when the link is followed (ConfirmEmail); one another account holds is 409
-// email_taken. The answer is the same for the two first cases.
+// waiting is what the account asked for and has not proved: the addresses to
+// add, oldest first, and the one to make primary ("" for none).
+func (s *Service) waiting(ctx context.Context, q store.Q, userID string) (add []store.EmailClaim, primary string, err error) {
+	if add, err = store.PendingEmailClaims(ctx, q, userID, s.now()); err != nil {
+		return nil, "", err
+	}
+	primary, err = store.PendingPrimaryClaim(ctx, q, userID, s.now())
+	return add, primary, err
+}
+
+// sameMailbox says whether two addresses are one mailbox (store.EmailExactKey).
+func sameMailbox(a, b string) bool {
+	x, ok := store.EmailExactKey(a)
+	y, ok2 := store.EmailExactKey(b)
+	return ok && ok2 && x == y
+}
+
+// waitingOn says whether one of the addresses to add is email.
+func waitingOn(add []store.EmailClaim, email string) bool {
+	return slices.ContainsFunc(add, func(c store.EmailClaim) bool { return sameAddress(c.Email, email) })
+}
+
+// waitingCount is how many places of maxEmails the addresses to add take,
+// leaving out except.
+func waitingCount(add []store.EmailClaim, except string) int {
+	seen := map[string]bool{addressKey(except): true}
+	n := 0
+	for _, c := range add {
+		if k := addressKey(c.Email); !seen[k] {
+			seen[k] = true
+			n++
+		}
+	}
+	return n
+}
+
+// roomToAdd is 409 email_limit when the account's addresses and those it waits
+// on leave no place for email.
+func (s *Service) roomToAdd(ctx context.Context, q store.Q, userID, email string) error {
+	rows, err := store.UserEmails(ctx, q, userID)
+	if err != nil {
+		return err
+	}
+	add, primary, err := s.waiting(ctx, q, userID)
+	if err != nil {
+		return err
+	}
+	if primary != "" && !waitingOn(add, primary) && ownEmail(rows, primary) == nil {
+		add = append(add, store.EmailClaim{Email: primary})
+	}
+	if ownEmail(rows, email) == nil && len(rows)+waitingCount(add, email) >= maxEmails {
+		return errEmailLimit()
+	}
+	return nil
+}
+
+// AddEmail asks to add an address to the person's account: a link that proves
+// it goes to the address, and the account has it once the link is followed.
+// Until then it waits as the link alone, with the same answer whoever holds
+// it: an address another account holds is sent a message that says so
+// (sendLink). The primary address is told. 409 exists for one the account has
+// or waits on already.
 func (s *Service) AddEmail(ctx context.Context, u store.User, email, lang, ip string) error {
 	if err := s.needMail(); err != nil {
 		return err
@@ -195,48 +255,31 @@ func (s *Service) AddEmail(ctx context.Context, u store.User, email, lang, ip st
 	if e == "" || !plainAddress(e) {
 		return errf(Invalid, "That does not look like an email address.")
 	}
-	rows, err := store.UserEmails(ctx, s.st.Q(), u.ID)
+	q := s.st.Q()
+	rows, err := store.UserEmails(ctx, q, u.ID)
 	if err != nil {
 		return err
 	}
-	if ownEmail(rows, e) != nil {
+	add, primary, err := s.waiting(ctx, q, u.ID)
+	if err != nil {
+		return err
+	}
+	if ownEmail(rows, e) != nil || waitingOn(add, e) || sameAddress(primary, e) {
 		return errf(Exists, "This address is already on your account.")
 	}
-	pending, err := store.CountEmailTokens(ctx, s.st.Q(), u.ID, store.TokenVerify, s.now())
-	if err != nil {
+	if err := s.roomToAdd(ctx, q, u.ID, e); err != nil {
 		return err
 	}
-	if len(rows) >= maxEmails || len(rows)+pending >= 2*maxEmails {
-		return errEmailLimit()
-	}
-	claim := false
-	switch row, err := store.EmailOwner(ctx, s.st.Q(), e); {
-	case errors.Is(err, store.ErrNotFound):
-	case err != nil:
-		return err
-	case row.Holds() || row.UserDeleted:
-		return errEmailTaken()
-	default:
-		claim = true // held by another account unverified: proved, it moves
-	}
-	// The link goes to an address the person typed: held to the address's and
-	// the caller's caps.
-	if wait, ok := s.mailSlot(e, ip); !ok {
+	wait, send, ok := s.ownSlot(u.ID, e, ip)
+	if !ok {
 		return retryAfter(wait)
 	}
 	var tok string
 	s.credMu.Lock()
 	err = s.st.Tx(ctx, func(q store.Q) error {
-		if !claim {
-			// Counted again with the lock held: others may have been added since.
-			if rows, err := store.UserEmails(ctx, q, u.ID); err != nil {
-				return err
-			} else if len(rows) >= maxEmails {
-				return errEmailLimit()
-			}
-			if _, err := store.AddEmail(ctx, q, u.ID, e, false, "", false, s.now()); err != nil {
-				return emailErr(err)
-			}
+		// Counted again with the lock held: others may have been added since.
+		if err := s.roomToAdd(ctx, q, u.ID, e); err != nil {
+			return err
 		}
 		var err error
 		tok, err = s.newEmailToken(ctx, q, store.TokenVerify, u.ID, e, verifyTTL)
@@ -248,21 +291,74 @@ func (s *Service) AddEmail(ctx context.Context, u store.User, email, lang, ip st
 	}
 	s.Audit(AuditEvent{Kind: "email_added", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"email": e}})
 	lang = s.mailLang(ctx, store.DefaultTenantID, &u, lang)
-	kind := mail.KindVerify
-	if claim {
-		kind = mail.KindEmailClaim
-	}
-	if err := s.sendMail(store.DefaultTenantID, kind, lang, e, mail.Vars{Name: u.Name, Username: u.Username, Email: e, Link: s.link("/verify-email", tok), Hours: 24}); err != nil {
-		return err
+	if send {
+		if err := s.sendLink(ctx, u, e, tok, lang, false); err != nil {
+			return err
+		}
 	}
 	s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailAdded, lang, e, u.Email)
 	return nil
 }
 
-// ResendEmailVerify sends one of the person's addresses a new link that proves
-// it (the earlier link of that address stops working). The primary is
-// RequestEmailVerify's; another address is 409 email_verified when the person
-// already holds it.
+// sendLink sends an address the person has not proved the message with the
+// link tok, which makes it their primary one (primary) or one of theirs. An
+// address another account holds (verified, or a deleted account's; or in a
+// spelling that is another mailbox) could not be moved by any link: it is sent
+// a message that says it is in use instead, which names nobody. Only the
+// mailbox's reader learns which of the two it was.
+func (s *Service) sendLink(ctx context.Context, u store.User, email, tok, lang string, primary bool) error {
+	kind := mail.KindVerify
+	if primary {
+		kind = mail.KindEmailClaimPrimary
+	}
+	switch row, err := store.EmailOwner(ctx, s.st.Q(), email); {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return err
+	case row.UserID == u.ID:
+	case row.Holds() || row.UserDeleted || !sameMailbox(email, row.Email):
+		return s.sendMail(store.DefaultTenantID, mail.KindEmailHeld, lang, email, mail.Vars{Email: email})
+	case !primary:
+		kind = mail.KindEmailClaim // held unverified: proved, it moves
+	}
+	vars := mail.Vars{Name: u.Name, Username: u.Username, Email: email, Link: s.link("/verify-email", tok), Hours: 24}
+	if primary {
+		vars.Replaces = !s.MultipleEmails(ctx, store.DefaultTenantID) || u.Email != "" && !u.EmailVerified
+	}
+	return s.sendMail(store.DefaultTenantID, kind, lang, email, vars)
+}
+
+// sendOwn sends the person's unproved address a new link of the token kind
+// (the earlier one of that address stops working), held to ownSlot. When the
+// address may have no message just now, the link that waits keeps working and
+// its time starts again, so that nothing the person is shown differs.
+func (s *Service) sendOwn(ctx context.Context, u store.User, kind, email, lang, ip string) error {
+	wait, send, ok := s.ownSlot(u.ID, email, ip)
+	if !ok {
+		return retryAfter(wait)
+	}
+	var tok string
+	if err := s.st.Tx(ctx, func(q store.Q) (err error) {
+		if !send {
+			now := s.now().UTC()
+			if kept, err := store.RenewEmailToken(ctx, q, u.ID, kind, email, now, now.Add(verifyTTL)); err != nil || kept {
+				return err
+			}
+		}
+		tok, err = s.newEmailToken(ctx, q, kind, u.ID, email, verifyTTL)
+		return err
+	}); err != nil {
+		return err
+	}
+	if !send {
+		return nil
+	}
+	return s.sendLink(ctx, u, email, tok, s.mailLang(ctx, store.DefaultTenantID, &u, lang), kind == store.TokenPrimaryClaim)
+}
+
+// ResendEmailVerify sends one of the person's addresses, or one they wait on,
+// a new link that proves it. The primary is RequestEmailVerify's; another
+// address is 409 email_verified when the person already holds it.
 func (s *Service) ResendEmailVerify(ctx context.Context, u store.User, email, lang, ip string) error {
 	if err := s.needMail(); err != nil {
 		return err
@@ -271,30 +367,31 @@ func (s *Service) ResendEmailVerify(ctx context.Context, u store.User, email, la
 	if err != nil {
 		return err
 	}
-	row := ownEmail(rows, email)
-	if row == nil {
-		return errNoSuchEmail()
-	}
-	if row.Primary {
+	kind, addr := store.TokenVerify, ""
+	switch row := ownEmail(rows, email); {
+	case row == nil:
+		add, primary, err := s.waiting(ctx, s.st.Q(), u.ID)
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(add, func(c store.EmailClaim) bool { return sameAddress(c.Email, email) }); i >= 0 {
+			addr = add[i].Email
+		} else if sameAddress(primary, email) {
+			kind, addr = store.TokenPrimaryClaim, primary
+		} else {
+			return errNoSuchEmail()
+		}
+	case row.Primary:
 		return s.RequestEmailVerify(ctx, u, lang, ip)
-	}
-	if row.Holds() {
+	case row.Holds():
 		return coded(409, "email_verified", "This address is already verified.")
+	default:
+		addr = row.Email
 	}
-	if !s.mailable(ctx, row.Email) {
+	if !s.mailable(ctx, addr) {
 		return errNotASCII()
 	}
-	if wait, ok := s.mailSlot(row.Email, ip); !ok {
-		return retryAfter(wait)
-	}
-	var tok string
-	if err := s.st.Tx(ctx, func(q store.Q) (err error) {
-		tok, err = s.newEmailToken(ctx, q, store.TokenVerify, u.ID, row.Email, verifyTTL)
-		return err
-	}); err != nil {
-		return err
-	}
-	return s.sendMail(store.DefaultTenantID, mail.KindVerify, s.mailLang(ctx, store.DefaultTenantID, &u, lang), row.Email, mail.Vars{Name: u.Name, Username: u.Username, Email: row.Email, Link: s.link("/verify-email", tok), Hours: 24})
+	return s.sendOwn(ctx, u, kind, addr, lang, ip)
 }
 
 // MakePrimaryEmail makes one of the person's verified addresses the primary
@@ -308,6 +405,13 @@ func (s *Service) MakePrimaryEmail(ctx context.Context, u store.User, email, lan
 	}
 	row := ownEmail(rows, email)
 	if row == nil {
+		add, _, err := s.waiting(ctx, s.st.Q(), u.ID)
+		if err != nil {
+			return nil, err
+		}
+		if waitingOn(add, email) {
+			return nil, errNotProved()
+		}
 		return nil, errNoSuchEmail()
 	}
 	if row.Primary {
@@ -318,7 +422,7 @@ func (s *Service) MakePrimaryEmail(ctx context.Context, u store.User, email, lan
 	s.credMu.Unlock()
 	switch {
 	case errors.Is(err, store.ErrEmailUnverified):
-		return nil, coded(409, "email_unverified", "Only a verified address can be the primary one; confirm it first.")
+		return nil, errNotProved()
 	case errors.Is(err, store.ErrNotFound):
 		return nil, errNoSuchEmail()
 	case errors.Is(err, store.ErrPrimaryRace):
@@ -401,29 +505,35 @@ func (s *Service) needsWayIn(ctx context.Context, q store.Q, userID string, mult
 	return nil
 }
 
-// withdrawClaim drops the person's pending claim of an address (the link that
-// would add it, see AddEmail): errNoSuchEmail when there is none. Nothing is
-// told: no address changed.
+// withdrawClaim drops what the person waits on for an address (to add it, or
+// to make it primary): errNoSuchEmail when there is nothing. Nothing is told:
+// no address changed.
 func (s *Service) withdrawClaim(ctx context.Context, u store.User, email, ip string) error {
-	key, ok := store.EmailKey(email)
-	if !ok {
-		return errNoSuchEmail()
-	}
-	claims, err := store.PendingEmailClaims(ctx, s.st.Q(), u.ID, s.now())
+	add, primary, err := s.waiting(ctx, s.st.Q(), u.ID)
 	if err != nil {
 		return err
 	}
-	for _, c := range claims {
-		if k, _ := store.EmailKey(c.Email); k != key {
+	found := ""
+	for _, c := range add {
+		if !sameAddress(c.Email, email) {
 			continue
 		}
 		if err := store.DeleteEmailTokensFor(ctx, s.st.Q(), u.ID, c.Email); err != nil {
 			return err
 		}
-		s.Audit(AuditEvent{Kind: "email_claim_withdrawn", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"email": c.Email}})
-		return nil
+		found = c.Email
 	}
-	return errNoSuchEmail()
+	if sameAddress(primary, email) {
+		if err := store.DeleteEmailTokens(ctx, s.st.Q(), u.ID, store.TokenPrimaryClaim); err != nil {
+			return err
+		}
+		found = primary
+	}
+	if found == "" {
+		return errNoSuchEmail()
+	}
+	s.Audit(AuditEvent{Kind: "email_claim_withdrawn", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"email": found}})
+	return nil
 }
 
 // noteAddresses sends a note with no link about an address to each of to that
@@ -441,7 +551,7 @@ func (s *Service) noteAddresses(ctx context.Context, tenant, kind, lang, about s
 			continue
 		}
 		seen[key] = true
-		if _, ok := s.holderSlot(addr, ""); !ok {
+		if _, ok := s.holderSlot(addr); !ok {
 			continue
 		}
 		if err := s.sendMail(tenant, kind, lang, addr, mail.Vars{Email: about}); err != nil {
@@ -452,8 +562,8 @@ func (s *Service) noteAddresses(ctx context.Context, tenant, kind, lang, about s
 
 // confirmOtherEmail is ConfirmEmail for an address that is not the account's
 // primary one: the switch must be on; a row the account has is marked
-// verified, and an address it claimed (another account held it unverified)
-// is taken. Another account that proved it first is 409 email_taken. primary
+// verified, and an address it waited on is added, taken from an account that
+// held it unverified. Another account that proved it first is 409 email_taken. primary
 // says that it became the primary one, as the first address of an account that
 // had none does.
 func (s *Service) confirmOtherEmail(ctx context.Context, u store.User, t store.EmailToken, hash string) (released *store.Released, primary bool, err error) {
@@ -502,60 +612,38 @@ func (s *Service) confirmOtherEmail(ctx context.Context, u store.User, t store.E
 	return released, primary, err
 }
 
-// claimablePrimary says whether e, an address the person typed as their new
-// primary one, is held by another account unverified (and no other way): the
-// case that waits for a link to it instead of being refused. False when mail
-// is off (nothing can prove the address), the address is not one a link can go
-// to, nobody else holds it (it is set at once), or another account holds it
-// verified or is deleted (409 email_taken). A holder that has it only in
-// another spelling is not displaced either (store.SetPrimaryEmail).
-func (s *Service) claimablePrimary(ctx context.Context, userID, e string) (bool, error) {
-	if !s.MailEnabled() || !plainAddress(e) || !s.mailable(ctx, e) {
-		return false, nil
-	}
-	row, err := store.EmailOwner(ctx, s.st.Q(), e)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return false, nil
-	case err != nil:
-		return false, err
-	case row.UserID == userID || row.Holds() || row.UserDeleted:
-		return false, nil
-	}
-	a, ok := store.EmailExactKey(e)
-	b, ok2 := store.EmailExactKey(row.Email)
-	return ok && ok2 && a == b, nil
-}
-
-// PendingPrimaryClaim is the address the account asked to make its primary one
-// that another account held unverified, waiting for its link: "" when none.
+// PendingPrimaryClaim is the address the account asked to make its primary
+// one, waiting for its link: "" when none.
 func (s *Service) PendingPrimaryClaim(ctx context.Context, u store.User) (string, error) {
 	return store.PendingPrimaryClaim(ctx, s.st.Q(), u.ID, s.now())
 }
 
 // confirmPrimaryClaim is ConfirmEmail for the link of a primary claim: the
-// address moves to the account, verified, as its primary one, from the account
-// that held it unverified. With accounts.multipleEmails on the old primary
-// stays as another address (as MakePrimaryEmail leaves it), else it is
-// removed (as an ordinary change of the address does). Another account that
-// proved the address first is 409 email_taken.
+// address moves to the account, verified, as its primary one, from an account
+// that held it unverified. With accounts.multipleEmails on, an old primary the
+// person holds stays as another address (as MakePrimaryEmail leaves it); else
+// it is removed. Another account that proved the address first is 409
+// email_taken.
 func (s *Service) confirmPrimaryClaim(ctx context.Context, u store.User, t store.EmailToken, hash string) (released *store.Released, keptOld bool, err error) {
-	keptOld = s.MultipleEmails(ctx, store.DefaultTenantID)
+	multiple := s.MultipleEmails(ctx, store.DefaultTenantID)
 	s.credMu.Lock()
 	defer s.credMu.Unlock()
 	err = s.st.Tx(ctx, func(q store.Q) error {
-		released = nil
+		released, keptOld = nil, false
 		if ok, err := store.UseEmailToken(ctx, q, hash, s.now()); err != nil {
 			return err
 		} else if !ok {
 			return errBadLink()
 		}
-		if keptOld {
+		if multiple {
 			rows, err := store.UserEmails(ctx, q, u.ID)
 			if err != nil {
 				return err
 			}
-			if ownEmail(rows, t.Email) == nil && len(rows) >= maxEmails {
+			i := slices.IndexFunc(rows, func(r store.EmailRow) bool { return r.Primary })
+			keptOld = i >= 0 && rows[i].Holds()
+			// An old primary that is not kept leaves its place.
+			if ownEmail(rows, t.Email) == nil && len(rows) >= maxEmails && (i < 0 || keptOld) {
 				return errEmailLimit()
 			}
 		}

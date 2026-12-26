@@ -20,7 +20,7 @@ func TestVerifyMailNamesTheAccountAndAClaimSaysItMoves(t *testing.T) {
 			t.Fatalf("the verification does not name the account:\n%s", plain.Text)
 		}
 		squat := a.addUser("squat", pw, "member")
-		squat.do("PATCH", "/api/account", map[string]any{"email": "wanted@example.test"}).want(t, 200, "")
+		squat.unproved("wanted@example.test")
 		c.do("POST", "/api/account/emails", map[string]any{"email": "wanted@example.test", "lang": "en"}).want(t, 202, "")
 		srv.Wait(4)
 		claim := lastTo(t, srv, "wanted@example.test")
@@ -43,7 +43,7 @@ func TestAPendingClaimCanBeWithdrawn(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		_, c, srv := multiSetup(t, a)
 		squat := a.addUser("squat", pw, "member")
-		squat.do("PATCH", "/api/account", map[string]any{"email": "wanted@example.test"}).want(t, 200, "")
+		squat.unproved("wanted@example.test")
 		c.do("POST", "/api/account/emails", map[string]any{"email": "wanted@example.test"}).want(t, 202, "")
 		srv.Wait(2)
 		tok := lastTo(t, srv, "wanted@example.test").Token(t)
@@ -79,18 +79,20 @@ func TestAChangeOfThePrimaryDropsTheEarlierLinks(t *testing.T) {
 			name := []string{"pia", "pat"}[i]
 			c := a.addUser(name, pw, "member")
 			old, next := name+"-old@example.test", name+"-new@example.test"
-			c.do("PATCH", "/api/account", map[string]any{"email": old}).want(t, 200, "")
+			c.unproved(old)
 			n := len(srv.Messages())
 			c.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 			srv.Wait(n + 1)
 			tok := lastTo(t, srv, old).Token(t)
 			if by == "self" {
+				// The person's own change takes effect when its link is followed.
 				c.do("PATCH", "/api/account", map[string]any{"email": next}).want(t, 200, "")
+				a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": lastTo(t, srv, next).Token(t)}).want(t, 204, "")
 			} else {
 				root.do("PATCH", "/api/users/"+mustUserID(t, a, name), map[string]any{"email": next}).want(t, 200, "")
 			}
 			a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 404, "not_found")
-			if c.do("GET", "/api/account", nil).user()["emailVerified"] == true {
+			if by == "admin" && c.do("GET", "/api/account", nil).user()["emailVerified"] == true {
 				t.Fatalf("%s: the old link verified the new primary", by)
 			}
 		}
