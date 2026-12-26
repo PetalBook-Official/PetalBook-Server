@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,6 +23,7 @@ import (
 	"github.com/KazuhaHub/authcore/geoip"
 	"github.com/oschwald/maxminddb-golang"
 
+	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -349,7 +352,7 @@ func (s *Service) get(ctx context.Context, p settings.Places, forced bool, old s
 		if key == "" || p.MaxmindAccount == "" {
 			return old, false, fail(whyMissingKey)
 		}
-		ask.user, ask.password = p.MaxmindAccount, key
+		ask.user, ask.password, ask.secret = p.MaxmindAccount, key, key
 	case IPInfoLite:
 		token, _, err := s.secretFor(ctx, s.opt.Query, p, "ipinfo")
 		if err != nil {
@@ -358,10 +361,10 @@ func (s *Service) get(ctx context.Context, p settings.Places, forced bool, old s
 		if token == "" {
 			return old, false, fail(whyMissingKey)
 		}
-		ask.user = token
+		ask.user, ask.secret = token, token
 	case URL:
 		d, key := p.Database, ""
-		if checkOwn("database", d.Address, d.Header, "", true, false, s.opt.Unsafe) != nil {
+		if checkOwn("database", d.Address, d.Header, true, false, s.opt.Unsafe) != nil {
 			return old, false, fail(whyFailed)
 		}
 		if takesSecret(d.Address, d.Header) {
@@ -373,7 +376,7 @@ func (s *Service) get(ctx context.Context, p settings.Places, forced bool, old s
 				return old, false, fail(whyMissingKey)
 			}
 		}
-		ask.address = fill(d.Address, "", key)
+		ask.address, ask.secret = fill(d.Address, "", key), key
 		if d.Header != "" {
 			ask.header, ask.value = d.Header, key
 		}
@@ -429,6 +432,32 @@ type download struct {
 	source, address string
 	user, password  string
 	header, value   string
+	// secret is what none of its addresses on another host may hold.
+	secret string
+}
+
+var escape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+// holds says whether an address has the secret anywhere in it, as it is or
+// escaped, also when the address is itself inside another. A wrong escape
+// beside it hides nothing.
+func holds(address, secret string) bool {
+	if secret == "" {
+		return false
+	}
+	repeats, whole := dailyfetch.Repeats(secret), strings.ToLower(secret)
+	for _, t := range []string{address, strings.ReplaceAll(address, "+", " ")} {
+		for range 4 {
+			if repeats(t) || strings.Contains(strings.ToLower(t), whole) {
+				return true
+			}
+			t = escape.ReplaceAllStringFunc(t, func(e string) string {
+				b, _ := hex.DecodeString(e[1:])
+				return string(b)
+			})
+		}
+	}
+	return false
 }
 
 // request downloads what d names and installs what it holds.
@@ -464,6 +493,10 @@ func (s *Service) request(ctx context.Context, d download) (stateFile, error) {
 		// The address before may hold the secret.
 		next.Header.Del("Referer")
 		if next.URL.Host != via[0].URL.Host {
+			// "To www" with the same query would send the secret on.
+			if holds(next.URL.String(), d.secret) {
+				return errRedirect
+			}
 			next.Header.Del("Authorization")
 			if d.header != "" {
 				next.Header.Del(d.header)

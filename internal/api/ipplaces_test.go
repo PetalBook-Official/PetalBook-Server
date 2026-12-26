@@ -330,6 +330,48 @@ func TestPlacesSettingsAndSecretsChangeTogether(t *testing.T) {
 	})
 }
 
+// An address saved while the server ran with --remote-unsafe stops nothing once
+// its source is not the chosen one; it is not taken anew, nor chosen again.
+func TestAnAddressOfASourceThatIsNotChosenStopsNoSave(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newPlacesFx(t, st)
+		unsafe := func(on bool) {
+			f.a.apiOpts.RemoteUnsafe = on
+			f.a.restart(t)
+		}
+		with := func(change func(*settings.Places)) map[string]any {
+			return placesBody(func(p *settings.Places) {
+				p.Online.Address, p.Online.Header = "http://10.0.0.5/{ip}", "X-Api-Key"
+				p.Database.Address = "http://10.0.0.5/city.mmdb"
+				if change != nil {
+					change(p)
+				}
+			}, nil)
+		}
+		unsafe(true)
+		f.put(with(nil)).want(t, 200, "")
+		unsafe(false)
+		f.put(with(func(p *settings.Places) { p.Database.Source = "off" })).want(t, 200, "")
+		f.root.do("POST", "/api/admin/ip-places/test", with(nil)).want(t, 200, "")
+		for name, c := range map[string]struct {
+			field  string
+			change func(*settings.Places)
+		}{
+			"chosen":            {"online.address", func(p *settings.Places) { p.Online.Provider = "custom" }},
+			"another address":   {"online.address", func(p *settings.Places) { p.Online.Address = "http://10.0.0.6/{ip}" }},
+			"another header":    {"online.address", func(p *settings.Places) { p.Online.Header = "X-Other" }},
+			"chosen database":   {"database.address", func(p *settings.Places) { p.Database.Source = "url" }},
+			"another database":  {"database.address", func(p *settings.Places) { p.Database.Address = "http://10.0.0.6/city.mmdb" }},
+			"the line is still": {"online.credit", func(p *settings.Places) { p.Online.Credit = strings.Repeat("a", 201) }},
+		} {
+			if r := f.put(with(c.change)).want(t, 400, "invalid"); r.body["field"] != c.field {
+				t.Errorf("%s: %s", name, r.raw)
+			}
+		}
+	})
+}
+
 func TestPlacesSourceTest(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {

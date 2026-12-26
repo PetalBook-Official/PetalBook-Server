@@ -161,7 +161,7 @@ func (s *server) adminPutIPPlaces(c *call) {
 	var secretsDone map[string]any
 	_, err := s.settings.ChangePlaces(ctx, by, func(q store.Q, cur settings.Places) (settings.Places, error) {
 		next := req.apply(cur)
-		if e := ipplaces.Check(&next, s.opt.RemoteUnsafe); e != nil {
+		if e := ipplaces.Check(&next, cur, s.opt.RemoteUnsafe); e != nil {
 			return next, e
 		}
 		for name, v := range req.secrets {
@@ -296,7 +296,7 @@ func (s *server) adminTestIPPlaces(c *call) {
 		return
 	}
 	p := req.apply(cur)
-	if e := ipplaces.CheckOnline(&p, s.opt.RemoteUnsafe); e != nil {
+	if e := ipplaces.CheckOnline(&p, cur, s.opt.RemoteUnsafe); e != nil {
 		refuseIPPlaces(c.w, e)
 		return
 	}

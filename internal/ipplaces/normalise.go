@@ -94,6 +94,23 @@ func asTimezone(v any) string {
 	return s
 }
 
+// splitAS takes "AS64500 Example Networks" apart, which some sources give as
+// one text; without a number in front, the whole text is the name.
+func splitAS(s string) (asn, name string) {
+	first, rest, _ := strings.Cut(s, " ")
+	if strings.HasPrefix(first, "AS") {
+		if n := asASN(first); n != "" {
+			return n, strings.TrimSpace(rest)
+		}
+	}
+	return "", s
+}
+
+func asNetworkName(v any) string {
+	_, name := splitAS(asText(v))
+	return name
+}
+
 // types are the words of the sources for the five kinds of a network.
 var types = map[string]string{
 	"isp": "isp", "isp/mob": "isp", "mob": "isp", "residential": "isp", "cellular": "isp",
@@ -138,7 +155,8 @@ func asCoordinate(v any, limit float64) (float64, bool) {
 func (r reader) mark(field string) bool {
 	for _, rl := range r.paths[field] {
 		if rl.without != "" {
-			if _, ok := dailyfetch.At(r.doc, rl.without); ok {
+			v, _ := dailyfetch.At(r.doc, rl.without)
+			if _, more := v.(obj); more {
 				continue
 			}
 		}
@@ -205,14 +223,23 @@ func normalise(doc obj, paths table, given map[string]string, ip netip.Addr, rep
 		d.Place = &place
 	}
 
-	network := Network{ASN: r.first("asn", asASN), Name: r.first("name", asText), Domain: r.first("domain", asText), Type: r.first("type", asType)}
-	if org := asText(doc["org"]); org != "" && network.ASN == "" && network.Name == "" && auto("asn") && auto("name") && !repeats(org) {
-		// "AS64500 Example Networks"
-		first, rest, _ := strings.Cut(org, " ")
-		if n := asASN(first); n != "" && strings.HasPrefix(first, "AS") {
-			network.ASN, org = n, strings.TrimSpace(rest)
+	readName := asText
+	if auto("name") {
+		readName = asNetworkName
+	}
+	network := Network{ASN: r.first("asn", asASN), Name: r.first("name", readName), Domain: r.first("domain", asText), Type: r.first("type", asType)}
+	for _, at := range []string{"as", "org"} {
+		text := asText(doc[at])
+		if text == "" || repeats(text) {
+			continue
 		}
-		network.Name = org
+		asn, name := splitAS(text)
+		if network.ASN == "" && auto("asn") {
+			network.ASN = asn
+		}
+		if network.Name == "" && auto("name") {
+			network.Name = name
+		}
 	}
 	if network != (Network{}) {
 		d.Network = &network

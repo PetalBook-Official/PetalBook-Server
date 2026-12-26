@@ -30,7 +30,7 @@ type rule struct {
 	is string
 	// there: for a mark, any text there means it is true.
 	there bool
-	// without: only while the answer has nothing at this path.
+	// without: only while the answer has no object at this path.
 	without string
 }
 
@@ -164,7 +164,7 @@ var ipregistryPaths = table{
 	"hostname":   at("hostname"),
 	"hosting":    at("security.is_cloud_provider"),
 	"vpn":        at("security.is_vpn"),
-	"proxy":      at("security.is_proxy"),
+	"proxy":      at("security.is_proxy", "security.is_residential_proxy"),
 	"tor":        at("security.is_tor"),
 	"relay":      at("security.is_relay"),
 	"mobile":     {{path: "carrier.name", there: true}},
@@ -187,7 +187,7 @@ var ipgeolocationPaths = table{
 	"service":    at("security.vpn_provider_names.0", "security.proxy_provider_names.0", "security.relay_provider_name"),
 	"hosting":    at("security.is_cloud_provider"),
 	"vpn":        at("security.is_vpn"),
-	"proxy":      at("security.is_proxy"),
+	"proxy":      at("security.is_proxy", "security.is_residential_proxy"),
 	"tor":        at("security.is_tor"),
 	"relay":      at("security.is_relay"),
 	"anycast":    at("network.is_anycast"),
@@ -221,7 +221,6 @@ var detection = func() table {
 	out := table{}
 	for _, t := range []table{ipinfoPaths, maxmindPaths, ip2locationPaths, ipregistryPaths, ipgeolocationPaths, ipdataPaths, {
 		"country":    at("countryCode", "country"),
-		"region":     at("regionName"),
 		"postalCode": at("zip"),
 		"latitude":   at("lat"),
 		"longitude":  at("lon"),
@@ -230,6 +229,14 @@ var detection = func() table {
 	}} {
 		for field, rules := range t {
 			out[field] = append(out[field], rules...)
+		}
+	}
+	// Where a service has both, "region" is a code.
+	out["region"] = append(at("regionName", "region_name"), out["region"]...)
+	// In the shape of IP2Location a data centre is is_proxy too.
+	for i, r := range out["proxy"] {
+		if r.path == "is_proxy" {
+			out["proxy"][i].without = "proxy"
 		}
 	}
 	return out

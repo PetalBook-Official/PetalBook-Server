@@ -245,7 +245,7 @@ func (s *Service) send(ctx context.Context, memory *interfaces, p settings.Place
 	case custom:
 		// Checked again: a server can be started without --remote-unsafe over
 		// settings saved with it.
-		if checkOwn("online", o.Address, o.Header, "", true, true, s.opt.Unsafe) != nil {
+		if checkOwn("online", o.Address, o.Header, true, true, s.opt.Unsafe) != nil {
 			out.err = ErrUnreachable
 			return out
 		}

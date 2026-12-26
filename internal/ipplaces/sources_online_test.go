@@ -147,6 +147,23 @@ func TestEachSource(t *testing.T) {
 	}
 }
 
+func TestAResidentialProxyIsAProxy(t *testing.T) {
+	t.Parallel()
+	for id, body := range map[string]string{
+		"geoip-insights": `{"anonymizer":{"is_residential_proxy":true}}`,
+		"ip2location":    `{"is_proxy":true,"proxy":{"is_residential_proxy":true}}`,
+		"ipregistry":     `{"security":{"is_proxy":false,"is_residential_proxy":true}}`,
+		"ipgeolocation":  `{"security":{"is_proxy":false,"is_residential_proxy":true}}`,
+	} {
+		f := newFx(t)
+		f.choose(id, theKey)
+		f.ok([]byte(body))
+		if d, _, err := f.ask(); err != nil || len(d.Marks) != 1 || d.Marks[0] != "proxy" {
+			t.Errorf("%s: %v %v", id, err, d.Marks)
+		}
+	}
+}
+
 // Every source, the custom one and ipinfo included: each way it refuses.
 func TestEachSourceRefuses(t *testing.T) {
 	t.Parallel()
@@ -318,6 +335,22 @@ func TestACustomSource(t *testing.T) {
 			`"place":{"country":"JP","latitude":35.69,"longitude":139.75,"timezone":"Asia/Tokyo"},"network":{"asn":"AS64500","name":"Example Networks"}`},
 		"a shape of a source above": {`{"location":{"country":{"code":"JP"},"city":"Chiyoda"},"connection":{"asn":64500,"type":"gov"},"security":{"is_tor":true}}`, nil,
 			`"place":{"country":"JP","city":"Chiyoda"},"network":{"asn":"AS64500","type":"government"},"marks":["tor"]`},
+		"the shape of ip-api.com": {`{"status":"success","country":"United States","countryCode":"US","region":"CA","regionName":"California","isp":"Example Access","org":"Example Org","as":"AS64500 Example Networks"}`, nil,
+			`"place":{"country":"US","region":"California"},"network":{"asn":"AS64500","name":"Example Networks"}`},
+		"a number alone in as": {`{"country":"JP","as":"AS64500","isp":"Example Access"}`, nil,
+			`"place":{"country":"JP"},"network":{"asn":"AS64500","name":"Example Access"}`},
+		"the shape of ipapi.co": {`{"country":"US","region":"California","region_code":"CA","asn":"AS64500","org":"Example Networks"}`, nil,
+			`"place":{"country":"US","region":"California"},"network":{"asn":"AS64500","name":"Example Networks"}`},
+		"a number not looked for": {`{"country":"JP","org":"AS64500 Example Networks"}`, map[string]string{"asn": ""},
+			`"place":{"country":"JP"},"network":{"name":"Example Networks"}`},
+		"a name not looked for": {`{"country":"JP","as":"AS64500 Example Networks"}`, map[string]string{"name": ""},
+			`"place":{"country":"JP"},"network":{"asn":"AS64500"}`},
+		"the shape of IP2Location, a data centre": {`{"country_code":"JP","is_proxy":true,"proxy":{"is_data_center":true,"is_public_proxy":false}}`, nil,
+			`"place":{"country":"JP"},"marks":["hosting"]`},
+		"the shape of IP2Location, a proxy": {`{"country_code":"JP","is_proxy":true,"proxy":{"is_data_center":true,"is_public_proxy":true}}`, nil,
+			`"place":{"country":"JP"},"marks":["hosting","proxy"]`},
+		"a proxy and its kind": {`{"country_code":"JP","is_proxy":true,"proxy":"socks5"}`, nil,
+			`"place":{"country":"JP"},"marks":["proxy"]`},
 		"half a coordinate": {`{"country":"JP","latitude":35.69}`, nil, `"place":{"country":"JP"}`},
 	} {
 		body = c.body
@@ -428,6 +461,68 @@ func TestADownloadAddressKeepsItsSecret(t *testing.T) {
 	}
 	if got := f.update().LastTry.Error; got == nil || *got != whyFailed || len(f.asks) != 1 {
 		t.Errorf("%v, sent %v", got, f.asks)
+	}
+}
+
+// A redirect that says the secret back does not take it to another host. On the
+// same host it was sent already.
+func TestARedirectDoesNotTakeTheSecretToAnotherHost(t *testing.T) {
+	t.Parallel()
+	db := database(t, "Sent on")
+	const inAddress = "https://files.example.net/geo?key={key}"
+	odd := "a b+c/d%e&f=g"
+	for name, c := range map[string]struct {
+		address, header, secret, location string
+		goes                              bool
+	}{
+		"the same query":        {inAddress, "", theKey, "https://www.files.example.org/geo?key=" + theKey, false},
+		"another port":          {inAddress, "", theKey, "https://files.example.net:8443/geo?key=" + theKey, false},
+		"in the path":           {inAddress, "", theKey, "https://www.example.org/" + theKey + "/geo", false},
+		"in the host":           {inAddress, "", theKey, "https://" + theKey + ".example.org/geo", false},
+		"escaped":               {inAddress, "", odd, "https://www.example.org/geo?key=" + url.QueryEscape(odd), false},
+		"escaped in the path":   {inAddress, "", odd, "https://www.example.org/" + url.PathEscape(odd), false},
+		"escaped twice":         {inAddress, "", odd, "https://www.example.org/in?to=" + url.QueryEscape("https://files.example.net/geo?key="+url.QueryEscape(odd)), false},
+		"beside a wrong escape": {inAddress, "", "a/b", "https://www.example.org/geo?x=%zz&key=a%2Fb", false},
+		"a short one":           {inAddress, "", "q7z", "https://www.example.org/geo?key=q7z", false},
+		"from a header":         {"https://files.example.net/geo", "X-Api-Key", theKey, "https://www.example.org/geo?key=" + theKey, false},
+		"the same host":         {inAddress, "", theKey, "https://files.example.net/v2/geo?key=" + theKey, true},
+		"without it":            {inAddress, "", theKey, "https://www.files.example.org/geo?signature=0123456789abcdef", true},
+	} {
+		f := newFx(t)
+		f.doc(func(p *settings.Places) {
+			p.Database.Source, p.Database.Address, p.Database.Header = URL, c.address, c.header
+		})
+		f.secret(secretDatabase, c.secret)
+		var sent []string
+		f.serve = func(r *http.Request) (*http.Response, error) {
+			sent = append(sent, r.URL.String())
+			if len(sent) == 1 {
+				return answer(r, 302, nil, "Location", c.location), nil
+			}
+			return answer(r, 200, db), nil
+		}
+		got := f.update().LastTry.Error
+		if c.goes && (got != nil || len(sent) != 2) {
+			t.Errorf("%s: %d requests, not followed", name, len(sent))
+		}
+		if !c.goes && (got == nil || *got != whyFailed || len(sent) != 1) {
+			t.Errorf("%s: %d requests, the secret went to another host", name, len(sent))
+		}
+		if strings.Contains(f.log.String(), c.secret) {
+			t.Errorf("%s: the log has it", name)
+		}
+	}
+	// The token of a fixed source neither.
+	f := newFx(t)
+	f.source(IPInfoLite)
+	f.secret("ipinfo", theKey)
+	n := 0
+	f.serve = func(r *http.Request) (*http.Response, error) {
+		n++
+		return answer(r, 302, nil, "Location", "https://storage.example.net/lite?token="+theKey), nil
+	}
+	if got := f.update().LastTry.Error; got == nil || *got != whyFailed || n != 1 {
+		t.Errorf("ipinfo: %d requests", n)
 	}
 }
 

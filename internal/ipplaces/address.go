@@ -264,8 +264,8 @@ func SecretAgain(ctx context.Context, vault *secrets.Service, q Query, p setting
 	return "", nil
 }
 
-// checkOwn checks the address, header and credit of one of the two.
-func checkOwn(part, address, header, credit string, chosen, wantIP, unsafe bool) *Invalid {
+// checkOwn checks the address and header of one of the two.
+func checkOwn(part, address, header string, chosen, wantIP, unsafe bool) *Invalid {
 	if address == "" {
 		if chosen {
 			return &Invalid{Field: part + ".address", Msg: "The chosen source needs an address."}
@@ -281,6 +281,10 @@ func checkOwn(part, address, header, credit string, chosen, wantIP, unsafe bool)
 			return &Invalid{Field: part + ".header", Msg: "The secret goes in a header or in the address, not both."}
 		}
 	}
+	return nil
+}
+
+func checkCredit(part, credit string) *Invalid {
 	if utf8.RuneCountInString(credit) > maxText || strings.ContainsFunc(credit, unicode.IsControl) {
 		return &Invalid{Field: part + ".credit", Msg: "A credit line is one line of at most 200 characters."}
 	}
@@ -288,13 +292,22 @@ func checkOwn(part, address, header, credit string, chosen, wantIP, unsafe bool)
 }
 
 // CheckOnline checks what belongs to the online source, and puts the account in
-// its normal form.
-func CheckOnline(p *settings.Places, unsafe bool) *Invalid {
+// its normal form. stored is the document as it is: the address and header of a
+// source that is not chosen may stay as they were stored, also when this server
+// would not take them any more (it was started without --remote-unsafe since).
+// Before each request they are checked again.
+func CheckOnline(p *settings.Places, stored settings.Places, unsafe bool) *Invalid {
 	o := &p.Online
 	if _, ok := onlineSpecOf(o.Provider); !ok {
 		return &Invalid{Field: "online.provider", Msg: "There is no such online source."}
 	}
-	if e := checkOwn("online", o.Address, o.Header, o.Credit, o.Provider == custom, true, unsafe); e != nil {
+	chosen := o.Provider == custom
+	if chosen || o.Address != stored.Online.Address || o.Header != stored.Online.Header {
+		if e := checkOwn("online", o.Address, o.Header, chosen, true, unsafe); e != nil {
+			return e
+		}
+	}
+	if e := checkCredit("online", o.Credit); e != nil {
 		return e
 	}
 	for name, path := range o.Fields {
@@ -313,16 +326,23 @@ func CheckOnline(p *settings.Places, unsafe bool) *Invalid {
 	return nil
 }
 
-// Check checks a whole document.
-func Check(p *settings.Places, unsafe bool) *Invalid {
+// Check checks a whole document that takes the place of stored (see
+// CheckOnline).
+func Check(p *settings.Places, stored settings.Places, unsafe bool) *Invalid {
 	d := p.Database
 	if _, ok := specOf(d.Source); !ok {
 		return &Invalid{Field: "database.source", Msg: "There is no such source of the database."}
 	}
-	if e := checkOwn("database", d.Address, d.Header, d.Credit, d.Source == URL, false, unsafe); e != nil {
+	chosen := d.Source == URL
+	if chosen || d.Address != stored.Database.Address || d.Header != stored.Database.Header {
+		if e := checkOwn("database", d.Address, d.Header, chosen, false, unsafe); e != nil {
+			return e
+		}
+	}
+	if e := checkCredit("database", d.Credit); e != nil {
 		return e
 	}
-	return CheckOnline(p, unsafe)
+	return CheckOnline(p, stored, unsafe)
 }
 
 // NeedOnline is the account or secret the chosen online source cannot do without, as the field
