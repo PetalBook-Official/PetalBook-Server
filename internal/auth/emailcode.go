@@ -399,10 +399,7 @@ func (s *Service) mailCode(ctx context.Context, kind, to, asked, key, lang, ip s
 	}
 	s.codeDaily.TakeAll(day)
 	code := newCode()
-	v := mail.Vars{Email: to, Code: code, Minutes: int(emailCodeTTL / time.Minute), From: ip, At: at.Format("2006-01-02 15:04 UTC")}
-	if v.From == "" {
-		v.From = "an unknown address"
-	}
+	v := mail.Vars{Email: to, Code: code, Minutes: int(emailCodeTTL / time.Minute), From: ip, At: at}
 	ev := AuditEvent{Kind: "email_code_sent", IP: ip, Detail: map[string]any{"email": to, "purpose": "signup"}}
 	if u != nil {
 		v.Name, v.Username = u.Name, u.Username

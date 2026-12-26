@@ -78,7 +78,7 @@ func TestTodoReminderMessages(t *testing.T) {
 				t.Errorf("%s: no %q in %q", lang, w, m.Text)
 			}
 		}
-		if !strings.Contains(m.HTML, `<a href="https://pb.example.test/s/S1/p/P1">`) || strings.Contains(m.Text, "#") {
+		if !strings.Contains(m.HTML, `href="https://pb.example.test/s/S1/p/P1"`) || strings.Contains(m.Text, "#") {
 			t.Errorf("%s: %q", lang, m.HTML)
 		}
 	}

@@ -240,7 +240,7 @@ func TestTheMailToAnExistingAccountIsInItsOwnLanguage(t *testing.T) {
 		anon.headers["Accept-Language"] = "en"
 		reg(anon, map[string]any{"username": "newname", "email": "owner@example.test"}).want(t, 202, "")
 		m := lastTo(t, srv, "owner@example.test")
-		if !strings.Contains(m.Subject, "账号") && !strings.Contains(m.Text, "重置") {
+		if !strings.Contains(m.Subject, "账号") && !strings.Contains(m.Text, "重设") {
 			t.Fatalf("not in the account's language: %q", m.Subject)
 		}
 	})
@@ -262,7 +262,7 @@ func TestTheForgotMailFallsBackToTheOrganisationsDefault(t *testing.T) {
 		anon := a.newClient("")
 		forgot(anon, "adm-b", "tenant", "acme").want(t, 202, "")
 		m := srv.Wait(2)[1]
-		if !strings.Contains(m.Subject, "重置") {
+		if !strings.Contains(m.Subject, "重设") {
 			t.Fatalf("not in the organisation's default language: %q", m.Subject)
 		}
 	})

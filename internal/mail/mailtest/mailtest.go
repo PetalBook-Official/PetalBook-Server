@@ -318,18 +318,25 @@ func parse(raw string) Message {
 		m.Text = string(b)
 		return m
 	}
-	mr := mimeParts(msg.Body, params["boundary"])
-	for _, p := range mr {
-		if strings.HasPrefix(p.ctype, "text/html") {
-			m.HTML = p.body
-		} else {
-			m.Text = p.body
-		}
-	}
+	m.parts(msg.Body, params["boundary"])
 	return m
 }
 
-type part struct{ ctype, body string }
+// parts takes the text and the HTML from the parts, those of a multipart/related too; a picture is neither.
+func (m *Message) parts(body io.Reader, boundary string) {
+	for _, p := range mimeParts(body, boundary) {
+		switch mt, params, _ := mime.ParseMediaType(p.ctype); {
+		case strings.HasPrefix(mt, "multipart/"):
+			m.parts(strings.NewReader(p.raw), params["boundary"])
+		case mt == "text/html":
+			m.HTML = p.body
+		case mt == "text/plain":
+			m.Text = p.body
+		}
+	}
+}
+
+type part struct{ ctype, body, raw string }
 
 func mimeParts(body io.Reader, boundary string) []part {
 	b, _ := io.ReadAll(body)
@@ -343,7 +350,7 @@ func mimeParts(body io.Reader, boundary string) []part {
 		if !ok {
 			continue
 		}
-		p := part{}
+		p := part{raw: content}
 		for _, l := range strings.Split(hdr, "\r\n") {
 			if strings.HasPrefix(strings.ToLower(l), "content-type:") {
 				p.ctype = strings.TrimSpace(l[len("content-type:"):])

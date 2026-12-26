@@ -110,8 +110,10 @@ func TestTheNameOfASharedSpace(t *testing.T) {
 			t.Fatal(sp)
 		}
 		// A personal space is its person's own.
+		a.h.WaitPublic() // the names given above are looked at
 		moderation.FilterOf(a.st).Watch(func(x moderation.Text) { t.Errorf("read %q", x.Value) })
 		f.memB.do("PATCH", "/api/spaces/"+f.memB.personalSpace(), map[string]any{"name": "zzrefuse"}).want(t, 200, "")
+		a.h.WaitPublic()
 	})
 }
 
