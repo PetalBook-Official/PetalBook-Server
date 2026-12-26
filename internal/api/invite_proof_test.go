@@ -391,6 +391,46 @@ func TestWithoutMailAnInvitationMakesAnAccountWithoutItsAddress(t *testing.T) {
 	})
 }
 
+// An address the site stopped taking cannot be an account's, though its link
+// proves it: check says so, and the account is made without it, by the form and
+// by a provider that vouches for that very address.
+func TestAProvedAddressTheSiteNoLongerTakesMakesAnAccountWithoutIt(t *testing.T) {
+	t.Parallel()
+	const byForm, bySSO = "jörg@example.test", "zoë@example.test"
+	idp := linkIDP(t)
+	idp.addUser("zoe", testidp.Claims{"sub": "s-zoe", "preferred_username": "zoe", "email": bySSO, "email_verified": true})
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		f := newInviteProofFx(t, a)
+		f.root.do("POST", "/api/admin/providers", idp.providerBody("one", map[string]any{"mergeVerifiedEmail": true})).want(t, 201, "")
+		takes := func(on bool) {
+			f.root.do("PUT", "/api/admin/settings/users.emailNonAscii", map[string]any{"value": on}).want(t, 200, "")
+		}
+		takes(true)
+		toks := f.handedOver(t, byForm, bySSO)
+		// As if the site's sender had mailed the links (the test's relay takes ASCII only).
+		if _, err := a.st.Q().Exec(t.Context(), `UPDATE invites SET proves = 1`); err != nil {
+			t.Fatal(err)
+		}
+		c := a.newClient("203.0.113.9")
+		for _, tok := range toks {
+			wantProof(t, inviteCheck(c, tok), "done", "none")
+		}
+		takes(false)
+		for _, tok := range toks {
+			wantProof(t, inviteCheck(c, tok), "off", nil)
+			inviteCode(c, tok).want(t, 409, "mail_not_configured")
+		}
+		inviteAccept(c, toks[0], "joerg", pw).want(t, 201, "")
+		wantAddresses(t, a, "joerg", "")
+		if loc := idp.signIn2(t, a.newClient(""), "one", "zoe", map[string]any{"intent": "invite", "token": toks[1], "return": "/welcome"}); loc != "/welcome" {
+			t.Fatal(loc)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM user_emails WHERE email = ? OR email = ?`, byForm, bySSO); n != 0 {
+			t.Fatalf("%d accounts have an address the site does not take", n)
+		}
+	})
+}
+
 // A provider that vouches for the very address proves it like a code; any other
 // sign-in is sent to the code before anybody is looked up.
 func TestAProviderSignInWithAnInvitationThatNamesAnAddress(t *testing.T) {

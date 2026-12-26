@@ -23,7 +23,7 @@ const (
 	ProofNone = ""     // it names none
 	ProofDone = "done" // proved, by the link or by a code
 	ProofCode = "code" // a mailed code has to prove it
-	ProofOff  = "off"  // it cannot be proved here: an account is made without it
+	ProofOff  = "off"  // it cannot be proved or used here: an account is made without it
 )
 
 // Whose the proved address of an invitation is.
@@ -55,14 +55,17 @@ type InviteView struct {
 }
 
 // inviteProof says how it stands with the invitation's address, from the
-// invitation and the settings alone.
+// invitation and the settings alone. An address the site no longer takes
+// (users.emailNonAscii was switched off) cannot be an account's, proved or not.
 func (s *Service) inviteProof(ctx context.Context, inv *store.Invite) string {
 	switch {
 	case inv.Email == "":
 		return ProofNone
+	case !s.mailable(ctx, inv.Email):
+		return ProofOff
 	case inv.Proves:
 		return ProofDone
-	case s.MailEnabled() && s.mailable(ctx, inv.Email) && plainAddress(inv.Email):
+	case s.MailEnabled() && plainAddress(inv.Email):
 		return ProofCode
 	}
 	return ProofOff

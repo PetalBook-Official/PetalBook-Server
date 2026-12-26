@@ -1420,7 +1420,7 @@ func (s *Service) ssoInvite(ctx context.Context, rt *providerRT, c claimed, toke
 	}
 	// (An Apple relay address stands for no other account's: matchesByAddress.)
 	proof, by := s.inviteProof(ctx, inv), ""
-	if (proof == ProofCode || proof == ProofOff) && c.emailVerified && matchesByAddress(c.src) && sameMailbox(c.email, inv.Email) {
+	if (proof == ProofCode || proof == ProofOff) && c.emailVerified && matchesByAddress(c.src) && sameMailbox(c.email, inv.Email) && s.mailable(ctx, inv.Email) {
 		proof, by = ProofDone, store.VerifiedByProvider(c.provider)
 	}
 	var u *store.User
