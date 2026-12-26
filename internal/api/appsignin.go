@@ -488,6 +488,14 @@ func appEnded(a *auth.Service) func(oauth.AppEnded) {
 			ev.Detail["by"] = "device"
 		}
 		a.Audit(ev)
+		for _, c := range e.Device.Dropped {
+			via := "person"
+			if !c.RemovalAsked.IsZero() {
+				via = "admin"
+			}
+			a.Audit(auth.AuditEvent{Kind: "offline_copy_removed", Actor: c.UserID, User: c.UserID, Tenant: c.TenantID,
+				Detail: map[string]any{"space": c.SpaceID, "device": c.DeviceName, "via": via}})
+		}
 	}
 }
 
