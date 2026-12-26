@@ -332,6 +332,8 @@ var isolationRoutes = map[string]isoEntry{
 	"POST /api/login":                           {kind: isoExempt, reason: "public: the account that signs in decides the tenant"},
 	"POST /api/logout":                          {kind: isoExempt, reason: "the caller's own session"},
 	"POST /api/invites/check":                   {kind: isoExempt, reason: "the secret token of an invite is the capability, in any tenant"},
+	"POST /api/invites/code/begin":              {kind: isoExempt, reason: "the secret token of an invite is the capability, in any tenant"},
+	"POST /api/invites/code/finish":             {kind: isoExempt, reason: "the secret token of an invite is the capability, in any tenant"},
 	"POST /api/invites/accept":                  {kind: isoExempt, reason: "the secret token of an invite is the capability, in any tenant"},
 	"GET /api/auth/providers":                   {kind: isoExempt, reason: "public; ?tenant= is tested apart"},
 	"POST /api/auth/discover":                   {kind: isoExempt, reason: "public; about the domain of an address, never an account"},

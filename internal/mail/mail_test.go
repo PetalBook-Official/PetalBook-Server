@@ -279,7 +279,7 @@ func TestEveryKindHasATemplateInEveryContentLanguage(t *testing.T) {
 
 func TestRender(t *testing.T) {
 	for _, lang := range mail.Langs {
-		for _, k := range []string{mail.KindVerify, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin, mail.KindRegisterJoinRequest, mail.KindJoinApproved, mail.KindJoinDenied, mail.KindReset, mail.KindResetSSO, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary, mail.KindInvite, mail.KindWelcome, mail.KindTest} {
+		for _, k := range []string{mail.KindVerify, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin, mail.KindRegisterJoinRequest, mail.KindJoinApproved, mail.KindJoinDenied, mail.KindReset, mail.KindResetSSO, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary, mail.KindInvite, mail.KindInviteCode, mail.KindWelcome, mail.KindTest} {
 			m := mail.Render(k, lang, mail.Vars{Site: "notes.example.test", Username: "tang", Email: "t@example.test", Link: "https://notes.example.test/x#tok", Provider: "Okta", Hours: 24})
 			if m.Subject == "" || m.Text == "" || !strings.Contains(m.HTML, "<p>") {
 				t.Fatal(k, lang)

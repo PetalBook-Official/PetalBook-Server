@@ -332,7 +332,9 @@ func (s *server) adminAddMembersBatch(c *call) {
 	if !mayGroup {
 		groupNames = nil
 	}
-	res, err := spaces.ResolveKeys(ctx, s.opt.Store.Q(), tenant, keys)
+	// An address finds a person of the organisation only when it is one the caller is shown for them (as
+	// GET /api/users/{id} shows them): any other is invited as a stranger's, so that no row tells whose it is.
+	res, err := spaces.ResolveShownKeys(ctx, s.opt.Store.Q(), tenant, keys, s.auth.TenantAddressRule(ctx, tenant))
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -422,10 +424,9 @@ func (s *server) adminAddMembersBatch(c *call) {
 	for j, i := range specRow {
 		if errs[j] != nil {
 			out[i].Status, out[i].Detail = spaces.BatchInvalid, errs[j].Error()
-			// An address another account holds, or that has an open invite
-			// already, has its own status.
+			// An address that has an open invite already has its own status.
 			var ae *auth.Error
-			if errors.As(errs[j], &ae) && (ae.Code == auth.CodeEmailTaken || ae.Code == auth.CodeAlreadyInvited) {
+			if errors.As(errs[j], &ae) && ae.Code == auth.CodeAlreadyInvited {
 				out[i].Status = ae.Code
 			}
 			continue
@@ -438,9 +439,7 @@ func (s *server) adminAddMembersBatch(c *call) {
 			continue
 		}
 		out[i].Mail = made[j].Mail
-		if made[j].Mail != auth.MailSent {
-			out[i].Token = made[j].Token
-		}
+		out[i].Token = made[j].Token // "" when it was mailed
 	}
 	if !req.DryRun {
 		caller := c.p.Access

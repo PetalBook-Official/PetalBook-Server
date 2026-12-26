@@ -72,6 +72,8 @@ type PersonHit struct {
 	// (EmailRow.Holds). Anyone can type any free address into their account:
 	// one that is not held must give them nothing.
 	Held bool
+	// Primary says, for a person found by an address, whether it is their primary one.
+	Primary bool
 	// Role is their role in the tenant (admin, member or viewer): their active
 	// membership there, or the one everyone has in the personal home. "" when
 	// they are not in it (no membership, or a suspended one).
@@ -111,13 +113,13 @@ func FindPeople(ctx context.Context, q Q, tenant string, usernames, emailKeys []
 			for rows.Next() {
 				var h PersonHit
 				var key string
-				var disabled, verified int64
+				var disabled, verified, primary int64
 				var by string
-				if err := rows.Scan(&key, &h.ID, &h.Username, &h.Name, &disabled, &h.Role, &verified, &by); err != nil {
+				if err := rows.Scan(&key, &h.ID, &h.Username, &h.Name, &disabled, &h.Role, &verified, &by, &primary); err != nil {
 					rows.Close()
 					return err
 				}
-				h.Disabled, h.Held = disabled != 0, EmailRow{Verified: verified != 0, VerifiedBy: by}.Holds()
+				h.Disabled, h.Held, h.Primary = disabled != 0, EmailRow{Verified: verified != 0, VerifiedBy: by}.Holds(), primary != 0
 				into[key] = h
 			}
 			rows.Close()
@@ -127,10 +129,10 @@ func FindPeople(ctx context.Context, q Q, tenant string, usernames, emailKeys []
 		}
 		return nil
 	}
-	if err = scan(`SELECT username, id, username, name, disabled, `+roleInSQL("users")+`, 0, '' FROM users WHERE deleted_at IS NULL AND username IN (?)`, usernames, byUsername); err != nil {
+	if err = scan(`SELECT username, id, username, name, disabled, `+roleInSQL("users")+`, 0, '', 0 FROM users WHERE deleted_at IS NULL AND username IN (?)`, usernames, byUsername); err != nil {
 		return nil, nil, err
 	}
-	err = scan(`SELECT e.email_key, u.id, u.username, u.name, u.disabled, `+roleInSQL("u")+`, e.verified, e.verified_by FROM user_emails e JOIN users u ON u.id = e.user_id
+	err = scan(`SELECT e.email_key, u.id, u.username, u.name, u.disabled, `+roleInSQL("u")+`, e.verified, e.verified_by, e.is_primary FROM user_emails e JOIN users u ON u.id = e.user_id
 		WHERE u.deleted_at IS NULL AND e.email_key <> '' AND e.email_key IN (?)`, emailKeys, byEmail)
 	if err != nil {
 		return nil, nil, err

@@ -1146,7 +1146,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		user, err = s.ssoSetup(ctx, c, e.token)
 		created = true
 	case "invite":
-		user, err = s.ssoInvite(ctx, rt, c, e.token)
+		user, err = s.ssoInvite(ctx, rt, c, e.token, ip)
 		created = true
 	case "link":
 		err = s.ssoLink(ctx, rt, c, e, sessionToken, ip)
@@ -1397,7 +1397,11 @@ func (s *Service) ssoSetup(ctx context.Context, c claimed, token string) (*store
 	return u, err
 }
 
-func (s *Service) ssoInvite(ctx context.Context, rt *providerRT, c claimed, token string) (*store.User, error) {
+// ssoInvite makes the account of an invitation for an identity. An address the
+// invitation names is the account's, verified, when it is proved: by the link or
+// a code, or by the provider vouching for that very address. Until one of them
+// does, nobody is looked up by it.
+func (s *Service) ssoInvite(ctx context.Context, rt *providerRT, c claimed, token, ip string) (*store.User, error) {
 	inv, err := s.findInvite(ctx, token)
 	var ae *Error
 	if errors.As(err, &ae) {
@@ -1414,7 +1418,35 @@ func (s *Service) ssoInvite(ctx context.Context, rt *providerRT, c claimed, toke
 	if s.RegistrationMode(ctx, inv.TenantID) == settings.RegClosed {
 		return nil, ssoErr("registration_closed")
 	}
-	u, err := s.createFromClaims(ctx, c, inv.Role, inv.ID, false, inv.TenantID, inv.SiteAdmin, store.ViaInvite)
+	// (An Apple relay address stands for no other account's: matchesByAddress.)
+	proof, by := s.inviteProof(ctx, inv), ""
+	if (proof == ProofCode || proof == ProofOff) && c.emailVerified && matchesByAddress(c.src) && sameMailbox(c.email, inv.Email) {
+		proof, by = ProofDone, store.VerifiedByProvider(c.provider)
+	}
+	var u *store.User
+	switch proof {
+	case ProofCode:
+		return nil, ssoErr("invite_code_required")
+	case ProofDone:
+		holder, err := s.inviteHolder(ctx, inv.Email)
+		if err != nil {
+			return nil, err
+		}
+		if holder != HolderNone {
+			return nil, ssoErr("email_in_use")
+		}
+		if u, err = s.createLinked(ctx, c, CreateParams{Email: inv.Email, EmailVerified: true, VerifiedBy: by, TakeUnverified: true,
+			Role: inv.Role, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Via: store.ViaInvite}); err == nil {
+			s.auditInviteProved(*u, ip)
+			return u, nil
+		} else if errors.As(err, &ae) && ae.Code == errEmailTaken().Code {
+			return nil, ssoErr("email_in_use") // somebody proved it meanwhile
+		} else if errors.As(err, &ae) && ae.Kind == NotFound {
+			return nil, ssoErr("invite_invalid")
+		}
+		return nil, err
+	}
+	u, err = s.createFromClaims(ctx, c, inv.Role, inv.ID, false, inv.TenantID, inv.SiteAdmin, store.ViaInvite)
 	if errors.As(err, &ae) && ae.Kind == NotFound {
 		return nil, ssoErr("invite_invalid")
 	}
@@ -1540,9 +1572,16 @@ func (s *Service) createFromClaims(ctx context.Context, c claimed, role, inviteI
 	if e, err := s.cleanEmailFor(ctx, c.email); err == nil && e != "" && c.emailVerified {
 		email, verified, by = e, true, store.VerifiedByProvider(c.provider)
 	}
-	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Name: madeName(c.name), Role: role, Email: email, EmailVerified: verified, VerifiedBy: by,
+	return s.createLinked(ctx, c, CreateParams{Role: role, Email: email, EmailVerified: verified, VerifiedBy: by,
 		TakeUnverified: verified && matchesByAddress(c.src), DropTakenEmail: true,
-		Identity: c.params(), InviteID: inviteID, Setup: setup, TenantID: tenantID, SiteAdmin: siteAdmin, Via: via})
+		InviteID: inviteID, Setup: setup, TenantID: tenantID, SiteAdmin: siteAdmin, Via: via})
+}
+
+// createLinked makes the account p for an identity: with its name, its language
+// and the link, and a refusal as a sign-in says it.
+func (s *Service) createLinked(ctx context.Context, c claimed, p CreateParams) (*store.User, error) {
+	p.Lang, p.Name, p.Identity = requestLanguage(ctx), madeName(c.name), c.params()
+	u, err := s.CreateUser(ctx, p)
 	var ae *Error
 	if errors.As(err, &ae) && ae.Kind == Conflict && ae == errInUse {
 		return nil, ssoErr("identity_in_use")

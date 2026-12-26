@@ -16,7 +16,8 @@ var registered = []Kind{
 	{Name: "tenant_verified", Category: Security},
 	// A signed-in person verified themselves again before a high-risk action (the step-up).
 	{Name: "reverified", Category: Security},
-	// A sign-in code was mailed (POST /api/auth/email/begin): to an account's address, or to sign up.
+	// A code was mailed: to an account's address or to sign up (POST /api/auth/email/begin), or to the address of an
+	// invitation (POST /api/invites/code/begin; its row names no account).
 	{Name: "email_code_sent", Category: Security, AddressFields: []string{"email"}},
 	// An organisation's emergency accounts (3.7): designated, released, and used to enter it.
 	{Name: "emergency_set", Sensitive: true, Category: Security},

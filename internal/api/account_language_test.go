@@ -200,7 +200,8 @@ func TestAdminCreatedAccountsAreMailedInTheDefaultLanguage(t *testing.T) {
 		// An organisation whose default is zh-CN: its administrator, writing in English, makes an account mailed in Chinese.
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/language.default", map[string]any{"value": "zh-CN"}).want(t, 200, "")
 		f.admB.headers["Accept-Language"] = "en"
-		if s := mailTo(f.admB, map[string]any{"username": "bob", "email": "bob@example.test"}); !chinese(s) {
+		f.verifyDomain(t, f.admB, f.tenB, "acme.example")
+		if s := mailTo(f.admB, map[string]any{"username": "bob", "email": "bob@acme.example"}); !chinese(s) {
 			t.Fatalf("the organisation's default was not used: %q", s)
 		}
 	})

@@ -30,12 +30,9 @@ type InviteSpec struct {
 	Groups []string // ids of local groups of the tenant
 }
 
-// The codes of a spec InviteMany refuses that a batch reports as their own
-// status: an address an account holds, and one with an open invite already.
-const (
-	CodeEmailTaken     = "email_taken"
-	CodeAlreadyInvited = "already_invited"
-)
+// CodeAlreadyInvited is the code of a spec InviteMany refuses that a batch
+// reports as a status of its own: an address with an open invite of the tenant.
+const CodeAlreadyInvited = "already_invited"
 
 // How an invitation reached (or did not reach) its person.
 const (
@@ -44,11 +41,11 @@ const (
 	MailLimited = "limited" // the cap of an address or of the administrator is spent: same
 )
 
-// InviteOutcome is one made invite. Token is shown once; Link is the address
-// to hand over (always given: a mailed invitation can still be copied).
+// InviteOutcome is one made invite. Token is the one of a link to hand over,
+// shown once. It is "" when the link was mailed: it is then the address's alone.
 type InviteOutcome struct {
-	ID, Token, Link string
-	Mail            string
+	ID, Token string
+	Mail      string
 	// Sender is whose mail sent it: "tenant" (the organisation's own SMTP) or
 	// "site", or "" when none was sent.
 	Sender string
@@ -121,9 +118,7 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 			errs[i] = errOutranked()
 			continue
 		}
-		// The rules of CleanInviteFill; its look for an account holding the
-		// address is made for all rows at once below.
-		f, err := s.cleanInviteFillFor(ctx, InviteFill{Name: sp.Name, Email: sp.Email})
+		f, err := s.CleanInviteFill(ctx, InviteFill{Name: sp.Name, Email: sp.Email})
 		if err == nil && f.Email == "" {
 			err = errf(Invalid, "An invitation needs an email address.")
 		}
@@ -134,40 +129,30 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 		token := randomToken()
 		invs[i] = store.Invite{ID: s.newRowID(), TokenHash: hashToken(token), Role: role, CreatedBy: actor.ID, Created: now, TenantID: tenantID,
 			Expires: now.Add(inviteDays * 24 * time.Hour), Name: f.Name, Email: f.Email, Groups: sp.Groups}
-		out[i] = InviteOutcome{ID: invs[i].ID, Token: token, Link: s.inviteLink(tenantID, token)}
+		out[i] = InviteOutcome{ID: invs[i].ID, Token: token}
 		made = append(made, i)
 	}
-	// An address an account holds is invited like any other (3.7): the person
-	// accepts signed in and gets a membership, and the row says the same either
-	// way. One held by a deleted account is 409 email_taken, as CleanInviteFill
-	// says: nobody could accept it. One with an open invite of the tenant is not
-	// invited (nor mailed) again. One lookup per 200 addresses for each.
+	// An address is invited alike whether an account has it, one in the recycle
+	// bin, or nobody: no account is looked up. One with an open invite of the
+	// tenant is not invited (nor mailed) again: one lookup per 200 addresses.
 	mailKeys := make([]string, 0, len(made))
 	for _, i := range made {
 		if k, ok := store.EmailKey(invs[i].Email); ok {
 			mailKeys = append(mailKeys, k)
 		}
 	}
-	held, err := store.EmailsHeld(ctx, s.st.Q(), mailKeys, true)
-	if err != nil {
-		return nil, nil, err
-	}
 	open, err := store.OpenInviteEmails(ctx, s.st.Q(), store.InTenant(tenantID), mailKeys, now)
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(held) > 0 || len(open) > 0 {
+	if len(open) > 0 {
 		kept := made[:0]
 		for _, i := range made {
-			k, _ := store.EmailKey(invs[i].Email)
-			switch {
-			case held[k]:
-				errs[i], out[i] = errEmailTaken(), InviteOutcome{}
-			case open[k]:
+			if k, _ := store.EmailKey(invs[i].Email); open[k] {
 				errs[i], out[i] = coded(409, CodeAlreadyInvited, "This address has an open invitation already."), InviteOutcome{}
-			default:
-				kept = append(kept, i)
+				continue
 			}
+			kept = append(kept, i)
 		}
 		made = kept
 	}
@@ -224,21 +209,43 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 			out[i].Mail = MailLimited
 			continue
 		}
-		m := mail.Render(mail.KindInvite, s.mailLang(ctx, tenantID, &actor, ""), mail.Vars{Site: s.siteName(), Email: invs[i].Email, Link: out[i].Link, Hours: inviteDays * 24})
-		m.To = invs[i].Email
-		if err := s.enqueueFor(tenantID, mail.KindInvite, m); err != nil {
+		used, err := s.mailInvite(ctx, actor, invs[i], out[i].Token)
+		if err != nil {
 			out[i].Mail = MailNone
 			if ae := new(Error); errors.Is(err, mail.ErrQueueFull) || (errors.As(err, &ae) && ae.Kind == RateLimited) {
 				out[i].Mail = MailLimited // over the queue, or the tenant's day: the link is handed over instead
 			}
 			continue
 		}
-		out[i].Mail, out[i].Sender = MailSent, sender
+		out[i].Token, out[i].Mail, out[i].Sender = "", MailSent, used
 	}
 	return out, errs, nil
 }
 
-// inviteLink is the address that accepts an invite.
-func (s *Service) inviteLink(tenant, token string) string {
-	return s.BaseFor(tenant) + "/invite#" + token
+// mailInvite mails an invitation's link, by the organisation's own sender or the
+// site's, and says which. One the site's sender took proves the address
+// (store.Invite.Proves), as nobody else has the link: an organisation reads what
+// its own server sends, so a link that goes there never does. The organisation
+// can point its own host anywhere, so a link that proves is on the site's address.
+func (s *Service) mailInvite(ctx context.Context, actor store.User, inv store.Invite, token string) (sender string, err error) {
+	route, ok := s.mailRoute(ctx, inv.TenantID)
+	if !ok {
+		s.noSender(inv.TenantID)
+		return "", mail.ErrNotEnabled
+	}
+	sender, base := SenderSite, s.publicBase()
+	if route != "" {
+		sender, base = SenderTenant, s.BaseFor(inv.TenantID)
+	}
+	m := mail.Render(mail.KindInvite, s.mailLang(ctx, inv.TenantID, &actor, ""), mail.Vars{Site: s.siteName(), Email: inv.Email, Link: base + "/invite#" + token, Hours: inviteDays * 24})
+	m.To = inv.Email
+	if err := s.enqueueBy(route, inv.TenantID, inv.TenantID, mail.KindInvite, m, nil); err != nil {
+		return "", err
+	}
+	if route == "" {
+		if err := store.MarkInviteProves(ctx, s.st.Q(), inv.ID); err != nil {
+			s.log.Warn("could not record that the link of an invitation proves its address; it asks for a code", "error", err)
+		}
+	}
+	return sender, nil
 }

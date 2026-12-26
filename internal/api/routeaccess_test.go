@@ -391,12 +391,15 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/account/tenants/{tenant}/leave":              {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/account/tenants/{tenant}":                 {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/account/invites/accept":                     {"ok", "ok", "ok", "403 token_scope"},
-	"GET /api/account/joinable":                            {"ok", "ok", "ok", "403 token_scope"},
-	"POST /api/join-requests":                              {"ok", "ok", "ok", "403 token_scope"},
-	"POST /api/tenants":                                    {"ok", "ok", "ok", "403 token_scope"},
-	"DELETE /api/account/join-requests/{id}":               {"ok", "ok", "ok", "403 token_scope"},
-	"PATCH /api/admin/tenants/{tenant}/members/{id}":       {"ok", "ok", "403 forbidden", "403 token_scope"},
-	"DELETE /api/admin/tenants/{tenant}/members/{id}":      {"ok", "ok", "403 forbidden", "403 token_scope"},
+	// The code that proves the address of an invitation: public, like the check of its link.
+	"POST /api/invites/code/begin":                    {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/invites/code/finish":                   {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/account/joinable":                       {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/join-requests":                         {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/tenants":                               {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/join-requests/{id}":          {"ok", "ok", "ok", "403 token_scope"},
+	"PATCH /api/admin/tenants/{tenant}/members/{id}":  {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/tenants/{tenant}/members/{id}": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// The usage export (3.6 limits): a tenant's administrators export their tenant's rows (the handler answers 404 for another).
 	"GET /api/admin/tenants/{tenant}/usage/export": {"ok", "ok", "403 forbidden", "403 token_scope"},
 	// Social sign-in templates and Apple's form_post (3.6 d1).

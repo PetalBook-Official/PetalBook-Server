@@ -67,7 +67,7 @@ func TestEveryKindOfMailIsClassifiedAndSecurityMailIsTheSites(t *testing.T) {
 		}
 	}
 	// The invitation of an address goes by the site's sender without being security mail.
-	for k, want := range map[string]bool{mail.KindSpaceInvite: true, mail.KindPageInvite: true, mail.KindReset: true, mail.KindInvite: false, mail.KindTodoReminder: false} {
+	for k, want := range map[string]bool{mail.KindSpaceInvite: true, mail.KindPageInvite: true, mail.KindReset: true, mail.KindInviteCode: true, mail.KindInvite: false, mail.KindTodoReminder: false} {
 		if bySite(k) != want {
 			t.Errorf("%s: by the site's sender %v, want %v", k, !want, want)
 		}

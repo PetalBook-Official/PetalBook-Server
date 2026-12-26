@@ -53,11 +53,11 @@ func (s *Service) AcceptInviteAs(ctx context.Context, u store.User, token, ip st
 		return nil, closedErr()
 	}
 	if inv.Email != "" {
-		row, err := store.EmailOwner(ctx, s.st.Q(), inv.Email)
-		if errors.Is(err, store.ErrNotFound) || err == nil && (row.UserID != u.ID || !row.Holds()) {
-			return nil, coded(403, "invite_other_address", "This invitation was sent to another address. Sign in as the account that has it, or verify that address on this one first.")
-		} else if err != nil {
+		// Of the caller's own addresses only: whether another account has it is not asked.
+		if holds, err := store.HoldsAddress(ctx, s.st.Q(), u.ID, inv.Email); err != nil {
 			return nil, err
+		} else if !holds {
+			return nil, coded(403, "invite_other_address", "This invitation was sent to another address. Sign in as the account that has it, or verify that address on this one first.")
 		}
 	}
 	if _, err := store.GetMembership(ctx, s.st.Q(), inv.TenantID, u.ID); err == nil {

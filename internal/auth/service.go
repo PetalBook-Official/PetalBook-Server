@@ -256,9 +256,11 @@ type Service struct {
 	// The codes that sign in by mail (emailcode.go): the live codes and sign-up
 	// tickets, the wait between two codes of an address, and its wrong codes.
 	emailCodes *emailCodes
-	codeResend *ratelimit.Window
-	codeDaily  *ratelimit.Window
-	codeFails  *ratelimit.Window
+	// The codes that prove the address of an invitation, and the tokens they gave (invitecode.go).
+	inviteCodes *emailCodes
+	codeResend  *ratelimit.Window
+	codeDaily   *ratelimit.Window
+	codeFails   *ratelimit.Window
 	// unreadyLast is the account an organisation's administrators were last told had stopped being its ready
 	// emergency account, and when (emergency.go: toldJustNow); emergencyLostHook is for tests.
 	unreadyMu         sync.Mutex
@@ -745,7 +747,7 @@ func errNotASCII() *Error {
 
 // errEmailTaken is an address another account holds.
 func errEmailTaken() *Error {
-	return coded(409, CodeEmailTaken, "Another account has that email address.")
+	return coded(409, "email_taken", "Another account has that email address.")
 }
 
 // emailErr turns store.ErrEmailTaken into its answer.
