@@ -40,6 +40,7 @@ var scopeAllowlist = map[string]string{
 	"PersonToShare":    "one account by its id or whole username, for a page shared with people of anywhere, or one the caller blocked",
 	"InviteToSpace":    "INSERT ... SELECT joining the space and the person of the personal home",
 	"EmailHolder":      "who holds an invited address, only to notify them after the answer: nobody is told whether there is one",
+	"InviteMailHelps":  "whether the mail of an invitation would help, asked after the answer and after everything was counted: nobody is told",
 	"SpaceOrgRole":     "one space by id; the answer carries its tenant, which the manager compares with the person's",
 	// --- reports: the handler's scope is ReportViewer (who handles, and which organisation) ---
 	"AnyPublicSpace": "whether any space of the server is served publicly, for the site's administrators: one row, no content",
