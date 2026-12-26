@@ -414,90 +414,11 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 	if rt == nil || rt.row.Kind != kind {
 		return nil, errf(NotFound, "Single sign-on is not configured.")
 	}
-	// A session for one organisation only links nothing to the account and
-	// begins nothing else in its name: a link made from it would sign in to the
-	// whole account afterwards. Refused where the attempt would start, so no
-	// attempt of such a session exists for a callback to finish (a SAML answer
-	// comes without the session's cookie, and could not ask again).
-	if p.Scoped && p.Intent != "" && p.Intent != "login" && p.Intent != "verify" {
-		return nil, Gate{Code: GateScoped}.Error()
+	e, err := s.attemptOf(ctx, rt, p, ip)
+	if err != nil {
+		return nil, err
 	}
-	// A provider that is off answers only the test an administrator runs on
-	// it; so does a tenant's whose tenant lost features.ownSso or its domains.
-	if p.Intent != "test" && !s.signInOn(ctx, rt) {
-		return nil, errf(NotFound, "Single sign-on is not configured.")
-	}
-	// A tenant's own provider makes no first administrator of the server.
-	if p.Intent == "setup" && rt.row.Owner != store.ProviderSite {
-		return nil, errf(NotFound, "Single sign-on is not configured.")
-	}
-	switch p.Intent {
-	case "":
-		p.Intent = "login"
-	case "login", "setup", "invite":
-	case "test":
-		if p.User == nil {
-			return nil, errf(Unauthenticated, "Sign in to test a provider.")
-		}
-	case "verify":
-		// Answered as a provider that is not there for anyone it is not for:
-		// nothing is told of an organisation or of its providers.
-		if p.User == nil || p.Session == "" && p.App == nil {
-			return nil, errf(Unauthenticated, "Sign in to continue.")
-		}
-		if p.Tenant == "" || p.Tenant == store.DefaultTenantID || p.User.IsSiteAdmin() || !p.Member || s.st.TenantDisabled(p.Tenant) || !s.provesTenant(ctx, rt.row.ID, p.Tenant) {
-			return nil, errf(NotFound, "Single sign-on is not configured.")
-		}
-	case "link":
-		if p.User == nil || p.Session == "" {
-			return nil, errf(Unauthenticated, "Sign in to link an account.")
-		}
-		// A link that only connects repositories (the GitHub row's) may be made
-		// to sign in too, with the same account.
-		if l, err := store.FindUserLink(ctx, s.st.Q(), rt.row.ID, p.User.ID); err == nil {
-			// (One an organisation's rule made, scoped, is linked again by the
-			// person to make it theirs: ssoLink.)
-			if l.SignIn {
-				if scoped, err := store.LinkScoped(ctx, s.st.Q(), l.ID); err != nil {
-					return nil, err
-				} else if !scoped {
-					return nil, errAlreadyLinked
-				}
-			}
-		} else if !errors.Is(err, store.ErrNotFound) {
-			return nil, err
-		}
-	case "reverify":
-		// Only ReverifySignInBegin has a purpose: no request names this intent.
-		if p.Purpose == "" || p.User == nil || p.Session == "" {
-			return nil, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
-		}
-		if ok, err := s.providerServes(ctx, p.User.ID, p.Purpose); err != nil {
-			return nil, err
-		} else if !ok {
-			return nil, errf(NotFound, "Single sign-on is not configured.")
-		}
-	default:
-		return nil, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
-	}
-	if len(p.Token) > 256 {
-		return nil, errf(Invalid, "The token is too long.")
-	}
-	if d, ok := s.starts.Take(ip); !ok {
-		return nil, retryAfter(d)
-	}
-	e := pendingEntry{kind: kind, slug: rt.row.Slug, intent: p.Intent, token: p.Token, ret: SafeReturn(p.Return), app: p.App}
-	if p.User != nil {
-		e.userID = p.User.ID
-	}
-	switch p.Intent {
-	case "link":
-		e.sessionID = p.Session
-	case "reverify":
-		e.sessionID, e.purpose = p.Session, p.Purpose
-	case "verify":
-		e.sessionID, e.tenant = p.Session, p.Tenant
-	}
+	p.Intent = e.intent
 	unavailable := func(err error) error {
 		s.log.Error("sign-in provider unavailable", "provider", rt.row.Slug, "kind", kind, "reason", providerReason(err))
 		return errf(Unavailable, "The single sign-on provider cannot be reached right now.")
@@ -575,6 +496,96 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 		return out, nil
 	}
 	return nil, errf(NotFound, "Single sign-on is not configured.")
+}
+
+// attemptOf checks what a provider is asked for, whoever asks it (the browser that is sent
+// there, or an app that shows the provider's own sheet), and gives the attempt.
+func (s *Service) attemptOf(ctx context.Context, rt *providerRT, p BeginParams, ip string) (e pendingEntry, err error) {
+	// A session for one organisation only links nothing to the account and
+	// begins nothing else in its name: a link made from it would sign in to the
+	// whole account afterwards. Refused where the attempt would start, so no
+	// attempt of such a session exists for a callback to finish (a SAML answer
+	// comes without the session's cookie, and could not ask again).
+	if p.Scoped && p.Intent != "" && p.Intent != "login" && p.Intent != "verify" {
+		return e, Gate{Code: GateScoped}.Error()
+	}
+	// A provider that is off answers only the test an administrator runs on
+	// it; so does a tenant's whose tenant lost features.ownSso or its domains.
+	if p.Intent != "test" && !s.signInOn(ctx, rt) {
+		return e, errf(NotFound, "Single sign-on is not configured.")
+	}
+	// A tenant's own provider makes no first administrator of the server.
+	if p.Intent == "setup" && rt.row.Owner != store.ProviderSite {
+		return e, errf(NotFound, "Single sign-on is not configured.")
+	}
+	switch p.Intent {
+	case "":
+		p.Intent = "login"
+	case "login", "setup", "invite":
+	case "test":
+		if p.User == nil {
+			return e, errf(Unauthenticated, "Sign in to test a provider.")
+		}
+	case "verify":
+		// Answered as a provider that is not there for anyone it is not for:
+		// nothing is told of an organisation or of its providers.
+		if p.User == nil || p.Session == "" && p.App == nil {
+			return e, errf(Unauthenticated, "Sign in to continue.")
+		}
+		if p.Tenant == "" || p.Tenant == store.DefaultTenantID || p.User.IsSiteAdmin() || !p.Member || s.st.TenantDisabled(p.Tenant) || !s.provesTenant(ctx, rt.row.ID, p.Tenant) {
+			return e, errf(NotFound, "Single sign-on is not configured.")
+		}
+	case "link":
+		if p.User == nil || p.Session == "" {
+			return e, errf(Unauthenticated, "Sign in to link an account.")
+		}
+		// A link that only connects repositories (the GitHub row's) may be made
+		// to sign in too, with the same account.
+		if l, err := store.FindUserLink(ctx, s.st.Q(), rt.row.ID, p.User.ID); err == nil {
+			// (One an organisation's rule made, scoped, is linked again by the
+			// person to make it theirs: ssoLink.)
+			if l.SignIn {
+				if scoped, err := store.LinkScoped(ctx, s.st.Q(), l.ID); err != nil {
+					return e, err
+				} else if !scoped {
+					return e, errAlreadyLinked
+				}
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return e, err
+		}
+	case "reverify":
+		// Only ReverifySignInBegin has a purpose: no request names this intent.
+		if p.Purpose == "" || p.User == nil || p.Session == "" {
+			return e, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
+		}
+		if ok, err := s.providerServes(ctx, p.User.ID, p.Purpose); err != nil {
+			return e, err
+		} else if !ok {
+			return e, errf(NotFound, "Single sign-on is not configured.")
+		}
+	default:
+		return e, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
+	}
+	if len(p.Token) > 256 {
+		return e, errf(Invalid, "The token is too long.")
+	}
+	if d, ok := s.starts.Take(ip); !ok {
+		return e, retryAfter(d)
+	}
+	e = pendingEntry{kind: rt.row.Kind, slug: rt.row.Slug, intent: p.Intent, token: p.Token, ret: SafeReturn(p.Return), app: p.App}
+	if p.User != nil {
+		e.userID = p.User.ID
+	}
+	switch p.Intent {
+	case "link":
+		e.sessionID = p.Session
+	case "reverify":
+		e.sessionID, e.purpose = p.Session, p.Purpose
+	case "verify":
+		e.sessionID, e.tenant = p.Session, p.Tenant
+	}
+	return e, nil
 }
 
 // --- finishing -------------------------------------------------------------------

@@ -101,12 +101,34 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 	case s.auth.AppRefused(r.Context(), "", a.platform):
 		return fail("app_refused")
 	}
-	begin := &auth.AppBegin{Flow: f, Platform: a.platform, Device: a.was}
-	p := auth.BeginParams{Intent: "login", LoginHint: q.Get("login_hint"), App: begin}
-	switch invite := q.Get("invite"); {
+	p, ok := a.asks(f, q.Get("provider"), q.Get("invite"))
+	if !ok {
+		return fail("provider_unavailable")
+	}
+	p.LoginHint = q.Get("login_hint")
+	res, err := s.auth.SSOBegin(r.Context(), kind, q.Get("provider"), p, s.auth.ClientAddr(r))
+	if err != nil {
+		return fail(s.startFailure(err))
+	}
+	http.SetCookie(w, res.Cookie)
+	if res.Binding != nil {
+		http.SetCookie(w, res.Binding)
+	}
+	http.Redirect(w, r, res.URL, http.StatusFound)
+	return true
+}
+
+// asks is what the attempt asks a provider for: a sign-in, one of the person of the device,
+// an invitation, a link, or a verification of an organization or of the session. flow is
+// where the answer goes, nil where the app has it already. false when the attempt is for
+// another provider.
+func (a *appAttempt) asks(flow auth.AppFlow, provider, invite string) (auth.BeginParams, bool) {
+	begin := &auth.AppBegin{Flow: flow, Platform: a.platform, Device: a.was}
+	p := auth.BeginParams{Intent: "login", App: begin}
+	switch {
 	case a.link != nil:
-		if a.link.provider != q.Get("provider") {
-			return fail("provider_unavailable")
+		if a.link.provider != provider {
+			return p, false
 		}
 		p.Intent, p.User, p.Session = "link", a.who, a.link.session
 		if a.link.purpose != "" {
@@ -119,16 +141,7 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 	case invite != "":
 		p.Intent, p.Token = "invite", invite
 	}
-	res, err := s.auth.SSOBegin(r.Context(), kind, q.Get("provider"), p, s.auth.ClientAddr(r))
-	if err != nil {
-		return fail(s.startFailure(err))
-	}
-	http.SetCookie(w, res.Cookie)
-	if res.Binding != nil {
-		http.SetCookie(w, res.Binding)
-	}
-	http.Redirect(w, r, res.URL, http.StatusFound)
-	return true
+	return p, true
 }
 
 // startFailure is the sign-in page's code for a provider that could not be asked.
