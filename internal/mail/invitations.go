@@ -16,8 +16,9 @@ import (
 // space or the title of the page is not a variable at all.
 
 // linkForm is a scheme, a "www.", or a dot (the Chinese full stop too, which
-// browsers take for one) with a letter or digit before it and at least two after it.
-var linkForm = regexp.MustCompile(`(?i)://|www\.|[\p{L}\p{N}][.。][\p{L}\p{N}-]*[\p{L}\p{N}]{2}`)
+// browsers take for one) with any sign before it and at least two letters or digits
+// after it (vowel signs are marks, and count with them), or an address of numbers.
+var linkForm = regexp.MustCompile(`(?i)://|www\.|[^\s.。][.。][\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}]{2}|\d+([.。]\d+){3}`)
 
 func holdsLink(name string) bool {
 	seen := strings.Map(func(r rune) rune {

@@ -30,6 +30,18 @@ func TestANameWithALinkIsLeftOutOfAnInvitation(t *testing.T) {
 	}
 }
 
+// A label may be of any signs, in a script with vowel signs too, and an address may be of numbers.
+func TestLinksOfOtherFormsAreLinksToo(t *testing.T) {
+	for name, want := range map[string]bool{
+		"\u0939\u093f\u0902\u0926\u0940.\u092d\u093e\u0930\u0924": true, "\U0001F381.ws": true,
+		"192.0.2.17": true, "J.R. Smith": false, "Dr. Who": false, "Anna v2.0": false, "...": false,
+	} {
+		if holdsLink(name) != want {
+			t.Errorf("%q: link %v", name, !want)
+		}
+	}
+}
+
 func TestAnInvitationSaysHowItIsFoundAndStopped(t *testing.T) {
 	t.Parallel()
 	v := Vars{Site: "notes.example.test", Name: "Li Wen", Username: "liwen", Email: "sam@example.test", Link: "https://notes.example.test/spaces?invited=1", Stop: "https://notes.example.test/mail/stop#tok"}
