@@ -647,7 +647,7 @@ func (m *Manager) AcceptPageInvite(ctx context.Context, userID, spaceID, pageID 
 		}
 		m.at("invite.read")
 		i = now
-		if err := store.TakeInvites(ctx, q, spaceID, pageID, userID); err != nil {
+		if err := store.TakeInvite(ctx, q, spaceID, pageID, userID, i.ID); err != nil {
 			return err
 		}
 		if err := store.KeepPage(ctx, q, spaceID, pageID, p.Meta.Title(), m.opt.Now()); err != nil {

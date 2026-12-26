@@ -77,6 +77,28 @@ func (b *Bucket) TakeOf(key string, n, limit int, per time.Duration) (time.Durat
 	return b.takeLocked(key, n)
 }
 
+// GiveOf is Give for a budget taken from with TakeOf.
+func (b *Bucket) GiveOf(key string, n, limit int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e := b.m[key]; e != nil {
+		e.tokens = min(float64(max(limit, 1)), e.tokens+float64(n))
+	}
+}
+
+// LeftOf is how many tokens of a budget of limit a per the key has, without
+// taking any or making an entry.
+func (b *Bucket) LeftOf(key string, limit int, per time.Duration) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	burst := float64(max(limit, 1))
+	e := b.m[key]
+	if e == nil {
+		return int(burst)
+	}
+	return int(min(burst, e.tokens+b.now().Sub(e.start).Seconds()*burst/per.Seconds()))
+}
+
 // Give puts n tokens back that were taken for something that was not done.
 func (b *Bucket) Give(key string, n int) {
 	b.mu.Lock()

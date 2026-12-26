@@ -67,7 +67,7 @@ func AddMember(ctx context.Context, q Q, spaceID, userID, role string, now time.
 	if err := oneRow(res, err); err != nil {
 		return err
 	}
-	if _, err := DropSpaceInvite(ctx, q, spaceID, userID); err != nil { // answered by being in it
+	if err := SettleSpaceInvites(ctx, q, spaceID, userID, ""); err != nil { // answered by being in it
 		return err
 	}
 	if role != "owner" {

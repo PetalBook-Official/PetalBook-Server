@@ -75,14 +75,8 @@ func (s *server) pagePeopleOf(c *call, id string, sh spaces.PageSharing, out *pa
 		r := pageInviteResp{ID: i.ID, Email: i.Email, Access: accessWord(i.Edit), State: "waiting", Expires: rfc3339(time.UnixMilli(i.Expires))}
 		if i.Expires <= now.UnixMilli() {
 			r.State = "ended"
-		} else if mail && i.Sends < store.InviteMaxSends {
-			at := time.UnixMilli(i.Created)
-			if i.Sent > 0 {
-				at = time.UnixMilli(i.Sent).Add(store.InviteResendAfter)
-			}
-			when := rfc3339(at)
-			r.Resend = &when
 		}
+		r.Resend = resendAt(i, mail, now)
 		out.Invited = append(out.Invited, r)
 	}
 	offered := func(insider bool) []string {
@@ -106,7 +100,7 @@ func (s *server) pagePeopleOf(c *call, id string, sh spaces.PageSharing, out *pa
 // spendPeople counts new people, or usernames asked for, against
 // sharing.newPeoplePerHour of the caller.
 func (s *server) spendPeople(c *call, rule settings.PageRule, n int) error {
-	if wait, ok := s.sharedPages.newPeople.TakeOf(c.user().ID, n, rule.NewPeoplePerHour, time.Hour); !ok {
+	if wait, ok := s.sharedPages.takeNew(c.user().ID, n, rule.NewPeoplePerHour); !ok {
 		return &spaces.RateLimitedError{RetryAfter: wait, Msg: "You have shared with many new people; try again later."}
 	}
 	return nil

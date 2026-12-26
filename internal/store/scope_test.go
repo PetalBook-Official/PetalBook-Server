@@ -38,7 +38,6 @@ var scopeAllowlist = map[string]string{
 	"CommonSpaces":     "the spaces of the personal home two people are direct members of, asked by one of the two",
 	"PersonByUsername": "one account by its whole username, for a page shared with people of anywhere (docs/api.md, People added by name)",
 	"PersonToShare":    "one account by its id or whole username, for a page shared with people of anywhere, or one the caller blocked",
-	"StandingByEmail":  "one person of the personal home by a whole address they hold verified (moderation.md, 15, decision 3)",
 	"InviteToSpace":    "INSERT ... SELECT joining the space and the person of the personal home",
 	"EmailHolder":      "who holds an invited address, only to notify them after the answer: nobody is told whether there is one",
 	"SpaceOrgRole":     "one space by id; the answer carries its tenant, which the manager compares with the person's",

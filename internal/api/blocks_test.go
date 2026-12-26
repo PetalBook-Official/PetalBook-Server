@@ -87,13 +87,7 @@ func TestABlockIsAsNobody(t *testing.T) {
 			{"a batch, checked", func(c *client, sid, page, who, mail string) result {
 				return c.do("POST", "/api/spaces/"+sid+"/members/batch", map[string]any{"dryRun": true, "rows": batchRows(who)})
 			}},
-			{"a batch by address", func(c *client, sid, page, who, mail string) result {
-				return c.do("POST", "/api/spaces/"+sid+"/members/batch", map[string]any{"rows": batchRows(mail)})
-			}},
 			{"the search", func(c *client, sid, page, who, mail string) result { return c.do("GET", "/api/people?q=@"+who, nil) }},
-			{"the search by address", func(c *client, sid, page, who, mail string) result {
-				return c.do("GET", "/api/people?q="+url.QueryEscape(mail), nil)
-			}},
 			{"the space's search", func(c *client, sid, page, who, mail string) result {
 				return c.do("GET", "/api/spaces/"+sid+"/people?q=@"+who, nil)
 			}},
@@ -108,9 +102,6 @@ func TestABlockIsAsNobody(t *testing.T) {
 			}},
 			{"blocking by username", func(c *client, sid, page, who, mail string) result {
 				return c.do("POST", "/api/account/blocks", map[string]any{"user": "@" + who})
-			}},
-			{"blocking by address", func(c *client, sid, page, who, mail string) result {
-				return c.do("POST", "/api/account/blocks", map[string]any{"user": mail})
 			}},
 		} {
 			var got [2]string
@@ -183,9 +174,6 @@ func TestBlockingBackTellsNothing(t *testing.T) {
 			}},
 			{"blocking by username", `"block"`, func(c *client, x target) result {
 				return c.do("POST", "/api/account/blocks", map[string]any{"user": "@" + x.who})
-			}},
-			{"blocking by address", "user_not_found", func(c *client, x target) result {
-				return c.do("POST", "/api/account/blocks", map[string]any{"user": x.mail})
 			}},
 		} {
 			var got [2][2]string
@@ -416,7 +404,7 @@ func TestABlockIsPrivateAndEndsInvitations(t *testing.T) {
 			code int
 			word string
 		}{{map[string]any{"user": "alice"}, 400, "invalid"}, {map[string]any{"user": "@olive"}, 400, "invalid"}, {map[string]any{"user": "@"}, 404, "user_not_found"},
-			{map[string]any{"user": "@olive", "why": "x"}, 400, ""}, {map[string]any{"user": "a@"}, 400, "invalid"}} {
+			{map[string]any{"user": "@olive", "why": "x"}, 400, ""}, {map[string]any{"user": "a@"}, 400, "invalid"}, {map[string]any{"user": "alice@example.test"}, 400, "invalid"}} {
 			f.olive.do("POST", "/api/account/blocks", bad.body).want(t, bad.code, bad.word)
 		}
 		f.olive.do("PUT", "/api/account/blocks/"+f.oliveID, map[string]any{}).want(t, 400, "invalid")
@@ -447,7 +435,7 @@ func TestABatchOfInvitations(t *testing.T) {
 		f.olive.do("POST", f.base, inviteBody("cleo")).want(t, 202, "")
 		f.olive.blocks(t, mustUserID(t, a, "dora"))
 		f.alice.blocks(t, f.oliveID)
-		rows := batchRows("ben", "cleo", "dora", "alice", "alice@example.test", "@Alice", "nobody", "emil", "@emil", "olive", " ")
+		rows := batchRows("ben", "cleo", "dora", "alice", "Alice", "@Alice", "nobody", "emil", "@emil", "olive", " ")
 		want := "already_member,already_invited,blocked_person,not_found,not_found,not_found,not_found,invited,duplicate,already_member,invalid"
 		for _, dry := range []bool{true, false} {
 			r := f.olive.do("POST", f.base+"/batch", map[string]any{"dryRun": dry, "rows": rows}).want(t, 200, "")
@@ -502,29 +490,24 @@ func TestTheLookupBudget(t *testing.T) {
 		a.clock.Advance(2 * time.Hour)
 		f.olive.do("POST", "/api/login", map[string]any{"identifier": "olive", "password": pw}).want(t, 200, "")
 
-		// A batch that never fits, and one that does not fit now.
-		if r := f.olive.do("POST", "/api/spaces/"+two+"/members/batch", map[string]any{"dryRun": true, "rows": batchRows("n1", "n2", "n3", "n4", "ben")}).want(t, 400, "too_many_new_people"); r.body["limit"] != float64(3) {
-			t.Fatal(r.raw)
-		}
 		for range 3 {
 			if r := people("@ben").want(t, 200, ""); !strings.Contains(r.raw, "ben") {
 				t.Fatal(r.raw)
 			}
 			people("@x").want(t, 200, "") // nobody can be called that
-			// She is found by her address, and adding her by her username is the same key.
-			if r := people("alice@example.test").want(t, 200, ""); !strings.Contains(r.raw, f.aliceID) {
+			// Her address finds nobody, and costs nothing here.
+			if r := people("alice@example.test").want(t, 200, ""); strings.Contains(r.raw, f.aliceID) {
 				t.Fatal(r.raw)
 			}
 		}
 		f.olive.do("POST", "/api/spaces/"+two+"/members", inviteBody("alice")).want(t, 202, "") // 1 so far
-		f.olive.do("POST", "/api/spaces/"+two+"/members/batch", map[string]any{"rows": batchRows("cleo", "dora", "nobody")}).want(t, 429, "rate_limited")
+		if r := f.olive.do("POST", "/api/spaces/"+two+"/members/batch", map[string]any{"dryRun": true, "rows": batchRows("n1", "n2", "ben", "n3")}).want(t, 200, ""); statuses(r) != "not_found,not_found,invited,failed" {
+			t.Fatal(r.raw) // (the dry run of names pays as the batch does: 3)
+		}
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM space_invites WHERE space_id = ?`, two); n != 1 {
 			t.Fatalf("%d invitations", n)
 		}
-		for range 2 {
-			f.olive.do("POST", "/api/spaces/"+two+"/members/batch", map[string]any{"dryRun": true, "rows": batchRows("cleo", "nobody", "cleo")}).want(t, 200, "") // 3
-		}
-		for _, r := range []result{people("@dora"), people("someone@example.test"), f.olive.do("POST", "/api/spaces/"+two+"/members", inviteBody("dora")), f.olive.do("POST", "/api/account/blocks", map[string]any{"user": "@dora"})} {
+		for _, r := range []result{people("@dora"), f.olive.do("POST", "/api/spaces/"+two+"/members", byEmail("someone@example.test")), f.olive.do("POST", "/api/spaces/"+two+"/members", inviteBody("dora")), f.olive.do("POST", "/api/account/blocks", map[string]any{"user": "@dora"})} {
 			if r.want(t, 429, "rate_limited"); r.resp.Header.Get("Retry-After") == "" {
 				t.Fatal("no Retry-After")
 			}
@@ -532,11 +515,11 @@ func TestTheLookupBudget(t *testing.T) {
 		f.olive.do("POST", "/api/spaces/"+two+"/members", inviteBody("ben")).want(t, 202, "")
 		people("words").want(t, 200, "")
 
-		// While everybody is listed a username is free, but an address and blocking by text are not.
+		// While everybody is listed a username is free, but an invited address and blocking by text are not.
 		f.root.putSetting("people.homeSearch", "all").want(t, 200, "")
 		people("@dora").want(t, 200, "")
 		f.olive.do("POST", "/api/spaces/"+two+"/members", inviteBody("dora")).want(t, 202, "")
-		people("someone@example.test").want(t, 429, "rate_limited")
+		f.olive.do("POST", "/api/spaces/"+two+"/members", byEmail("someone@example.test")).want(t, 429, "rate_limited")
 		f.olive.do("POST", "/api/account/blocks", map[string]any{"user": "@someone"}).want(t, 429, "rate_limited")
 	})
 }
@@ -736,6 +719,9 @@ func TestAccountDataHoldsBlocksAndInvitations(t *testing.T) {
 		trudy.blocks(t, f.aliceID)
 		f.alice.blocks(t, mustUserID(t, a, "mallory"))
 		f.olive.do("POST", f.base, inviteBody("alice")).want(t, 202, "")
+		two := f.olive.do("POST", "/api/spaces", map[string]any{"name": "Two"}).want(t, 201, "").body["id"].(string)
+		a.clock.Advance(time.Second)
+		f.olive.do("POST", "/api/spaces/"+two+"/members", byEmail("alice@example.test")).want(t, 202, "")
 		f.alice.reverify(t)
 		id := jobIDOf(f.alice.do("POST", "/api/account/export", nil).want(t, 202, ""))
 		if done := waitMine(t, f.alice, id); done["state"] != "ready" {
@@ -753,7 +739,7 @@ func TestAccountDataHoldsBlocksAndInvitations(t *testing.T) {
 		if len(b.Blocks) != 1 || b.Blocks[0]["username"] != "mallory" || len(b.Blocks[0]) != 3 || b.Blocks[0]["created"] == "" {
 			t.Fatalf("%v", b)
 		}
-		if i := m.Invitations; len(i) != 1 || i[0]["space"] != f.sid || i[0]["name"] != "Trip" || i[0]["role"] != "editor" || i[0]["by"] != "olive" {
+		if i := m.Invitations; len(i) != 2 || i[0]["space"] != two || i[0]["email"] != "alice@example.test" || i[1]["email"] != nil || i[1]["space"] != f.sid || i[1]["name"] != "Trip" || i[1]["role"] != "editor" || i[1]["by"] != "olive" {
 			t.Fatalf("%v", m)
 		}
 		for name, x := range files {

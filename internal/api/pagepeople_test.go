@@ -300,8 +300,9 @@ func TestAnotherAccessOfAnInvitationIsAudited(t *testing.T) {
 	})
 }
 
-// Who is on the page already gets the access of the invitation they accept.
-func TestAnInvitationChangesTheAccessOfSomebodyOnThePage(t *testing.T) {
+// Who is on the page by name keeps the access they have: an invitation to an
+// address of theirs is not offered to them, and goes on waiting.
+func TestAnInvitationOfSomebodyOnThePageIsNotOffered(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
 		f := newSharedFx(t, a)
@@ -309,13 +310,10 @@ func TestAnInvitationChangesTheAccessOfSomebodyOnThePage(t *testing.T) {
 		vera := a.newClient("")
 		vera.do("POST", "/api/login", map[string]any{"identifier": "vera", "password": pw}).want(t, 200, "")
 		f.add(f.mem, "read", byName("vera")).want(t, 200, "")
-		f.add(f.mem, "edit", byMail("vera@example.test")).want(t, 200, "")
-		if accessOf(t, vera, f.shared("")) != "read" {
-			t.Fatal("an invitation gives something before it is accepted")
-		}
-		vera.do("POST", f.shared("/accept"), nil).want(t, 204, "")
-		if accessOf(t, vera, f.shared("")) != "edit" {
-			t.Fatal("still reads")
+		r := f.add(f.mem, "edit", byMail("vera@example.test")).want(t, 200, "")
+		vera.do("POST", f.shared("/accept"), nil).want(t, 404, "not_found")
+		if accessOf(t, vera, f.shared("")) != "read" || len(r.body["invited"].([]any)) != 1 {
+			t.Fatal(r.raw)
 		}
 	})
 }

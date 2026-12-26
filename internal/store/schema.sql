@@ -1020,7 +1020,7 @@ CREATE INDEX page_shares_user ON page_shares(user_id, created);
 
 -- The addresses that were invited to a page and have not accepted: the right is made for the account that holds the
 -- address when it accepts, never before. An ended row stays for as long again and is then deleted. page_id '' is
--- reserved for a whole space. declined hides it from the invited person and from nobody else. sent and sends are of
+-- an invitation to the space, of the personal home. declined hides it from the invited person and from nobody else. sent and sends are of
 -- the mail.
 CREATE TABLE share_invites (
   id         TEXT COLLATE "C" PRIMARY KEY,
@@ -1039,6 +1039,7 @@ CREATE TABLE share_invites (
 );
 CREATE INDEX share_invites_email ON share_invites(email_key, expires);
 CREATE INDEX share_invites_expires ON share_invites(expires);
+CREATE INDEX share_invites_by ON share_invites(invited_by);
 
 -- The notification centre (3.10 part 4). A row is something that happened to one
 -- person: kind says what (see store/notifications.go for the registry), ref the

@@ -71,13 +71,15 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
-	"GET /api/account/blocks":                   {"ok", "ok", "ok", "403 token_scope"},
-	"POST /api/account/blocks":                  {"ok", "ok", "ok", "403 token_scope"},
-	"PUT /api/account/blocks/{user}":            {"ok", "ok", "ok", "403 token_scope"},
-	"DELETE /api/account/blocks/{user}":         {"ok", "ok", "ok", "403 token_scope"},
-	"GET /api/account/space-invites":            {"ok", "ok", "ok", "403 token_scope"},
-	"POST /api/account/space-invites/{space}":   {"ok", "ok", "ok", "403 token_scope"},
-	"DELETE /api/account/space-invites/{space}": {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/spaces/{space}/invited/{id}":      {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"POST /api/spaces/{space}/invited/{id}/resend": {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"GET /api/account/blocks":                      {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/account/blocks":                     {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/account/blocks/{user}":               {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/blocks/{user}":            {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/account/space-invites":               {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/account/space-invites/{space}":      {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/space-invites/{space}":    {"ok", "ok", "ok", "403 token_scope"},
 	// Of devices with offline copies: a token and no session (device_test.go).
 	"GET /api/app/spaces/{space}/changes": {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
 	"POST /api/app/spaces/{space}/apply":  {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},

@@ -220,7 +220,7 @@ func TestSpaceInviteRows(t *testing.T) {
 		}
 		exec(t, st, `UPDATE space_members SET role = 'owner' WHERE space_id = 'HOME2' AND user_id = 'b'`)
 		mustInvite(t, st, "HOME2", "a", "b", true)
-		if got := names(store.ListInvitesOfPerson(ctx, q, "a", 200)); got != "HOME2:a:b HOME:a:b" {
+		if got := names(store.ListInvitesOfPerson(ctx, q, "a", 200, blockT0)); got != "HOME2:a:b HOME:a:b" {
 			t.Fatal(got)
 		}
 		// Each condition closes the list and the one invitation alike, and opens them again.
@@ -233,14 +233,14 @@ func TestSpaceInviteRows(t *testing.T) {
 			{`INSERT INTO tenant_members(tenant_id, user_id, role, state, via, joined) VALUES ('` + tenB + `', 'a', 'member', 'active', 'admin', 1)`, `DELETE FROM tenant_members WHERE user_id = 'a' AND tenant_id = '` + tenB + `'`},
 		} {
 			exec(t, st, c[0])
-			if got := names(store.ListInvitesOfPerson(ctx, q, "a", 200)); strings.Contains(got, "HOME:") {
+			if got := names(store.ListInvitesOfPerson(ctx, q, "a", 200, blockT0)); strings.Contains(got, "HOME:") {
 				t.Fatalf("%s: %s", c[0], got)
 			}
-			if _, err := store.SpaceInviteFor(ctx, q, "HOME", "a"); !errors.Is(err, store.ErrNotFound) {
+			if _, err := store.SpaceInviteFor(ctx, q, "HOME", "a", blockT0); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("%s: %v", c[0], err)
 			}
 			exec(t, st, c[1])
-			if i, err := store.SpaceInviteFor(ctx, q, "HOME", "a"); err != nil || i.Role != "editor" {
+			if i, err := store.SpaceInviteFor(ctx, q, "HOME", "a", blockT0); err != nil || i.Role != "editor" {
 				t.Fatalf("%s: %+v %v", c[1], i, err)
 			}
 		}
@@ -275,9 +275,20 @@ func TestInvitesLapseWithTheirSender(t *testing.T) {
 		exec(t, st, `INSERT INTO space_groups(space_id, group_id, role, created) VALUES ('HOME', 'G', 'owner', 1)`)
 		mustInvite(t, st, "HOME", "a", "c", true)
 		mustInvite(t, st, "HOME", "d", "b", true)
+		// An invitation of an address lapses with its sender alike.
+		exec(t, st, `INSERT INTO share_invites(id, space_id, page_id, email, email_key, role, invited_by, created, expires) VALUES ('X', 'HOME', '', 'x@example.test', 'x@example.test', 'viewer', 'c', 1, 2)`)
+		listed := func() int {
+			t.Helper()
+			l, err := store.ListAddressInvites(ctx, q, "HOME", blockT0)
+			noErr(t, err)
+			return len(l)
+		}
+		if listed() != 1 {
+			t.Fatal("not listed")
+		}
 		holds := func(want bool) {
 			t.Helper()
-			_, err := store.SpaceInviteFor(ctx, q, "HOME", "a")
+			_, err := store.SpaceInviteFor(ctx, q, "HOME", "a", blockT0)
 			l, lerr := store.ListInvitesOfSpace(ctx, q, "HOME")
 			s, _, serr := store.StandingByUsername(ctx, q, "HOME", "b", "user-a", false)
 			noErr(t, errors.Join(lerr, serr))
@@ -288,7 +299,14 @@ func TestInvitesLapseWithTheirSender(t *testing.T) {
 		holds(true)
 		exec(t, st, `DELETE FROM group_members WHERE group_id = 'G'`)
 		holds(false)
-		mustInvite(t, st, "HOME", "a", "b", true)
+		if listed() != 0 {
+			t.Fatal("a lapsed invitation of an address is listed")
+		}
+		mustInvite(t, st, "HOME", "a", "b", true) // (which drops what lapsed)
+		noErr(t, st.Tx(ctx, func(q store.Q) error { return store.DropLapsedInvites(ctx, q, "HOME") }))
+		if n := count(t, st, `SELECT COUNT(*) FROM share_invites`); n != 0 {
+			t.Fatal("a lapsed invitation of an address is kept")
+		}
 		holds(true)
 		// The change of a member takes the rows with it.
 		noErr(t, store.AddMember(ctx, q, "HOME", "e", "owner", blockT0))
@@ -424,38 +442,37 @@ func TestStandings(t *testing.T) {
 		if s, ok, err := store.StandingByUsername(ctx, q, "", "b", "user-f", true); err != nil || !ok || s.ID != "f" {
 			t.Fatal(s, ok, err)
 		}
-		// An address: held, by a person of the home.
-		mail := func(key string) bool {
-			t.Helper()
-			_, ok, err := store.StandingByEmail(ctx, q, "HOME", "b", key)
-			noErr(t, err)
-			return ok
-		}
+		// Whether an account holds an address: asked of one's own only.
 		for _, id := range []string{"a", "f"} {
 			if _, err := store.AddEmail(ctx, q, id, id+"@example.test", false, "", false, blockT0); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if mail("a@example.test") {
-			t.Fatal("an unverified address finds its account")
+		mail := func(id, key string) bool {
+			t.Helper()
+			l, err := store.AddressHeld(ctx, q, id, []string{key})
+			noErr(t, err)
+			return l[key]
+		}
+		if mail("a", "a@example.test") {
+			t.Fatal("an unverified address is held")
 		}
 		noErr(t, store.SetEmailRowVerified(ctx, q, "a", "a@example.test", true, store.VerifiedByTenantAdmin))
-		if mail("a@example.test") {
+		if mail("a", "a@example.test") {
 			t.Fatal("one an administrator confirmed")
 		}
 		noErr(t, store.SetEmailRowVerified(ctx, q, "a", "a@example.test", true, ""))
-		noErr(t, store.SetEmailRowVerified(ctx, q, "f", "f@example.test", true, ""))
-		if !mail("a@example.test") || mail("f@example.test") || mail("") {
+		if !mail("a", "a@example.test") || mail("f", "a@example.test") || mail("a", "") {
 			t.Fatal("a held address")
 		}
 		exec(t, st, `UPDATE users SET disabled = 1 WHERE id = 'a'`)
-		if mail("a@example.test") || !strings.HasPrefix(by("user-a"), "false") {
+		if !strings.HasPrefix(by("user-a"), "false") {
 			t.Fatal("a disabled account")
 		}
 		// But whom one blocked oneself, whatever became of them: that and nothing else.
 		block(t, st, "b", "a")
 		block(t, st, "b", "f")
-		if got := by("user-a") + by("user-f"); got != "truea-minetruef-mine" || mail("a@example.test") {
+		if got := by("user-a") + by("user-f"); got != "truea-minetruef-mine" {
 			t.Fatal(got)
 		}
 		if l, err := store.Standings(ctx, q, "HOME", "b", []string{"a", "f"}); err != nil || len(l) != 2 || !l["a"].Gone || !l["f"].Gone {
@@ -577,10 +594,26 @@ func TestBlocksAndInvitesGoWithTheirPeopleAndSpaces(t *testing.T) {
 		homeSpace(t, st, "HOME2", "a")
 		mustInvite(t, st, "HOME2", "e", "a", true)
 		mustInvite(t, st, "HOME", "d", "b", true)
+		address := func(id, space, page, by string) {
+			t.Helper()
+			exec(t, st, `INSERT INTO share_invites(id, space_id, page_id, email, email_key, role, invited_by, created, expires) VALUES (?, ?, ?, ?, ?, 'viewer', ?, 1, 2)`,
+				id, space, page, id+"@example.test", id+"@example.test", by)
+		}
+		addresses := func(where string, args ...any) int {
+			t.Helper()
+			return count(t, st, `SELECT COUNT(*) FROM share_invites WHERE `+where, args...)
+		}
+		address("own", "HOME2", "", "a")
+		address("theirpage", "HOME2", "P", "a")
+		address("others", "HOME", "", "b")
 		exec(t, st, `UPDATE users SET deleted_at = 1, disabled = 1, recycle_item = 'I1' WHERE id = 'a'`)
 		noErr(t, st.Tx(ctx, func(q store.Q) error { return store.PurgeUserData(ctx, q, "a", "I1", blockT0) }))
 		if n := count(t, st, `SELECT COUNT(*) FROM person_blocks`); n != 1 || inviteRows(t, st) != 1 {
 			t.Fatalf("%d blocks, %d invitations after the purge", n, inviteRows(t, st))
+		}
+		// A space's invitation of an address goes with who sent it; a page's stays.
+		if addresses(`id = 'own'`) != 0 || addresses(`id = 'theirpage' AND invited_by = ''`) != 1 || addresses(`id = 'others'`) != 1 {
+			t.Fatal("the invitations of addresses after the purge")
 		}
 		// A space deleted, recycled or moved to an organisation.
 		for i, end := range []func(q store.Q, id string) error{
@@ -600,7 +633,14 @@ func TestBlocksAndInvitesGoWithTheirPeopleAndSpaces(t *testing.T) {
 			id := fmt.Sprintf("GOES%d", i)
 			homeSpace(t, st, id, "b")
 			mustInvite(t, st, id, "c", "b", true)
+			address(id, id, "", "b")
 			noErr(t, st.Tx(ctx, func(q store.Q) error { return end(q, id) }))
+			if addresses(`space_id = ?`, id) != 0 {
+				t.Fatalf("way %d leaves the invitation of an address", i)
+			}
+			if n := count(t, st, `SELECT COUNT(*) FROM recycle_items WHERE records LIKE ?`, "%"+id+"@example.test%"); n != 0 {
+				t.Fatalf("way %d keeps the invitation of an address for a restore", i)
+			}
 			if n := count(t, st, `SELECT COUNT(*) FROM space_invites WHERE space_id = ?`, id); n != 0 {
 				t.Fatalf("way %d leaves the invitation", i)
 			}
@@ -670,11 +710,18 @@ func TestThePlansOfTheHomeSearch(t *testing.T) {
 				return err
 			},
 			"address": func() error {
-				_, _, err := store.StandingByEmail(ctx, pq, "S001", "p00001", "p@example.test")
+				_, err := store.AddressHeld(ctx, pq, "p00001", []string{"p@example.test"})
+				return err
+			},
+			"invitee": func() error {
+				_, err := store.AddressInvitee(ctx, pq, "none", blockT0)
+				if errors.Is(err, store.ErrNotFound) {
+					err = nil
+				}
 				return err
 			},
 			"invitations": func() error {
-				_, err := store.ListInvitesOfPerson(ctx, pq, "p00001", 200)
+				_, err := store.ListInvitesOfPerson(ctx, pq, "p00001", 200, blockT0)
 				return err
 			},
 		} {
@@ -687,6 +734,44 @@ func TestThePlansOfTheHomeSearch(t *testing.T) {
 						t.Errorf("%s walks a table: %s\n%s", name, l, p)
 					}
 				}
+			}
+		}
+	})
+}
+
+// A space takes as many invitations as it may, of both kinds; a new one takes the
+// place of the oldest that ended.
+func TestEndedInvitationsMakeRoom(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		blockWorld(t, st)
+		now := blockT0
+		noErr(t, st.Tx(ctx, func(q store.Q) error {
+			for i := range store.MaxSpaceInvites - 1 {
+				id := fmt.Sprintf("fill%04d", i)
+				expires := now.Add(time.Hour).UnixMilli()
+				if i < 3 {
+					expires = int64(i + 1)
+				}
+				if _, err := q.Exec(ctx, `INSERT INTO share_invites(id, space_id, page_id, email, email_key, role, invited_by, created, expires) VALUES (?, 'HOME', '', ?, ?, 'viewer', 'b', 1, ?)`, id, id, id, expires); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		mustInvite(t, st, "HOME", "a", "b", true) // the thousandth
+		for _, c := range []struct{ need, room, ended int }{{2, 2, 1}, {2, 1, 0}, {1, 0, 0}} {
+			got, err := store.RoomForInvites(ctx, st.Q(), "HOME", c.need, now)
+			noErr(t, err)
+			_, ended, err := store.SpaceInviteCounts(ctx, st.Q(), "HOME", now)
+			noErr(t, err)
+			if got != c.room || ended != c.ended {
+				t.Fatalf("need %d: room %d, %d ended", c.need, got, ended)
+			}
+			// (As the caller writes them.)
+			for i := range got {
+				exec(t, st, `INSERT INTO share_invites(id, space_id, page_id, email, email_key, role, invited_by, created, expires) VALUES (?, 'HOME', '', ?, ?, 'viewer', 'b', 1, ?)`,
+					fmt.Sprintf("new%d-%d-%d", c.need, c.ended, i), fmt.Sprintf("n%d-%d-%d", c.need, c.ended, i), fmt.Sprintf("n%d-%d-%d", c.need, c.ended, i), now.Add(time.Hour).UnixMilli())
 			}
 		}
 	})

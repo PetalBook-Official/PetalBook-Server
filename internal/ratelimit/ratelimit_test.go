@@ -697,3 +697,26 @@ func TestALongLockDoesNotStretchTheSketchWindow(t *testing.T) {
 		t.Fatal("a key with an entry lost its long lock")
 	}
 }
+
+// LeftOf reads a budget without taking from it or making an entry, and GiveOf
+// gives back no more than the budget.
+func TestLeftOfAndGiveOf(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	b := NewBudget(4, 1, time.Hour, func() time.Time { return now })
+	if n := b.LeftOf("a", 3, time.Hour); n != 3 || b.Len() != 0 {
+		t.Fatal(n, b.Len())
+	}
+	if _, ok := b.TakeOf("a", 3, 3, time.Hour); !ok || b.LeftOf("a", 3, time.Hour) != 0 {
+		t.Fatal("not taken")
+	}
+	b.GiveOf("a", 1, 3)
+	if n := b.LeftOf("a", 3, time.Hour); n != 1 {
+		t.Fatal(n)
+	}
+	now = now.Add(20 * time.Minute) // a third of the hour: one more
+	b.GiveOf("a", 9, 3)
+	if n := b.LeftOf("a", 3, time.Hour); n != 3 {
+		t.Fatal(n)
+	}
+}

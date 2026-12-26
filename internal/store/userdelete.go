@@ -808,6 +808,7 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM page_openers WHERE user_id = ?`,
 		`DELETE FROM page_shares WHERE user_id = ?`,
 		`UPDATE page_shares SET shared_by = '' WHERE shared_by = ?`,
+		`DELETE FROM share_invites WHERE invited_by = ? AND page_id = ''`, // a space's go with who sent them
 		`UPDATE share_invites SET invited_by = '' WHERE invited_by = ?`,
 		`DELETE FROM person_blocks WHERE user_id = ?`,
 		`DELETE FROM person_blocks WHERE blocked = ?`,

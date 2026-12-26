@@ -147,6 +147,7 @@ type batchRowResp struct {
 	Username string `json:"username,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Detail   string `json:"detail,omitempty"`
+	Code     string `json:"code,omitempty"`
 	// Mail and Token are for invitations of a tenant batch: how the invitation
 	// went ("sent", "none", "limited") and the token to hand over when it did
 	// not go by mail (shown once, in this answer only).
@@ -184,7 +185,7 @@ func batchDetail(base map[string]any, rows []batchRowResp) map[string]any {
 func fromSpaceResults(l []spaces.BatchResult) []batchRowResp {
 	out := make([]batchRowResp, len(l))
 	for i, r := range l {
-		out[i] = batchRowResp{Row: r.Row, User: r.Key, Role: r.Role, Status: r.Status, UserID: r.UserID, Username: r.Username, Name: r.Name, Detail: r.Detail}
+		out[i] = batchRowResp{Row: r.Row, User: r.Key, Role: r.Role, Status: r.Status, UserID: r.UserID, Username: r.Username, Name: r.Name, Detail: r.Detail, Code: r.Code}
 	}
 	return out
 }
@@ -235,8 +236,11 @@ func (s *server) addMembersBatch(c *call) {
 	rows := make([]spaces.BatchRow, len(req.Rows))
 	for i, r := range req.Rows {
 		rows[i] = spaces.BatchRow{Key: r.User, Role: r.Role}
+		if email, key, ok := s.auth.Address(c.r.Context(), r.User); ok {
+			rows[i].Address = spaces.Address{Email: email, Key: key}
+		}
 	}
-	res, err := s.spaces.AddMembersBatch(c.r.Context(), c.sp, c.user().ID, rows, req.DryRun, s.spendLookups(c, false))
+	res, invited, err := s.spaces.AddMembersBatch(c.r.Context(), c.sp, c.user().ID, rows, req.DryRun, s.budget(c, false))
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -244,11 +248,12 @@ func (s *server) addMembersBatch(c *call) {
 	out := fromSpaceResults(res)
 	if !req.DryRun {
 		for _, r := range out {
-			if (r.Status == spaces.BatchOK || r.Status == spaces.BatchInvited) && r.UserID != c.user().ID {
+			if (r.Status == spaces.BatchOK || r.Status == spaces.BatchInvited) && r.UserID != "" && r.UserID != c.user().ID {
 				s.tellAdded(c, r.UserID, r.Role, r.Status == spaces.BatchInvited)
 			}
 		}
 	}
+	s.afterInviting(c, invited)
 	// A dry run is audited too: it looks people up as the applied batch does.
 	tenant := ""
 	if t, err := store.SpaceTenants(c.r.Context(), s.opt.Store.Q(), []string{c.sp.Info.ID}); err == nil {

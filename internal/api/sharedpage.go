@@ -81,6 +81,8 @@ func sharedHeaders(h http.Header) {
 type sharedPages struct {
 	openGate, readGate *ratelimit.Bucket
 	newPeople          *ratelimit.Bucket
+	newPeopleDay       *ratelimit.Bucket
+	newMu              sync.Mutex // takes of both are one
 	asked              *askedKeys
 	budget             *linkBudget
 	uploads            sharedUploads
@@ -96,10 +98,35 @@ func newSharedPages(opt Options, now func() time.Time) *sharedPages {
 	return &sharedPages{
 		openGate:  ratelimit.NewBucket(maxGateKeys, linkOpensPerMinute, linkOpensPerMinute, now).OnFull(ratelimit.Overflow),
 		readGate:  ratelimit.NewBucket(maxGateKeys, sharedPerMinute, sharedPerMinute, now).OnFull(ratelimit.Overflow),
-		newPeople: ratelimit.NewBudget(maxGateKeys, 1, time.Hour, now), asked: newAskedKeys(now), budget: newLinkBudget(now),
+		newPeople: ratelimit.NewBudget(maxGateKeys, 1, time.Hour, now), newPeopleDay: ratelimit.NewBudget(maxGateKeys, 1, 24*time.Hour, now), asked: newAskedKeys(now), budget: newLinkBudget(now),
 		passKey: keyFor(opt, "pass of a shared page"), codeKey: keyFor(opt, "targets in a shared page"),
 		sending: map[string]int{}, files: map[string]map[string]string{},
 	}
+}
+
+// newPeopleADay is how many hours' worth of new people a day allows.
+const newPeopleADay = 4
+
+// takeNew spends n of the caller's new people and addresses, of which there are
+// limit in an hour and newPeopleADay times that in a day.
+func (p *sharedPages) takeNew(user string, n, limit int) (time.Duration, bool) {
+	p.newMu.Lock()
+	defer p.newMu.Unlock()
+	if wait, ok := p.newPeopleDay.TakeOf(user, n, newPeopleADay*limit, 24*time.Hour); !ok {
+		return wait, false
+	}
+	wait, ok := p.newPeople.TakeOf(user, n, limit, time.Hour)
+	if !ok {
+		p.newPeopleDay.GiveOf(user, n, newPeopleADay*limit)
+	}
+	return wait, ok
+}
+
+// leftNew is how many of them takeNew would grant now.
+func (p *sharedPages) leftNew(user string, limit int) int {
+	p.newMu.Lock()
+	defer p.newMu.Unlock()
+	return min(p.newPeople.LeftOf(user, limit, time.Hour), p.newPeopleDay.LeftOf(user, newPeopleADay*limit, 24*time.Hour))
 }
 
 // keyFor is a key made from the server's secret key, so that passes and codes stay

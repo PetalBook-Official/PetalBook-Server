@@ -349,6 +349,8 @@ type recycledTable struct {
 	user, grp string
 	// outside: the person may be of any tenant (they came by a link).
 	outside bool
+	// where keeps only these rows ("" for all of the space).
+	where string
 }
 
 // recycledTables is every table that holds rows of a space, in the order a
@@ -370,7 +372,7 @@ var recycledTables = []recycledTable{
 	{name: "share_links"},
 	{name: "page_openers", user: "user_id", outside: true},
 	{name: "page_shares", user: "user_id", outside: true},
-	{name: "share_invites"},
+	{name: "share_invites", where: `page_id <> ''`}, // a restored space invites again
 }
 
 // RecycledTables names the tables a recycled space's rows are kept from (for
@@ -491,7 +493,11 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		return out, ErrNotFound
 	}
 	for _, t := range recycledTables {
-		if rec.Tables[t.name], err = dumpTable(ctx, q, t.name, "space_id = ?", in.SpaceID); err != nil {
+		where := "space_id = ?"
+		if t.where != "" {
+			where += " AND " + t.where
+		}
+		if rec.Tables[t.name], err = dumpTable(ctx, q, t.name, where, in.SpaceID); err != nil {
 			return out, err
 		}
 	}
