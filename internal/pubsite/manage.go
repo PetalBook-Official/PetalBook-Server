@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 
 	"petalbook.app/core/engine/space"
@@ -100,7 +101,8 @@ type PageState struct {
 // SetPage makes a page of the space public, or not (the header's publish and
 // slug, in one commit by by), and keeps the rows and the publish store in step: a
 // page made public is rendered before this returns. ErrOff when the space has no
-// target on; ErrSlugTaken when slug is another public page's; ErrTooLarge when
+// target on; ErrSlugTaken when slug is another public page's; a *moderation.Refused,
+// before anything is committed, when the page has a refused word; ErrTooLarge when
 // the publish store would pass its limits.
 func (s *Service) SetPage(ctx context.Context, h *spaces.Handle, by space.Author, id string, on bool, slug *string) (PageState, error) {
 	spaceID, tenant := h.Info.ID, h.Info.TenantID
@@ -152,6 +154,9 @@ func (s *Service) SetPage(ctx context.Context, h *spaces.Handle, by space.Author
 				}
 			}
 		}
+		if err := s.checkPage(ctx, tenant, cur, slug, *cfg); err != nil {
+			return PageState{}, err
+		}
 	}
 	p, err := sp.SetPublic(by, id, on, slug)
 	if err != nil {
@@ -159,12 +164,12 @@ func (s *Service) SetPage(ctx context.Context, h *spaces.Handle, by space.Author
 	}
 	out := PageState{}
 	if !on {
-		old, _ := store.PublicSlugOf(ctx, q, spaceID, id)
+		old, _ := store.PublicPageRow(ctx, q, spaceID, id)
 		if err := store.DropPublicPage(ctx, q, spaceID, id); err != nil {
 			return PageState{}, err
 		}
 		// Revoked: its file goes now, whatever becomes of the pass that follows.
-		s.revokeFiles(spaceID, old)
+		s.revokeFiles(spaceID, old.Slug)
 		out.Slug = p.Meta.String("slug")
 		if hasRow {
 			if err := s.render(ctx, spaceID, ""); err != nil {
@@ -183,10 +188,12 @@ func (s *Service) SetPage(ctx context.Context, h *spaces.Handle, by space.Author
 	if err := s.render(ctx, spaceID, ""); err != nil {
 		return PageState{}, err
 	}
-	eff, err := store.PublicSlugOf(ctx, q, spaceID, id)
+	// A save that came in between may have it withheld already: it is public all the same, and the space says why it is not shown.
+	made, err := store.PublicPageRow(ctx, q, spaceID, id)
 	if err != nil {
 		return PageState{}, err
 	}
+	eff := made.Slug
 	if strings.HasPrefix(eff, "\x01") {
 		return PageState{}, errors.New("the page could not be given a public address")
 	}
@@ -225,10 +232,10 @@ func (s *Service) pagesBase(ctx context.Context, row store.PublishRow) string {
 
 // NameFree answers, before a save, what the save would answer about a public
 // name: "" when spaceID may have it (a name it has already counts), "invalid"
-// when the name is not one (the rule of space.CheckPublish) and "taken" when
-// another space is public under it. The save stays the judge: a name taken in
+// when the name is not one (the rule of space.CheckPublish), "taken" when
+// another space is public under it and "refused" when it has a word the filter refuses. The save stays the judge: a name taken in
 // between is still refused there.
-func (s *Service) NameFree(ctx context.Context, spaceID, name string) (string, error) {
+func (s *Service) NameFree(ctx context.Context, tenant, spaceID, name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || space.CheckPublish(space.PublishConfig{Slug: name}) != nil {
 		return "invalid", nil
@@ -236,7 +243,14 @@ func (s *Service) NameFree(ctx context.Context, spaceID, name string) (string, e
 	other, err := store.PublishBySlug(ctx, s.opt.Store.Q(), name)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return "", nil
+		if s.opt.Filter == nil {
+			return "", nil
+		}
+		rules, err := s.opt.Filter.RulesOf(ctx, tenant)
+		if err == nil && rules.Name("slug", name) != nil {
+			return "refused", nil
+		}
+		return "", err
 	case err != nil:
 		return "", err
 	case other.SpaceID != spaceID:
@@ -248,7 +262,8 @@ func (s *Service) NameFree(ctx context.Context, spaceID, name string) (string, e
 // SetSection stores the space's publishing settings: the layers above are asked
 // (409 setting_locked, setting_restricted), the name must be free on the site
 // (store.ErrSlugTaken), a new GitHub Pages target must be one userID's
-// credential can push to (*TargetError), the section is committed to space.yml,
+// credential can push to (*TargetError), a title or name that becomes public must
+// have no refused word (*moderation.Refused), the section is committed to space.yml,
 // and the rows follow. The pages are rendered, or removed, in the background; a
 // new target, or none, is pushed at once.
 func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Author, userID string, c space.PublishConfig) (*space.PublishConfig, error) {
@@ -265,6 +280,10 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 		c.GithubPages = gp.Map()
 	}
 	if err := s.checkSite(ctx, tenant, c.Site && h.Space.Publish() == nil || c.Site && !h.Space.Publish().Site); err != nil {
+		return nil, err
+	}
+	flagged, err := s.checkSection(ctx, tenant, h.Space.Publish(), c.Normalised())
+	if err != nil {
 		return nil, err
 	}
 	q := s.opt.Store.Q()
@@ -317,7 +336,13 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 			return nil, err
 		}
 	}
-	if err := store.PutPublishGithub(ctx, q, spaceID, c.Slug, c.Site, row); err != nil {
+	if err := store.Atomically(ctx, q, func(q store.Q) error {
+		err := store.PutPublishGithub(ctx, q, spaceID, c.Slug, c.Site, row)
+		if err == nil && flagged {
+			err = store.SetFlagDue(ctx, q, spaceID, store.NewNotificationID(s.opt.Now()))
+		}
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	got, err := h.Space.SetPublish(by, &c)
@@ -339,6 +364,9 @@ func (s *Service) SetSection(ctx context.Context, h *spaces.Handle, by space.Aut
 		s.removeStore(spaceID) // off: nothing stays to be served
 	}
 	s.setActive(spaceID, got.Slug != "" && got.Site)
+	if flagged {
+		s.queueFlag(spaceID, "")
+	}
 	changed := werr != nil && row.On() || werr == nil && !strings.EqualFold(row.Repo, was.Github.Repo) || werr == nil && row.Branch != was.Github.Branch
 	if row.On() {
 		s.setGH(spaceID, true)
@@ -433,7 +461,8 @@ const PageSize = 200
 
 // List is the public pages of the space in the order they were made public,
 // after the one whose id is after (the cursor of the last answer), and the
-// cursor of the next page ("" when there is none).
+// cursor of the next page ("" when there is none). Those the word filter
+// withholds are not in it (Withheld).
 func (s *Service) List(ctx context.Context, h *spaces.Handle, after string) ([]Listed, string, error) {
 	q := s.opt.Store.Q()
 	rows, err := store.PublicPages(ctx, q, h.Info.ID)
@@ -448,6 +477,7 @@ func (s *Service) List(ctx context.Context, h *spaces.Handle, after string) ([]L
 			}
 		}
 	}
+	rows = slices.DeleteFunc(rows, func(r store.PublicPage) bool { return r.Matched != "" })
 	next := ""
 	if len(rows) > PageSize {
 		rows = rows[:PageSize]
@@ -472,6 +502,34 @@ func (s *Service) List(ctx context.Context, h *spaces.Handle, after string) ([]L
 		out = append(out, it)
 	}
 	return out, next, nil
+}
+
+// Withheld are the public pages the word filter withholds, in the order they were made public, MaxWithheld at most, and
+// how many there are.
+func (s *Service) Withheld(ctx context.Context, h *spaces.Handle) ([]Withheld, int, error) {
+	rows, err := store.PublicPages(ctx, s.opt.Store.Q(), h.Info.ID)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows = slices.DeleteFunc(rows, func(r store.PublicPage) bool { return r.Matched == "" })
+	n := len(rows)
+	rows = rows[:min(n, MaxWithheld)]
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.PageID
+	}
+	sums, err := h.Space.Summaries(ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]Withheld, len(rows))
+	for i, r := range rows {
+		out[i] = Withheld{ID: r.PageID, Words: lines(r.Matched)}
+		if sm, ok := sums[r.PageID]; ok {
+			out[i].Title = sm.Label
+		}
+	}
+	return out, n, nil
 }
 
 // Lookup says where each page of the space is public, for the answers that mark
@@ -524,17 +582,21 @@ type PageSite struct {
 	// On: the page is public, also while the space's site is off.
 	On        bool
 	Slug, URL string
+	// Withheld are the refused words of the latest version, for which it is not shown; none otherwise.
+	Withheld []string
 }
 
 // PageSiteOf is the place of a page on its space's public site.
 func (s *Service) PageSiteOf(ctx context.Context, tenant, spaceID, pageID string) (PageSite, error) {
 	q := s.opt.Store.Q()
 	var out PageSite
-	slug, err := store.PublicSlugOf(ctx, q, spaceID, pageID)
+	row, err := store.PublicPageRow(ctx, q, spaceID, pageID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return out, err
 	}
 	out.On = err == nil
+	out.Withheld = lines(row.Matched)
+	slug := row.Slug
 	if !strings.HasPrefix(slug, "\x01") { // one that has no address yet
 		out.Slug = slug
 	}
@@ -564,6 +626,10 @@ func (s *Service) Reconcile(ctx context.Context, spaceID string) {
 	if !s.Active(ctx, spaceID) && !s.pagesKnown(ctx, spaceID) {
 		return
 	}
+	if gone, err := s.revokedAny(ctx, spaceID); err == nil && !gone {
+		s.Touch(spaceID) // a write alone waits for no rendering, and not for the word filter
+		return
+	}
 	defer s.PagesTouch(ctx, spaceID)
 	if err := s.Render(ctx, spaceID); err != nil {
 		// Fail closed: what was revoked must not be served for a moment; the next pass rebuilds the store.
@@ -571,6 +637,32 @@ func (s *Service) Reconcile(ctx context.Context, spaceID string) {
 		s.removeStore(spaceID)
 		s.Request(spaceID)
 	}
+}
+
+// revokedAny says whether a page that has a row is gone, or is not marked public any more.
+func (s *Service) revokedAny(ctx context.Context, spaceID string) (bool, error) {
+	rows, err := store.PublicPages(ctx, s.opt.Store.Q(), spaceID)
+	if err != nil || len(rows) == 0 {
+		return false, err
+	}
+	sp, release, err := s.opt.Spaces.AcquireQuiet(ctx, spaceID)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	for _, r := range rows {
+		p, err := sp.Get(r.PageID)
+		if errors.Is(err, space.ErrNotFound) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if on, _ := space.Public(p.Meta); !on {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // TurnOff turns the space's public pages off for good, as a person saving a

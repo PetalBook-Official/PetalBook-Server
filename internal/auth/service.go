@@ -994,13 +994,17 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			return nil, err
 		}
 	}
+	made := "" // what the username is made from
+	if username == "" {
+		made = s.usernameSource(ctx, name)
+	}
 	taken := 0 // the made usernames that met an account
 	for attempt := 0; ; attempt++ {
 		u.ID = s.newID()
 		cand := u
 		released, stamped, joined = nil, nil, nil
 		if username == "" {
-			cand.Username = s.cfg.MakeUsername(name, taken)
+			cand.Username = s.cfg.MakeUsername(made, taken)
 		}
 		if name == "" {
 			cand.Name = cand.Username

@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/server/internal/moderation"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
@@ -87,6 +88,11 @@ type Options struct {
 	Now   func() time.Time
 	Log   *slog.Logger
 
+	// Filter is the word filter; nil: nothing is looked at (single-user mode).
+	Filter *moderation.Filter
+	// Flagged reports published text with flagged words. It is called in the background, never while a space is locked.
+	Flagged func(context.Context, Flag) error
+
 	// Pages is what pushing to GitHub Pages needs of GitHub; nil: no space can.
 	Pages PagesBackend
 	// PagesDelay is the quiet time after the last commit that changes what is
@@ -146,6 +152,8 @@ type Service struct {
 	sites    map[string]siteEntry
 	gen      uint64 // counts the times what was learned of public names was dropped
 	locks    map[string]*sync.Mutex
+	flags    map[flagKey]struct{} // pages whose flagged words are to be reported
+	flagging bool
 	wg       sync.WaitGroup
 	stop     chan struct{}
 	// afterQuery is a test hook, run between a lookup's query and its caching.
@@ -177,7 +185,7 @@ func New(opt Options) *Service {
 	if opt.Delay == 0 {
 		opt.Delay = defaultDelay
 	}
-	s := &Service{opt: opt, log: opt.Log, pending: map[string]struct{}{}, sites: map[string]siteEntry{}, locks: map[string]*sync.Mutex{}, ctl: map[string]*pushCtl{}, stop: make(chan struct{}), tlocks: map[string]*sync.Mutex{}}
+	s := &Service{opt: opt, log: opt.Log, pending: map[string]struct{}{}, sites: map[string]siteEntry{}, locks: map[string]*sync.Mutex{}, ctl: map[string]*pushCtl{}, stop: make(chan struct{}), flags: map[flagKey]struct{}{}, tlocks: map[string]*sync.Mutex{}}
 	n := opt.PagesConcurrent
 	if n <= 0 {
 		n = 2
@@ -446,11 +454,15 @@ func (s *Service) Wait() {
 // what names it or the pages around it (the index, the sitemap, the attachment
 // markers and the manifest, which the next pass makes again).
 func (s *Service) revokeFiles(spaceID, slug string) {
+	s.removeShown(spaceID, slug, "index.html", "sitemap.xml", "manifest.json")
+}
+
+func (s *Service) removeShown(spaceID, slug string, files ...string) {
 	dir := s.storeDir(spaceID)
 	if slug != "" {
 		_ = os.Remove(filepath.Join(dir, "pages", fileKey(slug)+".html"))
 	}
-	for _, f := range []string{"index.html", "sitemap.xml", "manifest.json"} {
+	for _, f := range files {
 		_ = os.Remove(filepath.Join(dir, f))
 	}
 	_ = os.RemoveAll(filepath.Join(dir, "refs"))

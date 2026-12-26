@@ -232,6 +232,11 @@ const (
 	// closed report is kept.
 	ModerationRespondHours = "moderation.respondHours"
 	ModerationKeepDays     = "moderation.keepDays"
+	// ModerationFilter is what the word filter does with public text and names: off, flag or refuse. ModerationWords
+	// are the words an administrator added, a document {refuse, flag, allow} with routes of its own (words.go); an
+	// organisation's are added to the site's.
+	ModerationFilter = "moderation.filter"
+	ModerationWords  = "moderation.words"
 
 	// WelcomeSpace is the space whose pages are copied into each new person's personal space (Core's docs/api.md,
 	// "Welcome pages"): a space id, "" for none. Site and tenant; a lock of the site's forces it everywhere. The
@@ -560,6 +565,8 @@ func baseDefinitions() []*Def {
 			ServerWide: "the project's discussion site is the server's"},
 		{Key: ModerationRespondHours, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(72), Min: 1, Max: 720, Lower: Lower{Mode: Allow}},
 		{Key: ModerationKeepDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(180), Min: 30, Max: 3650, Lower: Lower{Mode: Allow}},
+		{Key: ModerationFilter, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "refuse", Choices: []string{"off", "flag", "refuse"}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: ModerationWords, Kind: Doc, Layers: []Layer{Site, Tenant}, Default: Words{}.doc(), Lower: Lower{Mode: Allow}, OwnRoute: "/api/admin/moderation/words"},
 		{Key: WelcomeSpace, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}},
 		{Key: FeatureTenancy, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
 			ServerWide: "whether tenants besides the default one exist is the server's"},

@@ -720,6 +720,9 @@ func (s *Service) SetSite(ctx context.Context, key string, ch Change) (affected 
 	if !ok {
 		return 0, &Error{Code: CodeNotFound, Msg: "no such setting"}
 	}
+	if err := d.refuseGeneric(); err != nil {
+		return 0, err
+	}
 	if b, _ := s.binding(key); b.Lock != nil {
 		b.Lock.Lock()
 		defer b.Lock.Unlock()

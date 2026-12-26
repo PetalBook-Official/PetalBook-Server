@@ -686,6 +686,9 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 	if !p.AcceptTerms {
 		return nil, coded(400, "terms_required", "Accept the terms or the content rules to register.")
 	}
+	if err := s.checkNames(ctx, chosenName{field: FieldName, value: name}); err != nil {
+		return nil, err // the ticket stays good for another name
+	}
 	if wait, ok := s.regCaps.TakeAll(ratelimit.Cost{Key: "reg:" + pl.tenant, Limit: pl.rules.PerHour}); !ok {
 		return nil, retryAfter(wait)
 	}

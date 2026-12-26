@@ -14,6 +14,7 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/github"
+	"petalbook.app/server/internal/moderation"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/settings"
@@ -40,7 +41,7 @@ func (s *server) startPublic() {
 		}
 	}
 	s.pub = pubsite.New(pubsite.Options{Store: s.opt.Store, Spaces: s.opt.Spaces, Settings: s.settings, DataDir: s.opt.Spaces.DataDir(),
-		PublicURL: s.opt.PublicURL, PublishURL: s.opt.PublishURL, URLFor: s.hosts.URLFor, HostTenant: hostTenantOf, Addr: s.clientAddr, Delay: s.opt.PublishDelay, MaxPages: s.opt.PublishMaxPages, MaxBytes: s.opt.PublishMaxBytes, Fault: s.opt.PublishFault, Now: s.now, Log: s.log,
+		PublicURL: s.opt.PublicURL, PublishURL: s.opt.PublishURL, URLFor: s.hosts.URLFor, HostTenant: hostTenantOf, Addr: s.clientAddr, Filter: moderation.FilterOf(s.opt.Store), Flagged: s.reportFlagged, Delay: s.opt.PublishDelay, MaxPages: s.opt.PublishMaxPages, MaxBytes: s.opt.PublishMaxBytes, Fault: s.opt.PublishFault, Now: s.now, Log: s.log,
 		Pages: pages, PagesDelay: s.opt.PagesDelay, PagesBackoff: s.opt.PagesBackoff, PagesMaxBytes: s.opt.PagesMaxBytes, PagesSweepEvery: s.opt.PagesSweep, PagesMaxFile: s.opt.PagesMaxFile, PagesConcurrent: s.opt.PagesConcurrent, PagesRecordFault: s.opt.PagesRecordFault, PagesAssetFault: s.opt.PagesAssetFault, PagesReadFault: s.opt.PagesReadFault, PagesFetchBudget: s.opt.PagesFetchBudget, PagesHTTP: s.opt.PagesHTTP})
 	s.opt.Spaces.SetOnCommit(func(id string, _ []string) { s.pub.Touch(id) })
 	s.pub.Start(s.bgCtx)
@@ -74,8 +75,9 @@ func (h *Handler) FlushTraffic(ctx context.Context) error {
 
 // WaitPublic returns when the public pages queued for rendering are done, and
 // the pushes to GitHub Pages that wait for their quiet time or are under way
-// (not a retry that waits for its backoff).
+// (not a retry that waits for its backoff), and the filter's reports of names.
 func (h *Handler) WaitPublic() {
+	h.s.names.Wait()
 	if h.s.pub != nil {
 		h.s.pub.Wait()
 	}
@@ -232,6 +234,11 @@ type publishingResp struct {
 	NotPublished int `json:"notPublished"`
 	// GithubPages is the state of the GitHub Pages target: null for a space with none.
 	GithubPages *githubPagesResp `json:"githubPages"`
+	// Withheld are the public pages that are not shown, as their latest version has a word the filter refuses (the first
+	// 100 of WithheldCount), and TitleWithheld such words of a public title.
+	Withheld      []pubsite.Withheld `json:"withheld"`
+	WithheldCount int                `json:"withheldCount"`
+	TitleWithheld []string           `json:"titleWithheld"`
 }
 
 type takedownResp struct {
@@ -324,7 +331,7 @@ func (s *server) answerPublishing(c *call, after string) {
 		return
 	}
 	sec := pubsite.SectionOf(c.sp.Space)
-	out := publishingResp{Publish: sec, Targets: targets, Serving: st.Serving, Pages: []pubsite.Listed{}, NotPublished: s.pub.NotPublished(c.sp.Info.ID)}
+	out := publishingResp{Publish: sec, Targets: targets, Serving: st.Serving, Pages: []pubsite.Listed{}, Withheld: []pubsite.Withheld{}, NotPublished: s.pub.NotPublished(c.sp.Info.ID)}
 	gp, err := s.pub.PagesState(ctx, c.sp.Info.ID)
 	if err != nil {
 		s.fail(c.w, err)
@@ -344,6 +351,14 @@ func (s *server) answerPublishing(c *call, after string) {
 			return
 		}
 		out.Pages, out.Next = pages, next
+		if out.Withheld, out.WithheldCount, err = s.pub.Withheld(ctx, c.sp); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
+	if out.TitleWithheld, err = s.pub.TitleWithheld(ctx, c.sp); err != nil {
+		s.fail(c.w, err)
+		return
 	}
 	writeJSON(c.w, http.StatusOK, out)
 }
@@ -366,7 +381,7 @@ const (
 )
 
 // getPublishingName is GET …/publishing/name?name=: whether the space may be public under that name, by the rules
-// of a save: {"available": true}, or {"available": false, "reason": "invalid"|"taken"}. It needs manage, and is
+// of a save: {"available": true}, or {"available": false, "reason": "invalid"|"taken"|"refused"}. It needs manage, and is
 // limited per person: it is asked while a name is typed, never a way to list the names others have.
 func (s *server) getPublishingName(c *call) {
 	if s.publicOff(c) {
@@ -377,7 +392,7 @@ func (s *server) getPublishingName(c *call) {
 		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Checking too often; wait a moment.")
 		return
 	}
-	reason, err := s.pub.NameFree(c.r.Context(), c.sp.Info.ID, c.r.URL.Query().Get("name"))
+	reason, err := s.pub.NameFree(c.r.Context(), c.sp.Info.TenantID, c.sp.Info.ID, c.r.URL.Query().Get("name"))
 	if err != nil {
 		s.fail(c.w, err)
 		return

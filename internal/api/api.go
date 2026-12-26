@@ -28,6 +28,7 @@ import (
 	"petalbook.app/server/internal/domains"
 	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/jobs"
+	"petalbook.app/server/internal/moderation"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/quota"
@@ -311,6 +312,7 @@ type server struct {
 	bgMu     sync.Mutex // guards bgClosed and the Adds to bg
 	bgClosed bool       // Close has begun: no background work starts any more
 	bg       sync.WaitGroup
+	names    sync.WaitGroup // the reports of names under way (names.go), for tests
 	// pub is the public pages (public.go); nil in single-user mode.
 	pub *pubsite.Service
 	// hosts is the organisations' hosts (tenanthosts.go); nil in single-user mode.
@@ -819,7 +821,10 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var efe *exportForbiddenError
 	var ale *spaces.AccountExportLimitError
 	var lle *linkLimitError
+	var word *moderation.Refused
 	switch {
+	case errors.As(err, &word):
+		writeRefused(w, word)
 	case errors.As(err, &lle):
 		w.Header().Set("Retry-After", retrySeconds(lle.wait))
 		writeError(w, http.StatusTooManyRequests, "link_limit", "This page takes no more changes from you for now; try again later.")

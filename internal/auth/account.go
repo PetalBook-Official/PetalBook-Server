@@ -169,6 +169,9 @@ func (s *Service) UpdateProfile(ctx context.Context, u store.User, name, usernam
 			return nil, "", err
 		}
 	}
+	if err := s.checkNames(ctx, chosenName{FieldName, n, u.Name}, chosenName{FieldUsername, un, u.Username}); err != nil {
+		return nil, "", err
+	}
 	claim := ""
 	if email != nil {
 		if e, err = s.cleanEmailFor(ctx, *email); err != nil {
