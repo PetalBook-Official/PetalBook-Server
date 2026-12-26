@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,6 +74,7 @@ func answer(r *http.Request, status int, body []byte, header ...string) *http.Re
 }
 
 type fx struct {
+	read atomic.Int64 // how often the clock was read
 	t    *testing.T
 	s    *Service
 	opt  Options
@@ -96,7 +98,7 @@ func newFx(t *testing.T) *fx {
 	t.Cleanup(func() { st.Close() })
 	f := &fx{t: t, st: st, now: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)}
 	f.opt = Options{Dir: filepath.Join(t.TempDir(), "ip-places"), Settings: settings.Of(st), Secrets: secrets.Of(st, secret.NewBox(t.TempDir())), Query: st.Q(),
-		Automatic: true, Now: func() time.Time { return f.now }, Logger: slog.New(slog.NewTextHandler(&f.log, nil)),
+		Automatic: true, Now: f.clock, Logger: slog.New(slog.NewTextHandler(&f.log, nil)),
 		// The documentation ranges stand in for public addresses.
 		Public: func(a netip.Addr) bool {
 			return documentation.Contains(a) || netip.MustParsePrefix("2001:db8::/32").Contains(a)
@@ -110,6 +112,9 @@ func newFx(t *testing.T) *fx {
 	f.open()
 	return f
 }
+
+// clock moves between two readings, as a real one does.
+func (f *fx) clock() time.Time { return f.now.Add(time.Duration(f.read.Add(1))) }
 
 func (f *fx) open() {
 	f.t.Helper()
