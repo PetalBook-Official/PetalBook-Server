@@ -136,6 +136,16 @@ back. To withdraw an interface, sign a new list without it; to stop at once,
 delete `ios.list`. An interface that apps already use is replaced only by a
 higher one.
 
+**Places of addresses.** The audit log shows where each address is, from a
+database in `ip-places/` of the data directory: by default DB-IP City Lite
+(about 125 MB), renewed monthly by a server with a `--public-url` that is not on
+this machine; an administrator chooses the source, or none. A backup can leave
+the directory out: all of it is fetched again. To use a database of your own,
+put it at `ip-places/own.mmdb`, choose "Own file" and keep a copy elsewhere.
+What leaves the server: a download from the chosen source, and, only when the
+online details are switched on and a site administrator asks, that one address
+to ipinfo.io.
+
 **One process per data directory.** `serve` holds a lock on the data directory
 (in single-user mode, the space's `.git` folder) while it runs. A second process
 waits up to `--lock-wait` (default 60 seconds) and then exits with a message; the

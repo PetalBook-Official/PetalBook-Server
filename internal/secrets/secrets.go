@@ -30,6 +30,10 @@ const (
 	// AppleSignInKey is the key (an AuthKey_<id>.p8) Sign in with Apple's
 	// client secret is signed with: one Apple provider per site.
 	AppleSignInKey = "signin.appleKey"
+	// The places of addresses: MaxMind's license key for its database, and
+	// the ipinfo.io token, for its database and the details of one address.
+	MaxMindLicenseKey = "maxmind.licenseKey"
+	IPInfoToken       = "ipinfo.token"
 )
 
 // MaxBytes is the longest secret (a private key in PEM form is the largest).
@@ -58,6 +62,8 @@ var Known = []Spec{
 	{Name: MailPassword, Site: true, Tenant: true, Feature: "mail.ownSender"},
 	{Name: CaptchaSecret, Site: true, Tenant: true, Feature: "features.ownCaptcha"},
 	{Name: AppleSignInKey, Site: true, ManagedBy: "/api/admin/providers"},
+	{Name: MaxMindLicenseKey, Site: true},
+	{Name: IPInfoToken, Site: true},
 }
 
 // GitHubName is the name of one of a GitHub provider's secrets (base is

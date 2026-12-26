@@ -475,6 +475,13 @@ var routeAccessAdded = map[string][4]string{
 	// The manual purge of the audit log: the site's alone (site.audit.purge).
 	"POST /api/admin/audit/purge": {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 
+	// The places of addresses: the state and the fetch are the site's; the
+	// details pass the key of the log, and the handler refuses whoever does not
+	// see all of it.
+	"GET /api/admin/ip-places":              {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/ip-places/update":      {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/audit/{id}/ip-details": {"ok", "ok", "403 forbidden", "403 token_scope"},
+
 	// The jobs list (consolidation 4b); GET /api/admin/exports/{id} is gone (GET /api/admin/jobs/{id} answers).
 	"GET /api/admin/jobs": {"ok", "ok", "403 forbidden", "403 token_scope"},
 
