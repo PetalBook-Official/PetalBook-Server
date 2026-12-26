@@ -33,15 +33,18 @@ type RestoreOptions struct {
 	// NoFsck skips the connectivity check of each repository. IgnoreKey restores
 	// although the key is not the one the backup was made with.
 	NoFsck, IgnoreKey bool
-	// Progress gets a line per phase.
-	Progress io.Writer
-	Now      func() time.Time
+	// Progress gets a line per phase. Warn, if set, gets what is missing or damaged in
+	// the backup before the work begins, and what the restore found damaged at its end.
+	Progress, Warn io.Writer
+	Now            func() time.Time
 
 	// afterRename is a test seam: it runs once the directory is in place and the
 	// marker is still there; an error stops the restore at that point.
 	afterRename func() error
 	// onStage is a test seam: it is told where the directory is built.
 	onStage func(stage string)
+	// flush is a test seam: what puts the restored directory on the disk.
+	flush func(dir *os.File) error
 }
 
 func (o *RestoreOptions) say(format string, a ...any) {
@@ -53,7 +56,9 @@ func (o *RestoreOptions) say(format string, a ...any) {
 // Restore unpacks a backup into a new data directory and a new state database.
 // Nothing is replaced: both must be empty. The directory is built beside its
 // final place and moved there when whole, and until the database is loaded (for
-// PostgreSQL, which is loaded after the move) the marker file keeps a server out.
+// PostgreSQL, which is loaded after the move) the marker file keeps a server out. A
+// repository that is damaged is restored as far as it goes and marked in the manifest
+// that is returned (Manifest.Damaged).
 func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, error) {
 	if o.Now == nil {
 		o.Now = time.Now
@@ -69,6 +74,12 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 	}
 	if err := checkEnvKey(m, o.IgnoreKey); err != nil {
 		return nil, err
+	}
+
+	if o.Warn != nil {
+		for _, s := range m.Problems() {
+			fmt.Fprintln(o.Warn, s)
+		}
 	}
 
 	final, err := filepath.Abs(o.Data)
@@ -101,6 +112,13 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 		}
 		return nil, err
 	}
+	// Opened before anything is written, so that the flush at the end hears of a write that failed.
+	root, err := os.Open(final)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	defer root.Close()
 	marker := filepath.Join(final, RestoringMarker)
 	var rnd [6]byte
 	rand.Read(rnd[:])
@@ -145,7 +163,8 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 			return nil, fmt.Errorf("the secret key in the backup does not match its fingerprint (use --ignore-key to restore anyway)")
 		}
 	}
-	if err := extractRepos(ctx, a, stage, &o); err != nil {
+	damaged, err := extractRepos(ctx, a, stage, &o)
+	if err != nil {
 		return nil, err
 	}
 
@@ -181,11 +200,36 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 			return nil, fmt.Errorf("%w (the directory %s keeps its %s marker: a server will not start on it; remove it and make the database empty to try again)", err, final, RestoringMarker)
 		}
 	}
+	// The marker goes once everything is on the disk: a power cut could otherwise leave a
+	// directory of empty files that a server would start on.
+	if !dbInStage {
+		if err := st.Close(); err != nil {
+			return nil, fmt.Errorf("%w (%s keeps its %s marker)", err, final, RestoringMarker)
+		}
+		if st.Dialect() == store.SQLite {
+			syncDir(filepath.Dir(dbTarget))
+		}
+	}
+	flush := o.flush
+	if flush == nil {
+		flush = flushAll
+	}
+	if err := flush(root); err != nil {
+		return nil, fmt.Errorf("the restored files could not be put on the disk: %w (%s keeps its %s marker: remove it and restore again)", err, final, RestoringMarker)
+	}
 	if err := os.Remove(marker); err != nil {
 		return nil, err
 	}
 	syncDir(final)
+	if o.Warn != nil {
+		for _, r := range damaged {
+			fmt.Fprintln(o.Warn, "damaged: "+r.problem())
+		}
+	}
 	o.say("restored %d spaces, %d from the recycle bin, %d evicted, into %s", m.Totals.Spaces, m.Totals.Recycled, m.Totals.Evicted, final)
+	if n := len(m.Uncommitted); n > 0 {
+		o.say("note: %d spaces had changes that were not yet committed when the backup was made, and come back without them: %s", n, strings.Join(m.Uncommitted, ", "))
+	}
 	o.say("notice: %s", HoldNotice)
 	return m, nil
 }
@@ -272,7 +316,7 @@ func safeRel(rel string) bool {
 	return !strings.ContainsAny(rel, "\\\x00")
 }
 
-// extractFiles writes the plain files, and the indexes of evicted spaces.
+// extractFiles writes the plain files, and the indexes of evicted spaces and items.
 func extractFiles(ctx context.Context, a *archive, stage string, o *RestoreOptions) error {
 	o.say("restoring files")
 	for _, e := range a.m.Entries {
@@ -293,6 +337,12 @@ func extractFiles(ctx context.Context, a *archive, stage string, o *RestoreOptio
 				return invalid("an entry %q has no usable space id", e.Name)
 			}
 			dest = filepath.Join(stage, "cache", id, "index.db")
+		case strings.HasPrefix(e.Name, "recycle/") && strings.HasSuffix(e.Name, "/index.db"):
+			id := strings.TrimSuffix(strings.TrimPrefix(e.Name, "recycle/"), "/index.db")
+			if !safeID.MatchString(id) {
+				return invalid("an entry %q has no usable item id", e.Name)
+			}
+			dest = filepath.Join(stage, "recycle", id, "cache", "index.db")
 		default:
 			continue
 		}
@@ -311,35 +361,53 @@ func extractFiles(ctx context.Context, a *archive, stage string, o *RestoreOptio
 	return nil
 }
 
-// extractRepos rebuilds every repository of the backup.
-func extractRepos(ctx context.Context, a *archive, stage string, o *RestoreOptions) error {
+// extractRepos rebuilds every repository of the backup, and returns those that are damaged.
+func extractRepos(ctx context.Context, a *archive, stage string, o *RestoreOptions) (found []*RepoInfo, err error) {
 	repos := append([]*RepoInfo(nil), a.m.Repos...)
 	sort.Slice(repos, func(i, j int) bool { return repos[i].Prefix < repos[j].Prefix })
 	for i, r := range repos {
 		if !safeID.MatchString(r.ID) {
-			return invalid("a repository with the id %q", r.ID)
+			return nil, invalid("a repository with the id %q", r.ID)
 		}
 		var dir string
 		switch r.Kind {
 		case "clone":
-			if r.Prefix != "spaces/"+r.ID && r.Prefix != retryPrefix(r.ID) {
-				return invalid("a repository %q for space %q", r.Prefix, r.ID)
+			if !isTryPrefix(r.Prefix, "spaces/"+r.ID) {
+				return nil, invalid("a repository %q for space %q", r.Prefix, r.ID)
 			}
 			dir = filepath.Join(stage, "spaces", r.ID)
 		case "recycled":
-			if r.Prefix != "recycle/"+r.ID {
-				return invalid("a repository %q for item %q", r.Prefix, r.ID)
+			if !isTryPrefix(r.Prefix, "recycle/"+r.ID) {
+				return nil, invalid("a repository %q for item %q", r.Prefix, r.ID)
 			}
 			dir = filepath.Join(stage, "recycle", r.ID, "space")
 		default:
-			return invalid("a repository of kind %q", r.Kind)
+			return nil, invalid("a repository of kind %q", r.Kind)
 		}
 		o.say("restoring %s (%d of %d)", r.Prefix, i+1, len(repos))
-		if err := restoreRepo(ctx, dir, r, a.repoSource(r.Prefix), o.NoFsck); err != nil {
-			return fmt.Errorf("%s: %w", r.Prefix, err)
+		err := restoreRepo(ctx, dir, r, a.repoSource(r.Prefix), o.NoFsck)
+		var bad *damagedRepo
+		if errors.As(err, &bad) {
+			// Told at the end, with what create had found.
+			if r.Damaged != "" {
+				r.Damaged += "; "
+			}
+			r.Damaged += "restored as far as it goes: " + bad.what
+			found = append(found, r)
+		} else if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Prefix, err)
 		}
 	}
-	return nil
+	// An item is brought back with every directory its row names.
+	for _, id := range a.m.RecycleCaches {
+		if !safeID.MatchString(id) {
+			return nil, invalid("a recycle item with the id %q", id)
+		}
+		if err := os.MkdirAll(filepath.Join(stage, "recycle", id, "cache"), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	return found, nil
 }
 
 // loadDatabase loads every table of the backup into st.

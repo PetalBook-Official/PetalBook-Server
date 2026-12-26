@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +48,21 @@ type copier struct {
 	ctx   context.Context
 	pacer *lowprio.Pacer // nil: no rests
 	buf   []byte
+	// sink is the first error of writing the output (nil: none is known). It ends the
+	// backup, where an error of reading one repository does not.
+	sink func() error
+}
+
+// fatal is what ends the whole backup, whatever is being copied: a cancelled context,
+// or an output that cannot be written.
+func (c *copier) fatal() error {
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	if c.sink != nil {
+		return c.sink()
+	}
+	return nil
 }
 
 func newCopier(ctx context.Context, p *lowprio.Pacer) *copier {
@@ -59,6 +75,11 @@ func (c *copier) rest() error {
 		return c.pacer.Wait(c.ctx)
 	}
 	return c.ctx.Err()
+}
+
+// from is a function for entrySink.put that copies src.
+func (c *copier) from(src io.Reader) func(w io.Writer) error {
+	return func(w io.Writer) error { _, err := c.copy(w, src); return err }
 }
 
 func (c *copier) copy(dst io.Writer, src io.Reader) (int64, error) {
@@ -95,6 +116,13 @@ type RepoInfo struct {
 	HeadRef string      `json:"head_ref,omitempty"` // the branch HEAD names, or "" when it is detached
 	HeadOID string      `json:"head_oid,omitempty"` // what HEAD resolves to; "" for an unborn branch
 	Refs    [][2]string `json:"refs"`               // name, object id
+	// Damaged says what is wrong with a repository that is not whole: found when it
+	// was copied, or by the restore.
+	Damaged string `json:"damaged,omitempty"`
+
+	// empty are the loose objects that are files of no length, as a power cut leaves
+	// them, and that no pack holds. They are not copied.
+	empty []string
 }
 
 // repoHooks lets a test interfere at the moments a live repository can change.
@@ -170,14 +198,29 @@ func copyRepo(ctx context.Context, out entrySink, cp *copier, gitDir, prefix str
 		return nil
 	}
 	// 2. The loose objects, all in one entry.
+	var empty []string
 	if err := out.put(prefix+"/loose", methodStore, 0o644, func(w io.Writer) error {
-		return copyLoose(ctx, w, cp, objects, want, found, hooks)
+		var err error
+		empty, err = copyLoose(ctx, w, cp, objects, want, found, nil, hooks)
+		return err
 	}); err != nil {
 		return info, fmt.Errorf("%s: %w", gitDir, err)
 	}
-	// 3. The packs, listed after the loose objects.
-	if err := copyPacks(ctx, out, cp, filepath.Join(objects, "pack"), prefix, want, found, same, hooks); err != nil {
+	// 3. The packs, listed after the loose objects. A pack may have what an empty file lacks.
+	look := maps.Clone(want)
+	for _, oid := range empty {
+		look[oid] = true
+	}
+	if err := copyPacks(ctx, out, cp, filepath.Join(objects, "pack"), prefix, look, found, nil, same, hooks); err != nil {
 		return info, fmt.Errorf("%s: %w", gitDir, err)
+	}
+	for _, oid := range empty {
+		if !found[oid] && want[oid] {
+			return info, fmt.Errorf("the object %s that a ref names is an empty file", oid)
+		}
+		if !found[oid] {
+			info.empty = append(info.empty, oid)
+		}
 	}
 	// Whatever was read, the copy is whole only if every object a ref names is in it.
 	if err := gone(nil); err != nil {
@@ -188,23 +231,27 @@ func copyRepo(ctx context.Context, out entrySink, cp *copier, gitDir, prefix str
 			return info, fmt.Errorf("%s: the object %s that a ref names was not found: %w", gitDir, oid, errRepoGone)
 		}
 	}
-	// 4. What a restore needs to know about the repository.
+	return info, copyGitFiles(out, gitDir, prefix)
+}
+
+// copyGitFiles copies what a restore needs to know about the repository.
+func copyGitFiles(out entrySink, gitDir, prefix string) error {
 	for _, f := range []struct{ rel, name string }{{"config", "git/config"}, {"info/exclude", "git/info/exclude"}, {"shallow", "git/shallow"}} {
 		data, err := os.ReadFile(filepath.Join(gitDir, filepath.FromSlash(f.rel)))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return info, err
+			return err
 		}
 		if err := out.put(prefix+"/"+f.name, methodDeflate, 0o644, func(w io.Writer) error {
 			_, err := w.Write(data)
 			return err
 		}); err != nil {
-			return info, err
+			return err
 		}
 	}
-	return info, nil
+	return nil
 }
 
 // captureRefs reads the refs and HEAD by git (Core's gitstore): it copes with a
@@ -231,10 +278,11 @@ func isHex(s string) bool {
 
 // copyLoose writes the loose objects as repeated [uvarint len(name)][name]
 // [uvarint len][bytes], name being "ab/cdef...". A file that is gone was packed,
-// and the packs have it.
-func copyLoose(ctx context.Context, w io.Writer, cp *copier, objects string, want, found map[string]bool, hooks *repoHooks) error {
+// and the packs have it. An empty file is no object, and its id is returned. With dmg, what
+// cannot be read is noted there and passed over.
+func copyLoose(ctx context.Context, w io.Writer, cp *copier, objects string, want, found map[string]bool, dmg *damage, hooks *repoHooks) (empty []string, err error) {
 	if _, err := os.Stat(objects); err != nil {
-		return errRepoGone
+		return nil, errRepoGone
 	}
 	hooked := false
 	var hdr [2 * binary.MaxVarintLen64]byte
@@ -243,12 +291,15 @@ func copyLoose(ctx context.Context, w io.Writer, cp *copier, objects string, wan
 		ents, err := os.ReadDir(filepath.Join(objects, d))
 		if errors.Is(err, fs.ErrNotExist) {
 			if _, serr := os.Stat(objects); serr != nil {
-				return errRepoGone // the directory is not empty: it is gone
+				return nil, errRepoGone // the directory is not empty: it is gone
 			}
 			continue
 		}
+		if err != nil && dmg == nil {
+			return nil, err
+		}
 		if err != nil {
-			return err
+			dmg.add("the objects %s/ cannot be read (%v)", d, reason(err))
 		}
 		if len(ents) > 0 && !hooked {
 			hooked = true
@@ -265,47 +316,73 @@ func copyLoose(ctx context.Context, w io.Writer, cp *copier, objects string, wan
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
+			if err != nil && dmg != nil {
+				dmg.add("the object %s cannot be read (%v)", d+n, reason(err))
+				continue
+			}
 			if err != nil {
-				return err
+				return nil, err
 			}
 			fi, err := f.Stat()
 			if err != nil {
 				f.Close()
-				return err
+				return nil, err
+			}
+			if fi.Size() == 0 {
+				f.Close()
+				empty = append(empty, d+n)
+				continue
 			}
 			name := d + "/" + n
 			k := binary.PutUvarint(hdr[:], uint64(len(name)))
 			if _, err := w.Write(hdr[:k]); err != nil {
 				f.Close()
-				return err
+				return nil, err
 			}
 			if _, err := io.WriteString(w, name); err != nil {
 				f.Close()
-				return err
+				return nil, err
 			}
 			k = binary.PutUvarint(hdr[:], uint64(fi.Size()))
 			if _, err := w.Write(hdr[:k]); err != nil {
 				f.Close()
-				return err
+				return nil, err
 			}
-			got, err := cp.copy(w, f)
+			var src io.Reader = f
+			if dmg != nil {
+				src = io.LimitReader(f, fi.Size())
+			}
+			got, err := cp.copy(w, src)
 			f.Close()
-			if err != nil {
-				return err
+			if err == nil && got != fi.Size() {
+				err = fmt.Errorf("loose object %s changed while it was copied", name)
 			}
-			if got != fi.Size() {
-				return fmt.Errorf("loose object %s changed while it was copied", name)
+			if err != nil {
+				if dmg == nil || cp.fatal() != nil {
+					return nil, err
+				}
+				// The length is written: the entry stays readable, the object does not.
+				if _, err := io.CopyN(w, zeros{}, fi.Size()-got); err != nil {
+					return nil, err
+				}
+				dmg.add("the object %s cannot be read (%v)", d+n, reason(err))
+				continue
 			}
 			if want[d+n] {
 				found[d+n] = true
 			}
 		}
 		if err := cp.rest(); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return empty, nil
 }
+
+// zeros reads as zeros without end.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
 
 // packExts are the files that belong to a pack; the first two are required.
 var packExts = []string{".idx", ".pack", ".rev", ".promisor", ".bitmap", ".mtimes"}
@@ -313,7 +390,7 @@ var packExts = []string{".idx", ".pack", ".rev", ".promisor", ".bitmap", ".mtime
 // maxPackRounds bounds how often the packs are listed again.
 const maxPackRounds = 50
 
-func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix string, want, found map[string]bool, same func() bool, hooks *repoHooks) error {
+func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix string, want, found map[string]bool, dmg *damage, same func() bool, hooks *repoHooks) error {
 	done := map[string]bool{}
 	for round := 0; ; round++ {
 		if round >= maxPackRounds {
@@ -327,6 +404,10 @@ func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix strin
 			return errRepoGone // objects/pack exists in every repository
 		}
 		if err != nil {
+			if dmg != nil {
+				dmg.add("the packs cannot be read (%v)", reason(err))
+				return nil
+			}
 			return err
 		}
 		var names []string
@@ -343,7 +424,11 @@ func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix strin
 			if hooks != nil && hooks.beforePack != nil {
 				hooks.beforePack(filepath.Join(dir, name+".idx"))
 			}
-			ok, err := copyPack(ctx, out, cp, dir, name, prefix, want, found)
+			ok, err := copyPack(out, cp, dir, name, prefix, want, found, dmg)
+			if !ok && err == nil && dmg != nil && round > 2 {
+				dmg.add("the pack %s is not whole", name)
+				ok = true
+			}
 			if err != nil {
 				return err
 			}
@@ -362,8 +447,9 @@ func copyPacks(ctx context.Context, out entrySink, cp *copier, dir, prefix strin
 	}
 }
 
-// copyPack copies one pack's files. It reports false when the pack is gone.
-func copyPack(ctx context.Context, out entrySink, cp *copier, dir, name, prefix string, want, found map[string]bool) (bool, error) {
+// copyPack copies one pack's files. It reports false when the pack is gone. With dmg, a
+// pack whose index is damaged is copied without it: an index can be made again from it.
+func copyPack(out entrySink, cp *copier, dir, name, prefix string, want, found map[string]bool, dmg *damage) (bool, error) {
 	type opened struct {
 		ext string
 		f   *os.File
@@ -384,23 +470,50 @@ func copyPack(ctx context.Context, out entrySink, cp *copier, dir, name, prefix 
 			continue
 		}
 		if err != nil {
+			if dmg != nil {
+				dmg.add("the pack file %s cannot be read (%v)", name+ext, reason(err))
+				if ext == ".idx" || ext == ".pack" {
+					closeAll()
+					return true, nil
+				}
+				continue
+			}
 			closeAll()
 			return false, err
 		}
 		files = append(files, opened{ext, f})
 	}
 	defer closeAll()
+	noIndex := false
 	for _, o := range files {
+		if noIndex && o.ext != ".pack" {
+			continue
+		}
 		if o.ext == ".idx" {
-			if err := idxHas(o.f, want, found); err != nil {
+			err := idxHas(o.f, want, found)
+			if err == nil && dmg != nil {
+				// Read once before it is written: an entry cut short would not pass for an index.
+				if _, err = io.Copy(io.Discard, o.f); err == nil {
+					_, err = o.f.Seek(0, io.SeekStart)
+				}
+			}
+			if err != nil && dmg == nil {
 				return false, err
+			}
+			if err != nil {
+				dmg.add("the index of the pack %s is damaged (%v)", name, reason(err))
+				noIndex = true
+				continue
 			}
 		}
 		if err := out.put(prefix+"/pack/"+name+o.ext, methodStore, 0o644, func(w io.Writer) error {
 			_, err := cp.copy(w, o.f)
 			return err
 		}); err != nil {
-			return false, err
+			if dmg == nil || cp.fatal() != nil {
+				return false, err
+			}
+			dmg.add("the pack file %s cannot be read (%v)", name+o.ext, reason(err))
 		}
 	}
 	return true, nil
@@ -415,6 +528,10 @@ func idxHas(f *os.File, want, found map[string]bool) error {
 		return fmt.Errorf("%s is not a version 2 pack index", f.Name())
 	}
 	n := int64(binary.BigEndian.Uint32(h[head-4:]))
+	// Each object has a name (20 bytes or more), a checksum and an offset; two sums end the file.
+	if fi, err := f.Stat(); err != nil || fi.Size() < head+n*28+40 {
+		return fmt.Errorf("%s is cut short", f.Name())
+	}
 	buf := make([]byte, 32)
 	for oid := range want {
 		if found[oid] {

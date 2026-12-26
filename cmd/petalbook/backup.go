@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -76,6 +77,7 @@ func newBackupCreate() *cobra.Command {
 	var (
 		data, database, out string
 		offline, fast       bool
+		noFsck              bool
 		overwrite, quiet    bool
 		lockWait            time.Duration
 	)
@@ -91,18 +93,32 @@ stream on standard output has no end and is refused by "backup verify".
 The work runs at the lowest priority and rests between chunks, so a server on
 the same machine is not slowed; --fast turns that off.
 
+A space that is damaged on the disk (an object that is lost, a file a power cut
+emptied) does not stop the backup of the others: what can be read of it is in the
+file. Each repository is checked for that with git fsck unless --no-fsck. What is
+missing or damaged is printed to standard error, also with --quiet.
+
+Exit status 0 means that the backup is whole, 3 that the file was written and is
+incomplete (a space is missing or damaged), 1 that there is no file.
+
 The file holds the server's secret key and is not encrypted: see "petalbook backup --help".`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signalContext(cmd)
 			defer stop()
 			o := backup.CreateOptions{Data: data, Database: database, Out: out, Stdout: cmd.OutOrStdout(), Overwrite: overwrite,
-				Offline: offline, LockWait: lockWait, Fast: fast, Version: version}
+				Offline: offline, LockWait: lockWait, Fast: fast, NoFsck: noFsck, Version: version}
 			if !quiet {
 				o.Progress = cmd.ErrOrStderr()
 			}
-			_, err := backup.Create(ctx, o)
-			return err
+			m, err := backup.Create(ctx, o)
+			if err != nil {
+				return err
+			}
+			if quiet { // else they are in the summary
+				printProblems(cmd, m)
+			}
+			return incomplete(cmd, m, "the backup was written and is incomplete")
 		},
 	}
 	cmd.Flags().StringVar(&data, "data", "", "the data directory of the server (required)")
@@ -112,10 +128,31 @@ The file holds the server's secret key and is not encrypted: see "petalbook back
 	cmd.Flags().DurationVar(&lockWait, "lock-wait", 0, "with --offline, how long to wait for the lock (0: do not wait)")
 	cmd.Flags().BoolVar(&fast, "fast", false, "do not rest between chunks (for a quiet machine or a maintenance window)")
 	cmd.Flags().BoolVar(&overwrite, "overwrite", false, "replace the file if it exists")
-	cmd.Flags().BoolVar(&quiet, "quiet", false, "no progress and no summary")
+	cmd.Flags().BoolVar(&noFsck, "no-fsck", false, "do not check each repository with git fsck")
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "no progress and no summary: only what is missing, damaged or to be warned of")
 	cmd.MarkFlagRequired("data")
 	cmd.MarkFlagRequired("output")
 	return cmd
+}
+
+// exitIncomplete is the exit status of create, verify and restore when the work was done and
+// the backup lacks something of the site.
+const exitIncomplete = 3
+
+// printProblems prints what is missing or damaged, and the warnings, to standard error.
+func printProblems(cmd *cobra.Command, m *backup.Manifest) {
+	for _, s := range m.Problems() {
+		fmt.Fprintln(cmd.ErrOrStderr(), s)
+	}
+}
+
+// incomplete is the exit status of a backup that lacks something, with what it means.
+func incomplete(cmd *cobra.Command, m *backup.Manifest, what string) error {
+	if !m.Incomplete() {
+		return nil
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "%s: %d missing, %d damaged\n", what, len(m.Missing), len(m.Damaged()))
+	return exitError{exitIncomplete}
 }
 
 func newBackupVerify() *cobra.Command {
@@ -125,8 +162,11 @@ func newBackupVerify() *cobra.Command {
 		Short: "Check a backup file without unpacking it",
 		Long: `Check a backup file: the ZIP is whole, the SHA-256 of every entry matches the
 manifest, every table decodes and has the rows the manifest counts, and every ref
-of every repository points at an object the backup holds. Nothing is unpacked.
-Exit status 0 means valid, 1 invalid.`,
+of every repository points at an object the backup holds. Nothing is unpacked, so
+the history behind those refs is not walked: that is done when the backup is made
+and again by the restore. What the backup lacks (spaces that were missing or
+damaged, the key) is printed to standard error, also with --quiet.
+Exit status 0 means valid and whole, 3 valid and incomplete, 1 invalid.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := signalContext(cmd)
@@ -143,14 +183,15 @@ Exit status 0 means valid, 1 invalid.`,
 				t := m.Totals
 				fmt.Fprintf(cmd.OutOrStdout(), "ok: %s backup of %s, made %s by petalbook %s; %d tables (%d rows), %d spaces, %d recycled, %d evicted, %d on their remote only, %d files\n",
 					m.Mode, m.DB, m.Created, m.Petalbook, len(m.Tables), t.Rows, t.Spaces, t.Recycled, t.Evicted, t.Referenced, t.Files)
-				for _, s := range m.Missing {
-					fmt.Fprintln(cmd.OutOrStdout(), "missing:", s)
+				if n := len(m.Uncommitted); n > 0 {
+					fmt.Fprintf(cmd.OutOrStdout(), "note: %d spaces had changes that were not yet committed; those changes are not in the backup: %s\n", n, strings.Join(m.Uncommitted, ", "))
 				}
 			}
-			return nil
+			printProblems(cmd, m)
+			return incomplete(cmd, m, "the backup is valid and incomplete")
 		},
 	}
-	cmd.Flags().BoolVar(&quiet, "quiet", false, "print nothing when the file is valid")
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "print nothing when the file is valid and whole")
 	return cmd
 }
 
@@ -171,9 +212,15 @@ file, not a stream.
 
 Every entry is checked against its SHA-256 as it is unpacked, and each repository
 is checked with git fsck unless --no-fsck. The directory is built beside its
-final place and moved there when whole. With a database that is not in the
-directory, the directory holds a file named .petalbook-restoring until the
-database is loaded, and the server refuses to start there meanwhile.
+final place and moved there when whole. It holds a file named
+.petalbook-restoring until the database is loaded and everything is on the disk,
+and the server refuses to start there meanwhile.
+
+What the backup lacks is printed first. A space that is damaged is restored as far
+as it goes, and does not stop the others: it is named at the end, and the pages
+that are lost of it are not taken for deleted ones. Exit status 0 means that the
+site was restored whole, 3 that it was restored and something is missing or
+damaged, 1 that it was not restored.
 
 If the backup was made with a key from PETALBOOK_SECRET_KEY, the key is not in
 it: set the variable to the same value. A key that does not match the backup's
@@ -186,19 +233,22 @@ done as usual, codes for signing in and pushes of what they save included.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := signalContext(cmd)
 			defer stop()
-			o := backup.RestoreOptions{Data: data, Database: database, NoFsck: noFsck, IgnoreKey: ignoreKey}
+			o := backup.RestoreOptions{Data: data, Database: database, NoFsck: noFsck, IgnoreKey: ignoreKey, Warn: cmd.ErrOrStderr()}
 			if !quiet {
 				o.Progress = cmd.ErrOrStderr()
 			}
-			_, err := backup.Restore(ctx, args[0], o)
-			return err
+			m, err := backup.Restore(ctx, args[0], o)
+			if err != nil {
+				return err
+			}
+			return incomplete(cmd, m, "the site was restored and is incomplete")
 		},
 	}
 	cmd.Flags().StringVar(&data, "data", "", "the new data directory (required)")
 	cmd.Flags().StringVar(&database, "database", "", "the new state database, if not DATA/petalbook.db: a SQLite path or a postgres:// URL")
 	cmd.Flags().BoolVar(&noFsck, "no-fsck", false, "do not check each repository with git fsck")
 	cmd.Flags().BoolVar(&ignoreKey, "ignore-key", false, "restore although the secret key is not the one the backup was made with")
-	cmd.Flags().BoolVar(&quiet, "quiet", false, "no progress")
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "no progress: only what is missing, damaged or to be warned of")
 	cmd.MarkFlagRequired("data")
 	return cmd
 }

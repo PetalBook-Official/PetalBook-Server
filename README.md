@@ -189,7 +189,18 @@ was copied; changes still waiting to be committed (up to `--commit-max`, 10
 minutes of continuous typing) are not in it, while drafts, which are in the
 database, are. `--offline` takes the data lock instead, so it fails while a
 server runs, and refuses spaces a crash left uncommitted changes in (start the
-server on the directory once and stop it).
+server on the directory once and stop it). The summary names the spaces that had
+changes waiting. A space that is deleted, brought back, evicted or fetched again
+while the backup is made is looked for in its new place.
+
+**One damaged space does not stop the others.** An object that is lost, or a file a
+power cut emptied, is found when the backup is made (`git fsck` of each repository;
+`--no-fsck` leaves it out): what can be read of the space is in the file, and the
+backup is incomplete. A restore puts back what is there of such a space, does not
+take its lost pages for deleted ones, and names it at the end. What is missing or
+damaged goes to standard error in `create`, `verify` and `restore`, also with
+`--quiet`, and has an exit status of its own: 0 is whole, 3 is done and incomplete,
+1 is failed (for `verify`: not valid). Have a scheduled backup tell you about 3.
 
 **The file holds the secret key**, so it is as sensitive as the data directory
 and is made with mode 0600. It is not encrypted; encrypt it before it leaves the
@@ -199,16 +210,17 @@ set the same value when restoring.
 
 `petalbook backup verify site.zip` checks a file without unpacking it (every
 entry's SHA-256, every table's row count, and that each ref points at an object
-the file holds) and exits 1 when it is not valid. `petalbook backup restore
+the file holds) and exits 1 when it is not valid. It does not walk the history
+behind those refs; `create` and `restore` do. `petalbook backup restore
 site.zip --data NEW_DIR` builds the directory beside its final place and moves it
 there when whole: the directory must not exist or be empty, and the database must
 be new, a SQLite file (by default `NEW_DIR/petalbook.db`) or an empty PostgreSQL
 database given with `--database`. The database need not be of the kind the backup
 was made from: a SQLite backup restores into PostgreSQL and back. A key that does
 not match the backup's fingerprint is refused (`--ignore-key` restores anyway).
-While a database that is not in the directory is being loaded, the file
+Until the database is loaded and everything is on the disk, the file
 `.petalbook-restoring` stays in the directory and `serve` refuses to start there;
-the restore removes it when the load has committed. PostgreSQL's own continuous
+the restore removes it at the end. PostgreSQL's own continuous
 archiving (WAL) remains the way to restore to within minutes; the backup is for a
 daily copy off the machine.
 
@@ -221,6 +233,13 @@ the restore (moves of repositories among them), deletions in object storage, the
 recycle bin, deletions of accounts that are due, and the rechecks of domains.
 Scheduled announcements are not sent by any server yet. The hold outlives
 restarts, and the log names it at each start.
+
+Connections to GitHub, GitLab and Gitea that came with the backup are used until
+their access token ends (some hours) and are not renewed meanwhile: a renewal would
+end them on the first server. After that, what needs them answers that the server
+has not been released; a person who connects the account again goes on at once.
+Disconnecting an account is not held: it ends the authorisation at the host, for the
+first server too.
 
 1. Start the restored server and check it: sign in, open some spaces.
 2. Stop the server the backup was made from for good. Two servers on the same

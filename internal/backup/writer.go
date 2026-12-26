@@ -81,12 +81,58 @@ type Manifest struct {
 	Repos      []*RepoInfo `json:"repos"`
 	Evicted    []string    `json:"evicted,omitempty"`    // ids of spaces whose index is in the backup
 	Referenced []string    `json:"referenced,omitempty"` // ids of spaces whose content is on their remote only
-	Missing    []string    `json:"missing,omitempty"`    // what the database names and the disk no longer had
+	Missing    []string    `json:"missing,omitempty"`    // what the database names and the backup does not hold
 	Warnings   []string    `json:"warnings,omitempty"`   // what the person making the backup should know (the key)
-	Totals     Totals      `json:"totals"`
-	Key        KeyInfo     `json:"key"`
-	Started    string      `json:"started"`
-	Finished   string      `json:"finished"`
+	Notes      []string    `json:"notes,omitempty"`      // what changed while the backup was made, and lost nothing
+	// Uncommitted are the spaces with changes that were saved and not yet committed
+	// when they were copied: those changes are not in the backup.
+	Uncommitted []string `json:"uncommitted,omitempty"`
+	// RecycleCaches are the recycle items whose rows name a cache directory. The
+	// index in it is rebuilt, but an item is only brought back with its directories.
+	RecycleCaches []string `json:"recycle_caches,omitempty"`
+	Totals        Totals   `json:"totals"`
+	Key           KeyInfo  `json:"key"`
+	Started       string   `json:"started"`
+	Finished      string   `json:"finished"`
+}
+
+// Damaged are the repositories that are not whole.
+func (m *Manifest) Damaged() []*RepoInfo {
+	var out []*RepoInfo
+	for _, r := range m.Repos {
+		if r.Damaged != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// Incomplete says whether something the database names is not in the backup, or not whole.
+func (m *Manifest) Incomplete() bool { return len(m.Missing) > 0 || len(m.Damaged()) > 0 }
+
+// Problems are the lines everyone who handles the backup is shown: what is missing or
+// damaged, and the warnings.
+func (m *Manifest) Problems() []string {
+	var out []string
+	for _, s := range m.Missing {
+		out = append(out, "missing: "+s)
+	}
+	for _, r := range m.Damaged() {
+		out = append(out, "damaged: "+r.problem())
+	}
+	for _, s := range m.Warnings {
+		out = append(out, "warning: "+s)
+	}
+	return out
+}
+
+// problem names a damaged repository and what is wrong with it.
+func (r *RepoInfo) problem() string {
+	what := "space "
+	if r.Kind == "recycled" {
+		what = "recycle item "
+	}
+	return what + r.ID + ": " + r.Damaged
 }
 
 // zipOut writes the entries, hashing each while it streams.
