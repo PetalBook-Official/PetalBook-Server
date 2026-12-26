@@ -42,6 +42,9 @@ var registered = []Kind{
 	{Name: "app_token_reuse", Category: Security},
 	// An administrator looked at another person's sessions: at most one row an hour for the two.
 	{Name: "sessions_viewed", Category: Security, Visibility: Site},
+	// A site administrator had the server send an address of the log to the
+	// online provider (POST /api/admin/audit/{id}/ip-details).
+	{Name: "ip_details_viewed", Category: Security, Visibility: Site},
 	{Name: "password_reset_requested", Category: Security},
 	{Name: "password_reset", Category: Security},
 	{Name: "password_set_by_admin", Sensitive: true, Category: Security},
