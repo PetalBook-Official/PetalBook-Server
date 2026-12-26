@@ -421,6 +421,7 @@ var routeAccessAdded = map[string][4]string{
 	"PUT /api/admin/tenants/{tenant}/captcha":       {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"DELETE /api/admin/tenants/{tenant}/captcha":    {"ok", "ok", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/tenants/{tenant}/captcha/test": {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/auth/apple/{slug}/events":            {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/auth/oidc/{slug}/callback":           {"ok", "ok", "ok", "403 token_scope"},
 	// An organisation's custom roles (docs/design/custom-roles.md): read with tenant.users.read, changed with
 	// tenant.roles.manage (built-in only, so the administrator's), both with features.customRoles on by default.

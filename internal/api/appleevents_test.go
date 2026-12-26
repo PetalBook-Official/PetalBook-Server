@@ -1,0 +1,181 @@
+package api_test
+
+import (
+	"encoding/json"
+	"maps"
+	"strings"
+	"testing"
+	"time"
+)
+
+// event sends an event of Apple's as Apple does: no session, another site, no type of the body.
+func (f *appleFx) event(t *testing.T, what, sub string, edit func(claims, event map[string]any)) result {
+	t.Helper()
+	ev := map[string]any{"type": what, "sub": sub, "event_time": f.a.clock.Now().Unix()}
+	claims := map[string]any{"iss": f.idp.srv.URL, "aud": idpClient, "iat": f.a.clock.Now().Unix(), "jti": "1", "events": ev}
+	if edit != nil {
+		edit(claims, ev)
+	}
+	return f.payload("apple", f.idp.idp.Sign(claims))
+}
+
+func (f *appleFx) payload(slug, tok string) result {
+	c := f.a.newClient("")
+	c.headers["Origin"], c.headers["Sec-Fetch-Site"], c.headers["Content-Type"] = "https://appleid.apple.com", "cross-site", "application/jose"
+	return c.do("POST", "/api/auth/apple/"+slug+"/events", obj{"payload": tok})
+}
+
+func TestWhichAppleEventsAreTaken(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, phoneOpts(t), func(t *testing.T, a *acc) {
+		f := newAppleFx(t, a)
+		ann := f.onTheWeb(t, "ann")
+		type m = map[string]any
+		for what, edit := range map[string]func(claims, event m){
+			"another client":  func(c, _ m) { c["aud"] = "org.example.other" },
+			"both clients":    func(c, _ m) { c["aud"] = []string{idpClient, "org.example.notes"} },
+			"another issuer":  func(c, _ m) { c["iss"] = "https://appleid.apple.com" },
+			"an identity":     func(c, _ m) { delete(c, "events") },
+			"events, no text": func(c, _ m) { c["events"] = "consent-revoked" },
+			"no person":       func(_, e m) { delete(e, "sub") },
+			"no time":         func(_, e m) { delete(e, "event_time") },
+		} {
+			if r := f.event(t, "consent-revoked", "s-ann", edit); r.code != 400 || r.body["error"] != "invalid" {
+				t.Errorf("%s: %d %s", what, r.code, r.raw)
+			}
+		}
+		// The body of a good event under the signature of another.
+		good := func(sub string) []string {
+			return strings.Split(f.idp.idp.Sign(m{"iss": f.idp.srv.URL, "aud": idpClient, "events": m{"type": "consent-revoked", "sub": sub, "event_time": a.clock.Now().Unix()}}), ".")
+		}
+		forged, of := good("s-ann"), good("s-nobody")
+		f.payload("apple", forged[0]+"."+forged[1]+"."+of[2]).want(t, 400, "invalid")
+		f.payload("apple", "").want(t, 400, "invalid")
+		f.payload("apple", strings.Repeat("a", 65<<10)).want(t, 400, "invalid")
+		f.payload("nobody", "a.b.c").want(t, 404, "not_found")
+		f.event(t, "something-new", "s-ann", nil).want(t, 200, "")
+		f.event(t, "consent-revoked", "s-nobody", nil).want(t, 200, "")
+		if userOf(ann, t) == "" {
+			t.Fatal("signed out by an event that was not hers")
+		}
+		limited := false
+		for range 80 {
+			limited = limited || f.payload("apple", "a.b.c").code == 429
+		}
+		if !limited {
+			t.Error("no limit")
+		}
+	})
+}
+
+// Apple is her only way in: she is signed out everywhere it signed her in, and signs in to the
+// same account when she allows it again.
+func TestAppleRevokedByAPersonWithNothingElse(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, phoneOpts(t), func(t *testing.T, a *acc) {
+		f := newAppleFx(t, a)
+		web, bob := f.onTheWeb(t, "ann"), f.onTheWeb(t, "bob")
+		id := userOf(web, t)
+		phone := f.signIn(t, "ann")
+		space := web.do("POST", "/api/spaces", obj{"name": "Hers"}).want(t, 201, "").body["id"].(string)
+		tokens := func() int { return a.countRows(t, "SELECT COUNT(*) FROM linked_accounts WHERE refresh_enc <> ''") }
+
+		// One from before the last sign-in is late, or sent again.
+		f.event(t, "consent-revoked", "s-ann", func(_, e map[string]any) { e["event_time"] = a.clock.Now().Add(-time.Minute).UnixMilli() }).want(t, 200, "")
+		if userOf(web, t) != id || tokens() != 2 {
+			t.Fatal("an old event was taken")
+		}
+		a.clock.Advance(time.Minute)
+		// As a text, of the app, and in milliseconds.
+		asText := func(c, e map[string]any) {
+			e = maps.Clone(e)
+			e["event_time"] = a.clock.Now().UnixMilli()
+			b, _ := json.Marshal(e)
+			c["aud"], c["events"] = "org.example.notes", string(b)
+		}
+		for range 2 {
+			f.event(t, "account-deleted", "s-ann", asText).want(t, 200, "")
+		}
+		if userOf(web, t) != "" {
+			t.Error("still signed in on the web")
+		}
+		if r := phone.refreshWith(phone.refresh); r.code == 200 {
+			t.Error("the device is still signed in")
+		}
+		if userOf(bob, t) == "" || tokens() != 1 {
+			t.Error("bob was signed out, or a token is left")
+		}
+		if n := a.countRows(t, "SELECT COUNT(*) FROM linked_accounts"); n != 2 || f.jobs(t) != 0 {
+			t.Errorf("%d links, %d jobs", n, f.jobs(t))
+		}
+		rows := f.admin.audit(t, "identity_revoked")
+		if len(rows) != 1 {
+			t.Fatalf("%v", rows)
+		}
+		if d := rows[0]["detail"].(obj); d["by"] != "apple" || d["provider"] != "apple" {
+			t.Errorf("%v", rows[0])
+		}
+
+		again := f.onTheWeb(t, "ann")
+		if userOf(again, t) != id || tokens() != 2 {
+			t.Fatal("not her account")
+		}
+		again.do("GET", "/api/spaces/"+space, nil).want(t, 200, "")
+
+		// In the recycle bin nothing is left of Apple's either, and a provider that is off is told too.
+		f.admin.reverify(t)
+		f.admin.do("DELETE", "/api/users/"+id, obj{"reason": "asked"}).want(t, 200, "")
+		f.admin.do("PATCH", "/api/admin/providers/apple", obj{"enabled": false}).want(t, 200, "")
+		f.event(t, "account-delete", "s-ann", nil).want(t, 200, "")
+		if tokens() != 1 {
+			t.Error("a token is left in the recycle bin")
+		}
+	})
+}
+
+func TestAppleRevokedByAPersonWithAnotherWay(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, phoneOpts(t), func(t *testing.T, a *acc) {
+		f := newAppleFx(t, a)
+		srv := fakeMail(t)
+		enableMail(t, f.admin, srv)
+		links := func(id string) int {
+			return a.countRows(t, "SELECT COUNT(*) FROM linked_accounts WHERE user_id = '"+id+"'")
+		}
+
+		// A password: the session that it made stays.
+		verifiedUser(t, a, "tang", "tang@example.test")
+		p := a.signInApp(t, "tang")
+		c := p.of(t, p.pageOf(t).do("POST", "/api/account/links/apple/start", obj{"purpose": "signin"}).want(t, 200, "").body["link"].(string))
+		f.give(c, f.sheet(c, "bob", nil)).want(t, 204, "")
+		tang, web := mustUserID(t, a, "tang"), f.onTheWeb(t, "bob")
+		if userOf(web, t) != tang {
+			t.Fatal("not linked")
+		}
+		a.clock.Advance(time.Minute)
+		f.event(t, "consent-revoked", "s-bob", nil).want(t, 200, "")
+		if userOf(web, t) != "" || links(tang) != 0 {
+			t.Error("the link or its session is left")
+		}
+		if userOf(p.pageOf(t), t) != tang {
+			t.Error("signed out where a password signed in")
+		}
+		if rows := f.admin.audit(t, "identity_unlinked"); len(rows) != 1 || rows[0]["detail"].(obj)["by"] != "apple" {
+			t.Errorf("%v", rows)
+		}
+		waitSubject(t, srv, "tang@example.test", "A security change was made to your account")
+		if f.jobs(t) != 0 || len(f.apple.Revoked()) != 0 {
+			t.Error("what Apple ended was given back")
+		}
+
+		// A code to an address of her own is a way in; one to a hidden address dies with the consent.
+		ann, bob := userOf(f.onTheWeb(t, "ann"), t), userOf(f.onTheWeb(t, "bob"), t)
+		a.clock.Advance(time.Minute)
+		for _, who := range []string{"s-ann", "s-bob"} {
+			f.event(t, "consent-revoked", who, nil).want(t, 200, "")
+		}
+		if links(ann) != 0 || links(bob) != 1 {
+			t.Errorf("ann %d, bob %d", links(ann), links(bob))
+		}
+	})
+}

@@ -354,6 +354,7 @@ var isolationRoutes = map[string]isoEntry{
 	"POST /api/auth/{kind}/{slug}/start":        {kind: isoExempt, reason: "public sign-in"},
 	"GET /api/auth/oidc/{slug}/callback":        {kind: isoExempt, reason: "public sign-in"},
 	"POST /api/auth/oidc/{slug}/callback":       {kind: isoExempt, reason: "public sign-in: only turns the posted answer into the callback"},
+	"POST /api/auth/apple/{slug}/events":        {kind: isoExempt, reason: "public: an event that Apple signed, about a person who signs in with it"},
 	"GET /api/auth/github/{slug}/callback":      {kind: isoExempt, reason: "public sign-in"},
 	"GET /api/auth/oauth2/{slug}/callback":      {kind: isoExempt, reason: "public sign-in"},
 	"POST /api/auth/saml/{slug}/acs":            {kind: isoExempt, reason: "public sign-in"},

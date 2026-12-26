@@ -296,6 +296,11 @@ func EndProviderDevices(ctx context.Context, q Q, provider string, now time.Time
 	return endAppDevices(ctx, q, "system", AppSignedOut, now, `ended = 0 AND provider_id = ?`, provider)
 }
 
+// EndUserProviderDevices ends those of one person.
+func EndUserProviderDevices(ctx context.Context, q Q, userID, provider string, now time.Time) ([]AppDevice, error) {
+	return endAppDevices(ctx, q, "system", AppSignedOut, now, `user_id = ? AND ended = 0 AND provider_id = ?`, userID, provider)
+}
+
 // KeepDeviceSAML notes with what a device proved something to an organization: x, of a SAML
 // provider, or (nil) nothing that a logout could name.
 func KeepDeviceSAML(ctx context.Context, q Q, device, tenant string, x *SAMLSession) error {

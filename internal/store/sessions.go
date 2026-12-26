@@ -289,6 +289,20 @@ func EndSessionsByMethod(ctx context.Context, q Q, method, reason string, at tim
 	return err
 }
 
+// EndUserSessionsByMethod is EndSessionsByMethod for one person; it says how many ended.
+func EndUserSessionsByMethod(ctx context.Context, q Q, userID, method, reason string, at time.Time) (int64, error) {
+	restricted := "restricted:" + method
+	if _, err := q.Exec(ctx, `INSERT INTO session_ends(id, user_id, reason, ended) SELECT id, user_id, ?, ? FROM sessions WHERE user_id = ? AND (method = ? OR method = ?)
+		ON CONFLICT(id) DO UPDATE SET reason = excluded.reason, ended = excluded.ended`, reason, ms(at), userID, method, restricted); err != nil {
+		return 0, err
+	}
+	res, err := q.Exec(ctx, `DELETE FROM sessions WHERE user_id = ? AND (method = ? OR method = ?)`, userID, method, restricted)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // Why a session ended without the person signing out.
 const (
 	EndExpired   = "expired"              // idle or past its absolute lifetime

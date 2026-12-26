@@ -1012,6 +1012,7 @@ var publicElsewhere = map[string]bool{
 	"POST /api/github/webhook":                        true,
 	"GET /api/providers/{provider}/manifest/callback": true,
 	"GET /api/account/links/{provider}/callback":      true,
+	"POST /api/auth/apple/{slug}/events":              true,
 	"POST /api/auth/oidc/{slug}/callback":             true,
 	"POST /api/auth/saml/{slug}/acs":                  true,
 	"GET /api/auth/saml/{slug}/slo":                   true,

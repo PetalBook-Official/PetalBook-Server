@@ -116,6 +116,12 @@ func ListLinks(ctx context.Context, q Q, userID string) ([]Link, error) {
 	return out, rows.Err()
 }
 
+// DropLinkTokens forgets what a link to Apple holds (Link.Tokens): Apple has ended it.
+func DropLinkTokens(ctx context.Context, q Q, id string, now time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE linked_accounts SET refresh_enc = '', updated = ? WHERE id = ? AND access_enc = '' AND refresh_enc <> ''`, ms(now), id)
+	return err
+}
+
 // DeleteLink removes one of the person's links; ErrNotFound when it is not
 // theirs or does not exist. Its tokens, if it held any, go with it, and the
 // remotes that synced with them lose access (LoseUserRemotes); it returns the

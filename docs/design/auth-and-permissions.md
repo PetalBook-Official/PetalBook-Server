@@ -214,6 +214,19 @@ same key signs. The nonce is made from the attempt's secret, so a token is good 
 only. The token is checked before the code is exchanged, and both must name the same person;
 from there on it is the code of every provider's answer.
 
+**Apple's tokens and events.** Apple asks that its tokens are revoked when an account is
+deleted. The refresh token of a sign-in is kept, sealed, on the link (`linked_accounts.refresh_enc`,
+one per client), for that alone. Unlinking and the purge of a person put a job (`apple.revoke`)
+in their own transaction, so neither waits for Apple: it is tried for seven days, then a warning
+is logged. A link made again meanwhile ends the job. No list shows these jobs.
+
+`POST /api/auth/apple/{slug}/events` takes what Apple tells of a person (`internal/auth/appleevents.go`);
+only its signature counts. When they ended the consent or deleted the Apple Account, the tokens go,
+and the sessions and devices signed in through Apple end. With another way to sign in, the link goes
+too. Without one it stays: Apple gives the same subject when they allow it again, which opens
+their account instead of making a second one. No text is touched. An event older than the last
+sign-in with Apple does nothing.
+
 - Attempts, codes and tickets are in memory: a restart of the server ends them, and the
   person starts again.
 - A provider is asked once at a time in an attempt; a new one makes the one before void.

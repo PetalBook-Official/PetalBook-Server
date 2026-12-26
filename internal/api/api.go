@@ -718,7 +718,7 @@ func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOption
 		OwnHost: s.ownHost, OwnOrigin: s.ownOrigin,
 		// The token endpoint takes a form, as RFC 6749 says; it checks the type itself.
 		RawBody: func(r *http.Request) bool {
-			return oauthForm(r) || avatarUpload(r) || spaceIconUpload(r) || isSCIMPath(r)
+			return oauthForm(r) || isAppleEvent(r) || avatarUpload(r) || spaceIconUpload(r) || isSCIMPath(r)
 		},
 		// A refusal of a request for /oauth/* is in the OAuth error shape.
 		Refuse: func(w http.ResponseWriter, r *http.Request, status int, msg string) bool {
@@ -738,9 +738,12 @@ func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOption
 // fromIdentityProvider is true for the requests an identity provider's site
 // sends the browser to, or the provider itself makes: the redirects of
 // OpenID Connect and GitHub, the form posted to a SAML ACS or by form_post, and the metadata.
-// None changes anything unless it matches a sign-in this browser started.
+// None changes anything unless it matches a sign-in this browser started, or Apple signed it.
 func fromIdentityProvider(r *http.Request) bool {
 	p := r.URL.Path
+	if isAppleEvent(r) {
+		return true
+	}
 	switch r.Method {
 	case http.MethodGet:
 		if rest, ok := strings.CutPrefix(p, "/api/auth/"); ok {
