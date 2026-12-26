@@ -63,7 +63,7 @@ func (w *Window) Take(key string, n, limit int) (wait time.Duration, ok, first b
 	defer w.mu.Unlock()
 	e := w.live(key, now)
 	if e == nil {
-		sketched := !w.sk.quiet(now, w.window) && w.sk.count(key, now, w.window) > 0
+		sketched := w.sketched(key, now)
 		d, room := time.Duration(0), true
 		if !sketched {
 			d, room = w.room(1, now, w.policy)
@@ -119,30 +119,25 @@ type Cost struct {
 // TakeAll spends one of each key's allowance, all or none; when one is spent
 // it returns how long until its window ends. Room for new keys is made only
 // from windows that are over, whatever the policy: a key of this very call is
-// never forgotten to make room for another. It is for Closed tables (mail):
-// without room it refuses.
+// never forgotten to make room for another. Without room a table refuses,
+// unless it is Open: the keys with no entry are then counted in the overflow
+// sketch and held to their limits there.
 func (w *Window) TakeAll(keys ...Cost) (wait time.Duration, ok bool) {
 	now := w.now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	need := 0
-	for _, k := range keys {
-		e := w.live(k.Key, now)
-		if e == nil {
-			need++
-			continue
-		}
-		if e.n >= k.Limit {
-			w.hold(e)
-			return e.start.Add(w.window).Sub(now), false
-		}
+	need, wait, ok := w.check(keys, now)
+	if !ok {
+		return wait, false
 	}
-	if d, room := w.room(need, now, KeepLive); !room {
-		return d, false
-	}
+	_, room := w.room(need, now, KeepLive)
 	for _, k := range keys {
 		e := w.m[k.Key]
 		if e == nil {
+			if !room || w.sketched(k.Key, now) {
+				w.sk.add(k.Key, now, w.window, 1)
+				continue
+			}
 			e = w.add(k.Key, now)
 		}
 		if e.n++; e.n >= k.Limit {
@@ -160,21 +155,50 @@ func (w *Window) Allows(keys ...Cost) (wait time.Duration, ok bool) {
 	now := w.now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	need := 0
+	_, wait, ok = w.check(keys, now)
+	return wait, ok
+}
+
+// check is what TakeAll asks before it spends: that no key is at its limit,
+// and that there is room for the new ones (need of them), or that the sketch
+// of an Open table, made here when it is first needed, has them below theirs.
+func (w *Window) check(keys []Cost, now time.Time) (need int, wait time.Duration, ok bool) {
 	for _, k := range keys {
 		e := w.live(k.Key, now)
-		if e == nil {
+		switch {
+		case e == nil && w.sketched(k.Key, now):
+			if w.sk.count(k.Key, now, w.window) >= k.Limit {
+				return 0, w.sk.wait(now, w.window), false
+			}
+		case e == nil:
 			need++
-			continue
-		}
-		if e.n >= k.Limit {
-			return e.start.Add(w.window).Sub(now), false
+		case e.n >= k.Limit:
+			w.hold(e)
+			return 0, e.start.Add(w.window).Sub(now), false
 		}
 	}
-	if len(w.m)+need > w.max {
-		return w.room(need, now, KeepLive)
+	d, room := w.room(need, now, KeepLive)
+	if room {
+		return need, 0, true
 	}
-	return 0, true
+	if w.full != Open {
+		return 0, d, false
+	}
+	if w.sk == nil {
+		w.sk = newSketch(now, w.skWidth)
+	}
+	for _, k := range keys {
+		if w.m[k.Key] == nil && w.sk.count(k.Key, now, w.window) >= k.Limit {
+			return 0, w.sk.wait(now, w.window), false
+		}
+	}
+	return need, 0, true
+}
+
+// sketched says whether a key with no entry has spent in the sketch: it is
+// then counted there, not given an entry, until that is over.
+func (w *Window) sketched(key string, now time.Time) bool {
+	return !w.sk.quiet(now, w.window) && w.sk.count(key, now, w.window) > 0
 }
 
 // Len is the number of keys held.

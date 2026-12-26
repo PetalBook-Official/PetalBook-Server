@@ -697,3 +697,28 @@ func TestALongLockDoesNotStretchTheSketchWindow(t *testing.T) {
 		t.Fatal("a key with an entry lost its long lock")
 	}
 }
+
+// TakeAll of a full table that lets newcomers through still holds each of them
+// to its own cap, all or none.
+func TestTakeAllOfAFullOpenTable(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	w := NewWindow(2, time.Hour, KeepLive, func() time.Time { return now }).OnFull(Open)
+	w.TakeAll(Cost{Key: "a", Limit: 3}, Cost{Key: "b", Limit: 3})
+	for range 2 {
+		if _, ok := w.TakeAll(Cost{Key: "c", Limit: 2}, Cost{Key: "a", Limit: 3}); !ok {
+			t.Fatal("a newcomer is refused")
+		}
+	}
+	if wait, ok := w.TakeAll(Cost{Key: "c", Limit: 2}, Cost{Key: "d", Limit: 2}); ok || wait <= 0 {
+		t.Fatal("the newcomer's cap is not kept")
+	}
+	// Nothing of the refused call was spent.
+	for range 2 {
+		if _, ok := w.TakeAll(Cost{Key: "d", Limit: 2}); !ok {
+			t.Fatal("a refused call spent")
+		}
+	}
+	if w.Len() != 2 {
+		t.Fatalf("%d keys", w.Len())
+	}
+}
