@@ -128,8 +128,15 @@ func TestAPartialSpaceMovesWithItsWholeHistory(t *testing.T) {
 		remote := filterRemote(t)
 		pushVersions(t, remote, 3)
 		sid := f.memB.do("POST", "/api/spaces", map[string]any{"name": "Partial Notes", "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
-		time.Sleep(200 * time.Millisecond) // the cache state is recorded in the background
-		if c := f.admB.do("GET", "/api/admin/spaces/"+sid, nil).want(t, 200, "").body["storage"].(map[string]any)["cache"]; c != "partial" {
+		// The cache state is recorded in the background.
+		cache := func() any {
+			return f.admB.do("GET", "/api/admin/spaces/"+sid, nil).want(t, 200, "").body["storage"].(map[string]any)["cache"]
+		}
+		c := cache()
+		for end := time.Now().Add(30 * time.Second); c != "partial" && time.Now().Before(end); c = cache() {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if c != "partial" {
 			t.Fatalf("the clone is %v here, not partial", c)
 		}
 		if j := moved(t, f.memB, f.admB, sid, "tenant"); j["state"] != "done" || j["error"] != "" {
