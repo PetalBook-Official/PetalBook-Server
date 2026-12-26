@@ -321,11 +321,16 @@ func newHourCaps(max int, now ratelimit.Clock) *ratelimit.Window {
 	return ratelimit.NewWindow(max, time.Hour, ratelimit.KeepLive, now)
 }
 
-// MailCapPerAddress and MailCapPerCaller are the caps of docs/api.md ("Abuse basics").
+// The caps of docs/api.md ("Abuse basics"), an hour each.
 const (
 	mailCapPerAddress = 3
 	mailCapPerCaller  = 5
 	mailCapPerAccount = 10
+	// mailCapOwnTo is what an address gets from everybody who types it as their
+	// own (ownSlot). It is above what one account (mailCapPerAddress) and one
+	// caller (mailCapPerCaller) may ask for, so that neither can use it up and
+	// keep the mailbox's owner from proving it, who is not told why.
+	mailCapOwnTo = 6
 )
 
 // The counts of mail to an address, each of its own so that one kind of request
@@ -399,7 +404,7 @@ func (s *Service) ownSlot(userID, email, ip string) (wait time.Duration, send, o
 	); !ok {
 		return wait, false, false
 	}
-	_, send = s.mailCaps.TakeAll(ratelimit.Cost{Key: "own-to:" + key, Limit: mailCapPerAddress})
+	_, send = s.mailCaps.TakeAll(ratelimit.Cost{Key: "own-to:" + key, Limit: mailCapOwnTo})
 	return 0, send, true
 }
 

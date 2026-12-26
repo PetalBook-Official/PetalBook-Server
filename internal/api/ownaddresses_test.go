@@ -305,23 +305,22 @@ func TestTheLimitOfAnAddressOverAllCallersIsSilent(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		_, bee, srv := beeWithMail(t, a)
-		cee := a.addUser("cee", pw, "member")
+		bee.from("198.51.100.21")
+		cee := a.addUser("cee", pw, "member").from("198.51.100.22")
+		dee := a.addUser("dee", pw, "member").from("198.51.100.23")
 		body := map[string]any{"email": typedX}
 		cee.do("POST", "/api/account/emails", body).want(t, 202, "")
 		first := lastTo(t, srv, typedX).Token(t)
-		bee.do("POST", "/api/account/emails", body).want(t, 202, "")
+		for _, c := range []*client{bee, dee} {
+			c.do("POST", "/api/account/emails", body).want(t, 202, "")
+			c.do("POST", "/api/account/emails/verify", body).want(t, 202, "")
+		}
 		bee.do("POST", "/api/account/emails/verify", body).want(t, 202, "")
 		// Past the limit: answered alike, nothing is sent, and the link in the
 		// message that was sent keeps working.
 		cee.do("POST", "/api/account/emails/verify", body).want(t, 202, "")
-		bee.do("POST", "/api/account/emails/verify", body).want(t, 202, "")
-		for end := time.Now().Add(5 * time.Second); countTo(srv, typedX) < 3 && time.Now().Before(end); {
-			time.Sleep(5 * time.Millisecond)
-		}
-		srv.Quiet(200 * time.Millisecond)
-		if n := countTo(srv, typedX); n != 3 {
-			t.Fatalf("%d messages", n)
-		}
+		dee.do("POST", "/api/account/emails/verify", body).want(t, 202, "")
+		mailsTo(t, srv, typedX, 6)
 		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": first}).want(t, 204, "")
 	})
 }
