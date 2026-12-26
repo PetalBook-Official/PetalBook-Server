@@ -1,11 +1,14 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"strings"
 	"testing"
 	"time"
+
+	"petalbook.app/server/internal/store"
 )
 
 // event sends an event of Apple's as Apple does: no session, another site, no type of the body.
@@ -112,7 +115,7 @@ func TestAppleRevokedByAPersonWithNothingElse(t *testing.T) {
 		if len(rows) != 1 {
 			t.Fatalf("%v", rows)
 		}
-		if d := rows[0]["detail"].(obj); d["by"] != "apple" || d["provider"] != "apple" {
+		if d := rows[0]["detail"].(obj); d["by"] != "apple" || d["provider"] != "apple" || d["event"] != "account-deleted" {
 			t.Errorf("%v", rows[0])
 		}
 
@@ -160,7 +163,7 @@ func TestAppleRevokedByAPersonWithAnotherWay(t *testing.T) {
 		if userOf(p.pageOf(t), t) != tang {
 			t.Error("signed out where a password signed in")
 		}
-		if rows := f.admin.audit(t, "identity_unlinked"); len(rows) != 1 || rows[0]["detail"].(obj)["by"] != "apple" {
+		if rows := f.admin.audit(t, "identity_unlinked"); len(rows) != 1 || rows[0]["detail"].(obj)["by"] != "apple" || rows[0]["detail"].(obj)["event"] != "consent-revoked" {
 			t.Errorf("%v", rows)
 		}
 		waitSubject(t, srv, "tang@example.test", "A security change was made to your account")
@@ -176,6 +179,78 @@ func TestAppleRevokedByAPersonWithAnotherWay(t *testing.T) {
 		}
 		if links(ann) != 0 || links(bob) != 1 {
 			t.Errorf("ann %d, bob %d", links(ann), links(bob))
+		}
+	})
+}
+
+// A link that an organization's single sign-on made by its domain rule opens no session for the
+// whole account, so it is no other way in: not for Apple's notice, and not when she removes one herself.
+func TestAnOrganizationsLinkIsNoOtherWayIn(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, phoneOpts(t), func(t *testing.T, a *acc) {
+		f := newAppleFx(t, a)
+		web := f.onTheWeb(t, "ann")
+		id := userOf(web, t)
+		f.admin.do("POST", "/api/admin/providers", obj{"template": "google", "clientId": "g", "clientSecret": "s"}).want(t, 201, "")
+		google := store.Link{ID: "SCOPED0001", ProviderID: "google", UserID: id, Subject: "g-ann", SignIn: true, Created: a.clock.Now()}
+		if err := store.InsertLink(context.Background(), a.st.Q(), google); err != nil {
+			t.Fatal(err)
+		}
+		mine := func() map[string]obj {
+			t.Helper()
+			out := map[string]obj{}
+			for _, m := range web.do("GET", "/api/account", nil).want(t, 200, "").body["methods"].([]any) {
+				out[m.(obj)["providerSlug"].(string)] = m.(obj)
+			}
+			return out
+		}
+		if m := mine(); m["apple"]["removable"] != true || m["google"]["removable"] != true {
+			t.Fatalf("two of her own: %v", m)
+		}
+		if err := store.MarkLinkScoped(context.Background(), a.st.Q(), google.ID); err != nil {
+			t.Fatal(err)
+		}
+		m := mine()
+		if m["apple"]["removable"] != false || m["google"]["removable"] != true {
+			t.Errorf("%v", m)
+		}
+		web.do("DELETE", "/api/account/links/"+m["apple"]["id"].(string), nil).want(t, 409, "last_method")
+
+		a.clock.Advance(time.Minute)
+		f.event(t, "consent-revoked", "s-ann", nil).want(t, 200, "")
+		if userOf(web, t) != "" {
+			t.Error("still signed in")
+		}
+		if userOf(f.onTheWeb(t, "ann"), t) != id {
+			t.Error("locked out of her own account")
+		}
+	})
+}
+
+// Apple tells of everybody from a few addresses: what it signed is not held to the limit of what it did not.
+func TestManyOfApplesEventsAreTaken(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, phoneOpts(t), func(t *testing.T, a *acc) {
+		f := newAppleFx(t, a)
+		ann := f.onTheWeb(t, "ann")
+		a.clock.Advance(time.Minute)
+		for range 100 {
+			f.event(t, "email-enabled", "s-nobody", nil).want(t, 200, "")
+		}
+		f.event(t, "consent-revoked", "s-ann", nil).want(t, 200, "")
+		if userOf(ann, t) != "" {
+			t.Error("still signed in")
+		}
+		// Those that are not Apple's have a limit of their own, whatever came before.
+		bad := 0
+		for bad < 100 && f.payload("apple", "a.b.c").code == 400 {
+			bad++
+		}
+		if bad != 60 {
+			t.Errorf("%d were read", bad)
+		}
+		if r := f.payload("apple", "a.b.c"); r.code != 429 || r.resp.Header.Get("Retry-After") == "" {
+			t.Errorf("%d %v", r.code, r.resp.Header)
 		}
 	})
 }

@@ -24,9 +24,12 @@ type Link struct {
 	SignIn       bool
 	// SigninSince is when the link became a way to sign in to the whole account; zero while it is none.
 	SigninSince time.Time
-	Label       string
-	Created     time.Time
-	LastUsed    time.Time
+	// Scoped: an organization's rule made it, and it signs in to that organization only
+	// (MarkLinkScoped). Only ListLinks reads it.
+	Scoped   bool
+	Label    string
+	Created  time.Time
+	LastUsed time.Time
 	// Tokens is what Sign in with Apple gave, sealed, to be revoked when the link goes; "" for
 	// any other link: those that connect repositories hold theirs in RepoLink.
 	Tokens string
@@ -100,17 +103,19 @@ func FindUserLink(ctx context.Context, q Q, providerID, userID string) (*Link, e
 
 // ListLinks returns a person's sign-in links, oldest first.
 func ListLinks(ctx context.Context, q Q, userID string) ([]Link, error) {
-	rows, err := q.Query(ctx, `SELECT `+linkCols+` FROM linked_accounts WHERE user_id = ? AND signin = 1 ORDER BY created, id`, userID)
+	rows, err := q.Query(ctx, `SELECT `+linkCols+`, scoped FROM linked_accounts WHERE user_id = ? AND signin = 1 ORDER BY created, id`, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Link
 	for rows.Next() {
-		l, err := scanLink(rows)
+		var scoped int64
+		l, err := scanLink(rows, &scoped)
 		if err != nil {
 			return nil, err
 		}
+		l.Scoped = scoped != 0
 		out = append(out, *l)
 	}
 	return out, rows.Err()

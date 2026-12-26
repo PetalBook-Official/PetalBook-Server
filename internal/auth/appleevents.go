@@ -187,7 +187,12 @@ func (s *Service) revokedAtApple(ctx context.Context, rt *providerRT, e appleEve
 	}
 	s.evictUser(user, "")
 	s.devicesEnded(devices)
-	detail := map[string]any{"provider": rt.row.Slug, "by": "apple"}
+	// Which of the two it was: who has no Apple Account any more cannot allow it again.
+	event := "consent-revoked"
+	if e.Type != event {
+		event = "account-deleted" // Apple's texts have two words for it
+	}
+	detail := map[string]any{"provider": rt.row.Slug, "by": "apple", "event": event}
 	switch {
 	case unlinked:
 		s.AuditIn(ctx, AuditEvent{Kind: "identity_unlinked", User: user, Detail: detail})
@@ -196,6 +201,9 @@ func (s *Service) revokedAtApple(ctx context.Context, rt *providerRT, e appleEve
 		}
 	case revoked:
 		s.AuditIn(ctx, AuditEvent{Kind: "identity_revoked", User: user, Detail: detail})
+	}
+	if !unlinked && event == "account-deleted" {
+		s.log.Warn("a person's Apple Account was deleted, and they have no other way to sign in", "provider", rt.row.Slug, "user", user)
 	}
 	return nil
 }

@@ -307,6 +307,8 @@ type server struct {
 	todoWrites *ratelimit.Bucket
 	// hookGate limits the deliveries of the webhooks of spaces' remotes per address (hooks.go).
 	hookGate, hookAddrGate *ratelimit.Bucket
+	// appleWarned is when an address was last said to be over a limit of Apple's events (appleevents.go).
+	appleWarned *ratelimit.Bucket
 	// hookPool and appPool bound the bodies of the hooks and of the App's push
 	// events read at once (hooks.go).
 	hookPool, appPool chan struct{}
@@ -549,6 +551,7 @@ func New(opt Options) *Handler {
 	s.writes = localapi.NewWrites(localapi.WriteLimits{}, now)
 	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)
 	s.hookAddrGate = ratelimit.NewBucket(maxGateKeys, hookAddrPerMinute, hookAddrPerMinute, now).OnFull(ratelimit.Overflow)
+	s.appleWarned = ratelimit.NewBucket(maxGateKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.tlsGate = ratelimit.NewBucket(4, tlsAskAll, tlsAskAll, now).OnFull(ratelimit.Overflow)
 	s.tlsNameGate = ratelimit.NewBucket(maxGateKeys, tlsAskPerName, tlsAskPerName, now).OnFull(ratelimit.Overflow)
 	s.hookPool, s.appPool = make(chan struct{}, hookReaders), make(chan struct{}, appReaders)

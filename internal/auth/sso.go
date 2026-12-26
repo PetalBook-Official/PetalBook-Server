@@ -1885,7 +1885,7 @@ func (s *Service) claimWaiting(ctx context.Context, rt *providerRT, c claimed, e
 			return err
 		}
 		if err := store.InsertLink(ctx, q, store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: u.ID, Subject: c.subject, Email: c.email, EmailTrusted: true,
-			SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now()}); err != nil {
+			SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now(), Tokens: c.tokens}); err != nil {
 			return err
 		}
 		if err := store.SetEmailRowVerified(ctx, q, u.ID, row.Email, true, store.VerifiedByProvider(c.provider)); err != nil {

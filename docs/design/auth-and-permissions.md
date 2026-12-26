@@ -224,8 +224,14 @@ is logged. A link made again meanwhile ends the job. No list shows these jobs.
 only its signature counts. When they ended the consent or deleted the Apple Account, the tokens go,
 and the sessions and devices signed in through Apple end. With another way to sign in, the link goes
 too. Without one it stays: Apple gives the same subject when they allow it again, which opens
-their account instead of making a second one. No text is touched. An event older than the last
-sign-in with Apple does nothing.
+their account instead of making a second one. Who deleted the Apple Account cannot do that: the
+audit row names the event, and the server's log says that nothing else signs them in. No text is
+touched. An event older than the last sign-in with Apple does nothing.
+
+A link that an organization's rule made (`scoped`) opens no session for the whole account, so it is
+not another way, here as when a person removes a method. Events that Apple signed have the limit of
+the hooks' shared senders (1200 a minute for an address); what is not Apple's has 60, and an address
+over a limit is logged.
 
 The same events tell when the forwarding of a hidden address is switched. While it is off the
 address is `undeliverable`, and the queue drops what is addressed to it (`unwanted`), so that a
