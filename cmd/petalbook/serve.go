@@ -39,8 +39,10 @@ import (
 	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/githubapp"
 	"petalbook.app/server/internal/hostname"
+	"petalbook.app/server/internal/ipplaces"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/secret"
+	"petalbook.app/server/internal/secrets"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
@@ -407,6 +409,21 @@ func parsePublicURL(raw string) (string, error) {
 	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), nil
 }
 
+// hasPublicHost says the public URL is one of another host than this machine:
+// only such a server fetches the address database by itself, so that a server
+// started for tests or development reaches nothing.
+func hasPublicHost(publicURL string) bool {
+	u, err := url.Parse(publicURL)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return !ip.Unmap().IsLoopback() && !ip.IsUnspecified()
+	}
+	return host != "localhost" && !strings.HasSuffix(host, ".localhost")
+}
+
 // runServe runs until ctx is cancelled, then stops accepting requests, waits
 // for those in flight, stops the draft sweeper, and flushes the committers so
 // nothing is left uncommitted. Drafts that are not yet applied stay in the
@@ -636,7 +653,18 @@ func runServe(ctx context.Context, c serveConfig) error {
 		todoSched = todos.New(todos.Config{Store: st, Spaces: mgr, Mail: todos.FromAuth(svc), Critical: mgr.Critical, Log: log})
 		mgr.SetTodosWake(func() { todoSched.Wake(time.Time{}) })
 	}
-	handler := api.New(api.Options{Todos: todoSched, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, Apps: cfg.apps, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
+	// The places of addresses: a database in the data directory, fetched in the
+	// background. Without it the server serves, only without places.
+	var places *ipplaces.Service
+	if cfg.accounts {
+		dir := filepath.Join(c.data, "ip-places")
+		if places, err = ipplaces.New(ipplaces.Options{Dir: dir, Settings: settings.Of(st), Secrets: secrets.Of(st, mgr.Secrets()), Query: st.Q(),
+			Automatic: hasPublicHost(cfg.publicURL), Free: func() (uint64, bool) { return api.DiskFree(dir) }, Logger: log}); err != nil {
+			log.Warn("no places of addresses: their database cannot be kept", "error", err)
+			places = nil
+		}
+	}
+	handler := api.New(api.Options{Places: places, Todos: todoSched, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, Apps: cfg.apps, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
 		RestrictHost: loopback, AllowOrigins: cfg.origins, Logger: log, Domains: dom, Avatars: avatar.NewFetcher(c.remoteUnsafe)})
 	var webOpts []webui.Option
 	if svc != nil {
@@ -707,6 +735,9 @@ func runServe(ctx context.Context, c serveConfig) error {
 		run(mgr.RunPull)
 		run(linkTokens.Run)
 		run(dom.Run)
+		if places != nil {
+			run(places.Run)
+		}
 		run(hosts.Run)
 		run(interfaces.Run)
 		run(fgs.RunReload)
@@ -747,6 +778,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	// The API's own background work (bulk jobs) ends before what it works on is
 	// closed: a job cut off here reads as interrupted.
 	handler.Close()
+	places.Close()
 	// Requests are done; commit what is pending before exiting.
 	closeErr := func(what string, err error) {
 		if err != nil {

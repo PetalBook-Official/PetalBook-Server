@@ -27,6 +27,7 @@ import (
 	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/domains"
 	"petalbook.app/server/internal/github"
+	"petalbook.app/server/internal/ipplaces"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/moderation"
 	"petalbook.app/server/internal/oauth"
@@ -196,6 +197,9 @@ type Options struct {
 	// Avatars fetches the picture of an account at a provider when a person
 	// takes it (avatar.NewFetcher; the one that refuses private addresses when nil).
 	Avatars *avatar.Fetcher
+	// Places says where addresses are (accounts mode): the caller runs its
+	// Run. Nil: no database and no online details.
+	Places *ipplaces.Service
 }
 
 type server struct {
@@ -230,6 +234,10 @@ type server struct {
 	featureFault func(tenant, feature string) error
 	// alloc is the sum of the tenants' storage totals, a minute old at most (pressure.go).
 	alloc allocCache
+	// places is where addresses are (nil: none), and detailsGate how often a
+	// person may ask the online provider.
+	places      *ipplaces.Service
+	detailsGate *ratelimit.Bucket
 	// vault is the secrets of the site and of tenants.
 	vault *secrets.Service
 	// quota knows which limits apply and notices crossings (accounts mode).
@@ -520,6 +528,8 @@ func New(opt Options) *Handler {
 		// What the drafts name is not unreferenced (attachments no page refers to).
 		opt.Spaces.SetDraftRefs(opt.Drafts.AssetRefs)
 	}
+	s.places = opt.Places
+	s.detailsGate = ratelimit.NewBucket(maxGateKeys, detailsPerMinute, detailsPerMinute, now)
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)
 	s.openGate = ratelimit.NewBucket(maxGateKeys, openPerMinute, openPerWindow, now)
 	s.nameGate = ratelimit.NewBucket(maxGateKeys, namePerMinute, namePerWindow, now)
@@ -1130,6 +1140,9 @@ func (s *server) failAuth(w http.ResponseWriter, e *auth.Error) {
 }
 
 // --- resources --------------------------------------------------------------
+
+// DiskFree is the room left on the disk of dir; false where it cannot be said.
+func DiskFree(dir string) (uint64, bool) { return diskFree(dir) }
 
 // boxOf is the server's box of sealed secrets: the space manager's (nil in
 // single-user mode, which has no secrets to keep).
