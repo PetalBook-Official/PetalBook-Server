@@ -286,7 +286,7 @@ type gateKind struct {
 	until func() time.Time
 }
 
-func (g gateKind) NotBefore(*store.Job) time.Time { return g.until() }
+func (g gateKind) NotBefore(*store.Job, time.Time) time.Time { return g.until() }
 
 // A gated job is not claimed: nothing is written for it while it waits.
 func TestAGatedJobCausesNoWrite(t *testing.T) {

@@ -92,7 +92,9 @@ func (r *moveRun) orLater(ctx context.Context, err error) error {
 	now, j := r.p.Now(), r.resume.j
 	switch {
 	case errors.As(err, &rl) && !rl.Never:
-		return jobs.Later{At: now.Add(max(rl.RetryAfter, time.Minute)), Err: err}
+		// As long as it says and no longer: moves that need one repository would
+		// pass this one meanwhile.
+		return jobs.Later{At: now.Add(max(rl.RetryAfter, time.Second)), Err: err}
 	case errors.As(err, &ce) && ce.Code == connections.CodeRateLimited:
 		return jobs.Later{At: now.Add(max(ce.RetryAfter, time.Minute)), Err: err}
 	case netKind(err) != gitstore.KindOffline && !(ce != nil && ce.Code == connections.CodeUnavailable) && !errors.Is(err, context.DeadlineExceeded):

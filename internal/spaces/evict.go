@@ -1295,6 +1295,10 @@ func (m *Manager) syncDir(dir string) error {
 	return syncDir(dir)
 }
 
+// SyncFS puts everything written to the file system d is on, on the disk;
+// errors.ErrUnsupported where the system has no such call.
+func SyncFS(d *os.File) error { return syncFS(d) }
+
 // flushRepo puts on the disk what was written to the repository at dir: what
 // git and the system leave in memory for a while. d is the directory, opened
 // before anything was written, so that a write that failed since is an error

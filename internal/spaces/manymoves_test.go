@@ -480,7 +480,7 @@ func (e *resumeEnv) pass(d time.Duration, all []*store.Job) {
 			for _, j := range all {
 				got, err := store.GetJob(ctx, e.st.Q(), store.AllTenants(), j.ID)
 				due := err == nil && got.State == store.JobQueued && time.Now().Before(until) &&
-					!got.NotBefore.After(e.clk.Now()) && storageMoveKind{e.m}.NotBefore(got).IsZero()
+					!got.NotBefore.After(e.clk.Now()) && storageMoveKind{e.m}.NotBefore(got, e.clk.Now()).IsZero()
 				if err != nil || got.State == store.JobRunning || due {
 					quiet = 0
 				}

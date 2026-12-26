@@ -646,6 +646,9 @@ func (m *Manager) sweepTargetReposEvery(every time.Duration) {
 		every = m.opt.TargetSweepEvery
 	}
 	ctx := m.closedCtx()
+	if !m.opt.Store.WaitReleased(ctx) {
+		return
+	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
