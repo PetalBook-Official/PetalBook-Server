@@ -487,15 +487,14 @@ func (storageMoveKind) Turn(j *store.Job) string { return j.MadeBy }
 
 // NotBefore holds a move back while its installation may make no repository,
 // so that the moves that wait are not claimed, each to find that out.
-func (k storageMoveKind) NotBefore(j *store.Job) time.Time {
+func (k storageMoveKind) NotBefore(j *store.Job, now time.Time) time.Time {
 	var mp moveParams
 	var cp moveCheckpoint
 	if json.Unmarshal(j.Params, &mp) != nil || mp.Installation == "" {
 		return time.Time{}
 	}
 	_ = json.Unmarshal(j.Result, &cp)
-	now := k.m.opt.Now()
-	if wait := k.m.moveWait(k.m.closedCtx(), j.TenantID, j.ID, mp, cp); wait > 0 {
+	if wait := k.m.moveWait(k.m.closedCtx(), j.TenantID, j.ID, mp, cp, now); wait > 0 {
 		return now.Add(wait)
 	}
 	return time.Time{}
@@ -503,7 +502,7 @@ func (k storageMoveKind) NotBefore(j *store.Job) time.Time {
 
 // moveWait is how long until the move can make the next repository it lacks, at
 // the cap as it is now.
-func (m *Manager) moveWait(ctx context.Context, tenant, job string, mp moveParams, cp moveCheckpoint) time.Duration {
+func (m *Manager) moveWait(ctx context.Context, tenant, job string, mp moveParams, cp moveCheckpoint, now time.Time) time.Duration {
 	owner := tenant
 	if mp.SiteCap {
 		owner = store.SiteOwner
@@ -512,7 +511,7 @@ func (m *Manager) moveWait(ctx context.Context, tenant, job string, mp moveParam
 	if err != nil {
 		perHour = defaultCreatesPerHour // the run finds what is wrong
 	}
-	return m.tgate.creates.wait(mp.Installation, job, cp.lacks(mp) == 0, perHour, m.opt.Now())
+	return m.tgate.creates.wait(mp.Installation, job, cp.lacks(mp) == 0, perHour, now)
 }
 
 // lacks is how many repositories the move has still to make.
@@ -1018,7 +1017,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	if r.resume != nil {
 		var mp moveParams
 		_ = json.Unmarshal(r.resume.j.Params, &mp)
-		if wait := m.moveWait(ctx, pl.TenantID, r.resume.j.ID, mp, r.resume.cp); mp.Installation != "" && wait > 0 {
+		if wait := m.moveWait(ctx, pl.TenantID, r.resume.j.ID, mp, r.resume.cp, m.opt.Now()); mp.Installation != "" && wait > 0 {
 			return &RateLimitedError{Msg: "No more repositories may be made for now.", RetryAfter: wait}
 		}
 	}

@@ -190,9 +190,11 @@ type Turner interface {
 
 // Gate is a Handler that may hold a queued job back without claiming it: it is
 // not started before NotBefore (zero: now). Nothing is written, so a restart
-// asks again.
+// asks again. All the jobs of one scan are asked with the same now: what
+// becomes free meanwhile would go to whoever is asked just then, and not to
+// whose turn it is.
 type Gate interface {
-	NotBefore(j *store.Job) time.Time
+	NotBefore(j *store.Job, now time.Time) time.Time
 }
 
 // Claimer is a Handler that is told of a job as it is claimed, before Run and
@@ -837,6 +839,7 @@ func (r *Runner) dispatch() error {
 		act = slices.DeleteFunc(act, func(j *store.Job) bool { return j.Created.Before(*since) })
 	}
 	r.takeTurns(act)
+	scan := r.opt.Now()
 	var failed error
 	var next time.Time // the earliest time a waiting job is waiting for
 	for _, j := range act {
@@ -856,7 +859,7 @@ func (r *Runner) dispatch() error {
 		at := j.NotBefore
 		if g, ok := h.(Gate); ok {
 			if !r.guard(j, "NotBefore", func() {
-				if t := g.NotBefore(j); t.After(at) {
+				if t := g.NotBefore(j, scan); t.After(at) {
 					at = t
 				}
 			}) {
@@ -864,7 +867,7 @@ func (r *Runner) dispatch() error {
 				continue
 			}
 		}
-		if at.After(r.opt.Now()) {
+		if at.After(scan) {
 			if next.IsZero() || at.Before(next) {
 				next = at
 			}

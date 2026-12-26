@@ -651,7 +651,7 @@ type claimKind struct {
 
 func (c claimKind) Claimed(j *store.Job) { c.has.Store(&j.ID) }
 
-func (c claimKind) NotBefore(*store.Job) time.Time {
+func (c claimKind) NotBefore(*store.Job, time.Time) time.Time {
 	if c.has.Load() != nil {
 		return c.now().Add(time.Hour)
 	}
@@ -675,4 +675,43 @@ func TestAClaimIsToldBeforeTheNextJobIsAsked(t *testing.T) {
 		t.Fatalf("running %s; want A alone", got)
 	}
 	f.finish("A")
+}
+
+// lateKind is free from a time on that comes while the second job is asked.
+type lateKind struct {
+	turnKind
+	asked *atomic.Int32
+	clk   *clock
+	from  time.Time
+}
+
+func (l lateKind) NotBefore(_ *store.Job, now time.Time) time.Time {
+	if l.asked.Add(1) == 2 {
+		l.clk.add(time.Second)
+	}
+	return l.from
+}
+
+// What becomes free while the jobs are asked goes to the one whose turn it is,
+// in the next scan, and not to the one that was asked just then.
+func TestAScanAsksAllJobsWithOneTime(t *testing.T) {
+	t.Parallel()
+	f := newFix(t, storetest.Open(t, "sqlite"), Class{Name: "late", PerServer: 1}, nil)
+	f.r.Register("late", lateKind{turnKind{f.k}, new(atomic.Int32), f.clk, f.clk.Now().Add(time.Second)})
+	for _, id := range []string{"A1", "B1"} {
+		if _, err := f.r.Enqueue(context.Background(), store.Job{ID: id, TenantID: store.DefaultTenantID, Kind: "late", MadeBy: id[:1]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.r.dispatch()
+	if got := f.running(); got != "" {
+		t.Fatalf("running %s, before its time", got)
+	}
+	f.r.dispatch()
+	if got := f.running(); got != "A1" {
+		t.Fatalf("running %s; want A1, whose turn it is", got)
+	}
+	f.finish("A1")
+	f.r.dispatch()
+	f.finish("B1")
 }
