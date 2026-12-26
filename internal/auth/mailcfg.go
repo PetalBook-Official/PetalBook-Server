@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/net/idna"
+
 	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/ratelimit"
@@ -35,6 +37,22 @@ type mailStored struct {
 	From     string `json:"from"`
 	FromName string `json:"fromName"`
 	ReplyTo  string `json:"replyTo"`
+}
+
+// mailHello is the name the server gives in EHLO: the host of its public URL, an address in brackets. "" leaves the
+// mailer's own, localhost, which some relays refuse (Google's then offers no STARTTLS).
+func mailHello(host string) string {
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.To4() == nil {
+			return "[IPv6:" + ip.String() + "]"
+		}
+		return "[" + ip.String() + "]"
+	}
+	name, err := idna.Lookup.ToASCII(host)
+	if err != nil || name == "localhost" {
+		return ""
+	}
+	return name
 }
 
 func defaultMail() mailStored { return mailStored{Port: 587, Security: mail.StartTLS} }

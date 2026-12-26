@@ -492,6 +492,9 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	if mo.Logger == nil {
 		mo.Logger = cfg.Logger
 	}
+	if mo.Hello == "" {
+		mo.Hello = mailHello(s.publicHost())
+	}
 	s.mail = mail.New(mo)
 	s.mail.SetEnded(s.mailEnded)
 	s.mail.SetClaim(s.mailClaimed)
