@@ -405,7 +405,7 @@ func (s *Service) State(ctx context.Context) (State, error) {
 		}
 	}
 	if out.Automatic == "on" && !s.running {
-		next := stamp(s.nextLocked(c.source))
+		next := stamp(s.nextLocked(c.source, s.now()))
 		out.NextTry = &next
 	}
 	return out, nil
