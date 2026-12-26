@@ -1,7 +1,7 @@
 # The word filter's own list, English (Core's docs/design/moderation.md, 7.2). One entry a line:
 #   entry  # category: why it has no innocent use        (refused)
 #   entry  # category, flag: why it is looked at         (published, and reported)
-# reviewed: no
+# reviewed: yes
 #
 # The rule for adding an entry:
 #  1. It has no innocent meaning in any register, nor as the name of a place, a family, a product or a procedure. One
