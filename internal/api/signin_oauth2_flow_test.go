@@ -286,11 +286,11 @@ func TestOAuth2EmailTrust(t *testing.T) {
 		g.users["nopath"] = discordUser(99, "nopath", "nopath@example.test", true)
 		admin := a.setup("kazuha", pw)
 		admin.putSetting("registration.mode", "open").want(t, 200, "")
-		// Path set, the site does not trust the provider's addresses: unverified.
+		// Path set, the site does not trust the provider's addresses: not stored.
 		admin.do("POST", "/api/admin/providers", g.body("disco", nil)).want(t, 201, "")
 		c := a.newClient("")
 		g.signIn(t, c, "disco", "ver", nil)
-		if u := c.do("GET", "/api/session", nil).user(); u["emailVerified"] != false || u["email"] != "ver@example.test" {
+		if u := c.do("GET", "/api/session", nil).user(); u["emailVerified"] != false || u["email"] != "" {
 			t.Fatal(u)
 		}
 		// Trusted, and the answer is true or "true": verified.
@@ -314,7 +314,7 @@ func TestOAuth2EmailTrust(t *testing.T) {
 		admin.do("POST", "/api/admin/providers", b).want(t, 201, "")
 		c = a.newClient("")
 		g.signIn(t, c, "nop", "nopath", nil)
-		if u := c.do("GET", "/api/session", nil).user(); u["emailVerified"] != false || u["email"] != "nopath@example.test" {
+		if u := c.do("GET", "/api/session", nil).user(); u["emailVerified"] != false || u["email"] != "" {
 			t.Fatal(u)
 		}
 

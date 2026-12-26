@@ -208,7 +208,7 @@ func TestOIDCSetupCreatesTheAdministrator(t *testing.T) {
 		}
 		s := c.do("GET", "/api/session", nil).want(t, 200, "")
 		u := s.user()
-		if u["username"] != "alice" || u["name"] != "Alice A" || u["role"] != "admin" || u["email"] != "alice@example.test" || u["emailVerified"] != false || s.body["setup"] != false {
+		if u["username"] != "alice" || u["name"] != "Alice A" || u["role"] != "admin" || u["email"] != "" || u["emailVerified"] != false || s.body["setup"] != false {
 			t.Fatal(s.raw)
 		}
 		c.personalSpace()

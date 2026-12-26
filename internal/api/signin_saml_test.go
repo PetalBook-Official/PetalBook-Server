@@ -89,7 +89,7 @@ func TestSAMLSignIn(t *testing.T) {
 			t.Fatalf("%d %s %s", r.code, r.resp.Header.Get("Location"), r.raw)
 		}
 		u := c.do("GET", "/api/session", nil).user()
-		if u["name"] != "Saml Person" || u["email"] != "saml.person@example.test" || u["emailVerified"] != false || u["role"] != "member" {
+		if u["name"] != "Saml Person" || u["email"] != "" || u["emailVerified"] != false || u["role"] != "member" {
 			t.Fatal(u)
 		}
 		acct := c.do("GET", "/api/account/links", nil).want(t, 200, "")

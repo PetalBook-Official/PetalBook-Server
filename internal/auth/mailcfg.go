@@ -326,18 +326,57 @@ const (
 	mailCapPerCaller  = 5
 )
 
-// mailSlot spends one message of the address's allowance and of the caller's
-// (ip may be "" for a message nobody's address caused). false: nothing may be sent.
+// The counts of mail to an address, each of its own so that one kind of request
+// neither uses up nor shows what another did.
+const (
+	// mailTo counts what is sent to an address for a registration, an
+	// invitation, or somebody who wants to prove it.
+	mailTo = "to:"
+	// askedReset and askedCode count what was typed to ask for a reset or a
+	// sign-in code. Most of it may mail nothing, so it must not take from mailTo:
+	// anyone could keep an address from registering.
+	askedReset = "ask-reset:"
+	askedCode  = "ask-code:"
+	// heldBy counts mail that only the holder of an account is sent. No request
+	// for a typed address may be charged to it: whoever made one could read in
+	// their own allowance that the address had been sent some, and so has an
+	// account.
+	heldBy = "held:"
+)
+
+// mailSlot spends one message of the address's allowance (mailTo) and of the
+// caller's (ip may be "" for a message nobody's address caused). false: nothing
+// may be sent.
 func (s *Service) mailSlot(email, ip string) (time.Duration, bool) {
+	return s.takeMail(mailTo, email, ip)
+}
+
+// takeMail is mailSlot in one of the counts of an address.
+func (s *Service) takeMail(count, email, ip string) (time.Duration, bool) {
 	key, ok := store.EmailKey(email)
 	if !ok {
 		key = email
 	}
-	to := ratelimit.Cost{Key: "to:" + key, Limit: mailCapPerAddress}
+	to := ratelimit.Cost{Key: count + key, Limit: mailCapPerAddress}
 	if ip == "" {
 		return s.mailCaps.TakeAll(to)
 	}
 	return s.mailCaps.TakeAll(to, ratelimit.Cost{Key: "by:" + ip, Limit: mailCapPerCaller})
+}
+
+// holderSlot is mailSlot for a message to an address because an account holds
+// it, or held it until now (heldBy).
+func (s *Service) holderSlot(email, ip string) (time.Duration, bool) {
+	return s.takeMail(heldBy, email, ip)
+}
+
+// resetSlot holds the reset messages of a mailbox to its hour's allowance,
+// however it was asked for (by the address or a username). The count is its
+// own, which no other request meets: moving a count that a typed address is
+// charged to would tell which username an address belongs to.
+func (s *Service) resetSlot(email string) bool {
+	_, ok := s.takeMail("reset:", email, "")
+	return ok
 }
 
 // UseUsage gives the service the meter that counts the mail of each tenant.
