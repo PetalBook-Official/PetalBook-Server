@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -213,7 +212,7 @@ func (m *Manager) InviteAddress(ctx context.Context, h *Handle, actor store.User
 
 func (m *Manager) newAddressInvite(h *Handle, actorID string, a Address, role string) store.ShareInvite {
 	now := m.opt.Now()
-	return store.ShareInvite{ID: page.NewID(now), SpaceID: h.Info.ID, Email: a.Email, EmailKey: a.Key, Edit: role == perm.Editor, By: actorID,
+	return store.ShareInvite{ID: store.NewRowID(now), SpaceID: h.Info.ID, Email: a.Email, EmailKey: a.Key, Edit: role == perm.Editor, By: actorID,
 		Created: now.UnixMilli(), Expires: now.Add(store.InviteLifetime).UnixMilli()}
 }
 

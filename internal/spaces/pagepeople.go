@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -410,7 +409,7 @@ func (m *Manager) AddPagePeople(ctx context.Context, actorID string, h *Handle, 
 			}
 		}
 		for _, a := range mails {
-			row, fresh, changed, err := store.PutPageInvite(ctx, q, store.ShareInvite{ID: page.NewID(m.opt.Now()), SpaceID: k.space, PageID: k.page, Email: a.Email, EmailKey: a.Key, Edit: edit, By: actorID}, m.opt.Now())
+			row, fresh, changed, err := store.PutPageInvite(ctx, q, store.ShareInvite{ID: store.NewRowID(m.opt.Now()), SpaceID: k.space, PageID: k.page, Email: a.Email, EmailKey: a.Key, Edit: edit, By: actorID}, m.opt.Now())
 			if err != nil {
 				return err
 			}
