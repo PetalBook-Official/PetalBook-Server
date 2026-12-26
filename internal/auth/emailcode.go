@@ -316,7 +316,11 @@ func (s *Service) EmailCodeBegin(ctx context.Context, p EmailCodeParams) (time.T
 		return time.Time{}, nil, retryAfter(wait)
 	}
 	at := s.now().UTC()
-	s.afterAnswer(ctx, "sign-in code", func(ctx context.Context) error { return s.emailCodeFor(ctx, p, email, key, at) })
+	// The address's allowance and the caller's, before anything is looked up:
+	// what is left of them never tells whether an account was there.
+	if _, ok := s.mailSlot(email, p.IP); ok {
+		s.afterAnswer(ctx, "sign-in code", func(ctx context.Context) error { return s.emailCodeFor(ctx, p, email, key, at) })
+	}
 	return at.Add(emailCodeTTL), nil, nil
 }
 
@@ -381,13 +385,11 @@ func (s *Service) emailCodeFor(ctx context.Context, p EmailCodeParams, email, ke
 }
 
 // mailCode mails a new code (it replaces the address's earlier one) when the
-// address and the caller have a message left this hour, and audits it.
+// address has a code left today, and audits it. EmailCodeBegin has spent the
+// hour's allowances.
 func (s *Service) mailCode(ctx context.Context, kind, to, asked, key, lang, ip string, at time.Time, u *store.User) error {
 	day := ratelimit.Cost{Key: "d:" + key, Limit: emailCodePerDay}
 	if _, ok := s.codeDaily.Allows(day); !ok {
-		return nil
-	}
-	if _, ok := s.mailSlot(to, ip); !ok {
 		return nil
 	}
 	s.codeDaily.TakeAll(day)

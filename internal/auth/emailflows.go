@@ -214,7 +214,8 @@ type RegisterParams struct {
 func closedErr() *Error { return coded(403, "registration_closed", "Registration is not open.") }
 
 // Register takes a registration. It answers nil whether or not a message goes
-// out (see docs/api.md): the caller says 202 either way.
+// out (see docs/api.md): the caller says 202 either way, and what depends on
+// who holds the address runs after the answer.
 func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	// 1. the address's requests this minute
 	if err := s.allow(ctx, p.IP); err != nil {
@@ -347,10 +348,6 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		return err
 	}
 	lang := s.mailLang(ctx, p.TenantID, nil, p.Lang)
-	decoy, exists, err := s.heldAddress(ctx, email)
-	if err != nil {
-		return err
-	}
 	// The address's allowance, then the registration is stored, whether or not
 	// the address has an account: for one that has, it is a decoy whose link is
 	// never sent, so the work and the answer are the same either way.
@@ -365,16 +362,30 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	if !org {
 		s.chargeMail(p.TenantID)
 	}
+	// The holder of the address is looked up after the answer, so that neither
+	// the answer nor its time depends on it. send is the message of an address
+	// nobody holds.
+	forHolder := func(send func(context.Context)) {
+		s.afterAnswer(ctx, "registration", func(ctx context.Context) error {
+			decoy, exists, err := s.heldAddress(ctx, email)
+			switch {
+			case err != nil:
+				return err
+			case exists != nil:
+				return s.mailExisting(ctx, *exists, lang, p.IP)
+			case !decoy:
+				send(ctx)
+			}
+			return nil
+		})
+	}
 	if capped {
 		// Nothing is held: not even the slug.
-		if exists != nil {
-			return s.mailExisting(ctx, *exists, lang, p.IP)
-		}
-		if !decoy {
+		forHolder(func(context.Context) {
 			if err := s.sendMail("", mail.KindRegisterOrgRefused, lang, email, mail.Vars{Org: orgName}); err != nil {
 				s.log.Warn("could not queue a message", "reason", err.Error())
 			}
-		}
+		})
 		return nil
 	}
 	// What the person agrees to by registering: the versions in force of every layer that applies to them.
@@ -403,26 +414,22 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		}
 		return err
 	}
-	if exists != nil {
-		return s.mailExisting(ctx, *exists, lang, p.IP)
-	}
-	if decoy {
-		return nil
-	}
-	kind := mail.KindRegister
-	switch {
-	case org:
-		kind = mail.KindRegisterOrg
-	case joinMode == store.JoinModeRequest || p.TenantID != store.DefaultTenantID && s.approvalOn(ctx, p.TenantID):
-		kind, orgName = mail.KindRegisterJoinRequest, s.tenantName(p.TenantID)
-	case !org && s.approvalOn(ctx, p.TenantID):
-		kind = mail.KindRegisterJoinRequest // the site's own, held for its administrators: no organisation named
-	case joining:
-		kind, orgName = mail.KindRegisterJoin, s.tenantName(p.TenantID)
-	}
-	if err := s.sendMail("", kind, lang, email, mail.Vars{Org: orgName, Link: s.linkIn(p.TenantID, "/register/confirm", tok), Hours: 24}); err != nil {
-		s.log.Warn("could not queue a registration message", "reason", err.Error())
-	}
+	forHolder(func(ctx context.Context) {
+		kind := mail.KindRegister
+		switch {
+		case org:
+			kind = mail.KindRegisterOrg
+		case joinMode == store.JoinModeRequest || p.TenantID != store.DefaultTenantID && s.approvalOn(ctx, p.TenantID):
+			kind, orgName = mail.KindRegisterJoinRequest, s.tenantName(p.TenantID)
+		case !org && s.approvalOn(ctx, p.TenantID):
+			kind = mail.KindRegisterJoinRequest // the site's own, held for its administrators: no organisation named
+		case joining:
+			kind, orgName = mail.KindRegisterJoin, s.tenantName(p.TenantID)
+		}
+		if err := s.sendMail("", kind, lang, email, mail.Vars{Org: orgName, Link: s.linkIn(p.TenantID, "/register/confirm", tok), Hours: 24}); err != nil {
+			s.log.Warn("could not queue a registration message", "reason", err.Error())
+		}
+	})
 	return nil
 }
 
@@ -529,6 +536,7 @@ func (s *Service) emailReleased(ctx context.Context, r store.Released, to store.
 // mailExisting tells an account's stored address, never the address typed,
 // that it already has an account, with a link to reset the password (or to
 // sign in with the provider). The caller has spent the address's allowance.
+// It runs after the answer of a registration.
 //
 // It sends without counting: Register has charged the request already.
 func (s *Service) mailExisting(ctx context.Context, u store.User, lang, ip string) error {
@@ -879,6 +887,16 @@ func (s *Service) Forgot(ctx context.Context, p ForgotParams) error {
 	if login == "" || len(login) > 254 {
 		return errf(Invalid, "Login is a username or an email address.")
 	}
+	// The caller's allowance, and that of what was typed, before anything is
+	// looked up: what is left of them never tells whether an account was there.
+	// An address and a username never share a key (no address starts with "@").
+	typed := login
+	if !typedAddress(login) {
+		typed = "@" + strings.ToLower(strings.TrimPrefix(login, "@"))
+	}
+	if _, ok := s.mailSlot(typed, p.IP); !ok {
+		return nil
+	}
 	// Everything that depends on whether the login names an account (the
 	// lookup, the link, the audit row, the message) runs after the answer, so
 	// the time to answer is the same for a known address and an unknown one.
@@ -925,7 +943,7 @@ func (s *Service) forgotFor(ctx context.Context, p ForgotParams, login string) e
 		return nil
 	}
 	to := accounts[0].Email
-	if _, ok := s.mailSlot(to, p.IP); !ok {
+	if !s.resetSlot(to) {
 		return nil
 	}
 	lang := s.mailLang(ctx, p.TenantID, &accounts[0], p.Lang)

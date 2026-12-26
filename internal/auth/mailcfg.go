@@ -340,6 +340,19 @@ func (s *Service) mailSlot(email, ip string) (time.Duration, bool) {
 	return s.mailCaps.TakeAll(to, ratelimit.Cost{Key: "by:" + ip, Limit: mailCapPerCaller})
 }
 
+// resetSlot holds the reset messages of a mailbox to its hour's allowance,
+// however it was asked for (by the address or a username). The count is its
+// own, which no other request meets: moving the address's allowance here would
+// tell which username an address belongs to.
+func (s *Service) resetSlot(email string) bool {
+	key, ok := store.EmailKey(email)
+	if !ok {
+		key = email
+	}
+	_, ok = s.mailCaps.TakeAll(ratelimit.Cost{Key: "reset:" + key, Limit: mailCapPerAddress})
+	return ok
+}
+
 // UseUsage gives the service the meter that counts the mail of each tenant.
 func (s *Service) UseUsage(m *usage.Meter) { s.meter.Store(m) }
 

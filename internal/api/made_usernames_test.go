@@ -89,7 +89,7 @@ func TestEveryWayInMakesTheUsernameFromTheName(t *testing.T) {
 		u = root.do("POST", adminUsers, map[string]any{"name": "Li Wen", "email": "secret.admin@example.test"}).want(t, 201, "").user()
 		check("administrator", u["id"].(string))
 
-		root.do("POST", "/api/admin/providers", idp.providerBody("soc", map[string]any{"enabled": true, "class": "social"})).want(t, 201, "")
+		root.do("POST", "/api/admin/providers", idp.providerBody("soc", map[string]any{"enabled": true, "class": "social", "mergeVerifiedEmail": true})).want(t, 201, "")
 		for _, who := range []string{"li", "bare", "mailname"} {
 			if loc := idp.signIn2(t, a.newClient(""), "soc", who, nil); loc != "/" {
 				t.Fatal(who, loc)

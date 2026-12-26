@@ -1,0 +1,175 @@
+package api_test
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/auth/testidp"
+	"petalbook.app/server/internal/mail"
+	"petalbook.app/server/internal/store"
+)
+
+// What anyone may type (an address, a username) is charged to its allowance of
+// mail and to the caller's before anything is looked up, so that no allowance
+// tells whether an account was there (docs/api.md, "Password reset").
+
+func TestAResetChargesWhatWasTypedWhoeverHoldsIt(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		verifiedUser(t, a, "tang", "tang@example.test")
+		sent := func(addr string, want int) {
+			t.Helper()
+			a.auth.WaitAfterAnswer()
+			if want > 0 {
+				for end := time.Now().Add(5 * time.Second); countTo(srv, addr) < want && time.Now().Before(end); {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			settle()
+			if n := countTo(srv, addr); n != want {
+				t.Fatalf("%d messages to %s, want %d", n, addr, want)
+			}
+		}
+		// The caller: five resets for nobody use up its five.
+		for i := range 5 {
+			forgot(a.newClient("198.51.100.20"), fmt.Sprintf("nobody%d@example.test", i)).want(t, 202, "")
+		}
+		forgot(a.newClient("198.51.100.20"), "tang").want(t, 202, "")
+		sent("tang@example.test", 0)
+		// An address: three resets before anybody has it use up its three.
+		for i := range 3 {
+			forgot(a.newClient(fmt.Sprintf("203.0.113.%d", i+1)), "Late@Example.test").want(t, 202, "")
+		}
+		a.auth.WaitAfterAnswer()
+		verifiedUser(t, a, "late", "late@example.test")
+		forgot(a.newClient("203.0.113.10"), "late@example.test").want(t, 202, "")
+		sent("late@example.test", 0)
+		// A username, the same.
+		for i := range 3 {
+			forgot(a.newClient(fmt.Sprintf("203.0.113.%d", i+20)), []string{"Later", "@later", "later"}[i]).want(t, 202, "")
+		}
+		a.auth.WaitAfterAnswer()
+		verifiedUser(t, a, "later", "later@example.test")
+		forgot(a.newClient("203.0.113.30"), "later").want(t, 202, "")
+		sent("later@example.test", 0)
+		// The name and the address together still mail an account three times an hour.
+		verifiedUser(t, a, "both", "both@example.test")
+		for i := range 3 {
+			forgot(a.newClient(fmt.Sprintf("203.0.113.%d", i+40)), "both").want(t, 202, "")
+			forgot(a.newClient(fmt.Sprintf("203.0.113.%d", i+50)), "both@example.test").want(t, 202, "")
+		}
+		sent("both@example.test", 3)
+	})
+}
+
+func TestASignInCodeChargesTheAddressTypedWhoeverHoldsIt(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		verifiedUser(t, a, "tang", "tang@example.test")
+		none := func(addr string) {
+			t.Helper()
+			a.auth.WaitAfterAnswer()
+			settle()
+			if n := countTo(srv, addr); n != 0 {
+				t.Fatalf("%d messages to %s", n, addr)
+			}
+		}
+		for i := range 5 {
+			codeBegin(a.newClient("198.51.100.20"), fmt.Sprintf("nobody%d@example.test", i)).want(t, 202, "")
+		}
+		codeBegin(a.newClient("198.51.100.20"), "tang@example.test").want(t, 202, "")
+		none("tang@example.test")
+		for i := range 3 {
+			codeBegin(a.newClient(fmt.Sprintf("203.0.113.%d", i+1)), "late@example.test").want(t, 202, "")
+			a.clock.Advance(61 * time.Second)
+		}
+		a.auth.WaitAfterAnswer()
+		verifiedUser(t, a, "late", "late@example.test")
+		codeBegin(a.newClient("203.0.113.10"), "late@example.test").want(t, 202, "")
+		none("late@example.test")
+	})
+}
+
+// The answer to a registration waits for nothing that depends on who holds the
+// address: the "you already have an account" message is made after it.
+func TestARegistrationAnswersBeforeAnyWorkForTheHolder(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		root.putSetting("registration.mode", "open").want(t, 200, "")
+		verifiedUser(t, a, "tang", "tang@example.test")
+		release := make(chan struct{})
+		auth.FailMail(a.auth, func(kind string) error {
+			if kind == mail.KindRegisterDup || kind == mail.KindRegister {
+				<-release
+			}
+			return nil
+		})
+		var once bool
+		free := func() {
+			if !once {
+				once = true
+				close(release)
+			}
+		}
+		defer free()
+		for i, addr := range []string{"tang@example.test", "new@example.test"} {
+			done := make(chan int, 1)
+			go func() {
+				r := a.newClient(fmt.Sprintf("203.0.113.%d", i+1)).do("POST", "/api/register", map[string]any{
+					"name": "Tang", "email": addr, "password": "a brand new password", "acceptTerms": true, "lang": "en"})
+				done <- r.code
+			}()
+			select {
+			case code := <-done:
+				if code != 202 {
+					t.Fatalf("%s: %d", addr, code)
+				}
+			case <-time.After(5 * time.Second):
+				free()
+				t.Fatalf("%s: the answer waited for the holder's work", addr)
+			}
+		}
+		free()
+		srv.Wait(2)
+	})
+}
+
+// An address a provider does not vouch for is never stored, whether an account
+// holds it or not: the person adds it themselves.
+func TestAnAddressASignInDoesNotVouchForIsNotStored(t *testing.T) {
+	t.Parallel()
+	f := newIDPFor(t, "m")
+	for _, key := range []string{"free", "held"} {
+		f.addUser(key, testidp.Claims{"sub": "s-" + key, "preferred_username": key, "email": key + "@example.test", "email_verified": false, "name": key})
+	}
+	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
+		a.setSetting(t, "registration.mode", "open")
+		admin := a.setup("kazuha", pw)
+		admin.do("POST", "/api/admin/providers", f.providerBody("m", map[string]any{"mergeVerifiedEmail": true})).want(t, 201, "")
+		verifiedUser(t, a, "holder", "held@example.test")
+		for _, key := range []string{"free", "held"} {
+			c := a.newClient("")
+			if loc := f.signIn2(t, c, "m", key, map[string]any{}); loc != "/" {
+				t.Fatalf("%s: %s", key, loc)
+			}
+			if u := c.do("GET", "/api/session", nil).want(t, 200, "").user(); u["email"] != nil && u["email"] != "" {
+				t.Fatalf("%s: %v", key, u["email"])
+			}
+			if _, err := store.EmailOwner(context.Background(), a.st.Q(), key+"@example.test"); key == "free" && err == nil {
+				t.Fatalf("%s: the address has an owner", key)
+			}
+		}
+	})
+}
