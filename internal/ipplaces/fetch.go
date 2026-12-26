@@ -155,8 +155,8 @@ func (s *Service) tick(ctx context.Context) {
 		return
 	}
 	if !forced {
-		auto := s.opt.Automatic && c.update
-		if !auto || !changed && s.now().Before(s.nextLocked(c.source)) {
+		auto, now := s.opt.Automatic && c.update, s.now()
+		if !auto || !changed && now.Before(s.nextLocked(c.source, now)) {
 			s.mu.Unlock()
 			return
 		}
@@ -166,11 +166,11 @@ func (s *Service) tick(ctx context.Context) {
 	s.fetch(ctx, c, forced)
 }
 
-// nextLocked is when source is next due by itself.
-func (s *Service) nextLocked(source string) time.Time {
+// nextLocked is when source is next due by itself, now being now: one reading
+// of the clock for the question and the answer, or what is due never is.
+func (s *Service) nextLocked(source string, now time.Time) time.Time {
 	st, spec := s.st, sourceSpec{}
 	spec, _ = specOf(source)
-	now := s.now()
 	next := now
 	switch {
 	case st.Error != "" && st.TrySource == source:
