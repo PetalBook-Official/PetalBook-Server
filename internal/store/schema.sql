@@ -1041,6 +1041,18 @@ CREATE INDEX share_invites_email ON share_invites(email_key, expires);
 CREATE INDEX share_invites_expires ON share_invites(expires);
 CREATE INDEX share_invites_by ON share_invites(invited_by);
 
+-- The invitation mails of an address (to spaces, pages and organisations), and whether it refused them. key_hash is a
+-- MAC of the EmailKey with a key of the server's (secret.Box.Derive), so the table alone does not tell an address, not
+-- even by guessing. day is the days since 1970 (UTC), and sent the mails of that day. refused is 1 for an address that
+-- wants none; such a row is kept, the others are swept after two days.
+CREATE TABLE invited_addresses (
+  key_hash TEXT COLLATE "C" PRIMARY KEY,
+  day      BIGINT NOT NULL,
+  sent     BIGINT NOT NULL,
+  refused  BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX invited_addresses_day ON invited_addresses(day) WHERE refused = 0;
+
 -- The notification centre (3.10 part 4). A row is something that happened to one
 -- person: kind says what (see store/notifications.go for the registry), ref the
 -- thing it is about (a space id), payload the facts as JSON (the web app writes

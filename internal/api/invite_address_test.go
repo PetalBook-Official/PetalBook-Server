@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -71,7 +72,8 @@ func TestAnAddressTellsNothingOfItsHolder(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		enableMail(t, f.root, fakeMail(t))
+		srv := fakeMail(t)
+		enableMail(t, f.root, srv)
 		f.root.putSetting("sharing.newPeoplePerHour", 4).want(t, 200, "")
 
 		states := []string{"nobody", "account", "disabled", "binned", "unverified", "admin-marked", "organization", "member", "invited", "blocked-me", "blocked-by-me"}
@@ -114,6 +116,7 @@ func TestAnAddressTellsNothingOfItsHolder(t *testing.T) {
 			case "blocked-by-me":
 				c.blocks(t, holders[state])
 			}
+			counted := mailCount(t, a, store0)
 			var got []string
 			note := func(step string, r result) result {
 				s := same(r, address)
@@ -159,6 +162,7 @@ func TestAnAddressTellsNothingOfItsHolder(t *testing.T) {
 			}
 			a.h.WaitInvitations()
 			note("notices", c.do("GET", "/api/notifications", nil))
+			got = append(got, fmt.Sprintf("the tenant's mail: %d", mailCount(t, a, store0)-counted))
 			var audit []string
 			for _, kind := range []string{"space_member_invited", "space_invite_withdrawn", "members_batch"} {
 				a.auth.FlushAudit(ctxBG)
@@ -205,6 +209,15 @@ func TestAnAddressTellsNothingOfItsHolder(t *testing.T) {
 					t.Errorf("%s is told %d times", state, told)
 				}
 			}
+		}
+		// The mail goes to nobody whom it would not help: two of the three, the third
+		// is over the limit of an inviter.
+		for _, state := range states {
+			want := 2
+			if slices.Contains([]string{"disabled", "binned", "member", "blocked-me"}, state) {
+				want = 0
+			}
+			mails(t, srv, state+"@example.test", want)
 		}
 		for _, state := range []string{"unverified", "admin-marked"} {
 			c := signedIn(t, a, state)

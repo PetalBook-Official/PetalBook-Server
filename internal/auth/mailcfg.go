@@ -329,8 +329,8 @@ const (
 // The counts of mail to an address, each of its own so that one kind of request
 // neither uses up nor shows what another did.
 const (
-	// mailTo counts what is sent to an address for a registration, an
-	// invitation, or somebody who wants to prove it.
+	// mailTo counts what is sent to an address for a registration, or somebody
+	// who wants to prove it. Invitations have their own limits (invitemail.go).
 	mailTo = "to:"
 	// askedReset and askedCode count what was typed to ask for a reset or a
 	// sign-in code. Most of it may mail nothing, so it must not take from mailTo:
@@ -434,8 +434,10 @@ var mailKinds = map[string]mailClass{
 	// (never held back). Neither has a token.
 	mail.KindReportReceived: {false, false, true}, mail.KindModerationNotice: {true, false, true},
 	mail.KindEmailChanged: {true, false, true}, mail.KindEmailAdded: {true, false, true}, mail.KindEmailRemoved: {true, false, true}, mail.KindEmailPrimary: {true, false, true},
-	// A page shared with an address: ordinary mail whose link is the page's plain address.
-	mail.KindPageInvite: {false, false, true},
+	// An address invited to a space or a page: always by the site's sender (an organisation's own server must not
+	// see whom its members invite, nor which of the messages were not sent), held to the tenant's allowance, and kept:
+	// its links are plain addresses and the one that stops such mail, which opens nothing.
+	mail.KindSpaceInvite: {true, false, true}, mail.KindPageInvite: {true, false, true},
 	// An invitation (its link makes a new account: an address any account holds
 	// cannot be invited) and a test.
 	mail.KindInvite: {}, mail.KindTest: {},
@@ -462,7 +464,7 @@ func urgencyOf(kind string) mail.Urgency {
 		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction,
 		mail.KindAccountDeletionScheduled, mail.KindAccountDeletionCanceled, mail.KindAccountDeletionBlocked, mail.KindAccountDeleted:
 		return mail.UrgencyNow
-	case mail.KindInvite, mail.KindPageInvite:
+	case mail.KindInvite, mail.KindSpaceInvite, mail.KindPageInvite:
 		return mail.UrgencySoon
 	}
 	if securityMail(kind) {

@@ -178,6 +178,37 @@ func addressInvitations(ctx context.Context, q Q, where string, args ...any) ([]
 	return out, rows.Err()
 }
 
+// WaitingSpaceInvites are the invitations to spaces that wait for an address
+// (EmailKey) and that whoever holds it could accept now, the last first.
+func WaitingSpaceInvites(ctx context.Context, q Q, key string, now time.Time, limit int) ([]SpaceInvite, error) {
+	return addressInvitations(ctx, q, `i.email_key = ? ORDER BY i.created DESC, i.id DESC LIMIT ?`, ms(now), key, limit)
+}
+
+// WaitingPageInvites are those to pages, for the person who holds the address: not
+// declined, of nobody they blocked, and to no page they are on by name.
+func WaitingPageInvites(ctx context.Context, q Q, userID, key string, now time.Time, limit int) ([]ShareInvite, error) {
+	return shareInvites(ctx, q, `WHERE i.email_key = ? AND i.page_id <> '' AND i.expires > ? AND i.declined = 0 AND `+notSilenced("i")+`
+		AND NOT EXISTS (SELECT 1 FROM page_shares n WHERE n.space_id = i.space_id AND n.page_id = i.page_id AND n.user_id = ?)
+		ORDER BY i.created DESC, i.id DESC LIMIT ?`, key, ms(now), userID, userID, userID, limit)
+}
+
+// InviteMailHelps says whether the mail of an invitation is to be sent: it still
+// waits and was not declined, and its address is not that of an account that is
+// deleted (nobody can register with it), nor held by one that is disabled, that has
+// the space or the page already, or that blocked who invited or who sends it now
+// (by). It is asked after everything that is counted was counted.
+func InviteMailHelps(ctx context.Context, q Q, id, by string, now time.Time) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM share_invites i WHERE i.id = ? AND i.expires > ? AND i.declined = 0
+		AND NOT EXISTS (SELECT 1 FROM user_emails e JOIN users u ON u.id = e.user_id WHERE e.email_key = i.email_key AND e.email_key <> '' AND (u.deleted_at IS NOT NULL
+			OR e.verified = 1 AND e.verified_by <> '`+VerifiedByTenantAdmin+`' AND (u.disabled = 1
+				OR EXISTS (SELECT 1 FROM person_blocks b WHERE b.user_id = u.id AND (b.blocked = i.invited_by OR b.blocked = ?))
+				OR i.page_id = '' AND EXISTS (SELECT 1 FROM space_members x WHERE x.space_id = i.space_id AND x.user_id = u.id)
+				OR i.page_id <> '' AND EXISTS (SELECT 1 FROM page_shares n WHERE n.space_id = i.space_id AND n.page_id = i.page_id AND n.user_id = u.id))))`,
+		id, ms(now), by).Scan(&n)
+	return n == 1, err
+}
+
 // AddressInvitee is who may be told of an invitation: the person who holds the
 // address and could accept it now; ErrNotFound for everybody else, and for an
 // invitation that is gone.

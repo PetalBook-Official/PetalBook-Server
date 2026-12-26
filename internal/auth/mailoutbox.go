@@ -45,6 +45,9 @@ func (s *Service) enqueueKept(route, sender, kind string, msg mail.Message) erro
 // kept in the table runs it on its own, after the queue took the message.
 func (s *Service) enqueueKeptWith(route, sender, kind string, msg mail.Message, also func(q store.Q) error) error {
 	msg.Urgency = urgencyOf(kind)
+	if msg.Unwanted == nil {
+		msg.Unwanted = s.unwanted(kind, msg.To)
+	}
 	plain := func() error {
 		if err := s.mail.EnqueueVia(route, sender, securityMail(kind), msg); err != nil {
 			return err
@@ -57,7 +60,7 @@ func (s *Service) enqueueKeptWith(route, sender, kind string, msg mail.Message, 
 	if !mailKinds[kind].durable {
 		return plain()
 	}
-	if !s.keepable(msg) {
+	if !s.keepable(kind, msg) {
 		s.log.Warn("a notice of a durable kind carries a link other than the sign-in page; it is sent from memory only", "kind", kind)
 		return plain()
 	}
@@ -79,16 +82,16 @@ func (s *Service) enqueueKeptWith(route, sender, kind string, msg mail.Message, 
 
 var urlRE = regexp.MustCompile(`https?://[^\s<>"']+`)
 
-// keepable says whether a message may be written to the database: every address
-// in it is the site's sign-in page, plain (no query, no fragment). So a kind
+// keepable says whether a message of the kind may be written to the database:
+// every address in it is one that keepableLink admits. So a kind
 // that is marked durable and later is given a token link by a caller is sent from
 // memory only, as the token must never sit in the table.
-func (s *Service) keepable(m mail.Message) bool {
+func (s *Service) keepable(kind string, m mail.Message) bool {
 	for _, text := range []string{m.Text, m.HTML} {
 		for _, raw := range urlRE.FindAllString(text, -1) {
-			// A sign-in page of the site or of one of its organisations' hosts.
+			// Of the site or of one of its organisations' hosts.
 			u, err := url.Parse(strings.TrimRight(raw, ".,;:)"))
-			if err != nil || !keepableLink(u) || (u.RawQuery != "" && !isPageInvite(u)) || u.Fragment != "" || !s.servesHost(u) {
+			if err != nil || !keepableLink(kind, u) || !s.servesHost(u) {
 				return false
 			}
 		}

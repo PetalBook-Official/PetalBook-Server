@@ -823,6 +823,7 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 	s.Audit(AuditEvent{Kind: "email_verified", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"email": t.Email, "primary": primary}})
 	// An address of a domain that joins people by itself puts the account in.
 	s.joinByDomain(ctx, u.ID, ip)
+	s.addressProved(ctx, t.Email)
 	return nil
 }
 
@@ -1182,6 +1183,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, password, ip string)
 		s.dropUser(u.ID)
 		u.EmailVerified = true
 		s.cfg.Spaces.UserChanged(ctx, *u)
+		s.addressProved(ctx, t.Email)
 	}
 	s.forgetFailures(ctx, u)
 	by := "user"

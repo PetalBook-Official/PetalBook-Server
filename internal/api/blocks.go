@@ -181,20 +181,11 @@ func (s *server) declineSpaceInvite(c *call) {
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
-// inviteNote is the payload of the notification "invite".
-type inviteNote struct {
-	Space   string `json:"space"`
-	Role    string `json:"role"`
-	By      string `json:"by"`
-	ByID    string `json:"byId"`
-	Invited bool   `json:"invited,omitempty"`
-}
-
 // tellAdded tells a person that they were added to the space, or invited to it.
 // Somebody who blocked the caller gets nothing; an administrator who acts through the
 // administration is not stopped. A failure is only logged: it is done.
 func (s *server) tellAdded(c *call, user, role string, invited bool) {
-	note := inviteNote{c.sp.Info.Name, s.roleLabel(c.r.Context(), role), c.user().Name, c.user().ID, invited}
+	note := spaces.InviteNote{Space: c.sp.Info.Name, Role: s.roleLabel(c.r.Context(), role), By: c.user().Name, ByID: c.user().ID, Invited: invited}
 	by := c.user().ID
 	if c.sp.Info.ViaAdmin {
 		by = ""

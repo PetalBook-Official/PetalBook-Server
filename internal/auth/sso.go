@@ -1851,6 +1851,7 @@ func (s *Service) claimWaiting(ctx context.Context, rt *providerRT, c claimed, e
 	u.EmailVerified = true
 	s.cfg.Spaces.UserChanged(ctx, *u)
 	s.Audit(AuditEvent{Kind: "identity_linked", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "sso_claim"}})
+	s.addressProved(ctx, row.Email)
 	return u, true, nil
 }
 

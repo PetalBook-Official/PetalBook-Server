@@ -62,9 +62,14 @@ func (s *Service) MailBusy(ctx context.Context, tenant string) bool {
 // unwanted is what the queue asks before each attempt to send a message of the kind to the address (mail.Message.Unwanted),
 // nil for a kind that is always sent. A reminder is not sent to a person whose account's deletion waits: its link leads
 // to a sign-in, and signing in cancels the deletion. The scheduler makes no email for such a person; this is for the
-// one already made when they asked. When the database cannot say, the reminder is sent.
+// one already made when they asked. When the database cannot say, the reminder is sent. An invitation is not sent to an
+// address that has refused such mail since it was queued.
 func (s *Service) unwanted(kind, to string) func(context.Context) bool {
-	if kind != mail.KindTodoReminder {
+	switch kind {
+	case mail.KindSpaceInvite, mail.KindPageInvite, mail.KindInvite:
+		return func(ctx context.Context) bool { return s.invitesRefused(ctx, to) }
+	case mail.KindTodoReminder:
+	default:
 		return nil
 	}
 	return func(ctx context.Context) bool {
@@ -108,7 +113,7 @@ func (s *Service) PrepareMail(ctx context.Context, tenant, kind, lang, to string
 	}
 	m.Unwanted, m.Urgency = s.unwanted(kind, to), urgencyOf(kind)
 	n := &PreparedMail{s: s, route: route, owner: tenant, msg: m, release: release}
-	if mailKinds[kind].durable && s.keepable(m) {
+	if mailKinds[kind].durable && s.keepable(kind, m) {
 		n.msg.ID = s.newRowID()
 		n.row = &store.MailOutboxRow{ID: n.msg.ID, Kind: kind, Route: route, Owner: tenant, To: m.To, Subject: m.Subject, Text: m.Text, HTML: m.HTML, FromName: m.FromName, Queued: s.now()}
 	}
@@ -118,15 +123,17 @@ func (s *Service) PrepareMail(ctx context.Context, tenant, kind, lang, to string
 // todoLinkPath matches the paths of the links a reminder email carries: a page of a space, and the to-do list.
 var todoLinkPath = regexp.MustCompile(`^/(todos|s/[A-Za-z0-9_-]+/p/[A-Za-z0-9_-]+)$`)
 
-// isPageInvite says whether an address is a page's with the mark of an invitation, which is no secret.
-func isPageInvite(u *url.URL) bool {
-	return u.RawQuery == "invited=1" && todoLinkPath.MatchString(u.Path) && strings.HasPrefix(u.Path, "/s/")
-}
-
-// keepableLink says whether a path of an address in a message that is kept in the database is one that carries nothing
-// secret: the sign-in page, or a link of a reminder (see todoLinkPath). The caller has already checked that it has no
-// query and no fragment.
-func keepableLink(u *url.URL) bool {
+// keepableLink says whether an address in a message of the kind that is kept in the database carries nothing secret: the
+// sign-in page, or a link of a reminder (see todoLinkPath), with no query and no fragment. An invitation to a space or a
+// page has the list of spaces or the page with a mark, and the link that stops such mail to the address: its token is
+// good for that alone, is in every such message, and does not end.
+func keepableLink(kind string, u *url.URL) bool {
+	if kind == mail.KindSpaceInvite || kind == mail.KindPageInvite {
+		if u.Path == mailStopPath {
+			return u.RawQuery == ""
+		}
+		return u.RawQuery == "invited=1" && u.Fragment == "" && (u.Path == "/spaces" || strings.HasPrefix(u.Path, "/s/") && todoLinkPath.MatchString(u.Path))
+	}
 	// /admin/reports is where reports are read: it names none.
-	return u.Path == "/login" || u.Path == "/admin/reports" || todoLinkPath.MatchString(u.Path)
+	return u.RawQuery == "" && u.Fragment == "" && (u.Path == "/login" || u.Path == "/admin/reports" || todoLinkPath.MatchString(u.Path))
 }

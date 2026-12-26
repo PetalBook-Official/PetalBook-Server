@@ -530,9 +530,16 @@ func TestPageInvitesOfABlockedPerson(t *testing.T) {
 		}
 		silenced := func(id string) bool {
 			t.Helper()
-			on, err := store.SilencedAt(ctx, q, id+"@example.test", "b")
-			noErr(t, err)
-			return on
+			var out [2]bool
+			for n, by := range []string{"b", "c"} { // who invited, and another who sends it again
+				helps, err := store.InviteMailHelps(ctx, q, "HOME"+id, by, blockT0)
+				noErr(t, err)
+				out[n] = !helps
+			}
+			if out[0] != out[1] {
+				t.Fatalf("%s: %v", id, out)
+			}
+			return out[0]
 		}
 		if sees("a") != "HOME ORGS" || sees("f") != "HOME ORGS" || silenced("a") {
 			t.Fatal(sees("a"), sees("f"))
@@ -556,6 +563,28 @@ func TestPageInvitesOfABlockedPerson(t *testing.T) {
 		block(t, st, "a", "b")
 		if silenced("a") {
 			t.Fatal("an address somebody only typed silences who writes to it")
+		}
+		// Nor is one mailed that is on the page, that declined, or whose invitation ended.
+		noErr(t, store.UnblockPerson(ctx, q, "a", "b"))
+		noErr(t, store.SetEmailRowVerified(ctx, q, "a", "a@example.test", true, ""))
+		for _, c := range []struct{ do, undo string }{
+			{`INSERT INTO page_shares(space_id, page_id, user_id, role, shared_by, created) VALUES ('HOME', 'P1', 'a', 'viewer', 'b', 1)`, `DELETE FROM page_shares`},
+			{`UPDATE share_invites SET declined = 1`, `UPDATE share_invites SET declined = 0`},
+			{`UPDATE users SET disabled = 1 WHERE id = 'a'`, `UPDATE users SET disabled = 0 WHERE id = 'a'`},
+			{`UPDATE share_invites SET expires = 1`, ``},
+		} {
+			if silenced("a") {
+				t.Fatal("before: " + c.do)
+			}
+			_, err := q.Exec(ctx, c.do)
+			noErr(t, err)
+			if !silenced("a") {
+				t.Fatal("mailed after: " + c.do)
+			}
+			if c.undo != "" {
+				_, err = q.Exec(ctx, c.undo)
+				noErr(t, err)
+			}
 		}
 	})
 }

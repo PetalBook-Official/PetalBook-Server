@@ -62,12 +62,10 @@ func (s *server) afterInviting(c *call, l []store.ShareInvite) {
 	if len(l) == 0 {
 		return
 	}
-	by, spaceID, name := c.user(), c.sp.Info.ID, c.sp.Info.Name
-	s.invitations.Add(1)
-	started := s.goBg(func(ctx context.Context) {
-		defer s.invitations.Done()
+	by, spaceID, tenant, name, lang := c.user(), c.sp.Info.ID, c.sp.Info.TenantID, c.sp.Info.Name, langOf(c, "")
+	s.afterInvitation(func(ctx context.Context) {
 		q := s.opt.Store.Q()
-		mail := s.auth.MailReadyFor(ctx, store.DefaultTenantID)
+		mail := s.auth.MailEnabled()
 		for n, i := range l {
 			if n > 0 && n%inviteeStep == 0 {
 				select {
@@ -76,28 +74,50 @@ func (s *server) afterInviting(c *call, l []store.ShareInvite) {
 				case <-time.After(inviteePause):
 				}
 			}
-			// The mail of the invitation belongs here. It is counted before anybody
-			// is looked up (on the row, so that "send again" waits its time; then for
-			// the address and in the tenant's day), and it is held back for the same
-			// people as the notice below.
 			if mail {
-				if _, err := store.SendPageInvite(ctx, q, i.ID, s.now()); err != nil {
-					s.log.Warn("could not note the mail of an invitation", "space", spaceID, "error", err)
-				}
+				s.mailInvitation(ctx, by, tenant, lang, i)
 			}
 			user, err := store.AddressInvitee(ctx, q, i.ID, s.now())
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
 			if err == nil {
-				err = store.NotifyUserFrom(ctx, q, by.ID, "", user, store.NotifyInvite, spaceID, inviteNote{name, inviteRole(i.Edit), by.Name, by.ID, true}, s.now())
+				err = store.NotifyUserFrom(ctx, q, by.ID, "", user, store.NotifyInvite, spaceID, spaces.InviteNote{Space: name, Role: inviteRole(i.Edit), By: by.Name, ByID: by.ID, Invited: true}, s.now())
 			}
 			if err != nil {
 				s.log.Warn("could not tell a person of an invitation", "space", spaceID, "error", err)
 			}
 		}
 	})
-	if !started {
+}
+
+// mailInvitation mails a new invitation to a space or a page. It counts on the row
+// first, so that "send again" waits its time, and then as auth.MailInvitation does:
+// nothing the inviter can read says whether the mail went out.
+func (s *server) mailInvitation(ctx context.Context, by store.User, tenant, lang string, i store.ShareInvite) {
+	ok, err := store.SendPageInvite(ctx, s.opt.Store.Q(), i.ID, s.now())
+	if err == nil && ok {
+		err = s.auth.MailInvitation(ctx, tenant, by, i, lang)
+	}
+	if err != nil {
+		s.log.Warn("could not mail an invitation", "space", i.SpaceID, "error", err)
+	}
+}
+
+// mailAgain mails an invitation whose count "send again" has taken, after the answer.
+func (s *server) mailAgain(c *call, i store.ShareInvite) {
+	by, tenant, lang := c.user(), c.sp.Info.TenantID, langOf(c, "")
+	s.afterInvitation(func(ctx context.Context) {
+		if err := s.auth.MailInvitation(ctx, tenant, by, i, lang); err != nil {
+			s.log.Warn("could not mail an invitation", "space", i.SpaceID, "error", err)
+		}
+	})
+}
+
+// afterInvitation is goBg for what follows an invitation of an address.
+func (s *server) afterInvitation(f func(ctx context.Context)) {
+	s.invitations.Add(1)
+	if !s.goBg(func(ctx context.Context) { defer s.invitations.Done(); f(ctx) }) {
 		s.invitations.Done()
 	}
 }
@@ -221,7 +241,7 @@ func (s *server) resendAddress(c *call) {
 		return
 	}
 	ctx := c.r.Context()
-	if !s.auth.MailReadyFor(ctx, store.DefaultTenantID) {
+	if !s.auth.MailEnabled() {
 		writeError(c.w, http.StatusConflict, "mail_not_configured", "This server sends no mail.")
 		return
 	}
@@ -243,7 +263,7 @@ func (s *server) resendAddress(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	// The mail belongs after the answer, as that of a new invitation does.
+	s.mailAgain(c, i)
 	writeJSON(c.w, http.StatusOK, list[0])
 }
 
@@ -254,5 +274,5 @@ type addingResp struct {
 }
 
 func (s *server) addingOf(ctx context.Context) addingResp {
-	return addingResp{s.auth.MailReadyFor(ctx, store.DefaultTenantID), s.auth.RegistrationMode(ctx, store.DefaultTenantID) == settings.RegOpen}
+	return addingResp{s.auth.MailEnabled(), s.auth.RegistrationMode(ctx, store.DefaultTenantID) == settings.RegOpen}
 }

@@ -306,7 +306,7 @@ func TestAnOrganisationOpensItsOwnRegistration(t *testing.T) {
 func TestMailRoutesAreAccountsOnly(t *testing.T) {
 	t.Parallel()
 	want := map[string]bool{"/api/admin/mail": true, "/api/admin/mail/test": true, "/api/register": true, "/api/register/confirm": true, "/api/account/email/verify": true,
-		"/api/email/confirm": true, "/api/password/forgot": true, "/api/password/reset/check": true, "/api/password/reset": true, "/api/users/{id}/password-reset": true}
+		"/api/email/confirm": true, "/api/mail/stop": true, "/api/password/forgot": true, "/api/password/reset/check": true, "/api/password/reset": true, "/api/users/{id}/password-reset": true}
 	seen := map[string]bool{}
 	for _, r := range api.Routes() {
 		if want[r.Pattern] {

@@ -638,6 +638,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 	// old holds what each changed field was, for the audit row (never a password).
 	old := map[string]any{}
 	exemptChanged := false
+	proved := false // the address counts as the person's now
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		// A person of another tenant is no person at all.
 		u, err := store.GetUser(ctx, q, store.ScopeOf(actor), targetID)
@@ -851,6 +852,7 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 					old["emailVerified"], changed["emailVerified"] = u.EmailVerified, verified
 				}
 				u.Email, u.EmailVerified = newEmail, verified
+				proved = verified && vouches
 			}
 		}
 		if patch.RemoteExempt != nil && *patch.RemoteExempt != u.RemoteExempt {
@@ -881,6 +883,9 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 		return nil, err
 	}
 	s.evictUser(targetID, "")
+	if proved {
+		s.addressProved(ctx, out.Email)
+	}
 	if d, ok := changed["disabled"]; ok && d == false {
 		s.forgetRefusals()
 	} else if ok && d == true {
@@ -1150,6 +1155,9 @@ func (s *Service) Sweep(ctx context.Context) {
 		s.log.Warn("could not delete old email tokens", "error", err)
 	}
 	s.sweepMailOutbox(ctx)
+	if err := store.SweepInvitedAddresses(ctx, s.st.Q(), now); err != nil {
+		s.log.Warn("could not sweep the counts of invitation mail", "error", err)
+	}
 }
 
 // PasskeyRequiredOf says whether the person must use a passkey, by themselves

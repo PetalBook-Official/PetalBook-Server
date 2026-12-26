@@ -170,12 +170,13 @@ type ShareInvite struct {
 	Edit                bool
 	By                  string // who invited
 	ByID, ByName        string // their account and its name now, "" when it is gone
+	ByUsername          string
 	Created, Expires    int64
 	Sent, Sends         int64
 	Declined            bool
 }
 
-const shareInviteFrom = `SELECT i.id, i.space_id, i.page_id, i.email, i.email_key, i.role, i.invited_by, COALESCE(b.id, ''), COALESCE(b.name, ''), i.created, i.expires, i.sent, i.sends, i.declined
+const shareInviteFrom = `SELECT i.id, i.space_id, i.page_id, i.email, i.email_key, i.role, i.invited_by, COALESCE(b.id, ''), COALESCE(b.name, ''), COALESCE(b.username, ''), i.created, i.expires, i.sent, i.sends, i.declined
 	FROM share_invites i LEFT JOIN users b ON b.id = i.invited_by AND b.deleted_at IS NULL `
 
 func shareInvites(ctx context.Context, q Q, where string, args ...any) ([]ShareInvite, error) {
@@ -189,7 +190,7 @@ func shareInvites(ctx context.Context, q Q, where string, args ...any) ([]ShareI
 		var i ShareInvite
 		var role string
 		var declined int64
-		if err := rows.Scan(&i.ID, &i.SpaceID, &i.PageID, &i.Email, &i.EmailKey, &role, &i.By, &i.ByID, &i.ByName, &i.Created, &i.Expires, &i.Sent, &i.Sends, &declined); err != nil {
+		if err := rows.Scan(&i.ID, &i.SpaceID, &i.PageID, &i.Email, &i.EmailKey, &role, &i.By, &i.ByID, &i.ByName, &i.ByUsername, &i.Created, &i.Expires, &i.Sent, &i.Sends, &declined); err != nil {
 			return nil, err
 		}
 		i.Edit, i.Declined = role == OrgRoleEditor, declined != 0
@@ -255,7 +256,7 @@ func DropPageInvite(ctx context.Context, q Q, spaceID, pageID, id string) error 
 	return oneRow(res, err)
 }
 
-// SendPageInvite counts a mail of an invitation; false, and nothing counted,
+// SendPageInvite counts a mail of an invitation, to a page or a space; false, and nothing counted,
 // when there was one a moment ago, there were InviteMaxSends, or it has ended.
 func SendPageInvite(ctx context.Context, q Q, id string, now time.Time) (bool, error) {
 	res, err := q.Exec(ctx, `UPDATE share_invites SET sent = ?, sends = sends + 1 WHERE id = ? AND sends < ? AND sent <= ? AND expires > ?`,
@@ -279,15 +280,6 @@ func notSilenced(t string) string {
 	return `(NOT EXISTS (SELECT 1 FROM person_blocks b WHERE b.user_id = ? AND b.blocked = ` + t + `.invited_by)
 		OR EXISTS (SELECT 1 FROM spaces s JOIN tenant_members m ON m.tenant_id = s.tenant_id
 			WHERE s.id = ` + t + `.space_id AND s.personal_of IS NULL AND s.tenant_id <> '` + DefaultTenantID + `' AND m.user_id = ? AND m.state = 'active'))`
-}
-
-// SilencedAt says whether the account that holds the address (EmailKey) verified
-// has blocked by: nothing is sent there then, and by is not told.
-func SilencedAt(ctx context.Context, q Q, key, by string) (bool, error) {
-	var n int
-	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM user_emails e JOIN person_blocks b ON b.user_id = e.user_id AND b.blocked = ?
-		WHERE e.email_key = ? AND e.email_key <> '' AND e.verified = 1 AND e.verified_by <> '`+VerifiedByTenantAdmin+`'`, by, key).Scan(&n)
-	return n > 0, err
 }
 
 // InviteFor is the invitation to the page that waits for an address the person

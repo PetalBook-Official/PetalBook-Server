@@ -229,8 +229,8 @@ func TestTenantMembersBatchInvitesNewAddressesWithoutMail(t *testing.T) {
 }
 
 // With the server's mail configured the invitations go by mail and carry no
-// token; an address that has had its three messages of the hour gets the link
-// to hand over instead.
+// token; an address that has had its two invitations of the day from one person
+// gets the link to hand over instead.
 func TestTenantMembersBatchMailsInvitationsWithinTheCap(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
@@ -248,12 +248,12 @@ func TestTenantMembersBatchMailsInvitationsWithinTheCap(t *testing.T) {
 			}
 			return r.body["results"].([]any)[0].(map[string]any)
 		}
-		for i := 0; i < 3; i++ {
+		for i := 0; i < 2; i++ {
 			if row := one(); row["mail"] != "sent" || row["token"] != nil {
 				t.Fatalf("%d: %v", i, row)
 			}
 		}
-		m := srv.Wait(3)[0]
+		m := srv.Wait(2)[0]
 		if m.To != "cap@example.test" || !strings.Contains(m.Text, "/invite#") {
 			t.Fatalf("%+v", m)
 		}

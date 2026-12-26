@@ -176,6 +176,7 @@ func (s *Service) addressLinked(ctx context.Context, u store.User, got linkedAdd
 	}
 	s.Audit(AuditEvent{Kind: "email_verified", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"email": got.email, "primary": got.primary, "provider": provider}})
 	s.joinByDomain(ctx, u.ID, ip)
+	s.addressProved(ctx, got.email)
 	return u
 }
 
