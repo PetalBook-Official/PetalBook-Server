@@ -41,6 +41,9 @@ const (
 	KindEmailRemoved = "email_removed"
 	KindEmailPrimary = "email_primary"
 	KindInvite       = "invite"
+	// KindInviteCode carries the six-digit code that proves the address of an invitation. It
+	// names neither who invites nor the organisation: their names could carry a message.
+	KindInviteCode = "invite_code"
 	// KindWelcome tells a person an administrator made an account for them,
 	// with the link that sets its password.
 	KindWelcome = "welcome"
@@ -92,7 +95,7 @@ const (
 // Kinds is every kind of message, for the code that classifies them.
 var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindEmailHeld, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
-	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
+	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindInviteCode, KindWelcome, KindTest, KindEmergencySignin,
 	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindSignInCode, KindSignUpCode, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged, KindSpaceInvite, KindPageInvite}
 
 // Vars are what a template may use.
@@ -110,10 +113,10 @@ type Vars struct {
 	Hours    int
 	Replaces bool   // email_claim_primary: the address takes the place of the account's current one
 	What     string // emergency_action: sso_only_off, provider_disabled, provider_deleted or sign_in_off; account_notice: see the notices below
-	Code     string // reverify_code: the six digits
-	Minutes  int    // reverify_code: how long it works
-	From     string // signin_code, signup_code: the network address the code was asked from
-	At       string // signin_code, signup_code: when it was asked for, in UTC
+	Code     string // the codes: the six digits
+	Minutes  int    // the codes: how long it works
+	From     string // signin_code, signup_code, invite_code: the network address the code was asked from
+	At       string // signin_code, signup_code, invite_code: when it was asked for, in UTC
 	Percent  int    // storage_alert: how full the storage is; storage_waits_alert: the share of opens that needed a restore
 	Seconds  int    // storage_waits_alert: the p95 of the restore waits
 	Quota    string // quota_near, quota_over: spaces, bytes or pages
@@ -277,7 +280,12 @@ func en(kind string, v Vars) body {
 	case KindResetSSO:
 		return body{subject: "Sign in with " + v.Provider, paras: []string{fmt.Sprintf("Someone asked to reset the password of your account on %s. Your account signs in with %s, so there is no password to reset: sign in with %s instead.", v.Site, v.Provider, v.Provider)}, foot: ignore}
 	case KindInvite:
-		return body{subject: "You are invited to " + v.Site, paras: []string{fmt.Sprintf("You were invited to make an account on %s. Follow this link to choose your name and password. It works once and for %d days.", v.Site, v.Hours/24)}, link: v.Link, foot: "If you were not expecting this, you can ignore this message; no account is made until you follow the link."}
+		return body{subject: "You are invited to " + v.Site, paras: []string{fmt.Sprintf("You were invited to join %s. Follow this link to accept: sign in if you have an account, or create one. It works once and for %d days.", v.Site, v.Hours/24)}, link: v.Link, foot: "If you were not expecting this, you can ignore this message; nothing happens until you accept."}
+	case KindInviteCode:
+		return body{subject: "Your invitation code: " + v.Code, paras: []string{
+			fmt.Sprintf("Your code to confirm this address for an invitation on %s is %s. It works once, for %d minutes.", v.Site, v.Code, v.Minutes),
+			fmt.Sprintf("It was requested from %s at %s.", v.From, v.At)},
+			foot: "If you did not request this code, you can ignore this message: nobody can use the invitation with your address without it. Do not give the code to anyone."}
 	case KindWelcome:
 		return body{subject: "An account was made for you on " + v.Site, paras: []string{fmt.Sprintf("An administrator made the account %s for you on %s. Follow this link to choose your password. It works once and for %d days.", account(v), v.Site, v.Hours/24)}, link: v.Link, foot: "If you were not expecting this, you can ignore this message; the account stays closed until a password is chosen."}
 	case KindEmergencySignin:
@@ -386,7 +394,12 @@ func zh(kind string, v Vars) body {
 	case KindResetSSO:
 		return body{subject: "请用 " + v.Provider + " 登录", paras: []string{fmt.Sprintf("有人要重置你在 %s 上的账号密码。你的账号通过 %s 登录，没有可以重置的密码，请直接用 %s 登录。", v.Site, v.Provider, v.Provider)}, foot: ignore}
 	case KindInvite:
-		return body{subject: "邀请你加入 " + v.Site, paras: []string{fmt.Sprintf("你被邀请在 %s 上创建账号。点开下面的链接，设置姓名和密码。链接只能用一次，%d 天内有效。", v.Site, v.Hours/24)}, link: v.Link, foot: "如果你没有预期这封邀请，忽略即可；点开链接之前不会创建任何账号。"}
+		return body{subject: "邀请你加入 " + v.Site, paras: []string{fmt.Sprintf("你被邀请加入 %s。请打开下面的链接接受邀请：已有账号请登录，没有账号可以创建。链接只能使用一次，%d 天内有效。", v.Site, v.Hours/24)}, link: v.Link, foot: "如果你没有预期这封邀请，忽略即可；接受之前不会有任何变化。"}
+	case KindInviteCode:
+		return body{subject: "你的邀请验证码：" + v.Code, paras: []string{
+			fmt.Sprintf("你在 %s 上为一份邀请确认此邮箱地址的验证码是 %s，%d 分钟内有效，只能使用一次。", v.Site, v.Code, v.Minutes),
+			fmt.Sprintf("此验证码由 %s 于 %s 请求。", v.From, v.At)},
+			foot: "如果不是你本人请求的，请忽略本邮件：没有验证码的人不能以你的地址使用该邀请。请勿将验证码告诉任何人。"}
 	case KindWelcome:
 		return body{subject: "管理员在 " + v.Site + " 上为你创建了账号", paras: []string{fmt.Sprintf("管理员在 %s 上为你创建了账号 %s。点开下面的链接，设置你的密码。链接只能用一次，%d 天内有效。", v.Site, account(v), v.Hours/24)}, link: v.Link, foot: "如果你没有预期这封邮件，忽略即可；设置密码之前账号无法登录。"}
 	case KindEmergencySignin:

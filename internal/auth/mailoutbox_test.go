@@ -50,7 +50,7 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 		}
 	}
 	// And the ones that carry a token are not.
-	for _, k := range []string{mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindReset, mail.KindRegister, mail.KindRegisterDup, mail.KindInvite, mail.KindWelcome, mail.KindReverifyCode, mail.KindTest} {
+	for _, k := range []string{mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindReset, mail.KindRegister, mail.KindRegisterDup, mail.KindInvite, mail.KindWelcome, mail.KindReverifyCode, mail.KindInviteCode, mail.KindTest} {
 		if mailKinds[k].durable {
 			t.Errorf("%s is kept in the database", k)
 		}
@@ -108,7 +108,7 @@ func TestOnlyPlainLinksAreKept(t *testing.T) {
 func TestTheUrgencyOfEachKind(t *testing.T) {
 	t.Parallel()
 	want := map[string]mail.Urgency{mail.KindInvite: mail.UrgencySoon, mail.KindSpaceInvite: mail.UrgencySoon, mail.KindPageInvite: mail.UrgencySoon}
-	for _, k := range []string{mail.KindSignInCode, mail.KindSignUpCode, mail.KindReverifyCode, mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindEmailHeld,
+	for _, k := range []string{mail.KindSignInCode, mail.KindSignUpCode, mail.KindInviteCode, mail.KindReverifyCode, mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindEmailHeld,
 		mail.KindReset, mail.KindResetSSO, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin,
 		mail.KindRegisterJoinRequest, mail.KindAccountNotice, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary,
 		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction,

@@ -70,7 +70,9 @@ func errSignupExpired() *Error {
 // most one, as a keyed hash (the key is the process's own and never stored),
 // in memory, like the codes of the step-up: a restart forgets them and the
 // person asks again. It also holds the tickets of sign-ups whose code was
-// right, by the hash of the ticket.
+// right, by the hash of the ticket. The codes of invitations are in one of their
+// own (Service.inviteCodes, by the invitation's id), so that many of the one
+// kind push out none of the other.
 type emailCodes struct {
 	mu      sync.Mutex
 	codes   map[string]*emailCode
@@ -92,8 +94,11 @@ type emailCode struct {
 // signupTicket is a code that was right for an address no account had: the
 // person has proved the mailbox and has a quarter of an hour to name the
 // account. tenant is the organisation the sign-in page was for ("" the site's).
+// invite is set instead in a ticket that stands for an invitation, by its id,
+// whose address a code proved (invitecode.go).
 type signupTicket struct {
 	email, tenant string
+	invite        string
 	expires       time.Time
 }
 
@@ -162,8 +167,8 @@ func (c *emailCodes) check(addr, email, code string) (string, bool) {
 	return "", false
 }
 
-// ticket stores a sign-up ticket and returns its value.
-func (c *emailCodes) ticket(email, tenant string) (string, time.Time) {
+// ticket stores a ticket for ttl and returns its value.
+func (c *emailCodes) ticket(t signupTicket, ttl time.Duration) (string, time.Time) {
 	tok := randomToken()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -181,9 +186,9 @@ func (c *emailCodes) ticket(email, tenant string) (string, time.Time) {
 			delete(c.tickets, k)
 		}
 	}
-	exp := now.Add(signupTicketTTL)
-	c.tickets[hashToken(tok)] = &signupTicket{email: email, tenant: tenant, expires: exp}
-	return tok, exp
+	t.expires = now.Add(ttl)
+	c.tickets[hashToken(tok)] = &t
+	return tok, t.expires
 }
 
 // findTicket is the live ticket of the value, or nil. It stays until it is
@@ -567,7 +572,7 @@ func (s *Service) EmailCodeFinish(ctx context.Context, email, code, tenant, ip s
 	if err != nil {
 		return nil, err
 	}
-	tok, exp := s.emailCodes.ticket(email, tenant)
+	tok, exp := s.emailCodes.ticket(signupTicket{email: email, tenant: tenant}, signupTicketTTL)
 	step := &SignupStep{Ticket: tok, Email: email, Expires: exp, TermsURL: pl.rules.TermsURL, PrivacyURL: pl.rules.PrivacyURL}
 	if pl.joining {
 		step.Org = s.tenantName(pl.tenant)

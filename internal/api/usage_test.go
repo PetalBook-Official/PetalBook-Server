@@ -502,21 +502,22 @@ func TestCreatingATenantPrefillsTheAdministratorsInvite(t *testing.T) {
 		if chk.body["name"] != "Wu Wei" || chk.body["email"] != "wu@acme.example" || chk.body["role"] != "admin" {
 			t.Fatalf("%s", chk.raw)
 		}
-		// Accepting with the password alone makes the account the invite described.
+		// Accepting with the password alone makes the account the invite described; its address is left out, as
+		// nothing proves it without mail.
 		acc := visitor.do("POST", "/api/invites/accept", map[string]any{"token": inv["token"], "password": pw}).want(t, 201, "")
 		u := acc.user()
-		if u["name"] != "Wu Wei" || u["email"] != "wu@acme.example" || u["emailVerified"] != false || u["role"] != "admin" || u["siteAdmin"] != false {
+		if u["name"] != "Wu Wei" || u["email"] != "" || u["emailVerified"] != false || u["role"] != "admin" || u["siteAdmin"] != false {
 			t.Fatalf("%v", u)
 		}
 		if orgRole(u, "slug", "acme") != "admin" {
 			t.Fatalf("%v", u)
 		}
-		// What the form sends wins over what it was filled in with; the address is the invite's.
+		// What the form sends wins over what it was filled in with.
 		r2 := root.do("POST", "/api/admin/tenants", map[string]any{"slug": "beta", "name": "Beta",
 			"admin": map[string]any{"username": "lee", "name": "Lee", "email": "lee@beta.example"}}).want(t, 201, "")
 		v2 := a.newClient("")
 		u2 := v2.do("POST", "/api/invites/accept", map[string]any{"token": r2.body["invite"].(map[string]any)["token"], "username": "lee2", "name": "Lee Two", "password": pw}).want(t, 201, "").user()
-		if u2["username"] != "lee2" || u2["name"] != "Lee Two" || u2["email"] != "lee@beta.example" {
+		if u2["username"] != "lee2" || u2["name"] != "Lee Two" || u2["email"] != "" {
 			t.Fatalf("%v", u2)
 		}
 		// Without admin there is no invite, and an ordinary invite has nothing filled in.

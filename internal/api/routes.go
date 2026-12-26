@@ -283,6 +283,8 @@ var routeTable = []route{
 	{"POST", "/api/login", public.always(), true, false, false, (*server).login},
 	{"POST", "/api/logout", public.always(), true, false, false, (*server).logout},
 	{"POST", "/api/invites/check", public.always(), true, false, false, (*server).checkInvite},
+	{"POST", "/api/invites/code/begin", public.always(), true, false, false, (*server).inviteCodeBegin},
+	{"POST", "/api/invites/code/finish", public.always(), true, false, false, (*server).inviteCodeFinish},
 	{"POST", "/api/invites/accept", public.always(), true, false, false, (*server).acceptInvite},
 
 	{"PUT", "/api/session/tenant", signedIn.always(), true, false, false, (*server).putSessionTenant},

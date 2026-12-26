@@ -325,7 +325,54 @@ func (s *server) checkInvite(c *call) {
 		Email   string `json:"email"`
 		// Tenant is the organisation the invitation is for (null for none): what the page says it asks of the person.
 		Tenant *tenantRefResp `json:"tenant"`
-	}{inv.Role, rfc3339(inv.Expires), inv.Name, inv.Email, s.inviteTenant(inv)})
+		// Proof says how it stands with Email, and Account whose it is once it is proved (auth/invitecode.go).
+		Proof   string  `json:"proof"`
+		Account *string `json:"account"`
+	}{inv.Role, rfc3339(inv.Expires), inv.Name, inv.Email, s.inviteTenant(&inv.Invite), inv.Proof, orNull(inv.Account)})
+}
+
+// inviteCodeBegin mails a code to the address an invitation names.
+func (s *server) inviteCodeBegin(c *call) {
+	var req struct {
+		Token string `json:"token"`
+		Lang  string `json:"lang"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if !s.tokenOnHost(c, auth.LinkInvite, req.Token) {
+		return
+	}
+	expires, err := s.auth.InviteCodeBegin(c.r.Context(), req.Token, langOf(c, req.Lang), s.auth.ClientAddr(c.r))
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusAccepted, codeSentResp{true, rfc3339(expires), 60})
+}
+
+// inviteCodeFinish checks that code, and gives the page a token of its own that stands for the invitation.
+func (s *server) inviteCodeFinish(c *call) {
+	var req struct {
+		Token string `json:"token"`
+		Code  string `json:"code"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if !s.tokenOnHost(c, auth.LinkInvite, req.Token) {
+		return
+	}
+	res, err := s.auth.InviteCodeFinish(c.r.Context(), req.Token, req.Code, s.auth.ClientAddr(c.r))
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Token   string `json:"token"`
+		Expires string `json:"expires"`
+		Account string `json:"account"`
+	}{res.Token, rfc3339(res.Expires), res.Account})
 }
 
 func (s *server) acceptInvite(c *call) {

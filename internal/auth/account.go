@@ -967,8 +967,8 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 // --- invites -----------------------------------------------------------------
 
 // InviteFill is what an invite fills in on the form that accepts it: the name
-// it starts with, and the address the account gets (not verified). Either may be
-// empty.
+// it starts with, and the address the account gets, once it is proved. Either
+// may be empty.
 type InviteFill struct {
 	Name, Email string
 }
@@ -976,29 +976,10 @@ type InviteFill struct {
 // CleanInviteFill checks and trims what an invite fills in, as CreateInvite
 // does; a caller that must refuse bad values before it changes anything (the
 // tenant made with its first administrator) calls it first. The address
-// follows the site's rule on addresses outside ASCII. An address an account
-// holds is no refusal (3.7): the invite is for that person, who accepts it
-// signed in and so gets a membership (AcceptInviteAs), and the answer is the
-// same whether an account holds the address or not. One held by an account in
-// the recycle bin is still 409 email_taken: nobody could accept that invite.
+// follows the site's rule on addresses outside ASCII. Nobody is looked up by it:
+// an address is invited alike whether an account has it, one in the recycle bin,
+// or nobody (invitecode.go).
 func (s *Service) CleanInviteFill(ctx context.Context, f InviteFill) (InviteFill, error) {
-	out, err := s.cleanInviteFillFor(ctx, f)
-	if err != nil || out.Email == "" {
-		return out, err
-	}
-	if row, err := store.EmailOwner(ctx, s.st.Q(), out.Email); err == nil {
-		if row.UserDeleted {
-			return out, errEmailTaken()
-		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return out, err
-	}
-	return out, nil
-}
-
-// cleanInviteFillFor is CleanInviteFill without the look for an account that
-// holds the address (a batch looks for all of them at once).
-func (s *Service) cleanInviteFillFor(ctx context.Context, f InviteFill) (InviteFill, error) {
 	out, err := cleanInviteFill(f)
 	if err != nil || out.Email == "" {
 		return out, err

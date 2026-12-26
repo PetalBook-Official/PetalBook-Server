@@ -45,6 +45,7 @@ func (s *Service) initLimits(now ratelimit.Clock) {
 	s.reverifyMail = newHourCaps(maxLimitKeys, now)
 	s.reverifyCodes = newReverifyCodes(now)
 	s.emailCodes = newEmailCodes(now)
+	s.inviteCodes = newEmailCodes(now)
 	// The wait between two codes of an address and its wrong codes let a new address through when the table is full
 	// (as the per-minute allowance does), still held to its own count in the overflow sketch; the code's own tries, the
 	// address's failures and the mail caps stand behind them.

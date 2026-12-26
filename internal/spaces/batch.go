@@ -97,7 +97,15 @@ type personKey struct{ Username, Email string }
 // only the person who holds it (store.PersonHit.Held): what the row gives must
 // not go to somebody who only typed the address, and nobody is told who did.
 func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) ([]Resolved, error) {
-	out, _, err := lookUp(ctx, q, tenant, keys)
+	return ResolveShownKeys(ctx, q, tenant, keys, nil)
+}
+
+// ResolveShownKeys is ResolveKeys for a caller who is shown only some addresses
+// of the tenant's people: shown says whether the address (its key) is one of
+// them, given the person's primary one ("" when it is another). An address that
+// is not is "not_found", as one nobody has: no row tells whose it is. nil shows all.
+func ResolveShownKeys(ctx context.Context, q store.Q, tenant string, keys []string, shown func(primary, email string) bool) ([]Resolved, error) {
+	out, _, err := lookUp(ctx, q, tenant, keys, shown)
 	if err != nil {
 		return nil, err
 	}
@@ -121,8 +129,8 @@ func markDuplicates(out []Resolved) {
 }
 
 // lookUp is ResolveKeys before duplicates are looked for, with what each row asked
-// (the zero value for an invalid one).
-func lookUp(ctx context.Context, q store.Q, tenant string, keys []string) ([]Resolved, []personKey, error) {
+// (the zero value for an invalid one). shown is ResolveShownKeys's.
+func lookUp(ctx context.Context, q store.Q, tenant string, keys []string, shown func(primary, email string) bool) ([]Resolved, []personKey, error) {
 	out := make([]Resolved, len(keys))
 	var names, emails []string
 	asked := make([]personKey, len(keys))
@@ -157,6 +165,13 @@ func lookUp(ctx context.Context, q store.Q, tenant string, keys []string) ([]Res
 		if asked[i].Email != "" {
 			h, ok = byMail[asked[i].Email]
 			ok = ok && h.Held
+			if ok && shown != nil {
+				primary := ""
+				if h.Primary {
+					primary = asked[i].Email
+				}
+				ok = shown(primary, asked[i].Email)
+			}
 		} else {
 			h, ok = byName[asked[i].Username]
 			out[i].named = h.ID
@@ -337,7 +352,7 @@ func (m *Manager) resolveRows(ctx context.Context, tenant string, rows []BatchRo
 			}
 		}
 	}
-	res, _, err := lookUp(ctx, q, tenant, keys)
+	res, _, err := lookUp(ctx, q, tenant, keys, nil)
 	if err != nil {
 		return nil, err
 	}

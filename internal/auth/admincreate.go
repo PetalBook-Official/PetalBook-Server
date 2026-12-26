@@ -95,6 +95,19 @@ func (s *Service) AdminCreateUser(ctx context.Context, actor store.User, access 
 	if err != nil {
 		return nil, err
 	}
+	// An organisation's administrators give only an address the organisation can
+	// vouch for. Any other is one answer, before anybody is looked up (by the
+	// username too): whether an account has it is not theirs to learn.
+	if strings.TrimSpace(p.Name) != "" {
+		if _, err := cleanDisplayName(p.Name); err != nil {
+			return nil, err
+		}
+	}
+	if e, err := s.cleanEmailFor(ctx, p.Email); err != nil {
+		return nil, err
+	} else if e != "" && !access.SiteWide(authz.TenantUsersManage) && !s.ssoCanVouch(ctx, tenantID, e) {
+		return nil, coded(403, "address_needs_invite", "This address is not on a verified domain of the organization. Invite the person instead.")
+	}
 	// Where the organisation requires its SSO for the person, the account has no
 	// password and waits for the SSO's first sign-in, which finds it by its
 	// address. So it needs one the organisation's SSO can vouch for (a verified

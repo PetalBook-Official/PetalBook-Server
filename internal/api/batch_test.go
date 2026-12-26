@@ -215,7 +215,7 @@ func TestTenantMembersBatchInvitesNewAddressesWithoutMail(t *testing.T) {
 		if n := len(rowsVia(rows, "admin")); n != 2 { // the fixture's, and extra-a by the file
 			t.Fatalf("%d rows by an administrator: %v", n, rows)
 		}
-		if n := rowCount(t, a, `SELECT COUNT(*) FROM users u JOIN tenant_members m ON m.user_id = u.id WHERE u.email = 'new@example.test' AND m.tenant_id = ?`, f.tenA); n != 1 {
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM users u JOIN tenant_members m ON m.user_id = u.id WHERE u.username = 'newcomer' AND u.email = '' AND m.tenant_id = ?`, f.tenA); n != 1 {
 			t.Fatal("the account is not in the tenant")
 		}
 		// Only an administrator, and only of the tenant.
@@ -338,12 +338,11 @@ func TestTenantMembersBatchNeedsGroupsManageForGroups(t *testing.T) {
 	})
 }
 
-// An address an account still holds is never invited: a disabled person of
-// the tenant is "disabled" (by username or address), the address of an
-// account that is deleted but not yet purged is "email_taken". A role given
-// for a person who is already in the tenant is not applied, and the row says
-// so.
-func TestTenantMembersBatchNeverInvitesAHeldAddress(t *testing.T) {
+// A person of the tenant is not invited: a disabled one is "disabled" (by
+// username or address). The address of an account that is deleted but not yet
+// purged is invited like any other. A role given for a person who is already in
+// the tenant is not applied, and the row says so.
+func TestTenantMembersBatchDoesNotInviteThePeopleItHas(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
@@ -364,7 +363,7 @@ func TestTenantMembersBatchNeverInvitesAHeldAddress(t *testing.T) {
 			{"user": "mem-a", "role": "admin"},
 			{"user": "fresh@example.test", "role": "member"},
 		}
-		want := "disabled,disabled,email_taken,already_member,invited"
+		want := "disabled,disabled,invited,already_member,invited"
 		for _, dry := range []bool{true, false} {
 			r := f.admA.do("POST", "/api/admin/members/batch", map[string]any{"dryRun": dry, "rows": rs}).want(t, 200, "")
 			if got := statuses(r); got != want {
@@ -374,8 +373,8 @@ func TestTenantMembersBatchNeverInvitesAHeldAddress(t *testing.T) {
 				t.Fatalf("no word on the role: %v", r.raw)
 			}
 		}
-		if n := rowCount(t, a, `SELECT COUNT(*) FROM invites WHERE email IN ('dis@example.test', 'DIS@example.test', 'gone@example.test')`); n != 0 {
-			t.Fatalf("%d invites to held addresses", n)
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM invites WHERE email IN ('dis@example.test', 'DIS@example.test')`); n != 0 {
+			t.Fatalf("%d invites to people of the tenant", n)
 		}
 		if userTenant(t, a, "mem-a").Role != "member" {
 			t.Fatal("the role was changed")

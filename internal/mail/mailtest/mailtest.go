@@ -36,6 +36,7 @@ type Message struct {
 	HTML     string
 	Raw      string
 	Auth     string // "user:password" of the PLAIN login, "" when none
+	Hello    string // the name the sender gave in its last EHLO
 }
 
 // Options of a server.
@@ -204,7 +205,7 @@ func (s *Server) handle(c net.Conn) {
 	r := bufio.NewReader(c)
 	w := func(format string, a ...any) { fmt.Fprintf(c, format+"\r\n", a...) }
 	w("220 mailtest ready")
-	var from, to, user string
+	var hello, from, to, user string
 	authed, tlsOn := false, s.opt.ImplicitTLS
 	var end Fate
 	for {
@@ -216,6 +217,7 @@ func (s *Server) handle(c net.Conn) {
 		verb := strings.ToUpper(line)
 		switch {
 		case strings.HasPrefix(verb, "EHLO"), strings.HasPrefix(verb, "HELO"):
+			hello = strings.TrimSpace(line[len("EHLO"):])
 			w("250-mailtest")
 			if s.opt.StartTLS && !tlsOn {
 				w("250-STARTTLS")
@@ -280,7 +282,7 @@ func (s *Server) handle(c net.Conn) {
 			}
 			if !end.Refuse {
 				m := parse(b.String())
-				m.From, m.To, m.Auth = from, to, user
+				m.Hello, m.From, m.To, m.Auth = hello, from, to, user
 				s.mu.Lock()
 				s.msgs = append(s.msgs, m)
 				s.mu.Unlock()

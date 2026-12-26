@@ -21,7 +21,8 @@ func TestAnSSOAccountNeedsAnAddressOnAVerifiedDomain(t *testing.T) {
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.ssoOnly", map[string]any{"value": true}).want(t, 200, "")
 		f.admB = a.rootIn(f.tenB) // its own administrators are held to the single sign-on too
 		for _, email := range []string{"ceo@othercorp.example", "x@gmail.com", "x@mail.acme.example", "x@beta.example"} {
-			f.admB.do("POST", adminUsers, map[string]any{"username": "m1", "email": email}).want(t, 400, "email_domain_not_verified")
+			f.root.do("POST", adminUsers, map[string]any{"tenant": f.tenB, "username": "m1", "email": email}).want(t, 400, "email_domain_not_verified")
+			f.admB.do("POST", adminUsers, map[string]any{"username": "m1", "email": email}).want(t, 403, "address_needs_invite")
 		}
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM users WHERE username = 'm1'`); n != 0 {
 			t.Fatal("an account was left")
@@ -103,5 +104,68 @@ func TestForgotPasswordOfAnAdminMadeAccountSendsAResetLink(t *testing.T) {
 			t.Fatalf("not a reset link: %s\n%s", m.Subject, m.Text)
 		}
 		a.newClient("203.0.113.9").do("POST", "/api/password/reset", map[string]any{"token": m.Token(t), "password": "a brand new password"}).want(t, 204, "")
+	})
+}
+
+// An organisation's administrator gives a new account only an address on a
+// domain the organisation verified. Any other gets one answer, whoever has it
+// and whether or not the username is free: the person is invited instead.
+func TestAnOrganisationsAdministratorGivesOnlyAddressesOnItsDomains(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newDomFx(t, a)
+		f.verifyDomain(t, f.admB, f.tenB, "acme.example")
+		f.verifyDomain(t, f.admC, f.tenC, "beta.example")
+		verifiedUser(t, a, "held", "held@example.test")
+		verifiedUser(t, a, "recycled", "recycled@example.test")
+		f.root.do("DELETE", "/api/users/"+mustUserID(t, a, "recycled"), map[string]any{}).want(t, 200, "")
+		scoped := func(body map[string]any) result {
+			return f.root.do("POST", adminUsers, body, "PetalBook-Scope", "tenant:"+f.tenB)
+		}
+		first := ""
+		for _, email := range []string{"held@example.test", "recycled@example.test", "nobody@example.test", "x@beta.example", "x@mail.acme.example"} {
+			for _, username := range []string{"held", "free-name"} {
+				for _, r := range []result{
+					f.admB.do("POST", adminUsers, map[string]any{"username": username, "email": email}),
+					scoped(map[string]any{"username": username, "email": email}),
+				} {
+					r.want(t, 403, "address_needs_invite")
+					if first == "" {
+						first = r.raw
+					}
+					if r.raw != first {
+						t.Fatalf("%s %s: %s, not %s", username, email, r.raw, first)
+					}
+				}
+			}
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM users WHERE username = 'free-name'`); n != 0 {
+			t.Fatal("an account was made")
+		}
+		f.admB.do("POST", adminUsers, map[string]any{"username": "b1", "email": "not an address"}).want(t, 400, "invalid")
+		f.admB.do("POST", adminUsers, map[string]any{"username": "b1", "email": "B1@ACME.example"}).want(t, 201, "")
+		f.admB.do("POST", adminUsers, map[string]any{"username": "b2"}).want(t, 201, "")
+		scoped(map[string]any{"username": "b3", "email": "b3@acme.example"}).want(t, 201, "")
+		// An existing person's address is not the organisation's to change at all.
+		f.admB.do("PATCH", "/api/users/"+mustUserID(t, a, "b1"), map[string]any{"email": "held@example.test"}).want(t, 403, "account_not_held")
+		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "b1"), map[string]any{"email": "held@example.test"}, "PetalBook-Scope", "tenant:"+f.tenB).want(t, 403, "account_not_held")
+		// A site administrator, in the site's scope, is not limited.
+		f.root.do("POST", adminUsers, map[string]any{"username": "b4", "email": "b4@example.test", "tenant": f.tenB}).want(t, 201, "")
+		f.root.do("POST", adminUsers, map[string]any{"username": "b5", "email": "held@example.test", "tenant": f.tenB}).want(t, 409, "email_taken")
+	})
+}
+
+// The personal home has no domains: who may only manage its accounts gives no
+// address at all.
+func TestAnAdministratorOfThePersonalHomeGivesNoAddress(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		root.do("POST", adminUsers, map[string]any{"username": "helper", "email": "helper@mail.test"}).want(t, 201, "")
+		c := a.addUser("keeper", pw, "member")
+		grantRole(t, a, "KEEPER", store.RoleScopeTenant, store.DefaultTenantID, store.GrantToUser, mustUserID(t, a, "keeper"), "tenant.users.manage")
+		c.do("POST", adminUsers, map[string]any{"username": "p1", "email": "p1@mail.test"}).want(t, 403, "address_needs_invite")
+		c.do("POST", adminUsers, map[string]any{"username": "p1", "email": "helper@mail.test"}).want(t, 403, "address_needs_invite")
+		c.do("POST", adminUsers, map[string]any{"username": "p1"}).want(t, 201, "")
 	})
 }

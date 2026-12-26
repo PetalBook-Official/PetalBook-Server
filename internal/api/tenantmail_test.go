@@ -295,7 +295,7 @@ func TestSecurityMailNeverGoesByATenantsOwnSender(t *testing.T) {
 			p.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 			p.do("POST", "/api/account/emails", map[string]any{"email": "claim" + tag + "@example.test"}).want(t, 202, "")
 			// An administrator's new account, with its set-password link mailed.
-			made := f.admB.do("POST", "/api/admin/users", map[string]any{"username": "made" + tag, "name": "Made", "email": "made" + tag + "@example.test", "role": "member"}).want(t, 201, "")
+			made := f.root.do("POST", "/api/admin/users", map[string]any{"tenant": f.tenB, "username": "made" + tag, "name": "Made", "email": "made" + tag + "@example.test", "role": "member"}).want(t, 201, "")
 			if made.body["mail"] != "sent" {
 				t.Fatalf("%s", made.raw)
 			}

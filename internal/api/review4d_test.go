@@ -27,8 +27,8 @@ func TestTheHomesPeopleCapCountsOnlyPersonalAccounts(t *testing.T) {
 		// accounts than that exist and an organisation still makes its own, under its own cap.
 		home(personal)
 		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/quota.people", map[string]any{"value": all + 20}).want(t, 200, "")
-		f.admB.do("POST", "/api/admin/users", map[string]any{"username": "b-extra", "email": "b-extra@elsewhere.test"}).want(t, 201, "")
-		f.admB.do("POST", "/api/admin/users", map[string]any{"username": "b-extra2", "email": "b-extra2@elsewhere.test"}).want(t, 201, "")
+		f.admB.do("POST", "/api/admin/users", map[string]any{"username": "b-extra"}).want(t, 201, "")
+		f.admB.do("POST", "/api/admin/users", map[string]any{"username": "b-extra2"}).want(t, 201, "")
 		// A personal account is checked against the home's cap, which it has reached.
 		f.root.do("POST", "/api/admin/users", map[string]any{"username": "p-extra", "email": "p-extra@elsewhere.test"}).want(t, 409, "people_limit")
 		home(personal + 1)

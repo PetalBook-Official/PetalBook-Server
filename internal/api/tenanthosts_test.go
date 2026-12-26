@@ -459,7 +459,7 @@ func TestWithoutTheFlagAndWithoutHostsNothingChanges(t *testing.T) {
 			t.Error("the ask")
 		}
 		// Every address is the site's, for every organisation.
-		r := f.admB.do("POST", adminUsers, map[string]any{"username": "newbie", "email": "newbie@mail.test"}).want(t, 201, "")
+		r := f.root.do("POST", adminUsers, map[string]any{"tenant": f.tenB, "username": "newbie", "email": "newbie@mail.test"}).want(t, 201, "")
 		if !strings.HasPrefix(r.body["link"].(string), a.public+"/reset-password#") {
 			t.Fatalf("%s", r.raw)
 		}
@@ -494,7 +494,7 @@ func TestEveryAddressMadeForAnOrganisationIsOnItsHost(t *testing.T) {
 		srv := fakeMail(t)
 		enableMail(t, f.root, srv)
 		// A set-password link (a reset by another name) is the app's, copied or mailed, whatever the organisation.
-		r := f.admB.do("POST", adminUsers, map[string]any{"username": "newbie", "email": "newbie@mail.test"}).want(t, 201, "")
+		r := f.root.do("POST", adminUsers, map[string]any{"tenant": f.tenB, "username": "newbie", "email": "newbie@mail.test"}).want(t, 201, "")
 		if link := r.body["link"].(string); !strings.HasPrefix(link, a.public+"/reset-password#") {
 			t.Fatalf("the copied link: %s", link)
 		}
@@ -502,7 +502,7 @@ func TestEveryAddressMadeForAnOrganisationIsOnItsHost(t *testing.T) {
 		if m := lastTo(t, srv, "newbie@mail.test"); !strings.Contains(m.Text, a.public+"/reset-password#") {
 			t.Fatalf("the mailed link: %s", m.Text)
 		}
-		rg := f.admA.do("POST", adminUsers, map[string]any{"username": "other", "email": "other@mail.test"}).want(t, 201, "")
+		rg := f.admA.do("POST", adminUsers, map[string]any{"username": "other"}).want(t, 201, "")
 		if link := rg.body["link"].(string); !strings.HasPrefix(link, a.public+"/reset-password#") {
 			t.Fatalf("globex: %s", link)
 		}
@@ -510,10 +510,11 @@ func TestEveryAddressMadeForAnOrganisationIsOnItsHost(t *testing.T) {
 		if link := rr.body["link"].(string); !strings.HasPrefix(link, a.public+"/reset-password#") {
 			t.Fatalf("the personal home keeps the site's address: %s", link)
 		}
-		// An invitation of the organisation, mailed.
+		// An invitation of the organisation, mailed by the site's sender: following it proves the address, so its link is
+		// the site's own, and not on a host the organisation can point elsewhere.
 		f.admB.do("POST", "/api/admin/members/batch", map[string]any{"rows": []map[string]any{{"user": "guest@example.test", "role": "member"}}}).want(t, 200, "")
 		srv.Wait(3)
-		if m := lastTo(t, srv, "guest@example.test"); !strings.Contains(m.Text, "https://"+acmeHost+"/invite#") {
+		if m := lastTo(t, srv, "guest@example.test"); !strings.Contains(m.Text, a.public+"/invite#") {
 			t.Fatalf("the invitation's link: %s", m.Text)
 		}
 	})

@@ -86,6 +86,7 @@ func TestAnOrganisationAdministratorMakesAccountsOnlyInTheirOwnTenant(t *testing
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newDomFx(t, a)
+		f.verifyDomain(t, f.admB, f.tenB, "mail.test")
 		// Their own tenant, whatever role they may grant there.
 		r := f.admB.do("POST", adminUsers, map[string]any{"username": "b1", "email": "b1@mail.test", "role": "admin"}).want(t, 201, "")
 		if ut := userTenant(t, a, "b1"); ut.TenantID != f.tenB || ut.Role != "admin" || r.user()["siteAdmin"] != false {
@@ -106,6 +107,7 @@ func TestASiteAdministratorMakesAccountsInTheDefaultTenantOrAnOrganisation(t *te
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newDomFx(t, a)
+		f.verifyDomain(t, f.admB, f.tenB, "mail.test")
 		r := f.root.do("POST", adminUsers, map[string]any{"username": "d1", "email": "d1@mail.test"}).want(t, 201, "")
 		if id := userTenant(t, a, "d1").TenantID; id == f.tenB || id == f.tenC || r.user()["siteAdmin"] != false {
 			t.Fatalf("a personal account: %s", r.raw)
@@ -135,6 +137,7 @@ func TestMakingAnAccountByHandIsNotGatedByTheRegistrationModeButByTheCap(t *test
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newDomFx(t, a)
+		f.verifyDomain(t, f.admB, f.tenB, "elsewhere.test")
 		setMode(t, f.root, "", "closed")
 		setMode(t, f.admB, f.tenB, "closed")
 		// Neither the mode nor registration.domains stops an administrator.

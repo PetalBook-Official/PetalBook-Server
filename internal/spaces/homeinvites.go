@@ -316,7 +316,7 @@ func (m *Manager) inviteBatch(ctx context.Context, h *Handle, actorID string, ro
 		}
 		address[i], keys[i] = false, me.Username
 	}
-	res, asked, err := lookUp(ctx, q, store.DefaultTenantID, keys)
+	res, asked, err := lookUp(ctx, q, store.DefaultTenantID, keys, nil)
 	if err != nil {
 		return nil, nil, err
 	}

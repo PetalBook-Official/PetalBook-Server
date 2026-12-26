@@ -811,7 +811,9 @@ decided during implementation:
     `POST /api/invites/check` answers them back, and the accept page starts from
     them. On accept, if the username or name is left empty the one in the invite
     is used, and the email becomes the account's email (unverified). No email is
-    sent.
+    sent. (Since then the address is proved first, by a mailed code, and is left
+    out where there is no mail: `docs/design/3-7.md`, "An invitation proves its
+    address".)
   - `GET /api/settings` (settings a person can change themselves) does not list
     `quota.*`: a person has no right to change this layer themselves.
 - **A hook for 3.1, kept clean**: `store.RecordMeasurement` is the only place

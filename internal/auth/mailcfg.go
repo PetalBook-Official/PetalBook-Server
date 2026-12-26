@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/net/idna"
+
 	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/ratelimit"
@@ -35,6 +37,22 @@ type mailStored struct {
 	From     string `json:"from"`
 	FromName string `json:"fromName"`
 	ReplyTo  string `json:"replyTo"`
+}
+
+// mailHello is the name the server gives in EHLO: the host of its public URL, an address in brackets. "" leaves the
+// mailer's own, localhost, which some relays refuse (Google's then offers no STARTTLS).
+func mailHello(host string) string {
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.To4() == nil {
+			return "[IPv6:" + ip.String() + "]"
+		}
+		return "[" + ip.String() + "]"
+	}
+	name, err := idna.Lookup.ToASCII(host)
+	if err != nil || name == "localhost" {
+		return ""
+	}
+	return name
 }
 
 func defaultMail() mailStored { return mailStored{Port: 587, Security: mail.StartTLS} }
@@ -477,9 +495,10 @@ var mailKinds = map[string]mailClass{
 	// places of the queue kept for security mail) that goes by the site's sender all the same (bySite), held to the
 	// tenant's allowance, and kept: its links are plain addresses and the one that stops such mail, which opens nothing.
 	mail.KindSpaceInvite: {false, false, true}, mail.KindPageInvite: {false, false, true},
-	// An invitation (its link makes a new account: an address any account holds
-	// cannot be invited) and a test.
+	// An invitation into an organisation and a test. A link that goes by the organisation's own sender proves
+	// nothing: it asks for a code (mailInvite), which is security mail, never held back, memory-only.
 	mail.KindInvite: {}, mail.KindTest: {},
+	mail.KindInviteCode: {true, true, false},
 }
 
 // securityMail says whether a kind is security mail (mailKinds). A kind nobody
@@ -505,7 +524,7 @@ func bySite(kind string) bool {
 // once). Every other notice is ordinary.
 func urgencyOf(kind string) mail.Urgency {
 	switch kind {
-	case mail.KindSignInCode, mail.KindSignUpCode, mail.KindReverifyCode,
+	case mail.KindSignInCode, mail.KindSignUpCode, mail.KindInviteCode, mail.KindReverifyCode,
 		mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindEmailHeld, mail.KindReset, mail.KindResetSSO,
 		mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin, mail.KindRegisterJoinRequest,
 		mail.KindAccountNotice, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary,
@@ -574,15 +593,8 @@ func (s *Service) chargeMail(tenant string) {
 	}
 }
 
-// enqueueFor queues a message for a tenant's account of the day: every message of
-// the site's mailer goes through here, so that it is counted and held to the
-// tenant's limit whichever flow sends it.
-func (s *Service) enqueueFor(tenant, kind string, msg mail.Message) error {
-	return s.enqueueAs(tenant, tenant, kind, msg)
-}
-
-// enqueueAs is enqueueFor for a message of one tenant's sender charged to
-// another's day ("" is none). A kind of the site's (bySite) always goes by its
+// enqueueAs queues a message of one tenant's sender charged to a tenant's day (""
+// is none), the same one or another. A kind of the site's (bySite) always goes by its
 // sender. Any other goes by the tenant's own sender when it has one in force;
 // else by the site's, when mail.useSite is in effect for it; else it is not sent
 // (mail.ErrNotEnabled), and that is recorded at most once a day (mail_not_sent)
@@ -606,6 +618,14 @@ func (s *Service) enqueueAsWith(sender, charged, kind string, msg mail.Message, 
 	if !ok {
 		return mail.ErrNotEnabled
 	}
+	return s.enqueueBy(route, sender, charged, kind, msg, also)
+}
+
+// enqueueBy is enqueueAsWith for a caller that chose the route itself
+// (mailRoute): the message goes by that sender or not at all. Every message goes
+// through here, so that it is counted and held to the limit of the tenant it is
+// charged to, whichever flow sends it.
+func (s *Service) enqueueBy(route, sender, charged, kind string, msg mail.Message, also func(q store.Q) error) error {
 	viaSite := route == ""
 	release, err := s.reserveMail(charged, kind, viaSite)
 	if err != nil {
@@ -631,7 +651,7 @@ func (s *Service) OverLimit(tenant, key string, limit int64) {
 }
 
 // sendMail renders a message and queues it, for a tenant ("" for none): the
-// tenant's mail is held to rate.mailPerDay and counted (see enqueueFor).
+// tenant's mail is held to rate.mailPerDay and counted (see enqueueBy).
 func (s *Service) sendMail(tenant, kind, lang, to string, v mail.Vars) error {
 	return s.sendMailWith(tenant, kind, lang, to, v, nil)
 }

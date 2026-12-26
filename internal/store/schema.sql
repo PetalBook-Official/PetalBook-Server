@@ -291,7 +291,10 @@ CREATE TABLE invites (
   groups     TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- email_key is email in EmailKey form ('' without one): a batch of new
   -- people does not invite an address that has an open invite of the tenant.
-  email_key  TEXT COLLATE "C" NOT NULL DEFAULT ''
+  email_key  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- 1 when following the link proves email: the site's own sender mailed it
+  -- there and nobody else was given it. Any other link asks for a mailed code.
+  proves     BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX invites_expires ON invites(expires);
 CREATE INDEX invites_tenant ON invites(tenant_id);
