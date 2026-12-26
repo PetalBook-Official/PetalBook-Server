@@ -305,7 +305,7 @@ func TestAPersonWhoOnlySignsInThroughAProviderCanStillAct(t *testing.T) {
 	idp.addUser("sso", testidp.Claims{"sub": "s1", "preferred_username": "sso", "email": "sso@example.test", "email_verified": true, "name": "Sso"})
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		admin := a.setup("root", pw)
-		admin.do("POST", "/api/admin/providers", idp.providerBody("one", nil)).want(t, 201, "")
+		admin.do("POST", "/api/admin/providers", idp.providerBody("one", map[string]any{"icon": "preset:microsoft"})).want(t, 201, "")
 		a.setSetting(t, "registration.mode", "open")
 		c := a.newClient("")
 		idp.signIn2(t, c, "one", "sso", nil)
@@ -317,7 +317,7 @@ func TestAPersonWhoOnlySignsInThroughAProviderCanStillAct(t *testing.T) {
 			t.Fatalf("%s", r.raw)
 		}
 		so := r.body["signin"].([]any)
-		if len(so) != 1 || so[0].(map[string]any)["slug"] != "one" || so[0].(map[string]any)["start"] != "/api/auth/oidc/one/start" {
+		if len(so) != 1 || so[0].(map[string]any)["slug"] != "one" || so[0].(map[string]any)["icon"] != "preset:microsoft" || so[0].(map[string]any)["start"] != "/api/auth/oidc/one/start" {
 			t.Fatalf("%s", r.raw)
 		}
 		v := c.do("GET", "/api/session/reverify", nil).want(t, 200, "")
