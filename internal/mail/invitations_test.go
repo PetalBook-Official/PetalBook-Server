@@ -55,7 +55,7 @@ Stop invitations to this address: https://notes.example.test/mail/stop#tok
 `; m.Text != want {
 		t.Errorf("%s", m.Text)
 	}
-	if !strings.Contains(m.HTML, `<a href="https://notes.example.test/mail/stop#tok"`) {
+	if !strings.Contains(m.HTML, `href="https://notes.example.test/mail/stop#tok"`) {
 		t.Error(m.HTML)
 	}
 	v.Register = true

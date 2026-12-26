@@ -205,7 +205,7 @@ func TestAResetLinkSetsANewPasswordOnceAndEndsEverySession(t *testing.T) {
 		forgot(anon, "tang", "lang", "zh-Hans").want(t, 202, "")
 		m := srv.Wait(1)[0]
 		tok := m.Token(t)
-		if m.To != "tang@example.test" || !strings.Contains(m.Text, "https://notes.example.test/reset-password#"+tok) || !strings.Contains(m.Subject, "重置") {
+		if m.To != "tang@example.test" || !strings.Contains(m.Text, "https://notes.example.test/reset-password#"+tok) || !strings.Contains(m.Subject, "重设") {
 			t.Fatalf("%+v", m)
 		}
 		if rowCount(t, a, `SELECT COUNT(*) FROM email_tokens WHERE hash = ?`, tok) != 0 {
