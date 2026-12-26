@@ -385,10 +385,13 @@ type LoadTable struct {
 }
 
 // loadBatch is how many rows one INSERT carries at most, and loadParams the most
-// parameters of one (both databases take far more).
+// parameters of one (both databases take far more). loadBytes bounds the texts of
+// one: a batch ends with the row that reaches it, so large drafts are not held in
+// memory together, and PostgreSQL never gets a message near its limit of 1 GB.
 const (
 	loadBatch  = 500
 	loadParams = 30000
+	loadBytes  = 4 << 20
 )
 
 // Load replaces the rows of a database made by OpenForRestore with the rows of a
@@ -477,40 +480,25 @@ func loadTable(ctx context.Context, q Q, t LoadTable, open func(string) (io.Read
 	}
 	head := `INSERT INTO ` + t.Name + `(` + strings.Join(t.Columns, ", ") + `) VALUES `
 	one := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(t.Columns)), ", ") + ")"
-	var args []any
-	n := 0
-	flush := func() error {
-		if n == 0 {
-			return nil
-		}
-		text := head + strings.TrimSuffix(strings.Repeat(one+", ", n), ", ")
-		_, err := q.Exec(ctx, text, args...)
-		args, n = args[:0], 0
-		return err
-	}
 	var total int64
 	for {
-		row, err := rr.Next()
+		args, n, err := readBatch(rr, batch, loadBytes)
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if n > 0 {
+			text := head + strings.TrimSuffix(strings.Repeat(one+", ", n), ", ")
+			if _, err := q.Exec(ctx, text, args...); err != nil {
+				return err
+			}
+			total += int64(n)
+		}
 		if err == io.EOF {
 			break
 		}
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		args = append(args, row...)
-		n++
-		total++
-		if n == batch {
-			if err := flush(); err != nil {
-				return err
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-		}
-	}
-	if err := flush(); err != nil {
-		return err
 	}
 	if total != t.Rows {
 		return fmt.Errorf("%d rows read, %d recorded", total, t.Rows)
@@ -523,4 +511,23 @@ func loadTable(ctx context.Context, q Q, t LoadTable, open func(string) (io.Read
 		return fmt.Errorf("%d rows loaded, %d recorded", have, t.Rows)
 	}
 	return nil
+}
+
+// readBatch reads rows until there are maxRows of them or their texts reach maxBytes.
+// It returns their values one after the other and how many rows they are; io.EOF comes
+// with the last ones.
+func readBatch(rr *RowReader, maxRows, maxBytes int) (args []any, n int, err error) {
+	for size := 0; n < maxRows && size < maxBytes; n++ {
+		row, err := rr.Next()
+		if err != nil {
+			return args, n, err
+		}
+		for _, v := range row {
+			if s, ok := v.(string); ok {
+				size += len(s)
+			}
+		}
+		args = append(args, row...)
+	}
+	return args, n, nil
 }
