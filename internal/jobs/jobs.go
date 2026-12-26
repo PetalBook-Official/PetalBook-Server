@@ -194,6 +194,13 @@ type Gate interface {
 	NotBefore(j *store.Job) time.Time
 }
 
+// Claimer is a Handler that is told of a job as it is claimed, before Run and
+// before the Gate of any other job is asked again: what the job will use up can
+// be kept for it.
+type Claimer interface {
+	Claimed(j *store.Job)
+}
+
 // Admitter is a Handler that may refuse a job as it is added: Admit runs in the
 // insert's transaction, after the row is there, and its error adds nothing.
 type Admitter interface {
@@ -867,6 +874,9 @@ func (r *Runner) dispatch() error {
 		j.State, j.Runner, j.Attempt, j.Started, j.Updated, j.Progressed = store.JobRunning, r.opt.ID, j.Attempt+1, now, now, now
 		j.Stalled, j.NotBefore = j.Stalled+1, time.Time{}
 		r.serve(h, j)
+		if c, ok := h.(Claimer); ok {
+			r.guard(j, "Claimed", func() { c.Claimed(j) })
+		}
 		r.start(h, j, cl, shares)
 	}
 	if !next.IsZero() {
