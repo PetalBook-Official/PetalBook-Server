@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -236,6 +237,60 @@ func TestTheEndOfADevicesCredential(t *testing.T) {
 		d.ask("POST", "/api/app/copies/removed", obj{"install": phoneID, "spaces": []string{tm.sid}}).want(t, 200, "")
 		says(401, "token_revoked", "keep")
 		d.ask("DELETE", "/api/app/copies/"+tm.sid, obj{"install": phoneID}).want(t, 401, "token_revoked") // and nothing else
+	})
+}
+
+// An app that signs out has deleted its copies, and may not have been able to say so: the
+// end of its own sign-in says it. Ending it from elsewhere says nothing of the device.
+func TestAnAppThatSignsOutKeepsNoCopies(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		tm := newTeam(t, a)
+		revoke := func(p *app) {
+			a.form("/oauth/revoke", url.Values{"token": {p.refresh}, "client_id": {p.clientID()}}).want(t, 200, "")
+		}
+		rows := func() []store.OfflineCopy {
+			t.Helper()
+			l, err := store.OfflineCopiesOf(context.Background(), a.st.Q(), tm.editorID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return l
+		}
+
+		away := a.signInApp(t, "edith")
+		away.keep(tm.sid).want(t, 200, "")
+		root.reverify(t)
+		root.do("DELETE", "/api/users/"+tm.editorID+"/sessions", nil).want(t, 200, "")
+		revoke(away)
+		if l := rows(); len(l) != 1 {
+			t.Fatalf("signed out from elsewhere: %+v", l)
+		}
+		a.exec(t, `DELETE FROM offline_copies`)
+
+		other := a.signInApp(t, "edith")
+		other.ask("PUT", "/api/app/copies/"+tm.sid, obj{"install": otherPhone, "deviceName": "A tablet"}).want(t, 200, "")
+		p := a.signInApp(t, "edith")
+		p.keep(tm.sid).want(t, 200, "")
+		revoke(p)
+		if l := rows(); len(l) != 1 || l[0].Install != otherPhone {
+			t.Fatalf("%+v", l)
+		}
+		a.auth.FlushAudit(context.Background())
+		if n := a.countRows(t, `SELECT COUNT(*) FROM audit_log WHERE kind = 'offline_copy_removed'`); n != 1 {
+			t.Errorf("%d rows of the log", n)
+		}
+
+		// One whose removal was asked for stays, confirmed.
+		root = a.newClient("")
+		root.do("POST", "/api/login", good("root")).want(t, 200, "")
+		root.reverify(t)
+		root.do("POST", "/api/admin/offline-copies/remove", obj{"user": tm.editorID, "install": otherPhone, "spaces": []string{tm.sid}}).want(t, 200, "")
+		revoke(other)
+		if l := rows(); len(l) != 1 || l[0].RemovalAsked.IsZero() || l[0].RemovalEnded.IsZero() {
+			t.Fatalf("%+v", l)
+		}
 	})
 }
 
