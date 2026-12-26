@@ -441,7 +441,7 @@ func (s *Service) noteAddresses(ctx context.Context, tenant, kind, lang, about s
 			continue
 		}
 		seen[key] = true
-		if _, ok := s.mailSlot(addr, ""); !ok {
+		if _, ok := s.holderSlot(addr, ""); !ok {
 			continue
 		}
 		if err := s.sendMail(tenant, kind, lang, addr, mail.Vars{Email: about}); err != nil {

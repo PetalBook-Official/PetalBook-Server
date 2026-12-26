@@ -615,12 +615,15 @@ func TestPrimaryNeedsAVerifiedAddressAndCannotBeRemoved(t *testing.T) {
 		if got["work@example.test"]["primary"] != true || got["tang@example.test"]["primary"] != false {
 			t.Fatalf("%v", got)
 		}
-		// The old primary is now another address: it may go, and it is told (the
-		// primary has had its three messages this hour, so its note is left out).
+		// The old primary is now another address: it may go, and both are told.
 		n = len(srv.Messages())
 		c.do("DELETE", "/api/account/emails/"+url.PathEscape("tang@example.test"), nil).want(t, 204, "")
-		if m := srv.Wait(n + 1)[n]; m.To != "tang@example.test" || !contains(m.Text, "tang@example.test") {
-			t.Fatalf("the removed address was not told: %+v", m)
+		told := map[string]bool{}
+		for _, m := range srv.Wait(n + 2)[n:] {
+			told[m.To] = contains(m.Text, "tang@example.test")
+		}
+		if len(told) != 2 || !told["tang@example.test"] || !told["work@example.test"] {
+			t.Fatalf("told of the removal: %v", told)
 		}
 		if _, ok := emailsOf(t, c)["tang@example.test"]; ok {
 			t.Fatal("not removed")

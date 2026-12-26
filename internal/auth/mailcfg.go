@@ -337,6 +337,11 @@ const (
 	// anyone could keep an address from registering.
 	askedReset = "ask-reset:"
 	askedCode  = "ask-code:"
+	// heldBy counts mail that only the holder of an account is sent. No request
+	// for a typed address may be charged to it: whoever made one could read in
+	// their own allowance that the address had been sent some, and so has an
+	// account.
+	heldBy = "held:"
 )
 
 // mailSlot spends one message of the address's allowance (mailTo) and of the
@@ -357,6 +362,12 @@ func (s *Service) takeMail(count, email, ip string) (time.Duration, bool) {
 		return s.mailCaps.TakeAll(to)
 	}
 	return s.mailCaps.TakeAll(to, ratelimit.Cost{Key: "by:" + ip, Limit: mailCapPerCaller})
+}
+
+// holderSlot is mailSlot for a message to an address because an account holds
+// it, or held it until now (heldBy).
+func (s *Service) holderSlot(email, ip string) (time.Duration, bool) {
+	return s.takeMail(heldBy, email, ip)
 }
 
 // resetSlot holds the reset messages of a mailbox to its hour's allowance,

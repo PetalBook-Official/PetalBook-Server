@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,6 +153,87 @@ func TestResetsAndCodesThatMailNothingBlockNoOtherMail(t *testing.T) {
 		}
 		forgot(from(), "tang@example.test").want(t, 202, "")
 		lastTo(t, srv, "tang@example.test")
+	})
+}
+
+// Mail that only the holder of an account gets is counted where no typed
+// request meets it. Otherwise a stranger who asks three times for an address,
+// then twice for others, could read in what is left of their own five whether
+// the address had been sent any.
+func TestMailToAHolderDoesNotShowInAStrangersAllowance(t *testing.T) {
+	t.Parallel()
+	asks := map[string]func(*client, string) result{
+		"reset": func(c *client, addr string) result { return forgot(c, addr) },
+		"code": func(c *client, addr string) result {
+			c.a.clock.Advance(61 * time.Second) // the wait between two codes of an address
+			return codeBegin(c, addr)
+		},
+		"registration": register,
+	}
+	// Each sends one message to the address of an account, or to the one it had.
+	sends := map[string]func(t *testing.T, a *acc, root *client, name, addr string){
+		"notice": func(t *testing.T, a *acc, root *client, name, addr string) {
+			verifiedUser(t, a, name, addr)
+			a.auth.NoteAccount(context.Background(), userNamed(t, a, name), mail.NoticePasswordChanged, "en")
+		},
+		"address changed": func(t *testing.T, a *acc, root *client, name, addr string) {
+			verifiedUser(t, a, name, addr)
+			root.do("PATCH", "/api/users/"+mustUserID(t, a, name), map[string]any{"email": "moved-" + addr, "emailVerified": true}).want(t, 200, "")
+		},
+		"address added": func(t *testing.T, a *acc, root *client, name, addr string) {
+			verifiedUser(t, a, name, addr)
+			c := a.newClient("192.0.2." + strings.TrimPrefix(name, "held"))
+			c.do("POST", "/api/login", good(name)).want(t, 200, "")
+			c.do("POST", "/api/account/emails", map[string]any{"email": "more-" + addr}).want(t, 202, "")
+		},
+		"welcome": func(t *testing.T, a *acc, root *client, name, addr string) {
+			if r := root.do("POST", adminUsers, map[string]any{"username": name, "email": addr}).want(t, 201, ""); r.body["mail"] != "sent" {
+				t.Fatal(r.raw)
+			}
+		},
+		"administrator's reset": func(t *testing.T, a *acc, root *client, name, addr string) {
+			verifiedUser(t, a, name, addr)
+			root.do("POST", "/api/users/"+mustUserID(t, a, name)+"/password-reset", map[string]any{}).want(t, 202, "")
+		},
+	}
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		root.putSetting("registration.mode", "open").want(t, 200, "")
+		n := 0
+		// left says whether a stranger still has a message of their own after
+		// asking for the address three times and for two that nobody holds.
+		left := func(ask func(*client, string) result, addr string) bool {
+			t.Helper()
+			n++
+			ip, own := fmt.Sprintf("198.51.100.%d", 100+n), fmt.Sprintf("eve%d@example.test", n)
+			verifiedUser(t, a, fmt.Sprintf("eve%d", n), own)
+			for range 3 {
+				ask(a.newClient(ip), addr).want(t, 202, "")
+			}
+			for i := range 2 {
+				forgot(a.newClient(ip), fmt.Sprintf("nobody%d-%d@example.test", n, i)).want(t, 202, "")
+			}
+			forgot(a.newClient(ip), own).want(t, 202, "")
+			a.auth.WaitAfterAnswer()
+			settle()
+			return countTo(srv, own) > 0
+		}
+		k := 0
+		for what, send := range sends {
+			for how, ask := range asks {
+				k++
+				held := fmt.Sprintf("held%d@example.test", k)
+				root = a.newClient("") // a fresh sign-in: the clock has moved on
+				root.do("POST", "/api/login", good("root")).want(t, 200, "")
+				send(t, a, root, fmt.Sprintf("held%d", k), held)
+				lastTo(t, srv, held)
+				if h, f := left(ask, held), left(ask, fmt.Sprintf("free%d@example.test", k)); h != f || h {
+					t.Errorf("%s, then a %s: a message is left with a holder %v, with none %v", what, how, h, f)
+				}
+			}
+		}
 	})
 }
 

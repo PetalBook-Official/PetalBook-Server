@@ -851,7 +851,7 @@ func (s *Service) NoteEmailChange(old store.User, lang, ip string) {
 	if !s.MailEnabled() || old.Email == "" || !s.mailable(context.Background(), old.Email) || !old.EmailVerified {
 		return
 	}
-	if _, ok := s.mailSlot(old.Email, ip); !ok {
+	if _, ok := s.holderSlot(old.Email, ip); !ok {
 		return
 	}
 	if err := s.sendMail(store.DefaultTenantID, mail.KindEmailChanged, s.mailLang(context.Background(), store.DefaultTenantID, &old, lang), old.Email, mail.Vars{}); err != nil {
@@ -1221,7 +1221,7 @@ func (s *Service) AdminPasswordReset(ctx context.Context, actor store.User, acce
 	if !ok || u.Disabled {
 		return errf(Conflict, "This account has no password it could sign in with.")
 	}
-	if wait, ok := s.mailSlot(u.Email, ""); !ok {
+	if wait, ok := s.holderSlot(u.Email, ""); !ok {
 		return retryAfter(wait)
 	}
 	links, _, err := s.resetLinks(ctx, []store.User{*u}, "admin", actor.ID, ip)

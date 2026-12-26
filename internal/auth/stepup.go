@@ -899,7 +899,7 @@ func (s *Service) noteAccountAt(ctx context.Context, u store.User, addr, lang st
 	if !s.MailEnabled() || !s.mailable(ctx, addr) {
 		return
 	}
-	if _, ok := s.mailSlot(addr, ""); !ok {
+	if _, ok := s.holderSlot(addr, ""); !ok {
 		return
 	}
 	v.Name, v.Username = u.Name, u.Username
