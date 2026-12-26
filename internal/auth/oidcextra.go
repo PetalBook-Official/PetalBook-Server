@@ -40,8 +40,8 @@ const (
 // tokenCapture catches the access token the token endpoint answers with, for
 // the library that exchanges the code does not hand it out.
 type tokenCapture struct {
-	mu     sync.Mutex
-	access string
+	mu              sync.Mutex
+	access, refresh string
 }
 
 type captureKey struct{}
@@ -55,6 +55,13 @@ func (c *tokenCapture) token() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.access
+}
+
+// refreshed is the refresh token, which only Sign in with Apple keeps.
+func (c *tokenCapture) refreshed() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.refresh
 }
 
 // keep reads the access token out of the answer of the token endpoint and
@@ -74,11 +81,12 @@ func (c *tokenCapture) keep(resp *http.Response) {
 		return
 	}
 	var t struct {
-		Access string `json:"access_token"`
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
 	}
 	if json.Unmarshal(body, &t) == nil && t.Access != "" && len(t.Access) <= 16<<10 {
 		c.mu.Lock()
-		c.access = t.Access
+		c.access, c.refresh = t.Access, t.Refresh
 		c.mu.Unlock()
 	}
 }

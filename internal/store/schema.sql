@@ -1621,7 +1621,11 @@ CREATE INDEX app_device_saml_name ON app_device_saml(provider_id, name_id);
 -- numeric id on GitHub, GitLab or Gitea. An account is found by the provider's
 -- own id and the subject, never by an issuer string. The token columns are for
 -- repository links (GitHub, GitLab, Gitea; sealed, bound to the provider and the
--- person); a sign-in link has none. version counts replacements of the tokens.
+-- person); a sign-in link has none, but for one to Apple: its refresh_enc keeps
+-- Apple's refresh tokens, sealed and bound to the provider, which are only ever
+-- given back (jobs of the kind apple.revoke) and never renewed (renew_at 0, so
+-- a sign-in that replaces them touches no index).
+-- version counts replacements of the tokens.
 -- state is ok, or expired: the tokens are gone and the person must authorise
 -- again. renew_at is when the one renewal loop next renews the refresh token (0:
 -- never); the partial index serves "the next one due" and "all due now".
@@ -1664,7 +1668,7 @@ CREATE TABLE linked_accounts (
   UNIQUE (provider_id, user_id)
 );
 CREATE INDEX linked_accounts_user ON linked_accounts(user_id);
-CREATE INDEX linked_accounts_renew ON linked_accounts(renew_at) WHERE refresh_enc <> '' AND state = 'ok';
+CREATE INDEX linked_accounts_renew ON linked_accounts(renew_at) WHERE renew_at > 0;
 
 -- The installations of an App-kind provider (GitHub), each connected to its
 -- one owner on this server: a person (owner_user: their own GitHub account) or

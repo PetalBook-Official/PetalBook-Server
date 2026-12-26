@@ -800,6 +800,9 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 	if err := purgeOffline(ctx, q, userID, now); err != nil {
 		return err
 	}
+	if err := revokeAppleTokens(ctx, q, userID, "", now); err != nil {
+		return err
+	}
 	for _, stmt := range []string{
 		`DELETE FROM passwords WHERE user_id = ?`,
 		`DELETE FROM passkeys WHERE user_id = ?`,

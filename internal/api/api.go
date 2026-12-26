@@ -620,6 +620,9 @@ func New(opt Options) *Handler {
 	s.jobs.Register(store.JobTenantMove, tenantMoveKind{s: s})
 	s.jobs.Register(store.JobTenantMerge, tenantMoveKind{s: s, merge: true})
 	s.jobs.Register(accountDeleteKind, accountDeleteJob{s})
+	if s.auth != nil {
+		s.auth.UseJobs(s.jobs)
+	}
 	if opt.Spaces != nil && opt.Store != nil {
 		// The exports, the actions of the recycle bin and the moves of
 		// attachments run on the same runner.

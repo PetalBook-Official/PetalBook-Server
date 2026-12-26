@@ -27,6 +27,9 @@ type Link struct {
 	Label       string
 	Created     time.Time
 	LastUsed    time.Time
+	// Tokens is what Sign in with Apple gave, sealed, to be revoked when the link goes; "" for
+	// any other link: those that connect repositories hold theirs in RepoLink.
+	Tokens string
 }
 
 // Errors of InsertLink: the subject is already some other person's link at the
@@ -38,10 +41,13 @@ var (
 
 const linkCols = `id, provider_id, user_id, subject, login, email, email_trusted, signin, label, created, last_used, signin_since`
 
-func scanLink(sc interface{ Scan(...any) error }) (*Link, error) {
+// findLinkCols reads Tokens too: the link of one sign-in does.
+const findLinkCols = linkCols + `, CASE WHEN access_enc = '' THEN refresh_enc ELSE '' END`
+
+func scanLink(sc interface{ Scan(...any) error }, more ...any) (*Link, error) {
 	var l Link
 	var tr, si, cr, lu, since int64
-	if err := sc.Scan(&l.ID, &l.ProviderID, &l.UserID, &l.Subject, &l.Login, &l.Email, &tr, &si, &l.Label, &cr, &lu, &since); err != nil {
+	if err := sc.Scan(append([]any{&l.ID, &l.ProviderID, &l.UserID, &l.Subject, &l.Login, &l.Email, &tr, &si, &l.Label, &cr, &lu, &since}, more...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -63,8 +69,8 @@ func InsertLink(ctx context.Context, q Q, l Link) error {
 	if l.SignIn {
 		since = l.Created
 	}
-	_, err := q.Exec(ctx, `INSERT INTO linked_accounts(`+linkCols+`, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		l.ID, l.ProviderID, l.UserID, l.Subject, l.Login, l.Email, b2i(l.EmailTrusted), b2i(l.SignIn), l.Label, ms(l.Created), zeroMS(l.LastUsed), zeroMS(since), ms(l.Created))
+	_, err := q.Exec(ctx, `INSERT INTO linked_accounts(`+linkCols+`, updated, refresh_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.ID, l.ProviderID, l.UserID, l.Subject, l.Login, l.Email, b2i(l.EmailTrusted), b2i(l.SignIn), l.Label, ms(l.Created), zeroMS(l.LastUsed), zeroMS(since), ms(l.Created), l.Tokens)
 	if on, ok := UniqueOn(err); ok {
 		switch {
 		case strings.Contains(on, "subject"):
@@ -79,7 +85,12 @@ func InsertLink(ctx context.Context, q Q, l Link) error {
 // FindLink looks a link up by provider id and subject: the one query of a
 // sign-in.
 func FindLink(ctx context.Context, q Q, providerID, subject string) (*Link, error) {
-	return scanLink(q.QueryRow(ctx, `SELECT `+linkCols+` FROM linked_accounts WHERE provider_id = ? AND subject = ?`, providerID, subject))
+	var tokens string
+	l, err := scanLink(q.QueryRow(ctx, `SELECT `+findLinkCols+` FROM linked_accounts WHERE provider_id = ? AND subject = ?`, providerID, subject), &tokens)
+	if err == nil {
+		l.Tokens = tokens
+	}
+	return l, err
 }
 
 // FindUserLink looks a person's link at a provider up.
@@ -108,12 +119,16 @@ func ListLinks(ctx context.Context, q Q, userID string) ([]Link, error) {
 // DeleteLink removes one of the person's links; ErrNotFound when it is not
 // theirs or does not exist. Its tokens, if it held any, go with it, and the
 // remotes that synced with them lose access (LoseUserRemotes); it returns the
-// spaces they are in, for the caller to tell the spaces manager.
+// spaces they are in, for the caller to tell the spaces manager. Apple's are
+// revoked by a job, for which the caller wakes the runner.
 func DeleteLink(ctx context.Context, q Q, id, userID, require string, now time.Time) ([]string, error) {
 	var ids []string
 	err := atomically(ctx, q, func(q Q) error {
 		had, err := holdsTokensOf(ctx, q, `id = ? AND user_id = ? AND signin = 1`, id, userID)
 		if err != nil {
+			return err
+		}
+		if err := revokeAppleTokens(ctx, q, userID, id, now); err != nil {
 			return err
 		}
 		res, err := q.Exec(ctx, `DELETE FROM linked_accounts WHERE id = ? AND user_id = ? AND signin = 1`, id, userID)
@@ -133,10 +148,14 @@ func DeleteLink(ctx context.Context, q Q, id, userID, require string, now time.T
 // TouchLink records a sign-in through a link: the time, and the address the
 // provider gave (and whether it passed the trust rules). It is one UPDATE per
 // sign-in, so the account's list of sign-in methods says when each was last
-// used.
-func TouchLink(ctx context.Context, q Q, l *Link, email string, trusted bool, label string, now time.Time) error {
-	_, err := q.Exec(ctx, `UPDATE linked_accounts SET email = ?, email_trusted = ?, label = ?, last_used = ?, updated = ? WHERE id = ?`,
-		email, b2i(trusted), label, ms(now), ms(now), l.ID)
+// used. tokens replace Link.Tokens, "" leaves what is there: only a link to
+// Apple has any.
+func TouchLink(ctx context.Context, q Q, l *Link, email string, trusted bool, label, tokens string, now time.Time) error {
+	set, args := "", []any{email, b2i(trusted), label, ms(now), ms(now)}
+	if tokens != "" {
+		set, args = `, refresh_enc = ?`, append(args, tokens)
+	}
+	_, err := q.Exec(ctx, `UPDATE linked_accounts SET email = ?, email_trusted = ?, label = ?, last_used = ?, updated = ?`+set+` WHERE id = ?`, append(args, l.ID)...)
 	return err
 }
 

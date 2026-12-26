@@ -586,6 +586,7 @@ func (s *Service) unlinkAccount(ctx context.Context, userID, linkID, actor, by, 
 	})
 	if err == nil {
 		s.cfg.Spaces.AccessLost(lost) // the spaces show it at once
+		s.wakeJobs()                  // Apple's tokens are given back
 	}
 	return err
 }

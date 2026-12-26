@@ -196,6 +196,7 @@ func (s *Service) appleSheetClaims(ctx context.Context, rt *providerRT, in Apple
 	}
 	var got struct {
 		IDToken string `json:"id_token"`
+		Refresh string `json:"refresh_token"`
 	}
 	if json.Unmarshal(body, &got) != nil {
 		return claimed{}, fmt.Errorf("%w: the answer to the code", errAppleRefused)
@@ -207,5 +208,6 @@ func (s *Service) appleSheetClaims(ctx context.Context, rt *providerRT, in Apple
 	if of.Subject != t.Subject {
 		return claimed{}, fmt.Errorf("%w: the code is another person's", errAppleRefused)
 	}
+	c.apple = appleGrant{client: bundle, refresh: got.Refresh}
 	return c, nil
 }

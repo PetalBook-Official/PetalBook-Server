@@ -31,6 +31,7 @@ import (
 	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/clientinfo"
+	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/ratelimit"
@@ -153,6 +154,9 @@ type Config struct {
 type Service struct {
 	// marksOf reads what a person has read of the announcements.
 	marksOf atomic.Pointer[MarksLoader]
+
+	// jobs is the runner of the server's jobs (UseJobs).
+	jobs atomic.Pointer[jobs.Runner]
 
 	cfg    Config
 	st     *store.Store
@@ -896,6 +900,8 @@ type IdentityParams struct {
 	ProviderID, Subject, Label string
 	Email                      string
 	EmailTrusted               bool
+	// Tokens is store.Link's.
+	Tokens string
 }
 
 // errInUse is an account another person has linked already.
@@ -1165,7 +1171,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			}
 			if p.Identity != nil {
 				if err := store.InsertLink(ctx, q, store.Link{ID: s.newRowID(), ProviderID: p.Identity.ProviderID, UserID: cand.ID, Subject: p.Identity.Subject,
-					Email: p.Identity.Email, EmailTrusted: p.Identity.EmailTrusted, SignIn: true, Label: p.Identity.Label, Created: s.now(), LastUsed: s.now()}); err != nil {
+					Email: p.Identity.Email, EmailTrusted: p.Identity.EmailTrusted, SignIn: true, Label: p.Identity.Label, Created: s.now(), LastUsed: s.now(), Tokens: p.Identity.Tokens}); err != nil {
 					return err
 				}
 			}

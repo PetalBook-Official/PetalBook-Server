@@ -748,7 +748,7 @@ func (s *Service) oidcComplete(ctx context.Context, slug, binding, sessionToken 
 	var c claimed
 	switch kind {
 	case KindOIDC:
-		var sub, access string
+		var sub, access, refresh string
 		var raw map[string]json.RawMessage
 		if multiTenant(rt.cfg.Issuer) {
 			tf, err := s.tenantFlowFor(rt)
@@ -782,7 +782,7 @@ func (s *Service) oidcComplete(ctx context.Context, slug, binding, sessionToken 
 				s.log.Warn("sign-in failed: unusable claims", "provider", slug, "reason", "the claims are not a JSON object")
 				return fail("idp_error")
 			}
-			sub, access = a.Subject, capture.token()
+			sub, access, refresh = a.Subject, capture.token(), capture.refreshed()
 		}
 		var err error
 		if c, err = identityFromClaims(rt, sub, raw); err != nil {
@@ -791,6 +791,9 @@ func (s *Service) oidcComplete(ctx context.Context, slug, binding, sessionToken 
 		}
 		if code := s.oidcEnrich(ctx, rt, &c, sub, raw, access); code != "" {
 			return fail(code)
+		}
+		if rt.row.Template == TemplateApple {
+			c.apple = appleGrant{client: rt.cfg.ClientID, refresh: refresh}
 		}
 		if c.name == "" && rt.row.Template == TemplateApple {
 			// Apple sends the name once, beside the token (the form's user),
@@ -1044,6 +1047,9 @@ type claimed struct {
 	groups groupClaim
 	// samlSess is what a SAML sign-in recorded of its assertion, for single logout.
 	samlSess *store.SAMLSession
+	// apple is the token Apple gave with the sign-in, and tokens what a link made of it holds.
+	apple  appleGrant
+	tokens string
 	// unresolved are the configured paths of a plain OAuth 2.0 provider that
 	// found nothing in the userinfo answer (a test sign-in tells them).
 	unresolved []string
@@ -1060,7 +1066,7 @@ func (c claimed) label() string {
 }
 
 func (c claimed) params() *IdentityParams {
-	return &IdentityParams{ProviderID: c.providerID, Subject: c.subject, Label: c.label(), Email: c.email, EmailTrusted: c.emailVerified}
+	return &IdentityParams{ProviderID: c.providerID, Subject: c.subject, Label: c.label(), Email: c.email, EmailTrusted: c.emailVerified, Tokens: c.tokens}
 }
 
 // identityFromClaims reads who signed in from a verified ID token's subject
@@ -1138,6 +1144,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		return Outcome{Redirect: e.app.Flow.Answer(s.redeemer(rt, *e, c), ""), Clear: clear}
 	}
 	c.emailVerified = trustsEmail(s.trustSource(ctx, rt, c.src, c.email))
+	c.tokens = s.withAppleGrant(rt, "", c.apple)
 	var user *store.User
 	var created bool
 	var link *store.Link // the link that signed in, to record its use
@@ -1261,7 +1268,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 	out.Session = tok
 	// The use is recorded once the sign-in is through every check: a refused one leaves the time alone.
 	if link != nil && !restricted {
-		if err := store.TouchLink(ctx, s.st.Q(), link, c.email, c.emailVerified, c.label(), s.now()); err != nil {
+		if err := store.TouchLink(ctx, s.st.Q(), link, c.email, c.emailVerified, c.label(), s.withAppleGrant(rt, link.Tokens, c.apple), s.now()); err != nil {
 			s.log.Warn("could not record the sign-in on its linked account", "provider", slug, "error", err)
 		}
 	}
@@ -1550,7 +1557,7 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, e *pen
 	}
 	got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error {
 		return store.InsertLink(ctx, q, store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: userID, Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified,
-			SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now()})
+			SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now(), Tokens: c.tokens})
 	})
 	switch {
 	case errors.Is(err, store.ErrLinkSubjectTaken):
