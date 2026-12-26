@@ -448,6 +448,15 @@ func insertReportCopy(ctx context.Context, q Q, report string, n int64, c Report
 	return err
 }
 
+// CopyFileNames are the files under DATA/reports that the files column of a copy names.
+func CopyFileNames(raw string) []string {
+	var files []ReportFile
+	if json.Unmarshal([]byte(raw), &files) != nil {
+		return nil
+	}
+	return copyFiles(files)
+}
+
 func copyFiles(files []ReportFile) []string {
 	var out []string
 	for _, f := range files {

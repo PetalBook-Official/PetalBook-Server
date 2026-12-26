@@ -69,6 +69,8 @@ type Store struct {
 	// shared holds one object per kind that every user of the store must share
 	// (see Shared).
 	shared sync.Map
+	// hold is that of a restored site (hold.go), nil on every other.
+	hold atomic.Pointer[holdState]
 }
 
 // Shared returns the one object of a kind that belongs to this store, making it
@@ -319,6 +321,10 @@ func Open(ctx context.Context, target string) (*Store, error) {
 		return nil, redact(err, target)
 	}
 	if err := s.loadCustomRoles(ctx); err != nil {
+		s.Close()
+		return nil, redact(err, target)
+	}
+	if err := s.loadHold(ctx); err != nil {
 		s.Close()
 		return nil, redact(err, target)
 	}

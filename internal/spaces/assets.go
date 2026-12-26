@@ -552,7 +552,8 @@ func (b backend) Restore(ctx context.Context, files []space.AssetRestore, messag
 
 // attachAssets gives a space that was just opened its attachment repository.
 // Nothing here touches the network: the table is what the last refresh left,
-// and a refresh follows in the background.
+// and a refresh follows in the background (on a restored site that is held only once a
+// person uses the space, see acquireAs).
 func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) {
 	if m.bucketActive(ctx, id) != nil {
 		bk, err := m.bucketBackendOf(ctx, id)
@@ -582,6 +583,9 @@ func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) 
 	}
 	m.settleSwitch(ctx, id, sp)
 	sp.SetAssets(backend{m, id, r})
+	if _, held := m.opt.Store.Held(); held {
+		return
+	}
 	m.goBg(func() { m.refreshAssets(id, sp) })
 }
 

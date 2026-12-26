@@ -92,6 +92,17 @@ func TestAnAddressTellsNothingOfItsHolder(t *testing.T) {
 		a.exec(t, `UPDATE user_emails SET verified = 0 WHERE user_id = ?`, holders["unverified"])
 		a.exec(t, `UPDATE user_emails SET verified_by = ? WHERE user_id = ?`, store.VerifiedByTenantAdmin, holders["admin-marked"])
 
+		// The mail goes to nobody whom it would not help.
+		mailed := func(state string) bool {
+			return !slices.Contains([]string{"disabled", "binned", "member", "blocked-me"}, state)
+		}
+		arrived := func(state string, n int) {
+			t.Helper()
+			if mailed(state) {
+				mails(t, srv, state+"@example.test", n)
+			}
+		}
+
 		var want []string
 		var wantState string
 		for n, state := range states {
@@ -138,6 +149,7 @@ func TestAnAddressTellsNothingOfItsHolder(t *testing.T) {
 			note("dry batch", c.do("POST", base+"/members/batch", map[string]any{"dryRun": true, "rows": batchRows(address, address)}))
 			note("add", c.do("POST", base+"/members", byEmail(address)))
 			a.h.WaitInvitations() // the mail is counted after the answer
+			arrived(state, 1)
 			note("again", c.do("POST", base+"/members", byEmail(address)))
 			note("batch again", c.do("POST", base+"/members/batch", map[string]any{"rows": batchRows(address)}))
 			note("search", c.do("GET", "/api/people?q="+url.QueryEscape(address), nil))
@@ -151,6 +163,8 @@ func TestAnAddressTellsNothingOfItsHolder(t *testing.T) {
 			a.clock.Advance(11 * time.Minute)
 			note("resend", c.do("POST", at+"/resend", map[string]any{}))
 			addresses("list after resend")
+			a.h.WaitInvitations()
+			arrived(state, 2) // the mail of an invitation that is withdrawn before it is made is not sent
 			note("withdraw", c.do("DELETE", at, nil))
 			note("withdraw again", c.do("DELETE", at, nil))
 			note("resend withdrawn", c.do("POST", at+"/resend", map[string]any{}))
@@ -210,11 +224,10 @@ func TestAnAddressTellsNothingOfItsHolder(t *testing.T) {
 				}
 			}
 		}
-		// The mail goes to nobody whom it would not help: two of the three, the third
-		// is over the limit of an inviter.
+		// Two of the three mails, the third is over the limit of an inviter.
 		for _, state := range states {
 			want := 2
-			if slices.Contains([]string{"disabled", "binned", "member", "blocked-me"}, state) {
+			if !mailed(state) {
 				want = 0
 			}
 			mails(t, srv, state+"@example.test", want)

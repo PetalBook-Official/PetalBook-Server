@@ -200,12 +200,47 @@ type createTokens struct {
 // bucket of up to burstOfCreates, refilled at the setting's rate, one for each
 // installation, as that is what the platform limits. Its rate is read at each
 // take, so a change of the setting (or a rule for one tenant) applies at once.
-// held is until when the platform said to make nothing more. It is in memory:
-// a restart gives back up to one burst.
+// held is until when the platform said to make nothing more. claimed is what the
+// moves that run have still to take, by job: it is not offered to the next one,
+// so they get it in their turns, not by their speed. It is in memory: a restart
+// gives back up to one burst.
 type createBucket struct {
-	mu   sync.Mutex
-	by   map[string]*createTokens
-	held map[string]time.Time
+	mu      sync.Mutex
+	by      map[string]*createTokens
+	held    map[string]time.Time
+	claimed map[string]map[string]int
+}
+
+// nearlyOne allows for the sums of fractions: without it one can be there by
+// the wait and missing by a last digit at the take.
+const nearlyOne = 1e-6
+
+// expect says that the move id, which was claimed, will take n (0: no more).
+func (b *createBucket) expect(key, id string, n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n <= 0 {
+		delete(b.claimed[key], id)
+		if len(b.claimed[key]) == 0 {
+			delete(b.claimed, key)
+		}
+		return
+	}
+	if b.claimed == nil {
+		b.claimed = map[string]map[string]int{}
+	}
+	if b.claimed[key] == nil {
+		b.claimed[key] = map[string]int{}
+	}
+	b.claimed[key][id] = n
+}
+
+// took counts down what the move id will take.
+func (b *createBucket) took(key, id string, n int) {
+	b.mu.Lock()
+	left := b.claimed[key][id] - n
+	b.mu.Unlock()
+	b.expect(key, id, left)
 }
 
 func (b *createBucket) hold(key string, until time.Time) {
@@ -219,15 +254,22 @@ func (b *createBucket) hold(key string, until time.Time) {
 	}
 }
 
-// wait is how long until a move may make one repository (0: now) at the cap
-// perHour; heldOnly says to ask only what the platform said.
-func (b *createBucket) wait(key string, heldOnly bool, perHour int, now time.Time) time.Duration {
+// wait is how long until the move id may make one repository (0: now) at the cap
+// perHour, after what those that run have still to take; heldOnly says to
+// ask only what the platform said.
+func (b *createBucket) wait(key, id string, heldOnly bool, perHour int, now time.Time) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	wait := max(b.held[key].Sub(now), 0)
 	if e := b.by[key]; e != nil && !heldOnly && perHour > 0 {
 		have := min(float64(burstOf(perHour)), e.tokens+max(now.Sub(e.at).Hours(), 0)*float64(perHour))
-		if need := float64(1 + reserveOf(perHour)); have < need {
+		need := float64(1 + reserveOf(perHour))
+		if b.claimed[key][id] == 0 { // else it runs, and had its turn
+			for _, n := range b.claimed[key] {
+				need += float64(n)
+			}
+		}
+		if have < need-nearlyOne {
 			wait = max(wait, time.Duration((need-have)/float64(perHour)*float64(time.Hour)))
 		}
 	}
@@ -268,7 +310,7 @@ func (b *createBucket) take(key string, perHour, n, keep int, now time.Time) (ti
 		e.tokens = min(burst, e.tokens+el.Hours()*float64(perHour))
 	}
 	e.at, e.tokens = now, min(e.tokens, burst)
-	if need := want + float64(keep); e.tokens < need {
+	if need := want + float64(keep); e.tokens < need-nearlyOne {
 		return time.Duration((need - e.tokens) / float64(perHour) * float64(time.Hour)), false
 	}
 	e.tokens -= want
@@ -604,6 +646,9 @@ func (m *Manager) sweepTargetReposEvery(every time.Duration) {
 		every = m.opt.TargetSweepEvery
 	}
 	ctx := m.closedCtx()
+	if !m.opt.Store.WaitReleased(ctx) {
+		return
+	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {

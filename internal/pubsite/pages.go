@@ -218,8 +218,13 @@ func (s *Service) pagesFire(id string) {
 	s.pagesKickLocked(id)
 }
 
-// pagesKickLocked starts the loop that pushes the space, or asks the one under way to go round again.
+// pagesKickLocked starts the loop that pushes the space, or asks the one under way to go round again. A
+// restored site pushes nothing until an administrator lets it go: every target is looked at then (startPages).
 func (s *Service) pagesKickLocked(id string) {
+	if _, held := s.opt.Store.Held(); held {
+		s.idle.Broadcast()
+		return
+	}
 	c := s.pagesCtl(id)
 	if c.running {
 		c.again = true
@@ -349,6 +354,9 @@ func (s *Service) sweepOrphans(ctx context.Context) {
 		s.idle.Broadcast()
 		s.mu.Unlock()
 	}()
+	if _, held := s.opt.Store.Held(); held {
+		return
+	}
 	q := s.opt.Store.Q()
 	// A sealed copy is for a removal soon after the account went: it is wiped after thirty days, whatever
 	// became of the removal, and also where a space holds the target again (three days more, at most, while

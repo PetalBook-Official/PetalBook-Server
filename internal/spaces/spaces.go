@@ -381,7 +381,10 @@ type opening struct {
 	closing  chan struct{} // set while it is being closed; closed when that is done
 	nextPull time.Time     // when the remote is pulled next; zero for a local space
 	pushed   bool          // a push notification made it due since the pull loop last took it (push.go)
-	own      []string      // the last commits the server pushed itself (push.go)
+	// assetsAsked: a held site has refreshed the attachments for the first person
+	// who used the space (acquireAs).
+	assetsAsked bool
+	own         []string // the last commits the server pushed itself (push.go)
 	// scheduled: the pull that is due was scheduled by the interval, not asked for
 	// by an opening, a connection or a push (push.go: a scheduled pull that
 	// finds new commits means a notification was missed).
@@ -1102,6 +1105,17 @@ func (m *Manager) acquireAs(ctx context.Context, id string, admin, quiet bool) (
 		if quiet {
 			return e.sp, func() { once.Do(func() { m.unrefQuiet(e) }) }, nil
 		}
+		if _, held := m.opt.Store.Held(); held && m.single == nil && e.sp.Assets() != nil {
+			// attachAssets left the refresh to whoever uses the space.
+			m.mu.Lock()
+			first := !e.assetsAsked
+			e.assetsAsked = true
+			m.mu.Unlock()
+			if first {
+				sp := e.sp
+				m.goBg(func() { m.refreshAssets(id, sp) })
+			}
+		}
 		return e.sp, func() { once.Do(func() { m.unref(e) }) }, nil
 	}
 }
@@ -1213,6 +1227,18 @@ func (m *Manager) unrefQuiet(e *opening) {
 	m.mu.Lock()
 	e.refs--
 	m.mu.Unlock()
+}
+
+// OnDisk says whether the space's clone is on this disk, so that opening it asks no remote.
+func (m *Manager) OnDisk(ctx context.Context, id string) (bool, error) {
+	if m.single != nil {
+		return true, nil
+	}
+	if err := m.loadEvicted(ctx); err != nil {
+		return false, err
+	}
+	root, _ := m.paths(id)
+	return !m.isEvicted(id) && hasGit(root), nil
 }
 
 func (m *Manager) paths(id string) (root, state string) {
@@ -1887,13 +1913,17 @@ func (m *Manager) Close() error {
 
 // Run closes idle spaces once a minute, and measures the sizes of spaces in
 // the background, until ctx ends.
+//
+// On a restored site what reaches outside, purges or mails by itself waits until an
+// administrator lets it go (store.Released): the cleanup of attachments, the
+// eviction of spaces, the recycle bin and the looks at the hosts of remotes.
 func (m *Manager) Run(ctx context.Context) {
 	visited := make(chan struct{})
 	go func() { defer close(visited); m.RunVisits(ctx) }()
 	defer func() { <-visited }()
 	// The daily cleanup of attachments no page refers to also serves the one space of single-user mode.
 	cleaned := make(chan struct{})
-	go func() { defer close(cleaned); m.RunAutoClean(ctx) }()
+	go func() { defer close(cleaned); m.whenReleased(ctx, m.RunAutoClean) }()
 	defer func() { <-cleaned }()
 	if m.single != nil {
 		t := time.NewTicker(time.Minute)
@@ -1912,13 +1942,13 @@ func (m *Manager) Run(ctx context.Context) {
 	go func() { defer close(counted); m.runRecount(ctx) }()
 	defer func() { <-sized; <-counted }()
 	evicted := make(chan struct{})
-	go func() { defer close(evicted); m.RunPressure(ctx) }()
+	go func() { defer close(evicted); m.whenReleased(ctx, m.RunPressure) }()
 	defer func() { <-evicted }()
 	recycled := make(chan struct{})
-	go func() { defer close(recycled); m.RunRecycle(ctx) }()
+	go func() { defer close(recycled); m.whenReleased(ctx, m.RunRecycle) }()
 	defer func() { <-recycled }()
 	hosted := make(chan struct{})
-	go func() { defer close(hosted); m.RunHostChecks(ctx) }()
+	go func() { defer close(hosted); m.whenReleased(ctx, m.RunHostChecks) }()
 	defer func() { <-hosted }()
 
 	t := time.NewTicker(time.Minute)
@@ -1930,6 +1960,13 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-t.C:
 			m.Trim()
 		}
+	}
+}
+
+// whenReleased runs f, once nothing is held.
+func (m *Manager) whenReleased(ctx context.Context, f func(context.Context)) {
+	if m.opt.Store.WaitReleased(ctx) {
+		f(ctx)
 	}
 }
 

@@ -316,7 +316,13 @@ func (s *server) accountDeletionRound(ctx context.Context) (int, error) {
 
 // runAccountDeletions looks for deletions that are due at its start and then every accountDeletionEvery, until
 // the handler closes.
+//
+// On a restored site they wait: the account may have been kept, by a sign-in, since
+// the backup was made.
 func (s *server) runAccountDeletions(ctx context.Context) {
+	if !s.opt.Store.WaitReleased(ctx) {
+		return
+	}
 	t := time.NewTicker(accountDeletionEvery)
 	defer t.Stop()
 	for {

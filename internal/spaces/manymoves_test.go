@@ -480,7 +480,7 @@ func (e *resumeEnv) pass(d time.Duration, all []*store.Job) {
 			for _, j := range all {
 				got, err := store.GetJob(ctx, e.st.Q(), store.AllTenants(), j.ID)
 				due := err == nil && got.State == store.JobQueued && time.Now().Before(until) &&
-					!got.NotBefore.After(e.clk.Now()) && storageMoveKind{e.m}.NotBefore(got).IsZero()
+					!got.NotBefore.After(e.clk.Now()) && storageMoveKind{e.m}.NotBefore(got, e.clk.Now()).IsZero()
 				if err != nil || got.State == store.JobRunning || due {
 					quiet = 0
 				}
@@ -526,8 +526,26 @@ func TestAMoveWithAttachmentsIsNotStarvedByMovesWithout(t *testing.T) {
 				t.Fatal("the move with attachments did not end")
 			}
 		}
-		if done, _, _ := moveJobs(t, st, others); done > 3 {
-			t.Fatalf("%d of the others ended first", done)
+		// One before each of the two repositories it needs; those that ended after
+		// it in the same minute are not before it.
+		ended := func(j *store.Job) time.Time {
+			got, err := store.GetJob(ctx, st.Q(), store.AllTenants(), j.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.State != store.JobDone {
+				return time.Time{}
+			}
+			return got.Updated
+		}
+		first, end := 0, ended(p)
+		for _, j := range others {
+			if at := ended(j); !at.IsZero() && at.Before(end) {
+				first++
+			}
+		}
+		if first > 2 {
+			t.Fatalf("%d of the others ended first", first)
 		}
 	})
 }

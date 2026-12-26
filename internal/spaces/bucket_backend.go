@@ -531,6 +531,11 @@ func (m *Manager) startBucketSweeper() {
 	wake := m.bk.wakeCh()
 	m.goBg(func() {
 		ctx := m.closedCtx()
+		// A restored site owes the bucket nothing before an administrator says so:
+		// the server the backup was made of may have written the same keys since.
+		if !m.opt.Store.WaitReleased(ctx) {
+			return
+		}
 		for {
 			m.RunBucketDeletes(ctx)
 			wait := 10 * time.Minute
