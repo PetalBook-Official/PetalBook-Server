@@ -179,3 +179,89 @@ func TestAppleRevokedByAPersonWithAnotherWay(t *testing.T) {
 		}
 	})
 }
+
+func TestAHiddenAddressThatIsNotForwarded(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, phoneOpts(t), func(t *testing.T, a *acc) {
+		f := newAppleFx(t, a)
+		srv := fakeMail(t)
+		enableMail(t, f.admin, srv)
+		bob := f.onTheWeb(t, "bob")
+		id := userOf(bob, t)
+		f.onTheWeb(t, "ann")
+		start := a.clock.Now()
+		tell := func(what, sub, email string, after time.Duration) {
+			t.Helper()
+			f.event(t, what, sub, func(_, e map[string]any) {
+				e["email"], e["is_private_email"], e["event_time"] = email, "true", start.Add(after).UnixMilli()
+			}).want(t, 200, "")
+		}
+		// off says it in both places that show the address, which leave it out otherwise.
+		off := func() bool {
+			t.Helper()
+			mine := bob.do("GET", "/api/account", nil).want(t, 200, "")
+			theirs := f.admin.do("GET", "/api/users/"+id, nil).want(t, 200, "")
+			got := strings.Contains(mine.raw, `"undeliverable":true`)
+			if got != strings.Contains(theirs.raw, `"undeliverable":true`) || !got && strings.Contains(mine.raw+theirs.raw, "undeliverable") {
+				t.Errorf("%s\n%s", mine.raw, theirs.raw)
+			}
+			return got
+		}
+		code := func() (string, int) {
+			t.Helper()
+			before := countTo(srv, appleRelay)
+			a.clock.Advance(2 * time.Minute)
+			r := a.newClient("").do("POST", "/api/auth/email/begin", obj{"email": appleRelay, "lang": "en"})
+			a.auth.WaitAfterAnswer()
+			settle()
+			keys := ""
+			for _, k := range []string{"error", "sent"} {
+				if v, ok := r.body[k]; ok {
+					keys += k + "=" + strings.ToLower(strings.TrimSpace(toText(v))) + " "
+				}
+			}
+			return keys, r.code<<8 + countTo(srv, appleRelay) - before
+		}
+		said, sent := code()
+		if off() || sent != 200<<8+1 && sent != 202<<8+1 {
+			t.Fatalf("%x", sent)
+		}
+
+		tell("email-disabled", "s-ann", appleRelay, time.Minute) // not her address
+		tell("email-disabled", "s-bob", "ann@icloud.test", time.Minute)
+		if off() || a.countRows(t, "SELECT COUNT(*) FROM user_emails WHERE undeliverable <> 0") != 0 {
+			t.Fatal("somebody else's event was taken")
+		}
+		tell("email-disabled", "s-bob", appleRelay, time.Minute)
+		if !off() {
+			t.Fatal("not marked")
+		}
+		if said2, sent2 := code(); said2 != said || sent2 != sent-1 {
+			t.Errorf("%q %x, before %q %x", said2, sent2, said, sent)
+		}
+		// Verifying oneself offers no code to it.
+		if r := bob.do("GET", "/api/session/reverify", nil).want(t, 200, ""); strings.Contains(r.raw, "privaterelay") {
+			t.Error(r.raw)
+		}
+		// An administrator who marks the address verified makes its row anew.
+		f.admin.reverify(t)
+		f.admin.do("PATCH", "/api/users/"+id, obj{"email": appleRelay, "emailMode": "mark"}).want(t, 200, "")
+		if !off() {
+			t.Error("the mark is lost")
+		}
+
+		tell("email-enabled", "s-bob", appleRelay, 3*time.Minute)
+		tell("email-disabled", "s-bob", appleRelay, 2*time.Minute) // late
+		if off() {
+			t.Error("a late event undid a newer one")
+		}
+		if _, sent3 := code(); sent3 != sent {
+			t.Errorf("%x", sent3)
+		}
+	})
+}
+
+func toText(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}

@@ -227,6 +227,10 @@ too. Without one it stays: Apple gives the same subject when they allow it again
 their account instead of making a second one. No text is touched. An event older than the last
 sign-in with Apple does nothing.
 
+The same events tell when the forwarding of a hidden address is switched. While it is off the
+address is `undeliverable`, and the queue drops what is addressed to it (`unwanted`), so that a
+code or a reset is answered as for any other address.
+
 - Attempts, codes and tickets are in memory: a restart of the server ends them, and the
   person starts again.
 - A provider is asked once at a time in an attempt; a new one makes the one before void.

@@ -263,6 +263,8 @@ type EmailRow struct {
 	// UserDeleted: the account is in the recycle bin (it keeps the address
 	// until it is purged).
 	UserDeleted bool
+	// Undeliverable: nothing arrives there, as Apple has told of its hidden address (MarkForwarding).
+	Undeliverable bool
 }
 
 // Holds says whether the account holds the address against everyone on the
@@ -277,19 +279,46 @@ func (r EmailRow) Holds() bool { return r.Verified && r.VerifiedBy != VerifiedBy
 // vouched for: "provider:" and the provider's slug.
 func VerifiedByProvider(slug string) string { return "provider:" + slug }
 
-const emailRowCols = `e.user_id, e.email, e.is_primary, e.verified, e.verified_by, e.created, CASE WHEN u.deleted_at IS NULL THEN 0 ELSE 1 END`
+const emailRowCols = `e.user_id, e.email, e.is_primary, e.verified, e.verified_by, e.created, CASE WHEN u.deleted_at IS NULL THEN 0 ELSE 1 END, e.undeliverable`
 
 func scanEmailRow(sc interface{ Scan(...any) error }) (*EmailRow, error) {
 	var r EmailRow
-	var primary, verified, created, deleted int64
-	if err := sc.Scan(&r.UserID, &r.Email, &primary, &verified, &r.VerifiedBy, &created, &deleted); err != nil {
+	var primary, verified, created, deleted, off int64
+	if err := sc.Scan(&r.UserID, &r.Email, &primary, &verified, &r.VerifiedBy, &created, &deleted, &off); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	r.Primary, r.Verified, r.Created, r.UserDeleted = primary != 0, verified != 0, fromMS(created), deleted != 0
+	r.Primary, r.Verified, r.Created, r.UserDeleted, r.Undeliverable = primary != 0, verified != 0, fromMS(created), deleted != 0, off > 0
 	return &r, nil
+}
+
+// MarkForwarding notes that the forwarding of the person's address was switched on or off,
+// unless something newer is known of it.
+func MarkForwarding(ctx context.Context, q Q, userID, email string, on bool, at time.Time) error {
+	key, ok := EmailKey(email)
+	if !ok {
+		return nil
+	}
+	v := ms(at)
+	if on {
+		v = -v
+	}
+	_, err := q.Exec(ctx, `UPDATE user_emails SET undeliverable = ? WHERE email_key = ? AND email_key <> '' AND user_id = ? AND ABS(undeliverable) <= ?`, v, key, userID, ms(at))
+	return err
+}
+
+// AddressUndeliverable says whether nothing arrives at the address: one read by the unique
+// index of the addresses.
+func AddressUndeliverable(ctx context.Context, q Q, email string) (bool, error) {
+	key, ok := EmailKey(email)
+	if !ok {
+		return false, nil
+	}
+	var off bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_emails WHERE email_key = ? AND email_key <> '' AND undeliverable > 0)`, key).Scan(&off)
+	return off, err
 }
 
 // EmailOwner returns the row that holds an address (in EmailKey form), whoever
@@ -410,6 +439,14 @@ func SetPrimaryEmail(ctx context.Context, q Q, userID, email string, verified bo
 			}
 			released = r
 		}
+		// The row of the address may be made anew below: what is known of its forwarding stays.
+		var forwarding int64
+		if key != "" {
+			err := q.QueryRow(ctx, `SELECT undeliverable FROM user_emails WHERE user_id = ? AND email_key = ? AND email_key <> ''`, userID, key).Scan(&forwarding)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		// The old primary: kept as another address, or removed.
 		if opts.KeepOld {
 			if _, err := q.Exec(ctx, `UPDATE user_emails SET is_primary = 0 WHERE user_id = ? AND is_primary = 1`, userID); err != nil {
@@ -432,8 +469,8 @@ func SetPrimaryEmail(ctx context.Context, q Q, userID, email string, verified bo
 			if testHookBeforeEmailInsert != nil {
 				testHookBeforeEmailInsert(q)
 			}
-			if _, err := q.Exec(ctx, `INSERT INTO user_emails(user_id, email, email_key, is_primary, verified, verified_by, created) VALUES (?, ?, ?, 1, ?, ?, ?)`,
-				userID, email, key, b2i(verified), by, ms(opts.Now)); err != nil {
+			if _, err := q.Exec(ctx, `INSERT INTO user_emails(user_id, email, email_key, is_primary, verified, verified_by, created, undeliverable) VALUES (?, ?, ?, 1, ?, ?, ?, ?)`,
+				userID, email, key, b2i(verified), by, ms(opts.Now), forwarding); err != nil {
 				return emailErr(err)
 			}
 		}

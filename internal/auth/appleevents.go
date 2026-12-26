@@ -28,6 +28,7 @@ type appleEvent struct {
 	Type    string `json:"type"`
 	Subject string `json:"sub"`
 	Time    int64  `json:"event_time"`
+	Email   string `json:"email"`
 }
 
 // at is when it happened. Apple's texts have it in seconds and in milliseconds; one in seconds
@@ -68,6 +69,8 @@ func (s *Service) AppleEvent(ctx context.Context, slug, payload string) error {
 	switch e.Type {
 	case "consent-revoked", "account-delete", "account-deleted":
 		return s.revokedAtApple(ctx, rt, e)
+	case "email-disabled", "email-enabled":
+		return s.forwardingAtApple(ctx, rt, e)
 	}
 	s.log.Info("an event of Sign in with Apple has no use here", "provider", slug, "type", clip(sanitizeLog(e.Type), 64))
 	return nil
@@ -91,6 +94,21 @@ func readAppleEvent(t *coreoidc.IDToken) (appleEvent, error) {
 		return e, errors.New("the event")
 	}
 	return e, nil
+}
+
+// forwardingAtApple: the person switched the forwarding of their hidden address (unwanted).
+func (s *Service) forwardingAtApple(ctx context.Context, rt *providerRT, e appleEvent) error {
+	if !isAppleRelay(e.Email) {
+		return nil
+	}
+	l, err := store.FindLink(ctx, s.st.Q(), rt.row.ID, e.Subject)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err == nil {
+		err = store.MarkForwarding(ctx, s.st.Q(), l.UserID, e.Email, e.Type == "email-enabled", e.at())
+	}
+	return err
 }
 
 // revokedAtApple: the person no longer lets this server use their Apple Account, or has none

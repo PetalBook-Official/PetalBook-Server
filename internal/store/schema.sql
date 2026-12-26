@@ -172,7 +172,10 @@ CREATE INDEX tenant_members_admins ON tenant_members(tenant_id, joined, user_id)
 -- address per account, its UPN, copied to users.email*. Signing in and
 -- resetting by address read a verified row; there may be several rows per
 -- account (the others are not primary).
--- verified_by as users.email_verified_by.
+-- verified_by as users.email_verified_by. undeliverable is what Apple last told of
+-- a hidden address of its own, whose forwarding the person can switch: the time
+-- (ms) it was switched off, or that time negative when it was switched on; 0 is
+-- never. So an event that comes late does not undo a newer one.
 CREATE TABLE user_emails (
   user_id     TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   email       TEXT COLLATE "C" NOT NULL,
@@ -181,6 +184,7 @@ CREATE TABLE user_emails (
   verified    BIGINT NOT NULL DEFAULT 0,
   verified_by TEXT COLLATE "C" NOT NULL DEFAULT '',
   created     BIGINT NOT NULL,
+  undeliverable BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, email)
 );
 CREATE UNIQUE INDEX user_emails_key ON user_emails(email_key) WHERE email_key <> '';

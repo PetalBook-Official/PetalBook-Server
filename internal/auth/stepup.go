@@ -334,7 +334,7 @@ func (s *Service) codeAddresses(ctx context.Context, p *Principal, purpose strin
 		if !until.IsZero() && r.Created.After(until) || !serves(p, purpose, r.Created) {
 			continue
 		}
-		if r.Holds() && s.mailable(ctx, r.Email) {
+		if r.Holds() && !r.Undeliverable && s.mailable(ctx, r.Email) {
 			if r.Primary {
 				out = append([]string{r.Email}, out...)
 			} else {

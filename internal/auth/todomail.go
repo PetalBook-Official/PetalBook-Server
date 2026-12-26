@@ -63,8 +63,23 @@ func (s *Service) MailBusy(ctx context.Context, tenant string) bool {
 // nil for a kind that is always sent. A reminder is not sent to a person whose account's deletion waits: its link leads
 // to a sign-in, and signing in cancels the deletion. The scheduler makes no email for such a person; this is for the
 // one already made when they asked. When the database cannot say, the reminder is sent. An invitation is not sent to an
-// address that has refused such mail since it was queued.
+// address that has refused such mail since it was queued. Nothing is sent to a hidden address of Apple's whose forwarding
+// is off, of any kind: whoever asked for it is answered as for any other address, so the answer tells nothing.
 func (s *Service) unwanted(kind, to string) func(context.Context) bool {
+	of := s.unwantedOf(kind, to)
+	if !isAppleRelay(to) {
+		return of
+	}
+	return func(ctx context.Context) bool {
+		off, err := store.AddressUndeliverable(ctx, s.st.Q(), to)
+		if err != nil && ctx.Err() == nil {
+			s.log.Warn("could not tell whether a hidden address is forwarded; the message is sent", "error", err)
+		}
+		return err == nil && off || of != nil && of(ctx)
+	}
+}
+
+func (s *Service) unwantedOf(kind, to string) func(context.Context) bool {
 	switch kind {
 	case mail.KindSpaceInvite, mail.KindPageInvite, mail.KindInvite:
 		return func(ctx context.Context) bool { return s.invitesRefused(ctx, to) }
