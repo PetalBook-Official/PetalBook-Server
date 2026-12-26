@@ -582,3 +582,48 @@ func TestAcceptingAnAddressAtTheSameMoment(t *testing.T) {
 		}
 	})
 }
+
+// In an organisation's space a hidden address says nothing by way of the other rows
+// either: next to the username of whoever holds it, both rows are what they are next
+// to an address nobody holds, and the person named is added.
+func TestAHiddenAddressIsNoDuplicate(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		mate := mustUserID(t, a, "mate")
+		secondAddress(t, a, mate, "hidden@elsewhere.test")
+		f.tenantSetting(t, "people.showEmails", map[string]any{"value": true})
+		const held, free = "hidden@elsewhere.test", "nobody@elsewhere.test"
+		// @mate may be a member of the space by the fixture: each round starts without.
+		out := func() { f.mem.do("DELETE", f.path("/members/"+mate), nil) }
+		for _, dry := range []bool{true, false} {
+			for _, first := range []bool{true, false} {
+				run := func(address string) result {
+					out()
+					rows := batchRows("@mate", address)
+					if first {
+						rows = batchRows(address, "@mate")
+					}
+					return f.mem.do("POST", f.path("/members/batch"), map[string]any{"dryRun": dry, "rows": rows}).want(t, 200, "")
+				}
+				h, u := run(held), run(free)
+				want := "ok,not_found"
+				if first {
+					want = "not_found,ok"
+				}
+				if statuses(h) != want || same(h, held) != same(u, free) {
+					t.Errorf("dry %v, address first %v:\n%s\n%s", dry, first, h.raw, u.raw)
+				}
+			}
+		}
+		// The address colleagues are shown is still the person's: that is a duplicate.
+		out()
+		if _, err := store.SetPrimaryEmail(ctxBG, a.st.Q(), mate, "mate@shown.test", true, "", store.PrimaryOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		r := f.mem.do("POST", f.path("/members/batch"), map[string]any{"dryRun": true, "rows": batchRows("mate@shown.test", "@mate", held)}).want(t, 200, "")
+		if statuses(r) != "ok,duplicate,not_found" {
+			t.Error(r.raw)
+		}
+	})
+}

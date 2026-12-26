@@ -101,6 +101,13 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 	if err != nil {
 		return nil, err
 	}
+	markDuplicates(out)
+	return out, nil
+}
+
+// markDuplicates makes a row that names the person of an earlier one "duplicate". A
+// row that is to say nothing of its person is taken out before (resolveRows).
+func markDuplicates(out []Resolved) {
 	seen := map[string]bool{}
 	for i, r := range out {
 		switch {
@@ -111,7 +118,6 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 			seen[r.Hit.ID] = true
 		}
 	}
-	return out, nil
 }
 
 // lookUp is ResolveKeys before duplicates are looked for, with what each row asked
@@ -306,7 +312,9 @@ func (m *Manager) AddMembersBatch(ctx context.Context, h *Handle, actorID string
 
 // resolveRows is ResolveKeys for the rows of a space batch. In an organisation an
 // address finds only the colleague who is shown with it, and nobody, without a
-// lookup, while its people do not see each other's addresses.
+// lookup, while its people do not see each other's addresses. Such an address is
+// taken out before duplicates are looked for: beside a username, "duplicate" would
+// say whose it is.
 func (m *Manager) resolveRows(ctx context.Context, tenant string, rows []BatchRow) ([]Resolved, error) {
 	q := m.opt.Store.Q()
 	keys := make([]string, len(rows))
@@ -329,7 +337,7 @@ func (m *Manager) resolveRows(ctx context.Context, tenant string, rows []BatchRo
 			}
 		}
 	}
-	res, err := ResolveKeys(ctx, q, tenant, keys)
+	res, _, err := lookUp(ctx, q, tenant, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -337,6 +345,7 @@ func (m *Manager) resolveRows(ctx context.Context, tenant string, rows []BatchRo
 		for _, i := range at {
 			res[i].Status = BatchNotFound
 		}
+		markDuplicates(res)
 		return res, nil
 	}
 	ids := make([]string, len(at)) // "" for nobody, so that those are asked alike
@@ -357,6 +366,7 @@ func (m *Manager) resolveRows(ctx context.Context, tenant string, rows []BatchRo
 			}
 		}
 	}
+	markDuplicates(res)
 	return res, nil
 }
 
