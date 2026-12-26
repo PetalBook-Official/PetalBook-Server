@@ -22,6 +22,9 @@ func offlineErr(err error) *gitstore.CredentialError {
 	if errors.As(err, &he) && he.Code == CodeRateLimited {
 		msg = "GitHub is limiting this server for a moment"
 	}
+	if errors.Is(err, connections.ErrHeld) {
+		msg = "this server was restored from a backup and has not been released, so it does not renew the connection this space syncs with; it goes on after the release, or once its owner connects again"
+	}
 	return &gitstore.CredentialError{Msg: msg, Offline: true, Err: err}
 }
 

@@ -2,6 +2,9 @@ package api_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,5 +93,59 @@ func TestARestoredSiteDoesNotPublishBeforeItIsReleased(t *testing.T) {
 			t.Fatal(err)
 		}
 		eventually(t, "the push after the release", func() bool { return len(e.commits()) > before })
+	})
+}
+
+// A restored site renders its public pages again at its start, from what is on its disk: a
+// space whose clone has to be fetched waits for the release, as every sync does.
+func TestARestoredSiteFetchesNothingForItsPublicPages(t *testing.T) {
+	t.Parallel()
+	n := &netSwitch{}
+	o := remoteOpts(n, []string{"*"}, true)
+	o.api = pubOpts().api
+	eachAccounts(t, o, func(t *testing.T, a *acc) {
+		ctx := context.Background()
+		a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		rurl := "/api/spaces/" + tm.sid + "/remote"
+		tm.owner.do("PUT", rurl, connectBody(bareRemote(t))).want(t, 200, "")
+		goPublic(t, tm.owner, tm.sid, "handbook", nil)
+		id := mkPage(t, tm.owner, tm.sid, "Welcome", "words", nil)
+		publishPage(t, a, tm.owner, tm.sid, id, "")
+		tm.owner.do("POST", rurl+"/sync", nil).want(t, 200, "")
+		hold(t, a)
+		start := func(cloned bool) {
+			t.Helper()
+			a.h.Close()
+			if err := a.mgr.CloseSpace(ctx, tm.sid); err != nil {
+				t.Fatal(err)
+			}
+			if err := removeAllPublished(a, tm.sid); err != nil {
+				t.Fatal(err)
+			}
+			if !cloned {
+				if err := os.RemoveAll(filepath.Join(a.dir, "spaces", tm.sid)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.restart(t)
+			a.h.WaitPublic()
+		}
+		start(true)
+		if !strings.Contains(a.wantPage(t, "/p/handbook/welcome", 200), "words") {
+			t.Error("the page is not rendered from the clone")
+		}
+		start(false)
+		a.wantPage(t, "/p/handbook/welcome", 404)
+		a.h.WaitPublic()
+		if _, err := os.Stat(filepath.Join(a.dir, "spaces", tm.sid)); err == nil {
+			t.Fatal("a held site fetched the space")
+		}
+		if _, err := a.st.ReleaseHold(ctx, false, a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the page after the release", func() bool {
+			return a.read("example.com", "/p/handbook/welcome", "203.0.113.9").Code == 200
+		})
 	})
 }

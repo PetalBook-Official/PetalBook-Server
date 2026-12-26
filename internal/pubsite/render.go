@@ -200,6 +200,12 @@ func (s *Service) render(ctx context.Context, spaceID, probe string) error {
 	if !serve && !push {
 		return nil
 	}
+	if _, held := s.opt.Store.Held(); held {
+		// A restored site fetches no space by itself: Start renders this one after the release.
+		if here, err := s.opt.Spaces.OnDisk(ctx, spaceID); err != nil || !here {
+			return err
+		}
+	}
 	sp, release, err := s.opt.Spaces.AcquireQuiet(ctx, spaceID)
 	if err != nil {
 		return err

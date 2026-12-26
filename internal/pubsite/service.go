@@ -327,6 +327,29 @@ func normHost(h string) string { return hostname.Norm(h) }
 func (s *Service) Start(ctx context.Context) {
 	s.load(ctx)
 	s.sweep(ctx)
+	_, held := s.opt.Store.Held()
+	s.touchActive()
+	if !held {
+		if s.opt.Pages != nil {
+			s.startPages(ctx)
+		}
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if !s.waitReleased(ctx) {
+			return
+		}
+		s.touchActive() // the spaces that had to be fetched first were left out
+		if s.opt.Pages != nil {
+			s.startPages(ctx)
+		}
+	}()
+}
+
+// touchActive has the pages of every space that serves some rendered again.
+func (s *Service) touchActive() {
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.active))
 	for id := range s.active {
@@ -335,19 +358,6 @@ func (s *Service) Start(ctx context.Context) {
 	s.mu.Unlock()
 	for _, id := range ids {
 		s.Touch(id)
-	}
-	if s.opt.Pages != nil {
-		if _, held := s.opt.Store.Held(); held {
-			s.wg.Add(1)
-			go func() {
-				defer s.wg.Done()
-				if s.waitReleased(ctx) {
-					s.startPages(ctx)
-				}
-			}()
-			return
-		}
-		s.startPages(ctx)
 	}
 }
 
