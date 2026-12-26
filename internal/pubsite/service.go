@@ -337,21 +337,45 @@ func (s *Service) Start(ctx context.Context) {
 		s.Touch(id)
 	}
 	if s.opt.Pages != nil {
-		s.mu.Lock()
-		ghIDs := make([]string, 0, len(s.gh))
-		for id := range s.gh {
-			ghIDs = append(ghIDs, id)
+		if _, held := s.opt.Store.Held(); held {
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				if s.waitReleased(ctx) {
+					s.startPages(ctx)
+				}
+			}()
+			return
 		}
-		s.mu.Unlock()
-		sort.Strings(ghIDs)
-		// A push that was due, or a removal not yet made, goes on after a restart; the
-		// spaces are not all asked in the same instant.
-		for i, id := range ghIDs {
-			id := id
-			time.AfterFunc(time.Duration(i)*20*time.Millisecond, func() { s.PagesNow(context.Background(), id) })
-		}
-		go s.sweepPagesEvery(ctx)
+		s.startPages(ctx)
 	}
+}
+
+// waitReleased waits until a restored site is let go; false when ctx or the service ended first.
+func (s *Service) waitReleased(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+	case <-s.stop:
+	case <-s.opt.Store.Released():
+		return ctx.Err() == nil
+	}
+	return false
+}
+
+// startPages goes on with the pushes to GitHub Pages: one that was due, or a removal
+// not yet made, goes on after a restart; the spaces are not all asked in the same instant.
+func (s *Service) startPages(ctx context.Context) {
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.gh))
+	for id := range s.gh {
+		ids = append(ids, id)
+	}
+	s.mu.Unlock()
+	sort.Strings(ids)
+	for i, id := range ids {
+		time.AfterFunc(time.Duration(i)*20*time.Millisecond, func() { s.PagesNow(context.Background(), id) })
+	}
+	go s.sweepPagesEvery(ctx)
 }
 
 // sweepPagesEvery looks, once in a while, for spaces whose target a layer above

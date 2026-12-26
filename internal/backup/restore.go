@@ -186,8 +186,12 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 	}
 	syncDir(final)
 	o.say("restored %d spaces, %d from the recycle bin, %d evicted, into %s", m.Totals.Spaces, m.Totals.Recycled, m.Totals.Evicted, final)
+	o.say("notice: %s", HoldNotice)
 	return m, nil
 }
+
+// HoldNotice is printed when a site was restored.
+const HoldNotice = "The restored server sends and publishes nothing by itself until an administrator lets it go: see what waits with 'petalbook backup held', let it go with 'petalbook backup release'. What was changed after the backup was made is gone: accounts that were deleted, sessions and tokens that were ended, people who were blocked and reports that were handled since then are as they were, and have to be done again."
 
 // checkEnvKey checks, before any work, that a key that lives in the environment is
 // there and is the one the backup was made with.
@@ -268,9 +272,6 @@ func safeRel(rel string) bool {
 	return !strings.ContainsAny(rel, "\\\x00")
 }
 
-// fileRoots are the places a plain file of a backup may be restored into.
-var fileRoots = map[string]bool{secret.FileName: true, "lost-git": true, "known_hosts": true, "avatars": true, "drop": true, "feedback": true}
-
 // extractFiles writes the plain files, and the indexes of evicted spaces.
 func extractFiles(ctx context.Context, a *archive, stage string, o *RestoreOptions) error {
 	o.say("restoring files")
@@ -347,7 +348,12 @@ func loadDatabase(ctx context.Context, a *archive, st *store.Store, now time.Tim
 	for i, t := range a.m.Tables {
 		tables[i] = store.LoadTable{Name: t.Name, Columns: t.Columns, Rows: t.Rows}
 	}
+	// When the backup was finished, by the clock of its machine: nothing in it is newer.
+	made, err := time.Parse(time.RFC3339, a.m.Finished)
+	if err != nil {
+		return invalid("it does not say when it was made")
+	}
 	return st.Load(ctx, a.m.Baseline, tables, func(table string) (io.ReadCloser, error) {
 		return a.open("db/" + table + ".rows")
-	}, now)
+	}, made, now)
 }

@@ -42,6 +42,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"petalbook.app/server/internal/store"
@@ -300,6 +301,9 @@ type Runner struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wakeup chan struct{}
+	// held is when a restored site was restored, until what came with the backup
+	// may go on (store.Held) and has been recovered.
+	held atomic.Pointer[time.Time]
 
 	mu       sync.Mutex
 	handlers map[string]Handler
@@ -388,7 +392,8 @@ func (r *Runner) handler(kind string) Handler {
 
 // Start recovers the jobs a stop left queued or running (each by its kind's
 // Recover; a kind with no handler here is left alone) and starts running jobs.
-// It reads the active jobs once.
+// It reads the active jobs once. On a restored site the jobs that came with the
+// backup wait, unrecovered, until an administrator lets them go (store.Held).
 func (r *Runner) Start() {
 	r.mu.Lock()
 	if r.started || r.closed {
@@ -398,12 +403,30 @@ func (r *Runner) Start() {
 	r.started = true
 	r.wg.Add(1)
 	r.mu.Unlock()
-	r.recover()
+	h, held := r.opt.Store.Held()
+	if held {
+		// A restored site: what came with the backup is not touched before an
+		// administrator lets it go, not even to undo what a stop interrupted.
+		r.held.Store(&h.Since)
+		r.recover(func(j *store.Job) bool { return !j.Created.Before(h.Since) })
+		r.wg.Add(1) // the loop holds the group: Close cannot be waiting yet
+		go func() {
+			defer r.wg.Done()
+			if r.opt.Store.WaitReleased(r.ctx) {
+				r.recover(func(j *store.Job) bool { return j.Created.Before(h.Since) })
+				r.held.Store(nil)
+				r.Wake()
+			}
+		}()
+	} else {
+		r.recover(func(*store.Job) bool { return true })
+	}
 	go r.loop()
 	r.Wake()
 }
 
-func (r *Runner) recover() {
+// recover settles the jobs a stop left that which names.
+func (r *Runner) recover(which func(*store.Job) bool) {
 	ctx := r.ctx
 	act, err := store.ActiveJobs(ctx, r.opt.Store.Q())
 	if err != nil {
@@ -413,7 +436,7 @@ func (r *Runner) recover() {
 	counts := map[Outcome]int{}
 	for _, j := range act {
 		h := r.handler(j.Kind)
-		if h == nil {
+		if h == nil || !which(j) {
 			continue
 		}
 		out := r.recoverOf(ctx, h, j)
@@ -800,6 +823,11 @@ func (r *Runner) dispatch() error {
 			r.log.Warn("could not read the queued jobs; trying again later", "error", err)
 		}
 		return err
+	}
+	// On a restored site the jobs that came with the backup wait until an
+	// administrator lets them go; one asked for since runs.
+	if since := r.held.Load(); since != nil {
+		act = slices.DeleteFunc(act, func(j *store.Job) bool { return j.Created.Before(*since) })
 	}
 	r.takeTurns(act)
 	var failed error

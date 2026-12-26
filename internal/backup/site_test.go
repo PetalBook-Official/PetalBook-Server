@@ -22,6 +22,9 @@ func init() {
 	lowprio.IgnoreLoad(true)
 }
 
+// reportFile is an image a report kept.
+const reportFile = "0123456789abcdef0123456789abcdef"
+
 // site is a small data directory with a state database: a local space with
 // pages, an evicted one with its index, an archived one, one that has no clone
 // at all, a recycle item with a space, a file in the drop area, a key.
@@ -60,6 +63,9 @@ func newSite(t *testing.T, backend string) *site {
 	exec(`INSERT INTO recycle_items(id, tenant_id, kind, deleted_at, dirs) VALUES ('R3', '0000000000', 'tenant', 1, '[]')`)
 	exec(`INSERT INTO drop_items(id, user_id, kind, name, bytes, created, fresh) VALUES ('D1', 'U1', 'file', 'a.txt', 5, 1, 1)`)
 	exec(`INSERT INTO drop_items(id, user_id, kind, body, bytes, created, fresh) VALUES ('D2', 'U1', 'text', 'hello', 5, 1, 1)`)
+	exec(`INSERT INTO reports(id, to_kind, tenant_id, kind, space_id, target_key, category, last_at, due_at, created) VALUES ('RP1', 'site', '0000000000', 'page', 'S1', 'page:S1:p', 'spam', 1, 1, 1)`)
+	exec(`INSERT INTO report_copies(report_id, n, format, body, files, created) VALUES ('RP1', 1, 'markdown', 'as it was', '[{"name":"a.png","type":"image/png","bytes":3,"file":"` + reportFile + `"},{"name":"b.png","type":"image/png","bytes":9,"file":""}]', 1)`)
+	exec(`INSERT INTO daily_cache(api_key, lang, period, skip, body, fetched) VALUES ('', 'en', '2026-12-01', 0, 'a sentence', 1)`)
 	exec(`INSERT INTO site_records(key, value, updated) VALUES ('k', 'bad ' || 'text', 1)`)
 
 	// S1: a clone with a few pages.
@@ -100,6 +106,10 @@ func newSite(t *testing.T, backend string) *site {
 	write("drop/D1", "bytes")
 	write("avatars/users/U1.png", "\x89PNG avatar")
 	write("avatars/tenants/T1.webp", "RIFF avatar")
+	write("reports/"+reportFile, "img")
+	write("reports/ffffffffffffffffffffffffffffffff", "of no report")
+	write("ip-places/places.mmdb", "places")
+	write("device-blobs/x", "ahead")
 	write("known_hosts/S1", "host ssh-ed25519 AAAA\n")
 	write("lost-git/L1/HEAD", "ref: refs/heads/main\n")
 	write("published/ignored.html", "<p>derived</p>")

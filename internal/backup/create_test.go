@@ -47,14 +47,14 @@ func TestCreateContents(t *testing.T) {
 			if len(man.Entries) != len(zr.File)-1 {
 				t.Errorf("%d entries in the manifest, %d files in the zip", len(man.Entries), len(zr.File))
 			}
-			for _, want := range []string{"db/users.rows", "db/spaces.rows", "files/secret.key", "files/drop/D1", "files/avatars/users/U1.png", "files/avatars/tenants/T1.webp", "files/known_hosts/S1", "files/lost-git/L1/HEAD",
+			for _, want := range []string{"db/users.rows", "db/spaces.rows", "files/secret.key", "files/drop/D1", "files/reports/" + reportFile, "files/avatars/users/U1.png", "files/avatars/tenants/T1.webp", "files/known_hosts/S1", "files/lost-git/L1/HEAD",
 				"spaces/S1/loose", "spaces/S1/git/config", "recycle/R1/loose", "spaces/S2/index.db"} {
 				if byName[want] == nil {
 					t.Errorf("no entry %s", want)
 				}
 			}
 			for name := range byName {
-				for _, bad := range []string{"published", "exports", "spaces/S4", "spaces/S3", "pending.journal", "petalbook.db", "cache/"} {
+				for _, bad := range []string{"published", "exports", "spaces/S4", "spaces/S3", "pending.journal", "petalbook.db", "cache/", "ip-places", "device-blobs", "ffffffffffffffff"} {
 					if strings.Contains(name, bad) {
 						t.Errorf("entry %s should not be there", name)
 					}

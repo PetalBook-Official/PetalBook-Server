@@ -64,13 +64,17 @@ func loadInto(t *testing.T, d *dumped, target string) error {
 		return err
 	}
 	defer st.Close()
-	return st.Load(context.Background(), d.baseline, d.tables, d.open, time.Now())
+	return st.Load(context.Background(), d.baseline, d.tables, d.open, time.Now(), time.Now())
 }
 
 // tableRows is every row of a table as text, sorted: rows compare as a set.
 func tableRows(t *testing.T, st *store.Store, table string) []string {
 	t.Helper()
-	rows, err := st.Q().Query(context.Background(), `SELECT * FROM `+table)
+	query := `SELECT * FROM ` + table
+	if table == "site_records" {
+		query += ` WHERE key <> 'restore_hold'` // a load writes it (hold.go)
+	}
+	rows, err := st.Q().Query(context.Background(), query)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +296,7 @@ func TestDumpRefusals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = st.Load(ctx, "0123456789abcdef", d.tables, d.open, time.Now())
+			err = st.Load(ctx, "0123456789abcdef", d.tables, d.open, time.Now(), time.Now())
 			if !errors.Is(err, store.ErrOtherBaseline) {
 				t.Errorf("Load with another baseline: %v", err)
 			}
@@ -321,12 +325,12 @@ func TestDumpRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer st2.Close()
-			if err := st2.Load(ctx, d.baseline, d.tables[1:], d.open, time.Now()); err == nil {
+			if err := st2.Load(ctx, d.baseline, d.tables[1:], d.open, time.Now(), time.Now()); err == nil {
 				t.Error("Load accepted a dump with a table missing")
 			}
 			bad := append([]store.LoadTable(nil), d.tables...)
 			bad[0].Rows++
-			if err := st2.Load(ctx, d.baseline, bad, d.open, time.Now()); err == nil {
+			if err := st2.Load(ctx, d.baseline, bad, d.open, time.Now(), time.Now()); err == nil {
 				t.Error("Load accepted a wrong row count")
 			}
 		})

@@ -1887,13 +1887,17 @@ func (m *Manager) Close() error {
 
 // Run closes idle spaces once a minute, and measures the sizes of spaces in
 // the background, until ctx ends.
+//
+// On a restored site what reaches outside, purges or mails by itself waits until an
+// administrator lets it go (store.Released): the cleanup of attachments, the
+// eviction of spaces, the recycle bin and the looks at the hosts of remotes.
 func (m *Manager) Run(ctx context.Context) {
 	visited := make(chan struct{})
 	go func() { defer close(visited); m.RunVisits(ctx) }()
 	defer func() { <-visited }()
 	// The daily cleanup of attachments no page refers to also serves the one space of single-user mode.
 	cleaned := make(chan struct{})
-	go func() { defer close(cleaned); m.RunAutoClean(ctx) }()
+	go func() { defer close(cleaned); m.whenReleased(ctx, m.RunAutoClean) }()
 	defer func() { <-cleaned }()
 	if m.single != nil {
 		t := time.NewTicker(time.Minute)
@@ -1912,13 +1916,13 @@ func (m *Manager) Run(ctx context.Context) {
 	go func() { defer close(counted); m.runRecount(ctx) }()
 	defer func() { <-sized; <-counted }()
 	evicted := make(chan struct{})
-	go func() { defer close(evicted); m.RunPressure(ctx) }()
+	go func() { defer close(evicted); m.whenReleased(ctx, m.RunPressure) }()
 	defer func() { <-evicted }()
 	recycled := make(chan struct{})
-	go func() { defer close(recycled); m.RunRecycle(ctx) }()
+	go func() { defer close(recycled); m.whenReleased(ctx, m.RunRecycle) }()
 	defer func() { <-recycled }()
 	hosted := make(chan struct{})
-	go func() { defer close(hosted); m.RunHostChecks(ctx) }()
+	go func() { defer close(hosted); m.whenReleased(ctx, m.RunHostChecks) }()
 	defer func() { <-hosted }()
 
 	t := time.NewTicker(time.Minute)
@@ -1930,6 +1934,13 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-t.C:
 			m.Trim()
 		}
+	}
+}
+
+// whenReleased runs f, once nothing is held.
+func (m *Manager) whenReleased(ctx context.Context, f func(context.Context)) {
+	if m.opt.Store.WaitReleased(ctx) {
+		f(ctx)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -59,7 +60,7 @@ func sameTables(t *testing.T, a, b *store.Store, skip ...string) {
 	t.Helper()
 	names, _ := store.DumpTables()
 	for _, n := range names {
-		if len(skip) > 0 && n == skip[0] {
+		if slices.Contains(skip, n) {
 			continue
 		}
 		if x, y := rowsOf(t, a, n), rowsOf(t, b, n); strings.Join(x, "\n") != strings.Join(y, "\n") {
@@ -128,7 +129,16 @@ func TestRestoreRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer dst.Close()
-			sameTables(t, s.st, dst, "jobs")
+			sameTables(t, s.st, dst, "jobs", "daily_cache", "site_records")
+			if n := rowsOf(t, dst, "daily_cache"); len(n) != 0 {
+				t.Errorf("the cache of daily sentences was restored: %v", n)
+			}
+			if v, _, err := store.GetRecord(context.Background(), dst.Q(), "k"); err != nil || v != "bad text" {
+				t.Errorf("the record k is %q, %v", v, err)
+			}
+			if _, held := dst.Held(); !held {
+				t.Error("the restored site is not held")
+			}
 			var expires int64
 			if err := dst.Q().QueryRow(context.Background(), `SELECT expires FROM jobs WHERE id = 'J1'`).Scan(&expires); err != nil || expires == 0 {
 				t.Errorf("the finished export does not expire: %d %v", expires, err)
@@ -156,12 +166,12 @@ func TestRestoreRoundTrip(t *testing.T) {
 				t.Errorf("index of the evicted space: %q %v", body, err)
 			}
 			idx.Close()
-			for rel, want := range map[string]string{"drop/D1": "bytes", "known_hosts/S1": "host ssh-ed25519 AAAA\n", "lost-git/L1/HEAD": "ref: refs/heads/main\n", "avatars/users/U1.png": "\x89PNG avatar", "avatars/tenants/T1.webp": "RIFF avatar"} {
+			for rel, want := range map[string]string{"drop/D1": "bytes", "reports/" + reportFile: "img", "known_hosts/S1": "host ssh-ed25519 AAAA\n", "lost-git/L1/HEAD": "ref: refs/heads/main\n", "avatars/users/U1.png": "\x89PNG avatar", "avatars/tenants/T1.webp": "RIFF avatar"} {
 				if b, err := os.ReadFile(filepath.Join(data, rel)); err != nil || string(b) != want {
 					t.Errorf("%s: %q %v", rel, b, err)
 				}
 			}
-			for _, rel := range []string{"published", "exports", "spaces/S3", "spaces/S4", "cache/S1"} {
+			for _, rel := range []string{"published", "exports", "spaces/S3", "spaces/S4", "cache/S1", "ip-places", "device-blobs"} {
 				if _, err := os.Stat(filepath.Join(data, rel)); err == nil {
 					t.Errorf("%s was restored", rel)
 				}

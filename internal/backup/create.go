@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 
 	"petalbook.app/core/client/datalock"
 	"petalbook.app/server/internal/lowprio"
+	"petalbook.app/server/internal/moderation"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/store"
 )
@@ -272,6 +274,7 @@ type dbFacts struct {
 	recycle []recycleRow
 	drop    []string
 	feed    []string
+	reports []string
 }
 
 type spaceRow struct{ id, state string }
@@ -288,6 +291,10 @@ func (b *builder) dumpDatabase(ctx context.Context, snap *store.Snapshot) (*dbFa
 		var td store.TableDump
 		if err := b.z.put("db/"+t+".rows", methodDeflate, 0o644, func(w io.Writer) error {
 			var err error
+			if _, empty := emptyTables[t]; empty {
+				td, err = snap.DumpNoRows(ctx, t)
+				return err
+			}
 			td, err = snap.DumpTable(ctx, t, w)
 			return err
 		}); err != nil {
@@ -313,6 +320,15 @@ func (b *builder) dumpDatabase(ctx context.Context, snap *store.Snapshot) (*dbFa
 		return nil, err
 	}
 	sort.Strings(f.feed)
+	if err := queryStrings(ctx, snap, `SELECT files FROM report_copies WHERE files <> '[]'`, 1, func(v []string) {
+		for _, name := range store.CopyFileNames(v[0]) {
+			f.reports = append(f.reports, name)
+		}
+	}); err != nil {
+		return nil, err
+	}
+	sort.Strings(f.reports)
+	f.reports = slices.Compact(f.reports)
 	return f, nil
 }
 
@@ -345,6 +361,15 @@ func (b *builder) copyFiles(ctx context.Context, f *dbFacts) error {
 	}
 	for _, dir := range []string{"lost-git", "known_hosts", "avatars"} {
 		if err := b.putTree(ctx, dir); err != nil {
+			return err
+		}
+	}
+	for _, name := range f.reports {
+		if !safeFile.MatchString(name) {
+			b.warn("file %q of a report has no usable name", name)
+			continue
+		}
+		if err := b.putFile(ctx, "files/"+moderation.Dir+"/"+name, filepath.Join(b.o.Data, moderation.Dir, name)); err != nil {
 			return err
 		}
 	}

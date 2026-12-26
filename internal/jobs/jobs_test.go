@@ -310,7 +310,7 @@ func TestARestartGivesEachActiveJobItsKindsOutcome(t *testing.T) {
 			ks[name] = k
 			r.Register(name, k)
 		}
-		r.recover()
+		r.recover(func(*store.Job) bool { return true })
 		want := map[string]string{"resume": store.JobQueued, "interrupt": store.JobInterrupted, "fail": store.JobFailed, "done": store.JobDone}
 		for name, w := range want {
 			for _, state := range []string{store.JobQueued, store.JobRunning} {

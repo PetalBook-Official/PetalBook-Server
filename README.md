@@ -140,7 +140,7 @@ higher one.
 database in `ip-places/` of the data directory: by default DB-IP City Lite
 (about 125 MB), renewed monthly by a server with a `--public-url` that is not on
 this machine; an administrator chooses the source, or none. A backup can leave
-the directory out: all of it is fetched again. To use a database of your own,
+the directory out, as `backup create` does: all of it is fetched again. To use a database of your own,
 put it at `ip-places/own.mmdb`, choose "Own file" and keep a copy elsewhere.
 What leaves the server: a download from the chosen source, and, only when the
 online details are switched on and a site administrator asks, that one address
@@ -164,9 +164,15 @@ whole accounts-mode data directory into one ZIP, while the server runs. It holds
 every table of the state database (a logical dump, read in one snapshot), the
 server's secret key, the Git repository of each space that has a clone on this
 machine (and of each item in the recycle bin), the index of each evicted space,
-and the plain files that belong to people's data: the drop area, feedback
-screenshots, SSH host keys. It leaves out what is rebuilt or derived: work trees
-and indexes, published pages, finished exports and caches. A space that lives on
+and the plain files that belong to people's data: avatars, the drop area, images
+of reported pages, feedback screenshots, SSH host keys. Invitations, the word
+filter, blocks, reports and announcements are in the database, so they are in it
+too. It leaves out what is rebuilt or fetched again: work trees and indexes,
+published pages, finished exports, caches of attachments and of daily sentences,
+attachments a device had sent ahead of a change, and `ip-places/` (keep a copy of
+an own file there yourself). The folder of `--interface-dir` is outside the data
+directory and not in it. `internal/backup/decisions.go` lists every table and
+folder with the decision. A space that lives on
 its remote only (archived, or evicted with no index left), and the contents of
 attachment repositories and buckets, are referenced by the database and not
 copied: if that remote is lost, the backup cannot bring the content back.
@@ -205,6 +211,38 @@ While a database that is not in the directory is being loaded, the file
 the restore removes it when the load has committed. PostgreSQL's own continuous
 archiving (WAL) remains the way to restore to within minutes; the backup is for a
 daily copy off the machine.
+
+**After a restore the server does nothing outward by itself** until an
+administrator lets it go. People can sign in and work, and what they do is done
+as usual (codes by mail and pushes of what they save included). What waits: mail
+that was in the queue, notices of changed terms, reminders, saving drafts that
+were left alone, syncs with remotes, publishing to GitHub Pages, jobs from before
+the restore (moves of repositories among them), deletions in object storage, the
+recycle bin, deletions of accounts that are due, and the rechecks of domains.
+Scheduled announcements are not sent by any server yet. The hold outlives
+restarts, and the log names it at each start.
+
+1. Start the restored server and check it: sign in, open some spaces.
+2. Stop the server the backup was made from for good. Two servers on the same
+   remotes and mail accounts publish over each other and tell people twice.
+3. `petalbook backup held --data DIR` shows how much waits, and `petalbook backup
+   release --data DIR` lets it go (both with `--database` where it is not in the
+   directory; the server may run, and goes on within seconds). The mail that
+   waited is dropped, since the first server may have sent it; `--send-mail`
+   sends what is less than a day old. Reminders that came due are shown in the
+   app and not mailed.
+
+**A restore undoes what was done after the backup**, deletions and safety
+measures included. Do these again before you release the server: accounts that
+were deleted since, content removed after a report, blocked or disabled people,
+sessions and tokens that were ended, changed passwords. Keep the list of accounts
+deleted since the oldest backup you hold outside the server (their ids are in the
+audit log). For the same reason, delete old backups after a fixed time, and state
+that time in the site's privacy policy: until then a deleted account's data is
+still in them. The app stores ask for a way to delete an account and for a
+privacy policy that says how long data is kept, and this is part of the answer.
+A backup also holds reports and the copies of what was reported, so give access
+to it only to those who may see them.
 
 **Development.** The API and the web app start separately, and the web app's
 dev server passes `/api` on to the API. The web app's source is in Core's

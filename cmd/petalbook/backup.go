@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"petalbook.app/server/internal/backup"
+	"petalbook.app/server/internal/store"
 )
 
 func newBackup() *cobra.Command {
@@ -24,9 +26,11 @@ What a backup holds: every table of the state database (a logical dump, so a
 backup made from SQLite restores into PostgreSQL and back), the server's secret
 key, the Git repository of every space that has a clone on this machine (and of
 every item in the recycle bin), the index of each evicted space, and the plain
-files that belong to people's data (the drop area, feedback screenshots, SSH
-host keys, lost-git). What it leaves out is rebuilt or derived: the work tree
-and index of a space, published pages, finished exports, caches. A space that
+files that belong to people's data (avatars, the drop area, images of reported
+pages, feedback screenshots, SSH host keys, lost-git). What it leaves out is
+rebuilt or fetched again: the work tree and index of a space, published pages,
+finished exports, caches of attachments, the database of places for addresses.
+The app files of --interface-dir are outside DIR and not in it. A space that
 lives on its remote only (archived, or evicted with no index left) and the
 contents of attachment repositories and buckets are referenced by the database
 and not copied: if the remote is lost, the backup cannot bring them back.
@@ -43,9 +47,18 @@ copy. A space is restored as of its last commit at the moment it was copied:
 changes still waiting in its journal (up to --commit-max, 10 minutes of
 continuous typing) are not in the backup; drafts are, as they are in the
 database. --offline instead takes the data lock, so it fails while a server
-runs, and refuses spaces a crash left uncommitted changes in.`,
+runs, and refuses spaces a crash left uncommitted changes in.
+
+A restored server holds back what it would do by itself: mail that waited,
+reminders, publishing, syncs, moves of repositories, deletions, and saving drafts
+that were left alone (they are kept and can be saved by hand). "backup held"
+shows what waits and "backup release" lets it go.
+
+A restore also undoes deletions: an account deleted after the backup was made is
+there again and has to be deleted again. Keep backups for a limited time, the one
+the privacy policy of the site states.`,
 	}
-	cmd.AddCommand(newBackupCreate(), newBackupVerify(), newBackupRestore())
+	cmd.AddCommand(newBackupCreate(), newBackupVerify(), newBackupRestore(), newBackupHeld(), newBackupRelease())
 	return cmd
 }
 
@@ -164,7 +177,11 @@ database is loaded, and the server refuses to start there meanwhile.
 
 If the backup was made with a key from PETALBOOK_SECRET_KEY, the key is not in
 it: set the variable to the same value. A key that does not match the backup's
-fingerprint is refused unless --ignore-key.`,
+fingerprint is refused unless --ignore-key.
+
+The restored server sends and publishes nothing by itself until "petalbook backup
+release" lets it go. People can sign in and work meanwhile, and what they do is
+done as usual, codes for signing in and pushes of what they save included.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := signalContext(cmd)
@@ -182,6 +199,118 @@ fingerprint is refused unless --ignore-key.`,
 	cmd.Flags().BoolVar(&noFsck, "no-fsck", false, "do not check each repository with git fsck")
 	cmd.Flags().BoolVar(&ignoreKey, "ignore-key", false, "restore although the secret key is not the one the backup was made with")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "no progress")
+	cmd.MarkFlagRequired("data")
+	return cmd
+}
+
+// heldStore opens the state database of a restored site, for the two commands of the hold.
+func heldStore(ctx context.Context, data, database string) (*store.Store, error) {
+	if database == "" {
+		database = filepath.Join(data, "petalbook.db")
+		if _, err := os.Stat(database); err != nil {
+			return nil, err // Open would make a new one
+		}
+	}
+	return store.Open(ctx, database)
+}
+
+func newBackupHeld() *cobra.Command {
+	var data, database string
+	cmd := &cobra.Command{
+		Use:   "held --data DIR",
+		Short: "Show what a restored server holds back",
+		Long: `Show whether the server on DIR was restored from a backup and still holds back what
+it would send or do by itself, and how much waits. It changes nothing, and works
+while the server runs.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, stop := signalContext(cmd)
+			defer stop()
+			st, err := heldStore(ctx, data, database)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			w := cmd.OutOrStdout()
+			h, held := st.Held()
+			if !held {
+				fmt.Fprintln(w, "nothing is held: the server works as usual")
+				return nil
+			}
+			n, err := store.ReadHeldWork(ctx, st.Q(), h, time.Now())
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(w, "restored %s from a backup finished %s; the server holds back:\n", h.Since.Format(time.RFC3339), h.Backup.Format(time.RFC3339))
+			for _, l := range []struct {
+				n    int64
+				what string
+			}{
+				{n.Mails, "messages that waited in the mail queue"},
+				{n.TermsNotices, "notices of changed terms that were going out"},
+				{n.Reminders, "reminders that are due"},
+				{n.Drafts, "drafts to be saved to their pages"},
+				{n.Jobs, "jobs, among them moves of repositories and exports"},
+				{n.Publishing, "spaces published to GitHub Pages"},
+				{n.BucketDeletes, "deletions in object storage"},
+				{n.AccountDeletions, "accounts whose deletion is due"},
+			} {
+				fmt.Fprintf(w, "%8d  %s\n", l.n, l.what)
+			}
+			fmt.Fprintln(w, "It also syncs no remote and empties nothing from the recycle bin. Let it go with 'petalbook backup release'.")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&data, "data", "", "the data directory of the restored server (required)")
+	cmd.Flags().StringVar(&database, "database", "", "state database, if not DATA/petalbook.db: a SQLite path or a postgres:// URL")
+	cmd.MarkFlagRequired("data")
+	return cmd
+}
+
+func newBackupRelease() *cobra.Command {
+	var (
+		data, database string
+		sendMail       bool
+	)
+	cmd := &cobra.Command{
+		Use:   "release --data DIR",
+		Short: "Let a restored server send, publish and move again",
+		Long: `End the hold of a restored server. Before this, stop the server the backup was made
+from for good, or cut it off: two servers on the same remotes and mail accounts
+publish over each other and tell people twice.
+
+The messages the backup brought are dropped, since the first server may have sent
+them: what waited in the mail queue, notices of changed terms that were going
+out, and the mails of reminders that came due meanwhile (they are shown in the
+app). --send-mail sends them instead; messages older than a day are never sent.
+Everything else goes on where it was: drafts, syncs, publishing, moves and other jobs,
+deletions of accounts that are due, the recycle bin.
+
+It works while the server runs, which goes on within seconds.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, stop := signalContext(cmd)
+			defer stop()
+			st, err := heldStore(ctx, data, database)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			ok, err := st.ReleaseHold(ctx, sendMail, time.Now())
+			if err != nil {
+				return err
+			}
+			if !ok {
+				fmt.Fprintln(cmd.OutOrStdout(), "nothing was held")
+				return nil
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "released: the server works as usual")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&data, "data", "", "the data directory of the restored server (required)")
+	cmd.Flags().StringVar(&database, "database", "", "state database, if not DATA/petalbook.db: a SQLite path or a postgres:// URL")
+	cmd.Flags().BoolVar(&sendMail, "send-mail", false, "send the messages that waited in the backup instead of dropping them")
 	cmd.MarkFlagRequired("data")
 	return cmd
 }

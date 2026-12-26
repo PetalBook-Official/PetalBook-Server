@@ -298,6 +298,20 @@ func (s *Snapshot) DumpTable(ctx context.Context, table string, w io.Writer) (Ta
 	return d, rw.Flush()
 }
 
+// DumpNoRows is DumpTable for a table whose rows are left out: its columns, and no row.
+func (s *Snapshot) DumpNoRows(ctx context.Context, table string) (TableDump, error) {
+	if !tableName.MatchString(table) {
+		return TableDump{}, fmt.Errorf("bad table name %q", table)
+	}
+	rows, err := s.tx.QueryContext(ctx, `SELECT * FROM `+table+` WHERE 1 = 0`)
+	if err != nil {
+		return TableDump{}, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	return TableDump{Columns: cols}, err
+}
+
 // Close ends the snapshot and closes the database.
 func (s *Snapshot) Close() error {
 	s.tx.Rollback()
@@ -382,8 +396,11 @@ const (
 // reverse table order), then every table is inserted in schema order, and each
 // table's count is checked against the one the dump recorded. baseline is the
 // hash the dump was made from. open returns the stream of one table. Exports
-// that were finished are marked to expire: their files are not in the dump.
-func (s *Store) Load(ctx context.Context, baseline string, tables []LoadTable, open func(table string) (io.ReadCloser, error), now time.Time) error {
+// that were finished are marked to expire: their files are not in the dump. The
+// site is held in the same transaction (hold.go): made is when the backup was
+// begun, and what is older than now, or than the backup by a clock that ran ahead
+// of this one, came with it.
+func (s *Store) Load(ctx context.Context, baseline string, tables []LoadTable, open func(table string) (io.ReadCloser, error), made, now time.Time) error {
 	if want := BaselineHash(); baseline != want {
 		return fmt.Errorf("the backup was made from schema baseline %s, this build has %s: %w", baseline, want, ErrOtherBaseline)
 	}
@@ -414,8 +431,14 @@ func (s *Store) Load(ctx context.Context, baseline string, tables []LoadTable, o
 				return fmt.Errorf("table %s: %w", name, err)
 			}
 		}
-		_, err := q.Exec(ctx, `UPDATE jobs SET expires = ? WHERE kind = 'export' AND state = 'done'`, ms(now))
-		return err
+		if _, err := q.Exec(ctx, `UPDATE jobs SET expires = ? WHERE kind = 'export' AND state = 'done'`, ms(now)); err != nil {
+			return err
+		}
+		since := now
+		if made.After(since) {
+			since = made.Add(time.Second)
+		}
+		return putHold(ctx, q, Hold{Since: since, Backup: made}, now)
 	})
 }
 

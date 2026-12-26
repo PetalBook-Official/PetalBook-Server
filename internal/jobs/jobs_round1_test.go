@@ -224,7 +224,7 @@ func TestAPanickingKindDoesNotStopTheRunner(t *testing.T) {
 		}
 	}
 	close(f.k.gate("ended"))
-	f.r.recover()
+	f.r.recover(func(*store.Job) bool { return true })
 	if j := f.state("recover"); j.State != store.JobFailed {
 		t.Fatalf("a job whose Recover panicked is %s", j.State)
 	}

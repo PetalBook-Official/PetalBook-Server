@@ -356,12 +356,12 @@ func TestBackupHelp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"secret key", "0600", "age", "last commit", "--offline", "referenced", "PostgreSQL"} {
+	for _, want := range []string{"secret key", "0600", "age", "last commit", "--offline", "referenced", "PostgreSQL", "reported", "limited time"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the help does not mention %q", want)
 		}
 	}
-	for _, sub := range []string{"create", "verify", "restore"} {
+	for _, sub := range []string{"create", "verify", "restore", "held", "release"} {
 		if !strings.Contains(out, sub) {
 			t.Errorf("the help does not list %s", sub)
 		}

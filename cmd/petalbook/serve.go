@@ -725,6 +725,12 @@ func runServe(ctx context.Context, c serveConfig) error {
 			return err
 		}
 	}
+	// A restored site that no administrator has let go (petalbook backup release).
+	hold, held := st.Held()
+	if held {
+		log.Warn("this is a restored site: mail that waited, reminders, publishing, moves and syncs wait; see what waits with 'petalbook backup held' and let it go with 'petalbook backup release'",
+			"backup", hold.Backup.Format(time.RFC3339), "restored", hold.Since.Format(time.RFC3339))
+	}
 	// Background work stops with this context, before the spaces are closed.
 	bg, stopBg := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -732,7 +738,27 @@ func runServe(ctx context.Context, c serveConfig) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); f(bg) }()
 	}
-	run(drf.Run)
+	// What the server does outward by itself, once nothing is held.
+	runReleased := func(f func(context.Context)) {
+		run(func(ctx context.Context) {
+			if st.WaitReleased(ctx) {
+				f(ctx)
+			}
+		})
+	}
+	if held {
+		run(st.WatchHold)
+		runReleased(func(ctx context.Context) {
+			log.Info("the restored site was let go")
+			if svc == nil {
+				return
+			}
+			if err := svc.ReleaseMail(ctx, hold.Since); err != nil {
+				log.Error("could not queue the notices that waited in the backup", "error", err)
+			}
+		})
+	}
+	runReleased(drf.Run) // the drafts of a backup are all due: they would be saved, and pushed, over what came after them
 	run(tokenSvc.Run)
 	if oauthSvc != nil {
 		run(oauthSvc.Run)
@@ -740,24 +766,24 @@ func runServe(ctx context.Context, c serveConfig) error {
 	if cfg.accounts {
 		run(mgr.Run)
 		run(mgr.RunPull)
-		run(linkTokens.Run)
-		run(dom.Run)
+		runReleased(linkTokens.Run) // a renewal ends the tokens another server on the same data holds
+		runReleased(dom.Run)        // until the names point at this machine again, a check would find them lost
 		if places != nil {
 			run(places.Run)
 		}
-		run(hosts.Run)
+		runReleased(hosts.Run)
 		run(interfaces.Run)
 		run(fgs.RunReload)
 		run(ghm.RunReload)
 		if mgr.PushEnabled() {
-			run(func(ctx context.Context) { ghm.RunEvents(ctx, 0) })
+			runReleased(func(ctx context.Context) { ghm.RunEvents(ctx, 0) })
 		}
 	}
 	if svc != nil {
 		run(svc.Run)
 		run(svc.WarmProviders)
 		if todoSched != nil {
-			run(todoSched.Run)
+			runReleased(todoSched.Run)
 		}
 	}
 
