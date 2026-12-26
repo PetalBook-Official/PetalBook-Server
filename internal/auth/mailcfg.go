@@ -390,7 +390,9 @@ func (s *Service) UseUsage(m *usage.Meter) { s.meter.Store(m) }
 // mail.useSite says and whatever sender the tenant has: the site is the identity
 // provider, and a tenant's own server must never see what lets anyone in.
 // Only ordinary mail (a notice, an invitation into the tenant that sends it)
-// may go by a tenant's own sender; mail.useSite governs only that. unheld: not
+// may go by a tenant's own sender, and not all of it does (bySite); mail.useSite
+// governs only that. Security mail also has the last places of the site's queue
+// and is not held to a tenant's share of it (mail.Service.EnqueueVia). unheld: not
 // held to rate.mailPerDay (counted all the same), so that anonymous requests
 // cannot use up a tenant's allowance and lock its people out of their passwords.
 // durable: the message is kept in the state database (mail_outbox) while it
@@ -434,10 +436,10 @@ var mailKinds = map[string]mailClass{
 	// (never held back). Neither has a token.
 	mail.KindReportReceived: {false, false, true}, mail.KindModerationNotice: {true, false, true},
 	mail.KindEmailChanged: {true, false, true}, mail.KindEmailAdded: {true, false, true}, mail.KindEmailRemoved: {true, false, true}, mail.KindEmailPrimary: {true, false, true},
-	// An address invited to a space or a page: always by the site's sender (an organisation's own server must not
-	// see whom its members invite, nor which of the messages were not sent), held to the tenant's allowance, and kept:
-	// its links are plain addresses and the one that stops such mail, which opens nothing.
-	mail.KindSpaceInvite: {true, false, true}, mail.KindPageInvite: {true, false, true},
+	// An address invited to a space or a page: ordinary mail (anybody can cause many, so it has no claim to the
+	// places of the queue kept for security mail) that goes by the site's sender all the same (bySite), held to the
+	// tenant's allowance, and kept: its links are plain addresses and the one that stops such mail, which opens nothing.
+	mail.KindSpaceInvite: {false, false, true}, mail.KindPageInvite: {false, false, true},
 	// An invitation (its link makes a new account: an address any account holds
 	// cannot be invited) and a test.
 	mail.KindInvite: {}, mail.KindTest: {},
@@ -448,6 +450,15 @@ var mailKinds = map[string]mailClass{
 func securityMail(kind string) bool {
 	c, ok := mailKinds[kind]
 	return c.security || !ok
+}
+
+// bySite says whether a kind goes by the site's sender whatever the tenant has:
+// security mail, and the invitation of an address to a space or a page (an
+// organisation's own server must not see whom its members invite, nor which of
+// the messages were not sent). It is about the sender only: such an invitation
+// waits in the queue as ordinary mail.
+func bySite(kind string) bool {
+	return securityMail(kind) || kind == mail.KindSpaceInvite || kind == mail.KindPageInvite
 }
 
 // urgencyOf is the lane of the mail queue a kind goes in, so that what a person
@@ -534,8 +545,8 @@ func (s *Service) enqueueFor(tenant, kind string, msg mail.Message) error {
 }
 
 // enqueueAs is enqueueFor for a message of one tenant's sender charged to
-// another's day ("" is none). Security mail (mailKinds) always goes by the site's
-// sender. Ordinary mail goes by the tenant's own sender when it has one in force;
+// another's day ("" is none). A kind of the site's (bySite) always goes by its
+// sender. Any other goes by the tenant's own sender when it has one in force;
 // else by the site's, when mail.useSite is in effect for it; else it is not sent
 // (mail.ErrNotEnabled), and that is recorded at most once a day (mail_not_sent)
 // without counting anything. The choice depends on the kind and the tenant,
@@ -549,7 +560,7 @@ func (s *Service) enqueueAs(sender, charged, kind string, msg mail.Message) erro
 func (s *Service) enqueueAsWith(sender, charged, kind string, msg mail.Message, also func(q store.Q) error) error {
 	var route string
 	var ok bool
-	if securityMail(kind) {
+	if bySite(kind) {
 		// The site's, whatever the tenant has or mail.useSite says.
 		ok = s.MailEnabled()
 	} else if route, ok = s.mailRoute(context.Background(), sender); !ok && sender != "" {

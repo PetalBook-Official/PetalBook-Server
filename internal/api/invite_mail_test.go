@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/mail/mailtest"
 	"petalbook.app/server/internal/store"
 )
@@ -177,6 +178,71 @@ func TestTheMailsOfInvitationsAreLimited(t *testing.T) {
 		sid := c.do("POST", "/api/spaces", map[string]any{"name": "Later"}).want(t, 201, "").body["id"].(string)
 		c.do("POST", "/api/spaces/"+sid+"/members", byEmail("nobody@example.test")).want(t, 202, "")
 		mails(t, f.srv, "nobody@example.test", 6)
+	})
+}
+
+// Many addresses are invited in one second: their rows have the long ids, which
+// do not meet (store.NewRowID), as the short ones of pages do.
+func TestInvitationsHaveTheIDsOfRowsMadeInBursts(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newInviteFx(t, a)
+		f.toSpace(t, "sam@example.test")
+		f.toPage(t, "sam@example.test")
+		f.hana.do("POST", "/api/spaces/"+f.sid+"/members/batch", map[string]any{"rows": batchRows("kim@example.test")}).want(t, 200, "")
+		a.h.WaitInvitations()
+		if n := rowCount(t, a, fmt.Sprintf(`SELECT COUNT(*) FROM share_invites WHERE LENGTH(id) = %d`, len(store.NewRowID(time.Now())))); n != 3 {
+			t.Fatalf("%d of 3 invitations have a long id", n)
+		}
+	})
+}
+
+// However many addresses are invited while the mail server hangs, the invitations
+// that wait are held to the tenant's share of the queue and have no claim to the
+// places kept for security mail, so a password reset still goes out.
+func TestInvitationsLeaveTheQueueRoomForAPasswordReset(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newInviteFx(t, a)
+		f.root.putSetting("sharing.newPeoplePerHour", 1000).want(t, 200, "")
+		verifiedUser(t, a, "vera", "vera@example.test")
+		hang := make(chan struct{})
+		t.Cleanup(func() { close(hang) })
+		f.srv.SetFate(func(to string) mailtest.Fate {
+			if to == "vera@example.test" {
+				return mailtest.Fate{}
+			}
+			return mailtest.Fate{Hold: hang}
+		})
+		// One person fills the whole queue, and another comes on top.
+		other, otherSpace, _ := f.owner(t, "other")
+		for b := range mail.MaxQueue/200 + 1 {
+			c, sid, n := f.hana, f.sid, 200
+			if b == mail.MaxQueue/200 {
+				c, sid, n = other, otherSpace, 20
+			}
+			who := make([]string, n)
+			for i := range who {
+				who[i] = fmt.Sprintf("guest%d-%d@example.test", b, i)
+			}
+			c.do("POST", "/api/spaces/"+sid+"/members/batch", map[string]any{"rows": batchRows(who...)}).want(t, 200, "")
+			a.h.WaitInvitations()
+		}
+		a.newClient("").do("POST", "/api/password/forgot", map[string]any{"login": "vera@example.test"}).want(t, 202, "")
+		if m := mails(t, f.srv, "vera@example.test", 1)[0]; !strings.Contains(m.Text, "/reset") {
+			t.Fatalf("%+v", m)
+		}
+		// One more than may wait is being handed to the server.
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM mail_outbox`); n > mail.MaxPerSender+1 {
+			t.Fatalf("%d invitations wait, want at most %d", n, mail.MaxPerSender)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM mail_outbox WHERE security <> 0`); n != 0 {
+			t.Fatalf("%d invitations wait as security mail", n)
+		}
+		// All of them are counted: nobody who invites sees which were not sent.
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM share_invites WHERE sends = 1`); n != mail.MaxQueue+20 {
+			t.Fatalf("%d rows are counted", n)
+		}
 	})
 }
 
