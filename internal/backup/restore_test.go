@@ -299,7 +299,21 @@ func TestBrokenBackupsAreRefusedByVerifyAndRestore(t *testing.T) {
 		"a flipped byte in the file itself": func(t *testing.T) string {
 			p := filepath.Join(t.TempDir(), "b.zip")
 			c := append([]byte(nil), raw...)
-			c[len(c)/3] ^= 0x40
+			// Inside the data of an entry: a byte of a local header the reader does
+			// not use, or of the padding of one, changes no content.
+			zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range zr.File {
+				if f.Name == "db/users.rows" {
+					off, err := f.DataOffset()
+					if err != nil {
+						t.Fatal(err)
+					}
+					c[off+int64(f.CompressedSize64)/2] ^= 0x40
+				}
+			}
 			os.WriteFile(p, c, 0o600)
 			return p
 		},
