@@ -150,7 +150,7 @@ func TestACopyOfASpaceOutOfReach(t *testing.T) {
 		member := "/api/admin/tenants/" + f.tenB + "/members/" + f.userB
 		share := func(name string) string {
 			sid := f.admB.do("POST", "/api/spaces", obj{"name": name}).want(t, 201, "").body["id"].(string)
-			f.admB.do("POST", spacePath(sid)+"/members", obj{"username": "mem-b", "role": "editor"}).want(t, 201, "")
+			f.admB.adds(t, spacePath(sid), "mem-b", "editor")
 			return sid
 		}
 		left, deleted := share("Left"), share("Deleted")
@@ -283,7 +283,7 @@ func TestARemovalReachesADevice(t *testing.T) {
 		d.send("GET", "/api/app/spaces/"+tm.sid+"/changes", "", nil).want(t, 403, "copy_removed")
 		d.apply(tm.sid, "chg-1", newFile("AAAAAAAAA1", "A.md", "a")).want(t, 403, "copy_removed")
 		d.ask("POST", "/api/app/spaces/"+tm.sid+"/files", obj{"paths": []string{"a.png"}}).want(t, 403, "copy_removed")
-		tm.owner.do("POST", spacePath(tm.sid)+"/members", obj{"username": "edith", "role": "editor"}).want(t, 201, "")
+		tm.owner.adds(t, spacePath(tm.sid), "edith", "editor")
 
 		d.ask("POST", "/api/app/copies/removed", obj{"install": phoneID}).want(t, 400, "invalid")
 		d.ask("POST", "/api/app/copies/removed", obj{"install": phoneID, "all": true}).want(t, 200, "")

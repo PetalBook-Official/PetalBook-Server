@@ -49,6 +49,11 @@ var (
 	ErrNotMember = errors.New("not a member of this space")
 	// ErrAlreadyMember: the user is a member already.
 	ErrAlreadyMember = errors.New("already a member of this space")
+	// ErrIsMember: a member cannot be invited; ErrAlreadyInvited: nor can somebody
+	// whose invitation is open; ErrBlockedPerson: nor can somebody the caller blocked.
+	ErrIsMember       = errors.New("a member of this space cannot be invited")
+	ErrAlreadyInvited = errors.New("invited to this space already")
+	ErrBlockedPerson  = errors.New("the caller blocked this person")
 	// ErrPersonal: a personal space is its person's alone.
 	ErrPersonal = errors.New("a personal space cannot be shared")
 	// ErrLastOwner: a space always keeps one owner.

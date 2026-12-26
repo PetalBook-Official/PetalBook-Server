@@ -25,7 +25,7 @@ func TestASpaceOverItsOwnersBytesIsReadOnly(t *testing.T) {
 		edith := a.addUser("edith", pw, "member")
 		sid := olive.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
 		base := "/api/spaces/" + sid
-		olive.do("POST", base+"/members", map[string]any{"username": "edith", "role": "editor"}).want(t, 201, "")
+		olive.adds(t, base, "edith", "editor")
 		pg := olive.do("POST", base+"/pages", map[string]any{"folder": "F", "meta": map[string]any{"title": "Doc"}, "body": "v1\n"}).want(t, 201, "")
 		id, rev := pg.body["id"].(string), pg.body["rev"].(string)
 		url := base + "/pages/" + id
@@ -93,7 +93,7 @@ func TestASpaceOverItsOwnersBytesIsReadOnly(t *testing.T) {
 		olive.draft(url, rev, "Doc", "typed while read only\n").want(t, 200, "")
 		refused(olive, "POST", url+"/commit", map[string]any{"version": olive.versions[url]})
 		olive.do("PATCH", base, map[string]any{"name": "Team 2"}).want(t, 507, "quota_exceeded") // the name is in the repository
-		olive.do("POST", base+"/members", map[string]any{"username": "root", "role": "viewer"}).want(t, 201, "")
+		olive.adds(t, base, "root", "viewer")
 		olive.do("POST", base+"/pages/batch", map[string]any{"op": "delete", "ids": []string{keep}}).want(t, 200, "")
 		olive.do("DELETE", url+"/draft", nil).want(t, 204, "")
 		olive.do("DELETE", url, nil).want(t, 204, "")

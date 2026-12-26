@@ -34,6 +34,11 @@ const (
 	// BatchDisabled: a disabled account of the tenant, which nobody may add and
 	// whose address is never invited (it still holds it).
 	BatchDisabled = "disabled"
+	// The rows of a space of the personal home (inviteBatch).
+	BatchInvited        = "invited"
+	BatchAlreadyInvited = "already_invited"
+	BatchBlocked        = "blocked_person"
+	BatchFailed         = "failed"
 )
 
 // hideOutside is what a batch that is not the tenant administrator's tells of a
@@ -62,6 +67,8 @@ type BatchResult struct {
 	UserID   string
 	Username string
 	Name     string
+	// Detail says why a row failed.
+	Detail string
 }
 
 // Resolved is a row's key looked up: Hit is set for a person of the tenant;
@@ -69,6 +76,7 @@ type BatchResult struct {
 type Resolved struct {
 	Hit    *store.PersonHit
 	Status string
+	named  string // the id of whoever has the username, in any state; "" for an address
 }
 
 // ResolveKeys looks the keys up (a key with an @ is an address, any other a
@@ -81,10 +89,29 @@ type Resolved struct {
 // only the person who holds it (store.PersonHit.Held): what the row gives must
 // not go to somebody who only typed the address, and nobody is told who did.
 func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) ([]Resolved, error) {
+	out, _, err := lookUp(ctx, q, tenant, keys)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for i, r := range out {
+		switch {
+		case r.Status != BatchOK:
+		case seen[r.Hit.ID]:
+			out[i] = Resolved{Status: BatchDuplicate}
+		default:
+			seen[r.Hit.ID] = true
+		}
+	}
+	return out, nil
+}
+
+// lookUp is ResolveKeys before duplicates are looked for, with what each row asked
+// (the zero value for an invalid one).
+func lookUp(ctx context.Context, q store.Q, tenant string, keys []string) ([]Resolved, []PersonKey, error) {
 	out := make([]Resolved, len(keys))
 	var names, emails []string
-	norm := make([]string, len(keys))
-	isMail := make([]bool, len(keys))
+	asked := make([]PersonKey, len(keys))
 	for i, k := range keys {
 		k = strings.TrimSpace(k)
 		switch {
@@ -96,29 +123,29 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 				out[i].Status = BatchInvalid
 				continue
 			}
-			norm[i], isMail[i] = key, true
+			asked[i] = PersonKey{Email: key}
 			emails = append(emails, key)
 		default:
-			norm[i] = asciiLower(strings.TrimPrefix(k, "@"))
-			names = append(names, norm[i])
+			asked[i] = PersonKey{Username: asciiLower(strings.TrimPrefix(k, "@"))}
+			names = append(names, asked[i].Username)
 		}
 	}
 	byName, byMail, err := store.FindPeople(ctx, q, tenant, names, emails)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	seen := map[string]bool{}
 	for i := range keys {
 		if out[i].Status != "" {
 			continue
 		}
 		var h store.PersonHit
 		var ok bool
-		if isMail[i] {
-			h, ok = byMail[norm[i]]
+		if asked[i].Email != "" {
+			h, ok = byMail[asked[i].Email]
 			ok = ok && h.Held
 		} else {
-			h, ok = byName[norm[i]]
+			h, ok = byName[asked[i].Username]
+			out[i].named = h.ID
 		}
 		switch {
 		case !ok:
@@ -127,14 +154,11 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 			out[i].Status = BatchOtherTenant
 		case h.Disabled:
 			out[i].Status = BatchDisabled
-		case seen[h.ID]:
-			out[i].Status = BatchDuplicate
 		default:
-			seen[h.ID] = true
 			out[i].Hit, out[i].Status = &h, BatchOK
 		}
 	}
-	return out, nil
+	return out, asked, nil
 }
 
 // AddMembersBatch adds the people the rows name to the space. With dry it
@@ -143,7 +167,9 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 // for who is a member already, and one insert by key per added person, in
 // one transaction per 200 rows (under the space lock like a single add).
 // Another tenant's person and a disabled one are "not_found" (hideOutside).
-func (m *Manager) AddMembersBatch(ctx context.Context, h *Handle, actorID string, rows []BatchRow, dry bool) ([]BatchResult, error) {
+// In a space of the personal home a member invites (inviteBatch), and spend is
+// asked for the people looked up.
+func (m *Manager) AddMembersBatch(ctx context.Context, h *Handle, actorID string, rows []BatchRow, dry bool, spend Spend) ([]BatchResult, error) {
 	if err := m.needMembers(h); err != nil {
 		return nil, err
 	}
@@ -164,6 +190,9 @@ func (m *Manager) AddMembersBatch(ctx context.Context, h *Handle, actorID string
 	keys := make([]string, len(rows))
 	for i, r := range rows {
 		keys[i] = r.Key
+	}
+	if invites(h) {
+		return m.inviteBatch(ctx, h, actorID, rows, keys, dry, spend)
 	}
 	res, err := ResolveKeys(ctx, m.opt.Store.Q(), tenant, keys)
 	if err != nil {

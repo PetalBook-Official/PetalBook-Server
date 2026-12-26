@@ -986,6 +986,9 @@ func TestEveryRouteForAPersonWithALink(t *testing.T) {
 				}
 				continue
 			}
+			if name == "DELETE /api/account/space-invites/{space}" && r.code == 204 {
+				continue // declining what one does not have says the same of every space
+			}
 			if r.code != 401 && r.code != 403 && r.code != 404 && r.code != 415 {
 				t.Errorf("%s, %s: %d %s", name, who, r.code, r.raw)
 			}

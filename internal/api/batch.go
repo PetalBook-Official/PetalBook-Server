@@ -63,7 +63,7 @@ func (s *server) findPeople(c *call) {
 		}
 		sc = store.InTenant(g.TenantID)
 	}
-	s.searchPeople(c, sc)
+	s.searchPeople(c, sc, c.r.URL.Query().Get("group") == "" && c.tenant() == store.DefaultTenantID)
 }
 
 // findSpacePeople is the search of a space's dialog of members: the people of
@@ -80,10 +80,12 @@ func (s *server) findSpacePeople(c *call) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
 		return
 	}
-	s.searchPeople(c, store.InTenant(tenant))
+	s.searchPeople(c, store.InTenant(tenant), tenant == store.DefaultTenantID && !c.sp.Info.ViaAdmin)
 }
 
-func (s *server) searchPeople(c *call, sc store.Scope) {
+// searchPeople searches the scope; home: a person searches the personal home, as a
+// person (searchHome).
+func (s *server) searchPeople(c *call, sc store.Scope, home bool) {
 	q := strings.TrimSpace(c.r.URL.Query().Get("q"))
 	if n := utf8.RuneCountInString(q); n < 2 || n > 80 {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Q is 2 to 80 characters.")
@@ -102,7 +104,13 @@ func (s *server) searchPeople(c *call, sc store.Scope) {
 		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Searching too often; wait a moment.")
 		return
 	}
-	l, err := store.SearchPeople(c.r.Context(), s.opt.Store.Q(), sc, q, limit)
+	var l []store.PersonRef
+	var err error
+	if home {
+		l, err = s.searchHome(c, q, limit)
+	} else {
+		l, err = store.SearchPeople(c.r.Context(), s.opt.Store.Q(), sc, store.PeopleSearch{}, q, limit)
+	}
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -176,7 +184,7 @@ func batchDetail(base map[string]any, rows []batchRowResp) map[string]any {
 func fromSpaceResults(l []spaces.BatchResult) []batchRowResp {
 	out := make([]batchRowResp, len(l))
 	for i, r := range l {
-		out[i] = batchRowResp{Row: r.Row, User: r.Key, Role: r.Role, Status: r.Status, UserID: r.UserID, Username: r.Username, Name: r.Name}
+		out[i] = batchRowResp{Row: r.Row, User: r.Key, Role: r.Role, Status: r.Status, UserID: r.UserID, Username: r.Username, Name: r.Name, Detail: r.Detail}
 	}
 	return out
 }
@@ -228,23 +236,16 @@ func (s *server) addMembersBatch(c *call) {
 	for i, r := range req.Rows {
 		rows[i] = spaces.BatchRow{Key: r.User, Role: r.Role}
 	}
-	res, err := s.spaces.AddMembersBatch(c.r.Context(), c.sp, c.user().ID, rows, req.DryRun)
+	res, err := s.spaces.AddMembersBatch(c.r.Context(), c.sp, c.user().ID, rows, req.DryRun, s.spendLookups(c, false))
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	out := fromSpaceResults(res)
 	if !req.DryRun {
-		now := s.now()
 		for _, r := range out {
-			if r.Status != spaces.BatchOK {
-				continue
-			}
-			// Told they were added, as with a single add; a failure is only logged.
-			err := store.NotifyUser(c.r.Context(), s.opt.Store.Q(), r.UserID, store.NotifyInvite, c.sp.Info.ID,
-				map[string]string{"space": c.sp.Info.Name, "role": s.roleLabel(c.r.Context(), r.Role), "by": c.user().Name}, now)
-			if err != nil {
-				s.log.Warn("could not write a notification", "error", err)
+			if (r.Status == spaces.BatchOK || r.Status == spaces.BatchInvited) && r.UserID != c.user().ID {
+				s.tellAdded(c, r.UserID, r.Role, r.Status == spaces.BatchInvited)
 			}
 		}
 	}

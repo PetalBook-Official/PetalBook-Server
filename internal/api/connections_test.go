@@ -432,7 +432,7 @@ func TestManageThroughAGroupCoversGitHub(t *testing.T) {
 		ann := a.addUser("ann", pw, "member")
 		sp := ann.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
 		base := "/api/spaces/" + sp
-		ann.do("POST", base+"/members", map[string]any{"username": "tang", "role": "editor"}).want(t, 201, "")
+		ann.adds(t, base, "tang", "editor")
 		body := map[string]any{"url": a.fake.URL + "/kazuhahub/team.git", "credential": map[string]any{"type": "connection", "provider": "github", "via": "user"}}
 
 		// A direct editor may not switch the remote.

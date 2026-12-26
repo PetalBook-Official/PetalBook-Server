@@ -155,13 +155,13 @@ type ShareInvite struct {
 	Email, EmailKey     string
 	Edit                bool
 	By                  string // who invited
-	ByName              string // their name now, "" when the account is gone
+	ByID, ByName        string // their account and its name now, "" when it is gone
 	Created, Expires    int64
 	Sent, Sends         int64
 	Declined            bool
 }
 
-const shareInviteFrom = `SELECT i.id, i.space_id, i.page_id, i.email, i.email_key, i.role, i.invited_by, COALESCE(b.name, ''), i.created, i.expires, i.sent, i.sends, i.declined
+const shareInviteFrom = `SELECT i.id, i.space_id, i.page_id, i.email, i.email_key, i.role, i.invited_by, COALESCE(b.id, ''), COALESCE(b.name, ''), i.created, i.expires, i.sent, i.sends, i.declined
 	FROM share_invites i LEFT JOIN users b ON b.id = i.invited_by AND b.deleted_at IS NULL `
 
 func shareInvites(ctx context.Context, q Q, where string, args ...any) ([]ShareInvite, error) {
@@ -175,7 +175,7 @@ func shareInvites(ctx context.Context, q Q, where string, args ...any) ([]ShareI
 		var i ShareInvite
 		var role string
 		var declined int64
-		if err := rows.Scan(&i.ID, &i.SpaceID, &i.PageID, &i.Email, &i.EmailKey, &role, &i.By, &i.ByName, &i.Created, &i.Expires, &i.Sent, &i.Sends, &declined); err != nil {
+		if err := rows.Scan(&i.ID, &i.SpaceID, &i.PageID, &i.Email, &i.EmailKey, &role, &i.By, &i.ByID, &i.ByName, &i.Created, &i.Expires, &i.Sent, &i.Sends, &declined); err != nil {
 			return nil, err
 		}
 		i.Edit, i.Declined = role == OrgRoleEditor, declined != 0
@@ -256,21 +256,42 @@ func SendPageInvite(ctx context.Context, q Q, id string, now time.Time) (bool, e
 // holdsKeys are the keys of the addresses the account holds.
 const holdsKeys = `(SELECT e.email_key FROM user_emails e WHERE e.user_id = ? AND e.email_key <> '' AND e.verified = 1 AND e.verified_by <> '` + VerifiedByTenantAdmin + `')`
 
+// notSilenced is the condition on a row of share_invites (its name or alias t)
+// that the person (two arguments, the person twice) may know of it: they did not
+// block who sent it, or are an active member of the organisation of the space,
+// where a block is silence and no more. Listing, opening, accepting and declining
+// an invitation all ask it, so none of them says more than another.
+func notSilenced(t string) string {
+	return `(NOT EXISTS (SELECT 1 FROM person_blocks b WHERE b.user_id = ? AND b.blocked = ` + t + `.invited_by)
+		OR EXISTS (SELECT 1 FROM spaces s JOIN tenant_members m ON m.tenant_id = s.tenant_id
+			WHERE s.id = ` + t + `.space_id AND s.personal_of IS NULL AND s.tenant_id <> '` + DefaultTenantID + `' AND m.user_id = ? AND m.state = 'active'))`
+}
+
+// SilencedAt says whether the account that holds the address (EmailKey) verified
+// has blocked by: nothing is sent there then, and by is not told.
+func SilencedAt(ctx context.Context, q Q, key, by string) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM user_emails e JOIN person_blocks b ON b.user_id = e.user_id AND b.blocked = ?
+		WHERE e.email_key = ? AND e.email_key <> '' AND e.verified = 1 AND e.verified_by <> '`+VerifiedByTenantAdmin+`'`, by, key).Scan(&n)
+	return n > 0, err
+}
+
 // InviteFor is the invitation to the page that waits for an address the person
-// holds verified, and that they did not decline; ErrNotFound for none.
+// holds verified, and that they did not decline; ErrNotFound for none, and for one
+// of somebody they blocked (notSilenced).
 func InviteFor(ctx context.Context, q Q, spaceID, pageID, userID string, now time.Time) (ShareInvite, error) {
-	return oneInvite(shareInvites(ctx, q, `WHERE i.space_id = ? AND i.page_id = ? AND i.expires > ? AND i.declined = 0 AND i.email_key IN `+holdsKeys+` ORDER BY i.created DESC, i.id DESC LIMIT 1`,
-		spaceID, pageID, ms(now), userID))
+	return oneInvite(shareInvites(ctx, q, `WHERE i.space_id = ? AND i.page_id = ? AND i.expires > ? AND i.declined = 0 AND i.email_key IN `+holdsKeys+` AND `+notSilenced("i")+` ORDER BY i.created DESC, i.id DESC LIMIT 1`,
+		spaceID, pageID, ms(now), userID, userID, userID))
 }
 
 // InvitesFor are all of these the person has, the last first, at most limit.
 func InvitesFor(ctx context.Context, q Q, userID string, now time.Time, limit int) ([]ShareInvite, error) {
-	return shareInvites(ctx, q, `WHERE i.page_id <> '' AND i.expires > ? AND i.declined = 0 AND i.email_key IN `+holdsKeys+` ORDER BY i.created DESC, i.id DESC LIMIT ?`, ms(now), userID, limit)
+	return shareInvites(ctx, q, `WHERE i.page_id <> '' AND i.expires > ? AND i.declined = 0 AND i.email_key IN `+holdsKeys+` AND `+notSilenced("i")+` ORDER BY i.created DESC, i.id DESC LIMIT ?`, ms(now), userID, userID, userID, limit)
 }
 
 // DeclineInvites hides the invitations to the page from the person.
 func DeclineInvites(ctx context.Context, q Q, spaceID, pageID, userID string) error {
-	_, err := q.Exec(ctx, `UPDATE share_invites SET declined = 1 WHERE space_id = ? AND page_id = ? AND email_key IN `+holdsKeys, spaceID, pageID, userID)
+	_, err := q.Exec(ctx, `UPDATE share_invites SET declined = 1 WHERE space_id = ? AND page_id = ? AND email_key IN `+holdsKeys+` AND `+notSilenced("share_invites"), spaceID, pageID, userID, userID, userID)
 	return err
 }
 
@@ -452,19 +473,26 @@ func ColleagueByEmail(ctx context.Context, q Q, tenant, key string) (Colleague, 
 	return Colleague{}, ErrNotFound
 }
 
-// PersonByUsername and PersonByID are an account that can sign in; ErrNotFound for every other.
+// PersonByUsername is an account that can sign in; ErrNotFound for every other.
 func PersonByUsername(ctx context.Context, q Q, username string) (PersonRef, error) {
-	return personBy(ctx, q, "username", username)
-}
-
-func PersonByID(ctx context.Context, q Q, id string) (PersonRef, error) {
-	return personBy(ctx, q, "id", id)
-}
-
-func personBy(ctx context.Context, q Q, col, v string) (PersonRef, error) {
 	var p PersonRef
-	err := q.QueryRow(ctx, `SELECT id, username, name FROM users WHERE `+col+` = ? AND deleted_at IS NULL AND disabled = 0`, v).Scan(&p.ID, &p.Username, &p.Name)
+	err := q.QueryRow(ctx, `SELECT id, username, name FROM users WHERE username = ? AND deleted_at IS NULL AND disabled = 0`, username).Scan(&p.ID, &p.Username, &p.Name)
 	return p, mapNoRows(err)
+}
+
+// PersonToShare is the account with the id, or else the username, for me to share a
+// page with: one that can sign in, and one me blocked also when it is disabled (gone),
+// so that their own block answers alike whatever became of the person. One statement
+// whoever it is.
+func PersonToShare(ctx context.Context, q Q, me, id, username string) (p PersonRef, gone bool, err error) {
+	col, v := "id", id
+	if id == "" {
+		col, v = "username", username
+	}
+	var off int64
+	err = q.QueryRow(ctx, `SELECT u.id, u.username, u.name, u.disabled FROM users u WHERE u.`+col+` = ? AND u.deleted_at IS NULL
+		AND (u.disabled = 0 OR EXISTS (SELECT 1 FROM person_blocks b WHERE b.user_id = ? AND b.blocked = u.id))`, v, me).Scan(&p.ID, &p.Username, &p.Name, &off)
+	return p, off != 0, mapNoRows(err)
 }
 
 // EmailHolder is the account that holds the address (EmailKey) verified and can

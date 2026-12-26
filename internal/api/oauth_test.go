@@ -649,7 +649,7 @@ func TestAGrantIsNeverMoreThanItsOwner(t *testing.T) {
 		tm.owner.do("DELETE", spacePath(tm.sid)+"/members/"+tm.editorID, nil).want(t, 204, "")
 		wr.tool("page_get", get).refused(t, "not_found")
 		// Back in, it works again.
-		tm.owner.do("POST", spacePath(tm.sid)+"/members", map[string]any{"username": "edith", "role": "editor"}).want(t, 201, "")
+		tm.owner.adds(t, spacePath(tm.sid), "edith", "editor")
 		wr.tool("page_get", get).ok(t)
 		wr.tool("page_update", update(p["rev"], "stale\n")).refused(t, "conflict") // the rev moved: a write, not a refusal
 

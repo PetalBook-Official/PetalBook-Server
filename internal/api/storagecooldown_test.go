@@ -111,7 +111,7 @@ func TestAMoveOfAttachmentsHoldsTheOwnerAndNotAnAdministrator(t *testing.T) {
 		sid := f.memB.do("POST", "/api/spaces", map[string]any{"name": "Followed", "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
 		base := "/api/spaces/" + sid
 		role := mkSpaceRole(t, f.admB, f.tenB, "Steward", "space.read", "space.manage")
-		f.memB.do("POST", base+"/members", map[string]any{"username": "adm-b", "role": role}).want(t, 201, "")
+		f.memB.adds(t, base, "adm-b", role)
 		pid := f.memB.do("GET", base+"/pages", nil).body["items"].([]any)[0].(map[string]any)["id"].(string)
 		f.memB.upload(base, pid, "old.txt", []byte("OLD")).want(t, 201, "")
 		f.memB.do("PUT", base+"/remote/assets", connectBody("file://"+filterRemote(t))).want(t, 200, "")

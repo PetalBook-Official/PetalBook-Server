@@ -21,13 +21,13 @@ func TestDirectChangesOfASpacesPeopleAreAudited(t *testing.T) {
 		base := "/api/spaces/" + tm.sid + "/members"
 
 		// A member with the right adds, changes and removes.
-		tm.owner.do("POST", base, map[string]any{"username": "oscar", "role": "viewer"}).want(t, 201, "")
+		tm.owner.adds(t, tm.sid, "oscar", "viewer")
 		tm.owner.do("PATCH", base+"/"+oscarID, map[string]any{"role": "viewer"}).want(t, 200, "") // no change, no row
 		tm.owner.do("PATCH", base+"/"+oscarID, map[string]any{"role": "editor"}).want(t, 200, "")
 		tm.owner.do("DELETE", base+"/"+oscarID, nil).want(t, 204, "")
 		// A refused change writes nothing.
 		tm.owner.do("POST", base, map[string]any{"username": "nobody", "role": "viewer"}).want(t, 404, "user_not_found")
-		tm.owner.do("POST", base, map[string]any{"username": "edith", "role": "viewer"}).want(t, 409, "exists")
+		tm.owner.do("POST", base, map[string]any{"username": "edith", "role": "viewer"}).want(t, 409, "already_member")
 		// Leaving is one's own.
 		tm.viewer.do("DELETE", base+"/"+tm.viewerID, nil).want(t, 204, "")
 		// An administrator who is not a member adds, without being one.
@@ -39,8 +39,11 @@ func TestDirectChangesOfASpacesPeopleAreAudited(t *testing.T) {
 		for i := len(add) - 1; i >= 0; i-- {
 			vias = append(vias, add[i]["detail"].(map[string]any)["via"].(string))
 		}
-		if len(add) != 4 || vias[0] != "member" || vias[len(vias)-1] != "admin" {
+		if len(add) != 1 || vias[0] != "admin" { // the others were invited
 			t.Fatalf("%d added rows, vias %v", len(add), vias)
+		}
+		if inv := spaceRows(admin.audit(t, "space_member_invited"), tm.sid); len(inv) != 3 || inv[0]["user"] != oscarID || inv[0]["detail"].(map[string]any)["role"] != "viewer" {
+			t.Fatalf("%v", inv)
 		}
 		last := add[0]
 		d := last["detail"].(map[string]any)
@@ -68,7 +71,7 @@ func TestSpaceMemberRowsAreTheSpacesOrganisations(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
-		f.admB.do("POST", "/api/spaces/"+f.spaceB+"/members", map[string]any{"username": "dual", "role": "viewer"}).want(t, 201, "")
+		f.admB.adds(t, f.spaceB, "dual", "viewer")
 		f.root.do("PATCH", "/api/spaces/"+f.spaceB+"/members/"+f.userB, map[string]any{"role": "viewer"}).want(t, 200, "")
 		a.auth.FlushAudit(t.Context())
 		var gotB int

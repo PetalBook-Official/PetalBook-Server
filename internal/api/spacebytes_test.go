@@ -16,7 +16,7 @@ func TestSpaceStorageBytesAreForManagers(t *testing.T) {
 		measured := tang.do("POST", "/api/spaces", map[string]any{"name": "Measured"}).want(t, 201, "").body["id"].(string)
 		fresh := tang.do("POST", "/api/spaces", map[string]any{"name": "Fresh"}).want(t, 201, "").body["id"].(string)
 		for _, id := range []string{measured, fresh} {
-			tang.do("POST", "/api/spaces/"+id+"/members", map[string]any{"username": "mei", "role": "editor"}).want(t, 201, "")
+			tang.adds(t, id, "mei", "editor")
 		}
 		if _, err := a.st.Q().Exec(context.Background(), `UPDATE spaces SET size_bytes = ? WHERE id = ?`, 734003200, measured); err != nil {
 			t.Fatal(err)

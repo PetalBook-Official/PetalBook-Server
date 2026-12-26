@@ -30,9 +30,8 @@ func newTeam(t *testing.T, a *acc) team {
 	tm.viewer = a.addUser("victor", pw, "member")
 	tm.outsider = a.addUser("oscar", pw, "member")
 	tm.sid = tm.owner.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
-	base := "/api/spaces/" + tm.sid + "/members"
-	tm.owner.do("POST", base, map[string]any{"username": "edith", "role": "editor"}).want(t, 201, "")
-	tm.owner.do("POST", base, map[string]any{"username": "victor", "role": "viewer"}).want(t, 201, "")
+	tm.owner.adds(t, tm.sid, "edith", "editor")
+	tm.owner.adds(t, tm.sid, "victor", "viewer")
 	tm.ownerID, tm.editorID, tm.viewerID = mustUserID(t, a, "olive"), mustUserID(t, a, "edith"), mustUserID(t, a, "victor")
 	return tm
 }
@@ -176,7 +175,7 @@ func TestAnAdministratorManagesEverySpaceAndReadsOnlyInAView(t *testing.T) {
 		// space over, 3.6); once a member, they are a person like any other.
 		boss.do("GET", base+"/tree", nil).want(t, 403, "no_permission")
 		boss.do("POST", base+"/members", map[string]any{"username": "kazuha", "role": "viewer"}).want(t, 403, "takeover_required")
-		tm.owner.do("POST", base+"/members", map[string]any{"username": "kazuha", "role": "viewer"}).want(t, 201, "")
+		tm.owner.adds(t, base, "kazuha", "viewer")
 		boss.do("GET", base+"/tree", nil).want(t, 200, "")
 	})
 }
@@ -203,7 +202,7 @@ func TestMembers(t *testing.T) {
 
 		// Adding.
 		tm.editor.do("POST", base, map[string]any{"username": "oscar", "role": "viewer"}).want(t, 403, "no_permission")
-		tm.owner.do("POST", base, map[string]any{"username": "edith", "role": "viewer"}).want(t, 409, "exists")
+		tm.owner.do("POST", base, map[string]any{"username": "edith", "role": "viewer"}).want(t, 409, "already_member")
 		tm.owner.do("POST", base, map[string]any{"username": "nobody", "role": "viewer"}).want(t, 404, "user_not_found")
 		tm.owner.do("POST", base, map[string]any{"username": "oscar", "role": "admin"}).want(t, 400, "invalid")
 		tm.owner.do("POST", base, map[string]any{"username": "oscar", "role": ""}).want(t, 400, "invalid")
@@ -216,10 +215,7 @@ func TestMembers(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The name is matched like at sign-in.
-		r = tm.owner.do("POST", base, map[string]any{"username": " Oscar ", "role": "editor"}).want(t, 201, "")
-		if r.body["username"] != "oscar" || r.body["role"] != "editor" || r.body["you"] != false {
-			t.Fatalf("%s", r.raw)
-		}
+		tm.owner.adds(t, tm.sid, " Oscar ", "editor")
 		tm.outsider.do("GET", "/api/spaces/"+tm.sid+"/tree", nil).want(t, 200, "")
 
 		// Changing a role.
@@ -246,7 +242,7 @@ func TestMembers(t *testing.T) {
 			}
 		}
 		// An editor may leave too, but not remove someone else.
-		tm.owner.do("POST", base, map[string]any{"username": "victor", "role": "viewer"}).want(t, 201, "")
+		tm.owner.adds(t, tm.sid, "victor", "viewer")
 		tm.editor.do("DELETE", base+"/"+tm.viewerID, nil).want(t, 403, "no_permission")
 		tm.editor.do("DELETE", base+"/"+tm.editorID, nil).want(t, 204, "")
 	})
@@ -313,7 +309,7 @@ func TestOwnersCannotBothStepDown(t *testing.T) {
 			if codes[0] != 204 { // the owner's removal of the editor failed: the editor removed the owner
 				survivor, otherName = tm.editor, "olive"
 			}
-			survivor.do("POST", base, map[string]any{"username": otherName, "role": "owner"}).want(t, 201, "")
+			survivor.adds(t, tm.sid, otherName, "owner")
 		}
 	})
 }

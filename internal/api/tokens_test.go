@@ -343,7 +343,7 @@ func TestOwnerRemovedOrDemotedTakesEffectAtOnce(t *testing.T) {
 			t.Fatalf("%v", sp)
 		}
 		// Back in: it works again.
-		tm.owner.do("POST", spacePath(tm.sid)+"/members", map[string]any{"username": "edith", "role": "editor"}).want(t, 201, "")
+		tm.owner.adds(t, spacePath(tm.sid), "edith", "editor")
 		b.do("GET", page, nil).want(t, 200, "")
 	})
 }
@@ -360,7 +360,7 @@ func TestAnAdministratorsTokenHasNoWayIntoOtherSpaces(t *testing.T) {
 		// ... but no token can be made for a space they are not in,
 		admin.do("POST", "/api/account/tokens", map[string]any{"name": "n", "spaces": []string{tm.sid}}).want(t, 404, "not_found")
 		// and one made while they were a member does not keep the way open.
-		tm.owner.do("POST", spacePath(tm.sid)+"/members", map[string]any{"username": "kazuha", "role": "editor"}).want(t, 201, "")
+		tm.owner.adds(t, spacePath(tm.sid), "kazuha", "editor")
 		_, secret := mkToken(t, admin, "write", nil, tm.sid)
 		b := a.bearer(secret, "")
 		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 200, "")

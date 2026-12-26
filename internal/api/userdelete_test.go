@@ -36,8 +36,8 @@ func newUdFix(t *testing.T, a *acc) *udFix {
 		return tm.owner.do("POST", "/api/spaces", map[string]any{"name": name}).want(t, 201, "").body["id"].(string)
 	}
 	f.readers, f.joint, f.alone = mk("Readers"), mk("Joint"), mk("Alone")
-	tm.owner.do("POST", "/api/spaces/"+f.readers+"/members", map[string]any{"username": "victor", "role": "viewer"}).want(t, 201, "")
-	tm.owner.do("POST", "/api/spaces/"+f.joint+"/members", map[string]any{"username": "edith", "role": "owner"}).want(t, 201, "")
+	tm.owner.adds(t, f.readers, "victor", "viewer")
+	tm.owner.adds(t, f.joint, "edith", "owner")
 	return f
 }
 
@@ -587,7 +587,7 @@ func TestAConfirmationIsStaleWhenTheMembersChanged(t *testing.T) {
 		f := newUdFix(t, a)
 		tok := confirmFor(t, f.admin, "delete_spaces", "spaces", f.alone, f.joint)
 		// A member is added to one of them after the plan was shown.
-		f.owner.do("POST", "/api/spaces/"+f.alone+"/members", map[string]any{"username": "oscar", "role": "viewer"}).want(t, 201, "")
+		f.owner.adds(t, f.alone, "oscar", "viewer")
 		f.admin.do("POST", "/api/admin/bulk", map[string]any{"confirm": tok}).want(t, 409, "confirm_stale")
 		// It was spent: ask again, and now it holds.
 		tok = confirmFor(t, f.admin, "delete_spaces", "spaces", f.alone, f.joint)
@@ -904,12 +904,12 @@ func TestAConfirmationOfDeletingPeopleIsStaleWhenWhatThePlanDecidesChanged(t *te
 		}
 		// A member added to the space nobody else was in: it is handed on now, not recycled.
 		tok := ask()
-		f.owner.do("POST", "/api/spaces/"+f.alone+"/members", map[string]any{"username": "oscar", "role": "viewer"}).want(t, 201, "")
+		f.owner.adds(t, f.alone, "oscar", "viewer")
 		f.admin.do("POST", "/api/admin/bulk", map[string]any{"confirm": tok}).want(t, 409, "confirm_stale")
 		// Another heir: Team's earliest editor is someone else now.
 		tok = ask()
 		f.owner.do("PATCH", "/api/spaces/"+f.sid+"/members/"+f.editorID, map[string]any{"role": "viewer"}).want(t, 200, "")
-		f.owner.do("POST", "/api/spaces/"+f.sid+"/members", map[string]any{"username": "oscar", "role": "editor"}).want(t, 201, "")
+		f.owner.adds(t, f.sid, "oscar", "editor")
 		f.admin.do("POST", "/api/admin/bulk", map[string]any{"confirm": tok}).want(t, 409, "confirm_stale")
 		// Unchanged, it holds.
 		tok = ask()

@@ -58,7 +58,7 @@ func TestAConfirmationOutlivesTheRecordOfTheCopy(t *testing.T) {
 		// The move above took it to the organization's target.
 		for _, action := range []string{"pin", "move_storage", "delete_spaces"} {
 			tok := confirm(action)
-			f.admB.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "mem-b", "role": "editor"}).want(t, 201, "")
+			f.admB.adds(t, sid, "mem-b", "editor")
 			act(tok).want(t, 409, "confirm_stale")
 			f.admB.do("DELETE", "/api/spaces/"+sid+"/members/"+f.userB, nil).want(t, 204, "")
 		}

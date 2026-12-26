@@ -37,7 +37,7 @@ func newDelFx(t *testing.T, a *acc) *delFx {
 	f.edith = a.addUser("edith", pw, "member")
 	f.noraID, f.edithID = mustUserID(t, a, "nora"), mustUserID(t, a, "edith")
 	f.team = f.nora.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
-	f.nora.do("POST", "/api/spaces/"+f.team+"/members", map[string]any{"username": "edith", "role": "editor"}).want(t, 201, "")
+	f.nora.adds(t, f.team, "edith", "editor")
 	f.alone = f.nora.do("POST", "/api/spaces", map[string]any{"name": "Alone"}).want(t, 201, "").body["id"].(string)
 	return f
 }
@@ -139,7 +139,7 @@ func TestBlockersRefuseTheDeletionOfOnesOwnAccount(t *testing.T) {
 		// A shared space nobody can take over: only a viewer is in it besides nora.
 		a.addUser("victor", pw, "member")
 		readers := f.nora.do("POST", "/api/spaces", map[string]any{"name": "Readers"}).want(t, 201, "").body["id"].(string)
-		f.nora.do("POST", "/api/spaces/"+readers+"/members", map[string]any{"username": "victor", "role": "viewer"}).want(t, 201, "")
+		f.nora.adds(t, readers, "victor", "viewer")
 		r = f.ask(f.nora, "scheduled").want(t, 409, "deletion_blocked")
 		b := r.body["blockers"].([]any)[0].(map[string]any)
 		if b["reason"] != "needs_heir" || len(b["spaces"].([]any)) != 1 || b["spaces"].([]any)[0].(map[string]any)["id"] != readers {

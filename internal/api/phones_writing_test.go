@@ -586,7 +586,7 @@ func TestAPhoneThatMayNotSendKeepsWhatWasWritten(t *testing.T) {
 		_ = p.e.SyncNow(t.Context())
 		stays("before the end")
 		readOnly(copies.ReasonUnshared)
-		olive.do("POST", members, obj{"username": "edith", "role": "viewer"}).want(t, 201, "")
+		olive.adds(t, w.tm.sid, "edith", "viewer")
 		w.write(other, "other", "others go on")
 		p.sync()
 		stays("before the end")

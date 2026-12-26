@@ -427,6 +427,30 @@ CREATE INDEX space_members_user ON space_members(user_id);
 -- with no custom role pays nothing for it. The reads of a role's holders say the same predicate.
 CREATE INDEX space_members_role ON space_members(role) WHERE role NOT IN ('owner', 'editor', 'viewer');
 
+-- Whom a person has blocked (Core's docs/api.md, "Blocking, and invitations to a space"). Private: no query of an
+-- administrator reads it, and nothing is audited. The index is for the purge of the blocked.
+CREATE TABLE person_blocks (
+  user_id TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created BIGINT NOT NULL,
+  PRIMARY KEY (user_id, blocked),
+  CHECK (user_id <> blocked)
+);
+CREATE INDEX person_blocks_blocked ON person_blocks(blocked);
+
+-- The people invited to a space of the personal home who have not accepted: the membership is made when they do, and
+-- until then they are strangers to the space.
+CREATE TABLE space_invites (
+  space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  user_id    TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role       TEXT COLLATE "C" NOT NULL,
+  invited_by TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created    BIGINT NOT NULL,
+  PRIMARY KEY (space_id, user_id)
+);
+CREATE INDEX space_invites_user ON space_invites(user_id, created);
+CREATE INDEX space_invites_by ON space_invites(invited_by, user_id);
+
 -- Every stored draft has an opaque version, so two devices of one person
 -- cannot silently replace each other's draft. The texts are last: SQLite goes
 -- through them to reach a column after them.

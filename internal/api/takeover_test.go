@@ -29,7 +29,7 @@ func TestATenantAdministratorTakesASpaceOverOnlyExplicitly(t *testing.T) {
 		ownID, admID := mustUserID(t, a, "own"), mustUserID(t, a, "adm")
 
 		// What managing still allows: a member who is no owner, and their role.
-		adm.do("POST", base+"/members", map[string]any{"username": "mem", "role": "viewer"}).want(t, 201, "")
+		adm.adds(t, base, "mem", "viewer")
 		adm.do("PATCH", base+"/members/"+mustUserID(t, a, "mem"), map[string]any{"role": "editor"}).want(t, 200, "")
 
 		// Implicitly taking over: each is refused.

@@ -170,7 +170,7 @@ func (b bound) reader(q string) runner {
 // run.
 func isPlainSelect(q string) bool {
 	q = strings.TrimSpace(q)
-	return len(q) > 6 && strings.EqualFold(q[:6], "SELECT") && !strings.Contains(q, "FOR UPDATE") && !strings.Contains(q, "FOR NO KEY UPDATE")
+	return len(q) > 6 && strings.EqualFold(q[:6], "SELECT") && !strings.Contains(q, "FOR UPDATE") && !strings.Contains(q, "FOR NO KEY UPDATE") && !strings.Contains(q, "FOR SHARE")
 }
 
 // Q runs queries outside a transaction.

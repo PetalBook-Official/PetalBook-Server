@@ -151,7 +151,8 @@ func viaAdminOwnership(h *Handle, self bool, roles ...string) error {
 }
 
 // AddMember makes the enabled user with this username a member in role.
-// actorID is who asks.
+// actorID is who asks. In the personal home a member who adds somebody else
+// invites them instead (AddOrInvite).
 func (m *Manager) AddMember(ctx context.Context, h *Handle, actorID, username, role string) (*store.Member, error) {
 	if err := m.needMembers(h); err != nil {
 		return nil, err
@@ -287,23 +288,23 @@ func (m *Manager) fillRole(ctx context.Context, tenant string, mem *store.Member
 // (h may come from OpenMembership), so it works in a disabled one too. The last
 // owner who can sign in cannot go.
 func (m *Manager) RemoveMember(ctx context.Context, actor store.User, h *Handle, userID string) error {
-	_, err := m.RemoveMemberRole(ctx, actor, h, userID)
+	_, _, err := m.RemoveMemberRole(ctx, actor, h, userID)
 	return err
 }
 
-// RemoveMemberRole is RemoveMember, returning the role the member had.
-func (m *Manager) RemoveMemberRole(ctx context.Context, actor store.User, h *Handle, userID string) (string, error) {
+// RemoveMemberRole is RemoveMember, returning the role the member had. For somebody
+// who is invited and no member it withdraws the invitation (invited).
+func (m *Manager) RemoveMemberRole(ctx context.Context, actor store.User, h *Handle, userID string) (had string, invited bool, err error) {
 	if m.single != nil {
-		return "", ErrNotFound
+		return "", false, ErrNotFound
 	}
 	if userID != actor.ID || h.Info.ViaAdmin {
 		if err := m.needMembers(h); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	var before, after store.Touched
-	var had string
-	err := m.opt.Store.Tx(ctx, func(q store.Q) error {
+	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := store.LockSpace(ctx, q, h.Info.ID); err != nil {
 			return err
 		}
@@ -327,8 +328,23 @@ func (m *Manager) RemoveMemberRole(ctx context.Context, actor store.User, h *Han
 					slices.Sort(names)
 					return &ViaGroupError{Groups: names}
 				}
+				return ErrNotMember
 			}
-			return ErrNotMember
+			// Withdrawn by whoever could take such a member out.
+			if had, err = store.SpaceInviteRole(ctx, q, h.Info.ID, userID); err != nil {
+				return err
+			}
+			if invited = had != ""; !invited {
+				return ErrNotMember
+			}
+			if err := viaAdminOwnership(h, false, had); err != nil {
+				return err
+			}
+			if err := m.checkRoles(ctx, q, h, actor.ID, nil, []string{had}); err != nil {
+				return err
+			}
+			_, err = store.DropSpaceInvite(ctx, q, h.Info.ID, userID)
+			return err
 		}
 		if err != nil {
 			return err
@@ -352,12 +368,12 @@ func (m *Manager) RemoveMemberRole(ctx context.Context, actor store.User, h *Han
 		after, err = store.SpaceCountedFor(ctx, q, h.Info.ID)
 		return err
 	})
-	if err != nil {
-		return "", err
+	if err != nil || invited {
+		return had, invited && err == nil, err
 	}
 	m.MembershipChanged(userID)
 	m.usageMoved(ctx, before, after)
-	return had, nil
+	return had, false, nil
 }
 
 // keepOneOwner refuses to take the owner role away (as demotion or removal)

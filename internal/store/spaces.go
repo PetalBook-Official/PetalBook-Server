@@ -67,6 +67,9 @@ func AddMember(ctx context.Context, q Q, spaceID, userID, role string, now time.
 	if err := oneRow(res, err); err != nil {
 		return err
 	}
+	if _, err := DropSpaceInvite(ctx, q, spaceID, userID); err != nil { // answered by being in it
+		return err
+	}
 	if role != "owner" {
 		return nil
 	}
@@ -95,6 +98,12 @@ func refuseViewerOwner(ctx context.Context, q Q, spaceID, userID string) error {
 	if err := lockRow(ctx, q, "users", userID); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
+	return ViewerCannotOwn(ctx, q, spaceID, userID)
+}
+
+// ViewerCannotOwn is refuseViewerOwner without its locks, for an invitation to own a
+// space: accepting it asks again.
+func ViewerCannotOwn(ctx context.Context, q Q, spaceID, userID string) error {
 	var n int
 	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users u, spaces s WHERE u.id = ? AND u.deleted_at IS NULL AND s.id = ? AND s.personal_of IS NULL
 		AND EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = s.tenant_id AND m.user_id = u.id AND m.role = 'viewer')`, userID, spaceID).Scan(&n); err != nil {

@@ -234,7 +234,7 @@ func TestOnlyThisOrganisationsSpaceRolesAreGivenInItsSpaces(t *testing.T) {
 		shared := f.root.do("POST", "/api/spaces", map[string]any{"name": "Home shared"}).want(t, 201, "").body["id"].(string)
 		a.addUser("homer", pw, "member")
 		f.root.do("POST", "/api/spaces/"+shared+"/members", map[string]any{"username": "homer", "role": idA}).want(t, 400, "invalid")
-		f.root.do("POST", "/api/spaces/"+shared+"/members", map[string]any{"username": "homer", "role": "viewer"}).want(t, 201, "")
+		f.root.adds(t, shared, "homer", "viewer")
 		// A stored id that resolves to nothing (the role of another organisation written behind the API) gives
 		// nothing, and the space is still listed.
 		if _, err := a.st.Q().Exec(context.Background(), `UPDATE space_members SET role = ? WHERE space_id = ? AND user_id = ?`, idA, f.spaceB, f.userB); err != nil {
@@ -404,7 +404,7 @@ func TestAHeldSpaceRoleIsNotEditedIntoTheManagementOfASpace(t *testing.T) {
 		// A space of a member of the organisation, where the administrator is no member, with a helper in it.
 		sp := f.memB.do("POST", "/api/spaces", map[string]any{"name": "Help desk"}).want(t, 201, "").body["id"].(string)
 		helperPath := "/api/spaces/" + sp + "/members/" + mustUserID(t, a, "dual")
-		f.memB.do("POST", "/api/spaces/"+sp+"/members", map[string]any{"username": "dual", "role": "viewer"}).want(t, 201, "")
+		f.memB.adds(t, sp, "dual", "viewer")
 		helper := mkSpaceRole(t, f.admB, f.tenB, "Helper", moderatorKeys...)
 		f.admB.do("PATCH", helperPath, map[string]any{"role": helper}).want(t, 200, "")
 		// The rule itself: this administrator may not give a role that manages the space.

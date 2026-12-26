@@ -36,7 +36,7 @@ func (e *pagesEnv) coOwner(t *testing.T, name, gh string) *client {
 	e.a.fake.AddUser(gh)
 	e.a.fake.AddMember("kazuhahub", gh)
 	connectGitHub(t, e.a, c, gh)
-	e.owner.do("POST", "/api/spaces/"+e.sid+"/members", map[string]any{"username": name, "role": "owner"}).want(t, 201, "")
+	e.owner.adds(t, e.sid, name, "owner")
 	return c
 }
 

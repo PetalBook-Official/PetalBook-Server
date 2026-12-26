@@ -37,6 +37,13 @@ type NoSuchPersonError struct{ Index int }
 func (*NoSuchPersonError) Error() string { return "no such person" }
 func (*NoSuchPersonError) Unwrap() error { return ErrUserNotFound }
 
+// BlockedPersonError is an entry of a request that names somebody whom the caller
+// blocked.
+type BlockedPersonError struct{ Index int }
+
+func (*BlockedPersonError) Error() string { return "the caller blocked this person" }
+func (*BlockedPersonError) Unwrap() error { return ErrBlockedPerson }
+
 // forgetPerson drops what is kept of a page and of one person's pages.
 func (m *Manager) forgetPerson(k pageKey, userID string) {
 	m.pages.dropPage(k)
@@ -130,7 +137,8 @@ type FoundPerson struct {
 
 // FindForPage is whom the viewer can share a page of the handle's space with: the
 // account with exactly this username, or colleagues by name, address or username.
-func (m *Manager) FindForPage(ctx context.Context, viewer string, h *Handle, query string, exact bool, limit int) ([]FoundPerson, error) {
+// Somebody outside who blocked the viewer is nobody, unless they are on the page.
+func (m *Manager) FindForPage(ctx context.Context, viewer string, h *Handle, pageID, query string, exact bool, limit int) ([]FoundPerson, error) {
 	rule, err := settings.Of(m.opt.Store).PageRule(ctx, h.Info.TenantID)
 	if err != nil {
 		return nil, err
@@ -145,15 +153,22 @@ func (m *Manager) FindForPage(ctx context.Context, viewer string, h *Handle, que
 	var out []FoundPerson
 	if exact {
 		p, err := store.PersonByUsername(ctx, q, query)
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, nil
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
 		}
-		if err != nil {
+		_, theirs, err := store.BlocksAmong(ctx, q, viewer, []string{p.ID}) // asked for nobody too
+		if err != nil || p.ID == "" {
 			return nil, err
 		}
 		in, off, _, err := m.insider(ctx, p.ID, st)
 		if err != nil || off || !rule.Opens(in) {
 			return nil, err
+		}
+		if !in && theirs[p.ID] && !h.Info.ViaAdmin {
+			on, _, err := store.GetPageShare(ctx, q, h.Info.ID, pageID, p.ID)
+			if err != nil || !on {
+				return nil, err
+			}
 		}
 		f := FoundPerson{store.Colleague{PersonRef: p}, !in}
 		if in && emails {
@@ -196,7 +211,9 @@ type PageAddedPerson struct {
 // AddPagePeople shares a page of the handle's space with people by name, and
 // invites addresses: all of them or none. spend is asked for the number of new
 // ones before anything is written. The refusals, in order: ErrTakeover,
-// *NoSuchPersonError or ErrSharingRestricted for an entry, spend's, ErrPeopleLimit.
+// *NoSuchPersonError or ErrSharingRestricted for an entry, *BlockedPersonError,
+// ErrPeopleLimit, spend's. Somebody outside the organisation who blocked the actor and
+// is not on the page is nobody, before anything else is said of them.
 func (m *Manager) AddPagePeople(ctx context.Context, actorID string, h *Handle, pageID, title string, adds []PageAdd, edit bool, spend func(rule settings.PageRule, n int) error) (PageAdded, error) {
 	var out PageAdded
 	if m.single != nil {
@@ -215,47 +232,70 @@ func (m *Manager) AddPagePeople(ctx context.Context, actorID string, h *Handle, 
 	if err != nil {
 		return out, err
 	}
+	rows, err := store.ListPageShares(ctx, q, k.space, k.page)
+	if err != nil {
+		return out, err
+	}
+	had := map[string]bool{} // people and addresses that are there, and their access
+	for _, r := range rows {
+		had[r.UserID] = r.Edit
+	}
 	type person struct {
 		id      string
 		outside bool
+		index   int
 	}
 	var people []person
 	var mails []PageAdd
-	var fail error
+	var fail, blocked error
+	found := make([]store.PersonRef, len(adds))
+	gone := make([]bool, len(adds)) // disabled, and found because the actor blocked them
+	ids := make([]string, len(adds))
 	for i, a := range adds {
-		var p store.PersonRef
+		p := &found[i]
 		switch {
-		case a.ID != "":
-			p, err = store.PersonByID(ctx, q, a.ID)
-		case a.Username != "":
-			p, err = store.PersonByUsername(ctx, q, a.Username)
-		default:
-			err = store.ErrNotFound
-			if hasOrg(st) && rule.ShowEmails {
-				var c store.Colleague
-				c, err = store.ColleagueByEmail(ctx, q, st.TenantID, a.Key)
-				p = c.PersonRef
-			}
-			if errors.Is(err, store.ErrNotFound) {
-				if !rule.Opens(false) || edit && !rule.Edits(false) {
-					return out, ErrSharingRestricted
-				}
-				if !slices.ContainsFunc(mails, func(b PageAdd) bool { return b.Key == a.Key }) {
-					mails = append(mails, a)
-				}
-				continue
-			}
+		case a.ID != "" || a.Username != "":
+			*p, gone[i], err = store.PersonToShare(ctx, q, actorID, a.ID, a.Username)
+		case hasOrg(st) && rule.ShowEmails:
+			var c store.Colleague
+			c, err = store.ColleagueByEmail(ctx, q, st.TenantID, a.Key)
+			*p = c.PersonRef
 		}
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return out, err
 		}
+		ids[i] = p.ID
+	}
+	mine, theirs, err := store.BlocksAmong(ctx, q, actorID, ids)
+	if err != nil {
+		return out, err
+	}
+	for i, a := range adds {
+		p := found[i]
+		if p.ID == "" && a.ID == "" && a.Username == "" { // an address that is nobody's here
+			if !rule.Opens(false) || edit && !rule.Edits(false) {
+				return out, ErrSharingRestricted
+			}
+			if !slices.ContainsFunc(mails, func(b PageAdd) bool { return b.Key == a.Key }) {
+				mails = append(mails, a)
+			}
+			continue
+		}
 		in, off := false, false
-		if err == nil {
+		if p.ID != "" {
 			if in, off, _, err = m.insider(ctx, p.ID, st); err != nil {
 				return out, err
 			}
 		}
-		if p.ID == "" || off {
+		_, on := had[p.ID]
+		off = off || gone[i]
+		if off && mine[p.ID] && !on {
+			// Whom the actor blocked is told as that, as somebody outside who blocked them
+			// too is: never what became of the account.
+			in, off = false, false
+		}
+		stranger := p.ID != "" && !in && !on
+		if p.ID == "" || off || stranger && theirs[p.ID] && !mine[p.ID] {
 			if fail == nil {
 				fail = &NoSuchPersonError{i}
 			}
@@ -264,20 +304,28 @@ func (m *Manager) AddPagePeople(ctx context.Context, actorID string, h *Handle, 
 		if !rule.Opens(in) || edit && !rule.Edits(in) {
 			return out, ErrSharingRestricted
 		}
+		if stranger && mine[p.ID] {
+			if blocked == nil {
+				blocked = &BlockedPersonError{i}
+			}
+			continue
+		}
 		if !slices.ContainsFunc(people, func(b person) bool { return b.id == p.ID }) {
-			people = append(people, person{p.ID, !in})
+			people = append(people, person{p.ID, !in, i})
 		}
 	}
-	if fail != nil {
+	if fail != nil || blocked != nil {
+		if fail == nil {
+			fail = blocked
+		}
 		return out, fail
 	}
-	had := map[string]bool{} // people and addresses that are there, and their access
-	rows, err := store.ListPageShares(ctx, q, k.space, k.page)
-	if err != nil {
-		return out, err
-	}
-	for _, r := range rows {
-		had[r.UserID] = r.Edit
+	var strangers []person
+	var strangerIDs []string
+	for _, p := range people {
+		if _, on := had[p.id]; p.outside && !on {
+			strangers, strangerIDs = append(strangers, p), append(strangerIDs, p.id)
+		}
 	}
 	inv, err := store.ListPageInvites(ctx, q, k.space, k.page)
 	if err != nil {
@@ -319,6 +367,24 @@ func (m *Manager) AddPagePeople(ctx context.Context, actorID string, h *Handle, 
 		}
 		if now.TenantID != st.TenantID {
 			return ErrNotFound // moved since
+		}
+		// A block made meanwhile is there now, or waits for this.
+		if len(strangers) > 0 {
+			if err := store.LockPeopleShared(ctx, q, strangerIDs); err != nil {
+				return err
+			}
+			mine, theirs, err := store.BlocksAmong(ctx, q, actorID, strangerIDs)
+			if err != nil {
+				return err
+			}
+			for _, p := range strangers {
+				switch {
+				case mine[p.id]:
+					return &BlockedPersonError{p.index}
+				case theirs[p.id]:
+					return &NoSuchPersonError{p.index}
+				}
+			}
 		}
 		if len(people) > 0 {
 			if err := store.KeepPage(ctx, q, k.space, k.page, title, m.opt.Now()); err != nil {
@@ -569,6 +635,9 @@ func (m *Manager) AcceptPageInvite(ctx context.Context, userID, spaceID, pageID 
 	release()
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := store.LockSpace(ctx, q, spaceID); err != nil {
+			return err
+		}
+		if err := store.LockPeople(ctx, q, []string{userID}); err != nil { // a block of who invited is before it or after it
 			return err
 		}
 		// Asked again in the transaction: it may have been taken back.

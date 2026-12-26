@@ -25,7 +25,7 @@ func newReportFx(t *testing.T, a *acc) rpFx {
 	t.Helper()
 	f := rpFx{tenFx: newTenFx(t, a)}
 	f.sid = f.memB.do("POST", "/api/spaces", map[string]any{"name": "Notes"}).want(t, 201, "").body["id"].(string)
-	f.memB.do("POST", "/api/spaces/"+f.sid+"/members", map[string]any{"username": "dual", "role": "viewer"}).want(t, 201, "")
+	f.memB.adds(t, f.sid, "dual", "viewer")
 	f.page = mkPage(t, f.memB, f.sid, "Rude words", "what was said", nil)
 	return f
 }
@@ -571,7 +571,7 @@ func TestAReportGoesToTheSiteWhenNobodyIsLeftToHandleIt(t *testing.T) {
 		f.dualB.do("POST", "/api/reports", rpBody(f.pageTarget(), "spam")).want(t, 201, "")
 		id := oneReport(t, f.admB)
 		// The only administrator comes to own the space: it is hidden from them at once.
-		f.memB.do("POST", "/api/spaces/"+f.sid+"/members", map[string]any{"username": "adm-b", "role": "owner"}).want(t, 201, "")
+		f.memB.adds(t, f.sid, "adm-b", "owner")
 		f.admB.do("GET", rpPath+"/"+id, nil).want(t, 404, "not_found")
 		if res := closeReports(t, f.admB, map[string]any{"ids": []string{id}, "actions": []string{}}); res[0]["error"] != "not_found" {
 			t.Fatal(res)

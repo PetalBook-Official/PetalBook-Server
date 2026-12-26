@@ -108,8 +108,8 @@ func newTenFx(t *testing.T, a *acc) *tenFx {
 	f.userA, f.userB = mustUserID(t, a, "mem-a"), mustUserID(t, a, "mem-b")
 	f.spaceA = f.admA.do("POST", "/api/spaces", map[string]any{"name": "Space A"}).want(t, 201, "").body["id"].(string)
 	f.spaceB = f.admB.do("POST", "/api/spaces", map[string]any{"name": "Space B"}).want(t, 201, "").body["id"].(string)
-	f.admA.do("POST", "/api/spaces/"+f.spaceA+"/members", map[string]any{"username": "mem-a", "role": "editor"}).want(t, 201, "")
-	f.admB.do("POST", "/api/spaces/"+f.spaceB+"/members", map[string]any{"username": "mem-b", "role": "editor"}).want(t, 201, "")
+	f.admA.adds(t, f.spaceA, "mem-a", "editor")
+	f.admB.adds(t, f.spaceB, "mem-b", "editor")
 	f.groupA = f.admA.mkGroup(t, "Group A", "local")
 	f.groupB = f.admB.mkGroup(t, "Group B", "local")
 	f.groupAdd(t, f.admA, f.groupA, f.userA)
@@ -627,14 +627,21 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/account/tenants/{tenant}/leave": {kind: isoExempt, reason: "the caller's own membership, named by tenant: a person who is in B (the dual member) sees their own plan for it, anyone else is told it does not exist (leave_test.go)"},
 	"DELETE /api/account/tenants/{tenant}":    {kind: isoExempt, reason: "the caller's own membership, named by tenant: a person who is in B leaves it, anyone else is told it does not exist (leave_test.go)"},
 	// 3.7 PR 8: joining as an account.
-	"POST /api/account/invites/accept":       {kind: isoExempt, reason: "the secret token of an invite is the capability, in any tenant"},
-	"GET /api/account/joinable":              {kind: isoExempt, reason: "the caller's own verified addresses and the organisations their domains join"},
-	"POST /api/account/terms":                {kind: isoExempt, reason: "the caller's own agreement, to the site's terms or to those of an organisation they are a member of"},
-	"GET /api/admin/terms":                   {kind: isoExempt, reason: "the counts of the one layer the request acts in: the site's, or the acting organisation's"},
-	"POST /api/join-requests":                {kind: isoExempt, reason: "names a tenant the caller asks to join by a verified address of theirs: the same answer for one that does not exist"},
-	"POST /api/tenants":                      {kind: isoExempt, reason: "the caller makes an organization of their own: no id of another is named"},
-	"DELETE /api/account/join-requests/{id}": {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.joinB} }},
-	"GET /api/admin/tenants/{tenant}/mail":   {kind: isoParam},
+	"POST /api/account/invites/accept":          {kind: isoExempt, reason: "the secret token of an invite is the capability, in any tenant"},
+	"GET /api/account/blocks":                   {kind: isoExempt, reason: "the caller's own blocks, whatever organisation is current (blocks_test.go)"},
+	"POST /api/account/blocks":                  {kind: isoExempt, reason: "a block may be of anyone by their whole username; an address finds only people of the personal home (blocks_test.go)"},
+	"PUT /api/account/blocks/{user}":            {kind: isoExempt, reason: "a block may be of anyone; what it answers of spaces and pages is what the caller has themselves (blocks_test.go)"},
+	"DELETE /api/account/blocks/{user}":         {kind: isoExempt, reason: "ends a block of the caller's own"},
+	"GET /api/account/space-invites":            {kind: isoExempt, reason: "the caller's own invitations, to spaces of the personal home only (blocks_test.go)"},
+	"POST /api/account/space-invites/{space}":   {kind: isoExempt, reason: "accepts an invitation of the caller's own; any other space is not found (blocks_test.go)"},
+	"DELETE /api/account/space-invites/{space}": {kind: isoExempt, reason: "ends an invitation of the caller's own"},
+	"GET /api/account/joinable":                 {kind: isoExempt, reason: "the caller's own verified addresses and the organisations their domains join"},
+	"POST /api/account/terms":                   {kind: isoExempt, reason: "the caller's own agreement, to the site's terms or to those of an organisation they are a member of"},
+	"GET /api/admin/terms":                      {kind: isoExempt, reason: "the counts of the one layer the request acts in: the site's, or the acting organisation's"},
+	"POST /api/join-requests":                   {kind: isoExempt, reason: "names a tenant the caller asks to join by a verified address of theirs: the same answer for one that does not exist"},
+	"POST /api/tenants":                         {kind: isoExempt, reason: "the caller makes an organization of their own: no id of another is named"},
+	"DELETE /api/account/join-requests/{id}":    {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.joinB} }},
+	"GET /api/admin/tenants/{tenant}/mail":      {kind: isoParam},
 	"PUT /api/admin/tenants/{tenant}/mail": {kind: isoParam, body: func(f *tenFx, id string) any {
 		return map[string]any{"host": "smtp.example.com", "from": "evil@example.com"}
 	}},

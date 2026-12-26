@@ -172,6 +172,7 @@ func clearSpaceSharing(ctx context.Context, q Q, spaceID, to string) error {
 		`DELETE FROM share_links WHERE space_id = ?`,
 		`DELETE FROM page_openers WHERE space_id = ?`,
 		`DELETE FROM share_invites WHERE space_id = ?`,
+		`DELETE FROM space_invites WHERE space_id = ?`, // the people of another place answer for themselves
 	} {
 		if _, err := q.Exec(ctx, stmt, spaceID); err != nil {
 			return err

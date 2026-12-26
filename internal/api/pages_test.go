@@ -180,7 +180,7 @@ func TestTheTargetIsCheckedWhenSaved(t *testing.T) {
 		// An editor cannot set it.
 		a.fake.AddUser("ed-gh")
 		ed := a.addUser("edwin", pw, "member")
-		e.owner.do("POST", "/api/spaces/"+e.sid+"/members", map[string]any{"username": "edwin", "role": "editor"}).want(t, 201, "")
+		e.owner.adds(t, e.sid, "edwin", "editor")
 		ed.do("PUT", "/api/spaces/"+e.sid+"/publishing", e.section(e.target(nil), nil)).want(t, 403, "")
 	})
 }
@@ -609,7 +609,7 @@ func TestAWorkingPushNeedsManageAndATarget(t *testing.T) {
 		e.owner.do("POST", "/api/spaces/"+e.sid+"/publishing/github-pages/publish", nil).want(t, 409, "publishing_off")
 		e.put(t, e.target(nil), nil).want(t, 200, "")
 		viewer := a.addUser("vic", pw, "member")
-		e.owner.do("POST", "/api/spaces/"+e.sid+"/members", map[string]any{"username": "vic", "role": "viewer"}).want(t, 201, "")
+		e.owner.adds(t, e.sid, "vic", "viewer")
 		viewer.do("POST", "/api/spaces/"+e.sid+"/publishing/github-pages/publish", nil).want(t, 403, "")
 		// A viewer reads the state, never a secret.
 		got := viewer.do("GET", "/api/spaces/"+e.sid+"/publishing", nil).want(t, 200, "")
