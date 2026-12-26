@@ -65,7 +65,7 @@
   },
   "common": {
     "copyHint": "按钮无法打开？请复制此链接：",
-    "account": "{name} ({username})",
+    "account": "{name}（{username}）",
     "inviter": "{handle} ",
     "inviterNamed": "{name}（{handle}）",
     "ignore": "如果不是你本人操作，请忽略这封邮件，不会有任何改动。",
@@ -319,20 +319,20 @@
     "bytes": {
       "subject": "{site} 上的存储快到上限了",
       "title": "存储快到上限了",
-      "paragraphPerson": "在 {site} 上，你已用 {used}，上限是 {limit}（已到 80% 以上）。",
-      "paragraphTenant": "在 {site} 上，组织 {org}已用 {used}，上限是 {limit}（已到 80% 以上）。"
+      "paragraphPerson": "在 {site} 上，你的存储已用 {used}，上限是 {limit}（已到 80% 以上）。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」的存储已用 {used}，上限是 {limit}（已到 80% 以上）。"
     },
     "pages": {
       "subject": "{site} 上的页数快到上限了",
       "title": "页数快到上限了",
-      "paragraphPerson": "在 {site} 上，你已用 {used}，上限是 {limit}（已到 80% 以上）。",
-      "paragraphTenant": "在 {site} 上，组织 {org}已用 {used}，上限是 {limit}（已到 80% 以上）。"
+      "paragraphPerson": "在 {site} 上，你的页数为 {used}，上限是 {limit}（已到 80% 以上）。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」的页数为 {used}，上限是 {limit}（已到 80% 以上）。"
     },
     "spaces": {
       "subject": "{site} 上的空间数快到上限了",
       "title": "空间数快到上限了",
-      "paragraphPerson": "在 {site} 上，你已用 {used}，上限是 {limit}（已到 80% 以上）。",
-      "paragraphTenant": "在 {site} 上，组织 {org}已用 {used}，上限是 {limit}（已到 80% 以上）。",
+      "paragraphPerson": "在 {site} 上，你的空间数为 {used}，上限是 {limit}（已到 80% 以上）。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」的空间数为 {used}，上限是 {limit}（已到 80% 以上）。",
       "next": "删除一些空间或调高上限之前，不能再新建空间。"
     },
     "person": {
@@ -346,20 +346,20 @@
     "bytes": {
       "subject": "{site} 上的存储超过上限了",
       "title": "存储超过上限了",
-      "paragraphPerson": "在 {site} 上，你已用 {used}，超过了上限 {limit}。",
-      "paragraphTenant": "在 {site} 上，组织 {org}已用 {used}，超过了上限 {limit}。"
+      "paragraphPerson": "在 {site} 上，你的存储已用 {used}，超过了上限 {limit}。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」的存储已用 {used}，超过了上限 {limit}。"
     },
     "pages": {
       "subject": "{site} 上的页数超过上限了",
       "title": "页数超过上限了",
-      "paragraphPerson": "在 {site} 上，你已用 {used}，超过了上限 {limit}。",
-      "paragraphTenant": "在 {site} 上，组织 {org}已用 {used}，超过了上限 {limit}。"
+      "paragraphPerson": "在 {site} 上，你的页数为 {used}，超过了上限 {limit}。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」的页数为 {used}，超过了上限 {limit}。"
     },
     "spaces": {
       "subject": "{site} 上的空间数超过上限了",
       "title": "空间数超过上限了",
-      "paragraphPerson": "在 {site} 上，你已用 {used}，超过了上限 {limit}。",
-      "paragraphTenant": "在 {site} 上，组织 {org}已用 {used}，超过了上限 {limit}。",
+      "paragraphPerson": "在 {site} 上，你的空间数为 {used}，超过了上限 {limit}。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」的空间数为 {used}，超过了上限 {limit}。",
       "next": "删除一些空间或调高上限之前，不能再新建空间。"
     },
     "next": "回到上限以内之前，计入它的空间都是只读：可以阅读，也可以删除页面和附件，但不能保存或添加。请删除不需要的内容，把空间移到自己的存储，或请管理员增加额度。"
