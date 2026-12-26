@@ -351,10 +351,14 @@ func SetMemberRole(ctx context.Context, q Q, spaceID, userID, role string) error
 	return settleOwner(ctx, q, spaceID)
 }
 
-// RemoveMember removes a member from a space.
+// RemoveMember removes a member from a space, and what was sent to their addresses
+// meanwhile is no way back (hideInvites). Call it inside Tx.
 func RemoveMember(ctx context.Context, q Q, spaceID, userID string) error {
 	res, err := q.Exec(ctx, `DELETE FROM space_members WHERE space_id = ? AND user_id = ?`, spaceID, userID)
 	if err := oneRow(res, err); err != nil {
+		return err
+	}
+	if err := hideInvites(ctx, q, spaceID, "", userID); err != nil {
 		return err
 	}
 	return settleOwner(ctx, q, spaceID)

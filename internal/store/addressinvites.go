@@ -139,7 +139,15 @@ func SettleSpaceInvites(ctx context.Context, q Q, spaceID, userID, accepted stri
 			return err
 		}
 	}
-	_, err := q.Exec(ctx, `UPDATE share_invites SET declined = 1 WHERE space_id = ? AND page_id = '' AND email_key IN `+holdsKeys, spaceID, userID)
+	return hideInvites(ctx, q, spaceID, "", userID)
+}
+
+// hideInvites hides the invitations to the page ("" for the space itself) of every
+// address the person holds from them, and from nobody else. Whoever is taken out of
+// a space or off a page, or leaves, passes here as well: what was sent to an address
+// of theirs while they were in must not bring them back.
+func hideInvites(ctx context.Context, q Q, spaceID, pageID, userID string) error {
+	_, err := q.Exec(ctx, `UPDATE share_invites SET declined = 1 WHERE space_id = ? AND page_id = ? AND declined = 0 AND email_key IN `+holdsKeys, spaceID, pageID, userID)
 	return err
 }
 

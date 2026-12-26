@@ -409,6 +409,9 @@ func LeaveSpace(ctx context.Context, q Q, spaceID, userID string) (Touched, Touc
 	if _, err := q.Exec(ctx, `DELETE FROM space_members WHERE space_id = ? AND user_id = ?`, spaceID, userID); err != nil {
 		return before, after, err
 	}
+	if err := hideInvites(ctx, q, spaceID, "", userID); err != nil {
+		return before, after, err
+	}
 	// The same person's favourites and drafts in the space stay with the
 	// person (they are restored with them); counted for the next owner.
 	if err := settleOwner(ctx, q, spaceID); err != nil {

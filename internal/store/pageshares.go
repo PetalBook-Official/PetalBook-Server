@@ -88,10 +88,15 @@ func SetPageShareRole(ctx context.Context, q Q, spaceID, pageID, userID string, 
 	return oneRow(res, err)
 }
 
-// DropPageShare takes a person off a page; ErrNotFound for one who is not on it.
+// DropPageShare takes a person off a page, and what was sent to their addresses
+// meanwhile is no way back (hideInvites); ErrNotFound for one who is not on it. Call
+// it inside Tx.
 func DropPageShare(ctx context.Context, q Q, spaceID, pageID, userID string) error {
 	res, err := q.Exec(ctx, `DELETE FROM page_shares WHERE space_id = ? AND page_id = ? AND user_id = ?`, spaceID, pageID, userID)
-	return oneRow(res, err)
+	if err := oneRow(res, err); err != nil {
+		return err
+	}
+	return hideInvites(ctx, q, spaceID, pageID, userID)
 }
 
 // KeepPage makes the row of page_sharing the people of a page hang on, or brings
@@ -112,8 +117,14 @@ func CountPagePeople(ctx context.Context, q Q, spaceID, pageID string, now time.
 }
 
 // dropSharesIn takes the person's name off the pages of the organisation's
-// spaces.
+// spaces, and hides the invitations of their addresses to those pages, as
+// DropPageShare does.
 func dropSharesIn(ctx context.Context, q Q, tenant, userID string) error {
+	if _, err := q.Exec(ctx, `UPDATE share_invites SET declined = 1 WHERE declined = 0 AND email_key IN `+holdsKeys+`
+		AND EXISTS (SELECT 1 FROM page_shares n JOIN spaces s ON s.id = n.space_id
+			WHERE n.space_id = share_invites.space_id AND n.page_id = share_invites.page_id AND n.user_id = ? AND s.tenant_id = ?)`, userID, userID, tenant); err != nil {
+		return err
+	}
 	_, err := q.Exec(ctx, `DELETE FROM page_shares WHERE user_id = ? AND space_id IN (SELECT id FROM spaces WHERE tenant_id = ?)`, userID, tenant)
 	return err
 }
@@ -309,8 +320,7 @@ func TakeInvite(ctx context.Context, q Q, spaceID, pageID, userID, id string) er
 	if _, err := q.Exec(ctx, `DELETE FROM share_invites WHERE id = ? AND space_id = ? AND page_id = ?`, id, spaceID, pageID); err != nil {
 		return err
 	}
-	_, err := q.Exec(ctx, `UPDATE share_invites SET declined = 1 WHERE space_id = ? AND page_id = ? AND email_key IN `+holdsKeys, spaceID, pageID, userID)
-	return err
+	return hideInvites(ctx, q, spaceID, pageID, userID)
 }
 
 // --- the address the others see ------------------------------------------------------

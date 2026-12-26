@@ -627,3 +627,92 @@ func TestAHiddenAddressIsNoDuplicate(t *testing.T) {
 		}
 	})
 }
+
+// Taking somebody out ends what was sent to their addresses while they were in: it is
+// not a way back, with another role. Who invited sees the row wait as before.
+func TestNoInvitationOutlivesARemoval(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newBlockFx(t, a)
+		const mine = "/api/account/space-invites"
+		listed := func(what, path, key string) {
+			t.Helper()
+			l := listOf(t, f.olive.do("GET", path, nil).want(t, 200, ""), key)
+			if len(l) != 1 || l[0]["email"] != "alice@example.test" || (l[0]["state"] != nil && l[0]["state"] != "waiting") {
+				t.Errorf("%s: %v", what, l)
+			}
+		}
+		for _, leaves := range []bool{false, true} {
+			what := fmt.Sprintf("a space, leaves %v", leaves)
+			sid := f.olive.do("POST", "/api/spaces", map[string]any{"name": "S"}).want(t, 201, "").body["id"].(string)
+			members := "/api/spaces/" + sid + "/members"
+			f.root.do("POST", members, map[string]any{"username": "alice", "role": "viewer"}).want(t, 201, "")
+			f.olive.do("POST", members, byEmail("alice@example.test")).want(t, 202, "")
+			who := f.olive
+			if leaves {
+				who = f.alice
+			}
+			who.do("DELETE", members+"/"+f.aliceID, nil).want(t, 204, "")
+			if l := listOf(t, f.alice.do("GET", mine, nil).want(t, 200, ""), "invites"); len(l) != 0 {
+				t.Errorf("%s: offered %v", what, l)
+			}
+			f.alice.do("POST", mine+"/"+sid, map[string]any{}).want(t, 404, "not_found")
+			f.alice.do("GET", "/api/spaces/"+sid+"/tree", nil).want(t, 404, "")
+			listed(what, members, "invited")
+
+			// Withdrawn and sent again, it is a new one.
+			id := listOf(t, f.olive.do("GET", members, nil).want(t, 200, ""), "invited")[0]["id"].(string)
+			f.olive.do("DELETE", "/api/spaces/"+sid+"/invited/"+id, nil).want(t, 204, "")
+			f.olive.do("POST", members, byEmail("alice@example.test")).want(t, 202, "")
+			f.alice.do("POST", mine+"/"+sid, map[string]any{}).want(t, 204, "")
+		}
+
+		// A page: invited before or after they were added by name, taken off or gone themselves.
+		for _, before := range []bool{true, false} {
+			for _, leaves := range []bool{false, true} {
+				what := fmt.Sprintf("a page, invited before %v, leaves %v", before, leaves)
+				id := f.olive.do("POST", "/api/spaces/"+f.sid+"/pages", map[string]any{"title": "Plan"}).want(t, 201, "").body["id"].(string)
+				p := "/api/spaces/" + f.sid + "/pages/" + id + "/sharing"
+				byAddress := func() {
+					f.olive.do("POST", p+"/people", map[string]any{"people": []any{byMail("alice@example.test")}, "access": "edit"}).want(t, 200, "")
+				}
+				if before {
+					byAddress()
+				}
+				f.olive.do("POST", p+"/people", map[string]any{"people": []any{byName("alice")}, "access": "read"}).want(t, 200, "")
+				if !before {
+					byAddress()
+				}
+				if leaves {
+					f.alice.do("DELETE", "/api/shared/"+f.sid+"/"+id+"/me", nil).want(t, 204, "")
+				} else {
+					f.olive.do("DELETE", p+"/people/"+f.aliceID, nil).want(t, 200, "")
+				}
+				if l := listOf(t, f.alice.do("GET", "/api/shared", nil).want(t, 200, ""), "invited"); len(l) != 0 {
+					t.Errorf("%s: offered %v", what, l)
+				}
+				f.alice.do("POST", "/api/shared/"+f.sid+"/"+id+"/accept", nil).want(t, 404, "not_found")
+				listed(what, p, "invited")
+			}
+		}
+	})
+}
+
+// Leaving an organisation takes a person off its pages: the same holds there.
+func TestNoInvitationOutlivesLeavingTheOrganisation(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		secondAddress(t, a, mustUserID(t, a, "mate"), "hidden@elsewhere.test")
+		f.add(f.mem, "read", byName("mate")).want(t, 200, "")
+		f.add(f.mem, "edit", byMail("hidden@elsewhere.test")).want(t, 200, "")
+		f.mate.do("DELETE", "/api/account/tenants/"+f.id0(), nil).want(t, 204, "")
+		if l := listOf(t, f.mate.do("GET", "/api/shared", nil).want(t, 200, ""), "invited"); len(l) != 0 {
+			t.Errorf("offered %v", l)
+		}
+		f.mate.do("POST", f.shared("/accept"), nil).want(t, 404, "not_found")
+		if r := f.mem.do("GET", f.sharing(f.id), nil).want(t, 200, ""); len(listOf(t, r, "invited")) != 1 {
+			t.Error(r.raw)
+		}
+	})
+}

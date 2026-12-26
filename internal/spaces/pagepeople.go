@@ -502,7 +502,9 @@ func (m *Manager) DropPagePerson(ctx context.Context, h *Handle, pageID, userID 
 	if err != nil {
 		return gone, false, err
 	}
-	err = store.DropPageShare(ctx, m.opt.Store.Q(), k.space, k.page, userID)
+	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
+		return store.DropPageShare(ctx, q, k.space, k.page, userID)
+	})
 	m.forgetPerson(k, userID)
 	if errors.Is(err, store.ErrNotFound) {
 		return gone, false, nil
