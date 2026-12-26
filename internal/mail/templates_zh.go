@@ -112,7 +112,7 @@ func zh(kind string, v Vars) body {
 		return b
 	case KindInvite:
 		b := linked("邀请你加入 "+v.Site, "邀请你加入 "+v.Site, "接受邀请",
-			fmt.Sprintf("已有账号请登录，没有账号可以创建。链接 %d 天内有效，只能使用一次。", v.Hours/24))
+			fmt.Sprintf("你被邀请加入 %s。已有账号请登录，没有账号可以创建。链接 %d 天内有效，只能使用一次。", v.Site, v.Hours/24))
 		b.foot = "如果你没有预期这封邀请，请忽略；接受之前不会有任何改动。"
 		return b
 	case KindInviteCode:
@@ -231,10 +231,8 @@ func inviterZH(v Vars) string {
 func invitationZH(kind string, v Vars) body {
 	b := body{subject: "@" + v.Username + " 邀请你加入空间", link: v.Link, button: "查看邀请", strong: v.Email,
 		foot: "如果你没有预期这封邮件，请忽略。", stop: v.Stop, stopLabel: "不再接收邀请邮件"}
-	who := inviterShort(v)
-	if strings.HasPrefix(who, "@") {
-		who += " "
-	}
+	// The title has the username only, like the subject: a free name is not the largest words a stranger reads.
+	who := plainUsername(v.Username) + " "
 	b.title = who + "邀请你加入空间"
 	what, find := fmt.Sprintf("邀请你加入 %s 上的一个空间", v.Site), "查看邀请"
 	if kind == KindPageInvite {

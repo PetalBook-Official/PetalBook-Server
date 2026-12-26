@@ -118,7 +118,7 @@ func en(kind string, v Vars) body {
 		return b
 	case KindInvite:
 		b := linked("You are invited to "+v.Site, "You are invited to "+v.Site, "Accept invitation",
-			fmt.Sprintf("Sign in if you have an account, or create one. The link works once, for %d days.", v.Hours/24))
+			fmt.Sprintf("You were invited to join %s. Sign in if you have an account, or create one. The link works once, for %d days.", v.Site, v.Hours/24))
 		b.foot = "If you were not expecting this, you can ignore this message; nothing happens until you accept."
 		return b
 	case KindInviteCode:
@@ -240,11 +240,11 @@ func invitationEN(kind string, v Vars) body {
 	b := body{subject: "@" + v.Username + " invited you to a space", link: v.Link, button: "See the invitation", strong: v.Email,
 		foot: "If you were not expecting this, you can ignore this message.", stop: v.Stop, stopLabel: "Stop invitations to this address"}
 	what, find := "invited you to a space", "To see the invitation"
-	b.title = inviterShort(v) + " " + what
+	b.title = plainUsername(v.Username) + " " + what
 	if kind == KindPageInvite {
 		b.subject, b.button = "@"+v.Username+" shared a page with you", "Open the page"
 		what, find = "shared a page with you", "To open it"
-		b.title = inviterShort(v) + " " + what
+		b.title = plainUsername(v.Username) + " " + what
 	}
 	or := ""
 	if v.Register {

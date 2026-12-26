@@ -195,3 +195,32 @@ func TestTheLogoTravelsInTheMessage(t *testing.T) {
 		t.Errorf("the logo is %d bytes", len(logoPNG))
 	}
 }
+
+// A boundary inside a message must not begin with the one around it (RFC 2046 5.1.1): a program that matches
+// delimiters by their beginning would end the outer part at the first inner line.
+func TestNoInnerLineBeginsWithAnOuterDelimiter(t *testing.T) {
+	t.Parallel()
+	data, err := New(Options{}).build(Settings{From: "notes@example.test"}, "a@example.test", Render(KindTest, "en-US", sampleVars()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := netmail.ReadMessage(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outer := "--" + params["boundary"]
+	var got []string
+	for _, l := range strings.Split(string(data), "\r\n") {
+		if strings.HasPrefix(l, outer) {
+			got = append(got, l)
+		}
+	}
+	// The text part, the related part and the end.
+	if want := []string{outer, outer, outer + "--"}; strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("lines beginning with the outer delimiter:\n%s", strings.Join(got, "\n"))
+	}
+}

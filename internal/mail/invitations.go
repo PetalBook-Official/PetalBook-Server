@@ -10,9 +10,9 @@ import (
 
 // The mail of an invitation to a space or a page (Core's docs/api.md,
 // "Invitations by mail") goes to an address that somebody typed. What they could
-// write freely must not carry a message to a stranger: the subject has their
-// username only, the text their name when it holds no link, and the name of the
-// space or the title of the page is not a variable at all.
+// write freely must not carry a message to a stranger: the subject and the title
+// have their username only, the text their name when it holds no link, and the
+// name of the space or the title of the page is not a variable at all.
 
 // linkForm is a scheme, a "www.", or a dot (the Chinese full stop too, which
 // browsers take for one) with any sign before it and at least two letters or digits
@@ -32,11 +32,3 @@ func holdsLink(name string) bool {
 // plainUsername keeps mail programs from making a link of a username with a dot
 // in it: a word joiner, which is not seen, stands before the dot.
 func plainUsername(u string) string { return "@" + strings.ReplaceAll(u, ".", "\u2060.") }
-
-// inviterShort is who invites, for a title: the name, or the username. The paragraph below says both.
-func inviterShort(v Vars) string {
-	if v.Name == "" || v.Name == v.Username || holdsLink(v.Name) {
-		return plainUsername(v.Username)
-	}
-	return v.Name
-}

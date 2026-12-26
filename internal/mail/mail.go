@@ -1056,7 +1056,8 @@ func (s *Service) build(c Settings, to string, m Message) ([]byte, error) {
 	// A message that names the logo carries it beside its HTML (multipart/related); one that does not, such as a
 	// notice kept in the outbox from before, has the two parts alone.
 	if strings.Contains(m.HTML, logoRef) {
-		related := boundary + "r"
+		// It must not begin with the outer boundary (RFC 2046 5.1.1).
+		related := "rel" + boundary
 		b.WriteString("--" + boundary + "\r\nContent-Type: multipart/related; type=\"text/html\"; boundary=" + related + "\r\n\r\n")
 		outer := boundary
 		boundary = related
