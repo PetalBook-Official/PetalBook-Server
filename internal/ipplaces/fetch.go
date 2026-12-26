@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/KazuhaHub/authcore/geoip"
+	"github.com/oschwald/maxminddb-golang"
 
 	"petalbook.app/server/internal/secrets"
 	"petalbook.app/server/internal/store"
@@ -254,8 +255,23 @@ func (s *Service) fetch(ctx context.Context, c config, forced bool) {
 	}
 	if err := s.writeState(st); err != nil {
 		s.log.Warn("could not write the state of the address database", "error", err)
+		// The database in use stays. The try is kept in memory all the same:
+		// it is what is shown, and what the next one waits for.
+		why := st.Error
+		if why == "" {
+			why = whyFailed
+			if errors.Is(err, syscall.ENOSPC) {
+				why = whyNoSpace
+			}
+		}
+		tries := 1
+		if old.TrySource == c.source {
+			tries = old.Tries + 1
+		}
+		at := st.LastTry
 		installed = false
-		st, st.Error = old, whyFailed
+		st = old
+		st.LastTry, st.TrySource, st.Error, st.Tries = at, c.source, why, tries
 	}
 	var closing *geoip.Watcher
 	s.mu.Lock()
@@ -378,8 +394,9 @@ func (s *Service) request(ctx context.Context, source, address, user, password s
 		req.SetBasicAuth(user, password)
 	}
 	client := &http.Client{Transport: s.download, CheckRedirect: func(next *http.Request, via []*http.Request) error {
-		// MaxMind sends the download on to signed storage; the others do not.
-		if source != MaxMindCity {
+		// MaxMind and IPinfo send the download on to signed storage; DB-IP
+		// does not.
+		if source != MaxMindCity && source != IPInfoLite {
 			return http.ErrUseLastResponse
 		}
 		if len(via) > 3 || next.URL.Scheme != "https" {
@@ -488,8 +505,9 @@ func (s *Service) install(source string, src io.Reader, body *network) (stateFil
 		return stateFile{}, fail(whyNotDatabase)
 	}
 	info := r.Info()
+	places := info.Type != "" && holdsPlaces(tmp.Name(), r)
 	_ = r.Close()
-	if info.Type == "" {
+	if !places {
 		return stateFile{}, fail(whyNotDatabase)
 	}
 	name := source + "-" + strconv.FormatUint(uint64(info.BuildEpoch), 10) + ".mmdb"
@@ -497,6 +515,35 @@ func (s *Service) install(source string, src io.Reader, body *network) (stateFil
 		return stateFile{}, err
 	}
 	return stateFile{File: name, Source: source, Granularity: info.Granularity, Built: time.Unix(int64(info.BuildEpoch), 0).UTC(), Fetched: s.now().UTC(), Bytes: n}, nil
+}
+
+// probes is how many networks of a file are looked at for one with a country.
+const probes = 2000
+
+// holdsPlaces says whether the file says where addresses are: a database of
+// autonomous systems is a good file and holds no places. The records are read by
+// r; the file is opened once more only to name some of its networks.
+func holdsPlaces(path string, r *geoip.Reader) bool {
+	db, err := maxminddb.Open(path)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	networks := db.Networks(maxminddb.SkipAliasedNetworks)
+	for range probes {
+		if !networks.Next() {
+			break
+		}
+		var skip struct{}
+		n, err := networks.Network(&skip)
+		if err != nil {
+			return false
+		}
+		if loc, err := r.Lookup(n.IP.String()); err == nil && loc.CountryCode != "" {
+			return true
+		}
+	}
+	return false
 }
 
 var errTooLarge = errors.New("too large")

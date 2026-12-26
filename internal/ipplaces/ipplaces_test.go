@@ -492,3 +492,74 @@ func TestDetails(t *testing.T) {
 		t.Error("a failure was kept")
 	}
 }
+
+// IPinfo sends the download on to signed storage, which gets no token.
+func TestIPInfoKeepsItsTokenFromStorage(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	db := database(t, "Sent on")
+	var seen []string
+	f.serve = func(r *http.Request) (*http.Response, error) {
+		seen = append(seen, r.URL.Host+" "+r.Header.Get("Authorization"))
+		if r.URL.Host == "ipinfo.io" {
+			return answer(r, 302, nil, "Location", "https://storage.example/signed"), nil
+		}
+		return answer(r, 200, db), nil
+	}
+	f.set(settings.AuditPlacesSource, IPInfoLite)
+	f.secret(secrets.IPInfoToken, "tok")
+	f.update()
+	if f.city() != "Sent on" || len(seen) != 2 || !strings.Contains(seen[0], "Basic ") || seen[1] != "storage.example " {
+		t.Errorf("city %q, requests %q, state %+v", f.city(), seen, f.s.st)
+	}
+}
+
+// A state that cannot be written is a failure like another: it is shown, and the
+// source is not asked again at once.
+func TestUnwritableStateStillWaits(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	// A directory where the file belongs: the rename over it fails.
+	if err := os.MkdirAll(filepath.Join(f.opt.Dir, stateName, "in-the-way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.ok(gz(database(t, "Unkept")))
+	f.now = f.now.Add(10 * time.Minute)
+	for range 10 {
+		f.s.tick(context.Background())
+		f.now = f.now.Add(time.Minute)
+	}
+	st := f.state()
+	if len(f.asks) != 1 || st.LastTry == nil || st.LastTry.Error == nil || *st.LastTry.Error != whyFailed {
+		t.Errorf("%d requests, last try %+v", len(f.asks), st.LastTry)
+	}
+}
+
+// A file that says no country, such as a database of networks, does not take the
+// place of one that does.
+func TestAFileWithoutPlacesIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	f.ok(gz(database(t, "Kept")))
+	f.update()
+	w, err := mmdbwriter.New(mmdbwriter.Options{DatabaseType: "GeoLite2-ASN", IncludeReservedNetworks: true, RecordSize: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, n, _ := net.ParseCIDR("203.0.113.0/24")
+	if err := w.Insert(n, mmdbtype.Map{"autonomous_system_number": mmdbtype.Uint32(64500)}); err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if _, err := w.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.opt.Dir, ownFile), b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.set(settings.AuditPlacesSource, Own)
+	st := f.update()
+	if st.LastTry.Error == nil || *st.LastTry.Error != whyNotDatabase || f.city() != "Kept" || st.Database.Source != DBIPCity {
+		t.Errorf("last try %+v, city %q, database %+v", st.LastTry, f.city(), st.Database)
+	}
+}

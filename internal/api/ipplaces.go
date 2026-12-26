@@ -87,8 +87,9 @@ func (s *server) adminIPDetails(c *call) {
 	}
 	d, asked, err := s.places.Ask(ctx, ip)
 	if asked {
-		// The row names no person: it is not part of the data anybody
-		// downloads about themselves.
+		// Tenant "-": for the site's administrators only. The asker's own
+		// download of sign-in records lists the row as one they made, without
+		// the address asked for (signinDetailKeys does not keep it).
 		s.audit(c, auth.AuditEvent{Kind: "ip_details_viewed", Actor: c.user().ID, Tenant: "-",
 			Detail: map[string]any{"address": ip.String(), "entry": row.ID, "provider": "ipinfo", "ok": err == nil}})
 	}
