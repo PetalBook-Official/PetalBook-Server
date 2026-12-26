@@ -641,3 +641,38 @@ type stepKind struct {
 }
 
 func (s *stepKind) Run(ctx context.Context, _ *store.Job, p *Progress) error { return s.run(ctx, p) }
+
+// claimKind has room for one job until it is told that the job ended.
+type claimKind struct {
+	*kind
+	has *atomic.Pointer[string]
+	now func() time.Time
+}
+
+func (c claimKind) Claimed(j *store.Job) { c.has.Store(&j.ID) }
+
+func (c claimKind) NotBefore(*store.Job) time.Time {
+	if c.has.Load() != nil {
+		return c.now().Add(time.Hour)
+	}
+	return time.Time{}
+}
+
+// A kind is told of a claim before the next job of the same scan is asked for,
+// so that both do not count on the same thing.
+func TestAClaimIsToldBeforeTheNextJobIsAsked(t *testing.T) {
+	t.Parallel()
+	f := newFix(t, storetest.Open(t, "sqlite"), Class{Name: "claims", PerServer: 4}, nil)
+	f.r.Register("claims", claimKind{f.k, new(atomic.Pointer[string]), f.clk.Now})
+	for _, id := range []string{"A", "B", "C"} {
+		f.clk.add(time.Millisecond)
+		if _, err := f.r.Enqueue(context.Background(), store.Job{ID: id, TenantID: store.DefaultTenantID, Kind: "claims", MadeBy: "a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.r.dispatch()
+	if got := f.running(); got != "A" {
+		t.Fatalf("running %s; want A alone", got)
+	}
+	f.finish("A")
+}

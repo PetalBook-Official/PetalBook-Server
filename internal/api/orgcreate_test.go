@@ -229,7 +229,9 @@ func TestTheHourlyCapIsCheckedAgainWhenTheLinkIsFollowed(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		root, srv := orgSetup(t, a)
 		root.putSetting("orgCreation.perHour", 2).want(t, 200, "")
+		// One after the other: two mails on their way arrive in any order.
 		regOrg(a.newClient("203.0.113.1"), "One", "one", map[string]any{"username": "u1", "email": "u1@example.test"}).want(t, 202, "")
+		srv.Wait(1)
 		regOrg(a.newClient("203.0.113.2"), "Two", "two", map[string]any{"username": "u2", "email": "u2@example.test"}).want(t, 202, "")
 		mails := srv.Wait(2)
 		a.newClient("").do("POST", "/api/register/confirm", map[string]any{"token": mails[0].Token(t)}).want(t, 201, "")
