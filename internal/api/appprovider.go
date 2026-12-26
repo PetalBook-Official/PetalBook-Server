@@ -190,10 +190,7 @@ func (s *server) appSignInCode(c *call) {
 	c.w.Header().Set("Cache-Control", "no-store")
 	session, failed := f.redeem(auth.WithAcceptLanguage(c.r.Context(), c.r.Header.Get("Accept-Language")), s.auth.ClientAddr(c.r))
 	if failed != "" {
-		writeJSON(c.w, http.StatusConflict, struct {
-			errorBody
-			Code string `json:"code"`
-		}{errorBody{Error: "signin_failed", Message: "The sign-in with this provider did not work."}, failed})
+		signInFailed(c.w, failed)
 		return
 	}
 	if session != "" {

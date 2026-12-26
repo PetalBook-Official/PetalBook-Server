@@ -1007,6 +1007,7 @@ func TestEveryRouteForAPersonWithALink(t *testing.T) {
 var publicElsewhere = map[string]bool{
 	"POST /api/app/signin":                            true,
 	"POST /api/app/signin/code":                       true,
+	"POST /api/app/signin/apple":                      true,
 	"POST /api/app/signin/finish":                     true,
 	"POST /api/github/webhook":                        true,
 	"GET /api/providers/{provider}/manifest/callback": true,

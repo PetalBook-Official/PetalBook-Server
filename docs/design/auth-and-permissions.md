@@ -207,6 +207,13 @@ may be begun with the device's token: to prove an organization's single sign-on,
 provider (with a ticket from a page session that is fresh enough), or to sign the same person in
 again. The proof is then the device's and its pages'.
 
+**Apple's own sheet.** For Sign in with Apple the app for iOS may show the system's sheet
+instead, and sends its answer to `POST /api/app/signin/apple` (`internal/auth/apple.go`). The app
+is a client of its own at Apple (its bundle id, from `--apple-app-id`), whose client secret the
+same key signs. The nonce is made from the attempt's secret, so a token is good in its attempt
+only. The token is checked before the code is exchanged, and both must name the same person;
+from there on it is the code of every provider's answer.
+
 - Attempts, codes and tickets are in memory: a restart of the server ends them, and the
   person starts again.
 - A provider is asked once at a time in an attempt; a new one makes the one before void.

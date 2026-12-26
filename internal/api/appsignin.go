@@ -41,6 +41,7 @@ const (
 var appSignInRoutes = []route{
 	{"POST", "/api/app/signin", public.always(), true, false, false, (*server).appSignIn},
 	{"POST", "/api/app/signin/code", public.always(), true, false, false, (*server).appSignInCode},
+	{"POST", "/api/app/signin/apple", public.always(), true, false, false, (*server).appSignInApple},
 	{"POST", "/api/app/signin/finish", public.always(), true, true, false, (*server).appSignInFinish},
 	{"POST", "/api/app/session", signedIn.always().forDevices(), true, false, false, (*server).appSession},
 }

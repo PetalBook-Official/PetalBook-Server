@@ -97,6 +97,7 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/app/signin":        {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/app/signin/finish": {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/app/signin/code":   {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/app/signin/apple":  {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/app/session":       {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
 	// The offline copies of an organisation's spaces: its administrators (copies_test.go).
 	"GET /api/admin/offline-copies":         {"ok", "ok", "403 forbidden", "403 token_scope"},

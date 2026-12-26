@@ -85,6 +85,9 @@ func (a Apps) Has(platform string) bool {
 	return false
 }
 
+// AppleAppID is the Apple app as TEAMID.bundle.id; "" for none.
+func (a Apps) AppleAppID() string { return a.apple }
+
 // PasskeyOrigins are the origins Android names for a passkey used in its app.
 func (a Apps) PasskeyOrigins() []string {
 	var out []string

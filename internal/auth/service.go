@@ -75,6 +75,9 @@ type Config struct {
 	// PasskeyOrigins are the origins besides PublicURL's that a passkey may be used from:
 	// those of the server's own apps (apphost.Apps.PasskeyOrigins).
 	PasskeyOrigins []string
+	// AppleAppID is the server's app for iOS as TEAMID.bundle.id (apphost.Apps.AppleAppID), ""
+	// for none: Sign in with Apple is then taken from the system's own sheet too (apple.go).
+	AppleAppID string
 	// URLFor is the address (scheme://host, no trailing slash) an organisation
 	// is served at: its slug host or a host of its own (5.14). Nil: PublicURL
 	// for everyone. Mail links, callbacks and webhooks of an organisation ask
