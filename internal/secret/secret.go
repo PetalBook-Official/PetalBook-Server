@@ -199,3 +199,50 @@ func (b *Box) Open(spaceID, purpose, sealed string) ([]byte, error) {
 	}
 	return pt, nil
 }
+
+// Key sources named by Fingerprint.
+const (
+	SourceEnv  = "env"
+	SourceFile = "file"
+	SourceNone = "none"
+)
+
+// Fingerprint says where the server's key comes from (SourceEnv, SourceFile, or
+// SourceNone when there is none yet) and a fingerprint of it: the first 16 bytes,
+// in hex, of a key derived from it for this purpose alone, which does not reveal
+// the key. Unlike NewBox, it never makes a key: with none the fingerprint is "".
+func Fingerprint(dataDir string) (fp, source string, err error) {
+	b := NewBox(dataDir)
+	switch {
+	case strings.TrimSpace(b.env) != "":
+		source = SourceEnv
+	default:
+		if _, serr := os.Stat(filepath.Join(dataDir, FileName)); serr != nil {
+			if errors.Is(serr, fs.ErrNotExist) {
+				return "", SourceNone, nil
+			}
+			return "", "", serr
+		}
+		source = SourceFile
+	}
+	k, err := b.Derive("backup key check")
+	if err != nil {
+		return "", "", err
+	}
+	return hex.EncodeToString(k[:16]), source, nil
+}
+
+// FingerprintOfFile is the fingerprint of the key in dataDir/secret.key, whatever
+// the environment says (a backup's key file is checked against what the backup
+// recorded, not against this process's key).
+func FingerprintOfFile(dataDir string) (string, error) {
+	b := &Box{dir: dataDir}
+	if _, err := os.Stat(filepath.Join(dataDir, FileName)); err != nil {
+		return "", err
+	}
+	k, err := b.Derive("backup key check")
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(k[:16]), nil
+}
