@@ -231,6 +231,7 @@ func TestAskingAgainMakesTheEarlierResetLinkUnusable(t *testing.T) {
 		verifiedUser(t, a, "tang", "tang@example.test")
 		anon := a.newClient("")
 		forgot(anon, "tang").want(t, 202, "")
+		srv.Wait(1)                                        // the mails go out after the answers, and the second request must be the later one
 		forgot(anon, "tang@example.test").want(t, 202, "") // by address, any case
 		ms := srv.Wait(2)
 		anon.do("POST", "/api/password/reset", map[string]any{"token": ms[0].Token(t), "password": "a brand new password"}).want(t, 404, "not_found")

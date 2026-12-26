@@ -1528,19 +1528,17 @@ func (s *Service) identityLinked(ctx context.Context, rt *providerRT, u store.Us
 }
 
 // createFromClaims makes an account for an identity: the name from the name
-// claim, and the username made from it as everybody's is. The address is the provider's, and verified
-// only when the sign-in vouches for it (trustsEmail), recorded as the
-// provider's. The address follows the rules of every address: one the sign-in
-// vouches for is taken from an account that holds it unverified; any other
-// holder keeps it and the account is made without one (as for an address the
-// site does not accept).
+// claim, and the username made from it as everybody's is. The address is the
+// provider's only when the sign-in vouches for it (trustsEmail), then verified
+// and recorded as the provider's; one it does not vouch for is never stored,
+// held by another account or not, so that nothing tells the two apart. The
+// address follows the rules of every address: it is taken from an account that
+// holds it unverified; any other holder keeps it and the account is made
+// without one (as for an address the site does not accept).
 func (s *Service) createFromClaims(ctx context.Context, c claimed, role, inviteID string, setup bool, tenantID string, siteAdmin bool, via string) (*store.User, error) {
 	email, verified, by := "", false, ""
-	if e, err := s.cleanEmailFor(ctx, c.email); err == nil && e != "" {
-		email, verified = e, c.emailVerified
-		if verified {
-			by = store.VerifiedByProvider(c.provider)
-		}
+	if e, err := s.cleanEmailFor(ctx, c.email); err == nil && e != "" && c.emailVerified {
+		email, verified, by = e, true, store.VerifiedByProvider(c.provider)
 	}
 	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Name: madeName(c.name), Role: role, Email: email, EmailVerified: verified, VerifiedBy: by,
 		TakeUnverified: verified && matchesByAddress(c.src), DropTakenEmail: true,

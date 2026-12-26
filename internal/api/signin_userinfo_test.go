@@ -53,7 +53,7 @@ func TestOIDCUserinfoFillsWhatTheTokenLacks(t *testing.T) {
 		a.setSetting(t, "registration.mode", "open")
 		admin := a.setup("kazuha", pw)
 		eng := admin.mkGroup(t, "Engineering", "synced")
-		admin.do("POST", "/api/admin/providers", f.providerBody("one", map[string]any{"groups": map[string]any{"enabled": true, "map": gmap("eng", eng)}})).want(t, 201, "")
+		admin.do("POST", "/api/admin/providers", f.providerBody("one", map[string]any{"mergeVerifiedEmail": true, "groups": map[string]any{"enabled": true, "map": gmap("eng", eng)}})).want(t, 201, "")
 		before := f.idp.UserinfoCalls()
 		ann := a.newClient("")
 		if loc := f.signIn2(t, ann, "one", "ann", nil); loc != "/" {
