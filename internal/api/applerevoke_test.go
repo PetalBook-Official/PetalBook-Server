@@ -79,6 +79,11 @@ func TestApplesTokensAreRevokedWithTheAccount(t *testing.T) {
 		if r := f.admin.do("GET", "/api/admin/jobs", nil).want(t, 200, ""); strings.Contains(r.raw, "apple") {
 			t.Error("the job is listed")
 		}
+		var job string
+		if err := a.st.Q().QueryRow(t.Context(), `SELECT id FROM jobs WHERE kind = 'apple.revoke'`).Scan(&job); err != nil {
+			t.Fatal(err)
+		}
+		f.admin.do("GET", "/api/admin/jobs/"+job, nil).want(t, 404, "not_found")
 		a.h.WakeJobs()
 		time.Sleep(20 * time.Millisecond)
 		if tries() != 1 {
