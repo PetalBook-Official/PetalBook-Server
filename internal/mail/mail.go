@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -110,7 +111,7 @@ type Settings struct {
 	Control func(network, address string, c syscall.RawConn) error
 }
 
-// Message is one mail: plain text and a simple HTML part. FromName, when set,
+// Message is one mail: plain text and an HTML part (layout.go). FromName, when set,
 // replaces the sender's display name for this message (a tenant's name on the
 // site's mailer).
 type Message struct {
@@ -1052,7 +1053,26 @@ func (s *Service) build(c Settings, to string, m Message) ([]byte, error) {
 		b.WriteString("\r\n")
 	}
 	part("text/plain", m.Text)
-	part("text/html", m.HTML)
+	// A message that names the logo carries it beside its HTML (multipart/related); one that does not, such as a
+	// notice kept in the outbox from before, has the two parts alone.
+	if strings.Contains(m.HTML, logoRef) {
+		// It must not begin with the outer boundary (RFC 2046 5.1.1).
+		related := "rel" + boundary
+		b.WriteString("--" + boundary + "\r\nContent-Type: multipart/related; type=\"text/html\"; boundary=" + related + "\r\n\r\n")
+		outer := boundary
+		boundary = related
+		part("text/html", m.HTML)
+		b.WriteString("--" + related + "\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <" + logoID + ">\r\nContent-Disposition: inline; filename=\"petalbook.png\"\r\n\r\n")
+		for enc := base64.StdEncoding.EncodeToString(logoPNG); enc != ""; {
+			n := min(len(enc), 76)
+			b.WriteString(enc[:n] + "\r\n")
+			enc = enc[n:]
+		}
+		b.WriteString("--" + related + "--\r\n")
+		boundary = outer
+	} else {
+		part("text/html", m.HTML)
+	}
 	b.WriteString("--" + boundary + "--\r\n")
 	return []byte(b.String()), nil
 }

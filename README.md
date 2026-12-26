@@ -180,6 +180,7 @@ browser's "Install" or "Add to Home Screen"); it does not work offline.
 
 - [Design and phased plan](docs/design.md)
 - [HTTP API](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/api.md) (in Core)
+- [Translating the mail](docs/mail-translation.md)
 - [Contributing](CONTRIBUTING.md): run `make check` before pushing
 - Verification
   - [Markdown round trip and browser editing](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/spikes/markdown-roundtrip/README.md)

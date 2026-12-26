@@ -55,7 +55,7 @@ Stop invitations to this address: https://notes.example.test/mail/stop#tok
 `; m.Text != want {
 		t.Errorf("%s", m.Text)
 	}
-	if !strings.Contains(m.HTML, `<a href="https://notes.example.test/mail/stop#tok"`) {
+	if !strings.Contains(m.HTML, `href="https://notes.example.test/mail/stop#tok"`) {
 		t.Error(m.HTML)
 	}
 	v.Register = true
@@ -64,5 +64,32 @@ Stop invitations to this address: https://notes.example.test/mail/stop#tok
 	}
 	if m := Render(KindSpaceInvite, "zh-CN", v); !strings.Contains(m.Text, "Li Wen（@liwen）邀请你加入 notes.example.test 上的一个空间。请使用邮箱地址为 sam@example.test 的账号登录查看邀请；如果没有账号，请使用此地址注册。") {
 		t.Error(m.Text)
+	}
+}
+
+// The title is the largest words a stranger reads: it has the username, never the free name.
+func TestAnInvitationTitleHasTheUsernameOnly(t *testing.T) {
+	t.Parallel()
+	v := Vars{Site: "notes.example.test", Name: "Your account is locked. Call 1-800-555-0100", Username: "liwen", Email: "sam@example.test"}
+	for _, kind := range []string{KindSpaceInvite, KindPageInvite} {
+		for _, lang := range Langs {
+			if title := compose(catalogues[lang], kind, v).title; !strings.HasPrefix(title, "@liwen ") || strings.Contains(title, v.Name) {
+				t.Errorf("%s %s: the title is %q", lang, kind, title)
+			}
+		}
+	}
+}
+
+// The text says what the mail is about without its subject or a title.
+func TestASiteInvitationSaysWhatItIs(t *testing.T) {
+	t.Parallel()
+	v := Vars{Site: "notes.example.test", Hours: 48, Link: "https://notes.example.test/invite#tok"}
+	for lang, want := range map[string]string{
+		"en-US": "You were invited to join notes.example.test. ",
+		"zh-CN": "你被邀请加入 notes.example.test。",
+	} {
+		if m := Render(KindInvite, lang, v); !strings.HasPrefix(m.Text, want) || !strings.Contains(m.HTML, want) {
+			t.Errorf("%s: %q", lang, m.Text)
+		}
 	}
 }

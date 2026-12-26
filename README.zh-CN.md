@@ -136,6 +136,7 @@ npm --prefix PetalBook-Core/web run dev
 
 - [设计与分期计划](docs/design.md)
 - [HTTP 接口](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/api.md)（在 Core 里）
+- [翻译邮件](docs/mail-translation.zh-CN.md)
 - [参与开发](CONTRIBUTING.zh-CN.md)：推送前跑 `make check`
 - 验证
   - [Markdown 往返与浏览器编辑](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/spikes/markdown-roundtrip/README.md)

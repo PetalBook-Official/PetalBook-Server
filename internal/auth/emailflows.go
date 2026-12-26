@@ -1037,7 +1037,8 @@ func (s *Service) resetLinks(ctx context.Context, accounts []store.User, by, act
 }
 
 // providerNameFor is how a message names where an account signs in: the
-// provider of its identity, else the enabled providers, else "single sign-on".
+// provider of its identity, else the enabled providers, else "" (the message
+// then says single sign-on in its own language).
 func (s *Service) providerNameFor(ctx context.Context, u store.User) string {
 	var names []string
 	if ids, err := store.ListLinks(ctx, s.st.Q(), u.ID); err == nil {
@@ -1051,9 +1052,6 @@ func (s *Service) providerNameFor(ctx context.Context, u store.User) string {
 		for _, p := range s.provs.publicList() {
 			names = append(names, p.Name)
 		}
-	}
-	if len(names) == 0 {
-		return "single sign-on"
 	}
 	return strings.Join(names, ", ")
 }

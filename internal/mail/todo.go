@@ -1,12 +1,6 @@
 package mail
 
-import (
-	"fmt"
-	"strings"
-	"time"
-
-	"petalbook.app/core/engine/locale"
-)
+import "time"
 
 // KindTodoReminder is the email of one or more to-do reminders of a person (docs/design/milestones/todo-reminders.md,
 // sections 4 and 6). It carries no token or code: the link is the page's (or the to-do list's) plain address, so the
@@ -33,110 +27,6 @@ type TodoItem struct {
 	Zone     string
 	Link     string
 	PageGone bool
-}
-
-var (
-	weekdaysZH = [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
-)
-
-// todoTime formats an instant for a person in the language: the date, the weekday and the minute, then the zone.
-func todoTime(lang string, it TodoItem) string {
-	var s string
-	if lang == locale.ZhCN {
-		s = fmt.Sprintf("%d年%d月%d日 %s %s", it.At.Year(), int(it.At.Month()), it.At.Day(), weekdaysZH[it.At.Weekday()], it.At.Format("15:04"))
-		if it.Zone != "" {
-			s += "（" + it.Zone + "）"
-		}
-		return s
-	}
-	s = it.At.Format("Mon, 2 Jan 2006, 15:04")
-	if it.Zone != "" {
-		s += " (" + it.Zone + ")"
-	}
-	return s
-}
-
-func todoBody(lang string, v Vars) body {
-	zh := false
-	for _, t := range locale.Fallback(lang, "") {
-		if t == locale.ZhCN {
-			zh = true
-			break
-		}
-		if t == locale.EnUS {
-			break
-		}
-	}
-	tag := locale.EnUS
-	if zh {
-		tag = locale.ZhCN
-	}
-	t := v.Todo
-	list := ""
-	if t != nil {
-		list = t.List
-	}
-	foot := "You receive this email because you set a reminder in PetalBook. Manage reminders: " + list
-	if zh {
-		foot = "你在 PetalBook 中设置了提醒，因此收到此邮件。管理提醒：" + list
-	}
-	if t == nil || len(t.Items) == 0 {
-		if zh {
-			return body{subject: "提醒", foot: foot}
-		}
-		return body{subject: "Reminder", foot: foot}
-	}
-	line := func(it TodoItem) string {
-		parts := []string{todoTime(tag, it)}
-		if it.Space != "" {
-			parts = append([]string{it.Space}, parts...)
-		}
-		return strings.Join(parts, " · ")
-	}
-	if len(t.Items) == 1 && t.More == 0 {
-		it := t.Items[0]
-		paras := []string{it.Title, line(it)}
-		b := body{paras: paras, link: it.Link, foot: foot}
-		switch {
-		case zh:
-			b.subject, b.linkLabel = "提醒："+it.Title, "打开页面"
-			if it.PageGone {
-				b.paras = append(b.paras, "此页面已被删除。")
-				b.linkLabel = "打开待办"
-			} else if it.Link == list {
-				b.linkLabel = "打开待办"
-			}
-		default:
-			b.subject, b.linkLabel = "Reminder: "+it.Title, "Open the page"
-			if it.PageGone {
-				b.paras = append(b.paras, "This page was deleted.")
-				b.linkLabel = "Open your to-dos"
-			} else if it.Link == list {
-				b.linkLabel = "Open your to-dos"
-			}
-		}
-		return b
-	}
-	n := len(t.Items) + t.More
-	b := body{link: list, foot: foot}
-	if zh {
-		b.subject, b.linkLabel = fmt.Sprintf("%d 条提醒", n), "打开待办"
-		b.paras = append(b.paras, fmt.Sprintf("你有 %d 条提醒：", n))
-	} else {
-		b.subject, b.linkLabel = fmt.Sprintf("%d reminders", n), "Open your to-dos"
-		b.paras = append(b.paras, fmt.Sprintf("You have %d reminders:", n))
-	}
-	for _, it := range t.Items {
-		b.paras = append(b.paras, it.Title+"\n"+line(it))
-	}
-	if t.More > 0 {
-		if zh {
-			b.paras = append(b.paras, fmt.Sprintf("另有 %d 条。", t.More))
-		} else {
-			b.paras = append(b.paras, fmt.Sprintf("and %d more.", t.More))
-		}
-	}
-	return b
 }
 
 // Busy says whether ordinary mail by the route (see EnqueueVia) should wait: the queue it goes into is more than half

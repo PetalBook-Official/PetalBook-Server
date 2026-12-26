@@ -23,6 +23,9 @@ type AppDevice struct {
 	// Ended is zero while the sign-in holds. EndedBy is device, self, admin or system.
 	Ended                      time.Time
 	EndedBy, EndReason, Copies string
+	// Dropped are the offline copies, as they were, that the device's own sign-out took
+	// off the list. Only what ends a sign-in sets it.
+	Dropped []OfflineCopy
 }
 
 // Holds says that a refresh token is good, by its hash: it is the live one, or the one
@@ -255,13 +258,20 @@ func EndAppDevices(ctx context.Context, q Q, user string, ids []string, by, reas
 }
 
 // endAppDevices is the one place where the sign-in of a device ends. The sessions of its
-// page end with it, in the same transaction.
+// page end with it, in the same transaction, and by "device" its offline copies too.
 func endAppDevices(ctx context.Context, q Q, by, reason string, now time.Time, cond string, args ...any) (out []AppDevice, err error) {
 	err = atomically(ctx, q, func(q Q) error {
 		if out, err = appDevices(ctx, q, `SELECT `+appDeviceCols+` FROM app_devices WHERE `+cond+` ORDER BY id`+forUpdate(q), args...); err != nil || len(out) == 0 {
 			return err
 		}
-		for _, d := range out {
+		for i, d := range out {
+			// The app removes its copies before it signs out. Ended from elsewhere, they
+			// may still be on the device.
+			if by == "device" {
+				if out[i].Dropped, err = dropSignedOutCopies(ctx, q, d.ID, now); err != nil {
+					return err
+				}
+			}
 			if _, err := q.Exec(ctx, `UPDATE app_devices SET ended = ?, ended_by = ?, end_reason = ?, end_copies = '`+CopiesKeep+`', proofs = '{}' WHERE id = ? AND ended = 0`, ms(now), by, reason, d.ID); err != nil {
 				return err
 			}

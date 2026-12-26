@@ -250,6 +250,22 @@ func DropOfflineCopy(ctx context.Context, q Q, user, space, install string, now 
 	return out, err
 }
 
+// dropSignedOutCopies is DropOfflineCopy for all the copies last registered with the
+// sign-in of an app that signed itself out, and gives the rows as they were: one index
+// range, and nothing is written when there is none.
+func dropSignedOutCopies(ctx context.Context, q Q, device string, now time.Time) ([]OfflineCopy, error) {
+	const cond = `credential_kind = 'app' AND credential = ? AND removal_done = 0`
+	out, err := offlineRows(ctx, q, `SELECT `+offlineCols+` FROM offline_copies WHERE `+cond+` ORDER BY space_id, install`+forUpdate(q), device)
+	if err != nil || len(out) == 0 {
+		return nil, err
+	}
+	if _, err := q.Exec(ctx, `DELETE FROM offline_copies WHERE `+cond+` AND removal_asked = 0`, device); err != nil {
+		return nil, err
+	}
+	_, err = q.Exec(ctx, `UPDATE offline_copies SET removal_done = ?, unsent = 0 WHERE `+cond, ms(now), device)
+	return out, err
+}
+
 // ConfirmOfflineRemovals writes down that the copies of the spaces (of all, when
 // all is set) are gone from a device, and gives those it was asked to remove and
 // had not confirmed. Any other is left as it is: a device confirms only what it was

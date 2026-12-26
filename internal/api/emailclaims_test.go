@@ -30,7 +30,7 @@ func TestVerifyMailNamesTheAccountAndAClaimSaysItMoves(t *testing.T) {
 		// In Chinese too.
 		c.do("POST", "/api/account/emails/verify", map[string]any{"email": "free@example.test", "lang": "zh-Hans"}).want(t, 202, "")
 		srv.Wait(5)
-		if m := lastTo(t, srv, "free@example.test"); !contains(m.Text, "Tang Mei (tang)") {
+		if m := lastTo(t, srv, "free@example.test"); !contains(m.Text, "Tang Mei（tang）") {
 			t.Fatalf("%s", m.Text)
 		}
 	})

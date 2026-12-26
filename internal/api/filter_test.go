@@ -285,6 +285,7 @@ func TestTheFilterReadsNothingThatIsNotPublic(t *testing.T) {
 		f := newFltFx(t, a)
 		var mu sync.Mutex
 		var seen []string
+		a.h.WaitPublic() // the title of the site is looked at
 		moderation.FilterOf(a.st).Watch(func(x moderation.Text) {
 			mu.Lock()
 			defer mu.Unlock()
