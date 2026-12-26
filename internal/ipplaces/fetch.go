@@ -146,8 +146,8 @@ func (s *Service) tick(ctx context.Context) {
 		return
 	}
 	if !forced {
-		auto := s.opt.Automatic && p.Database.Automatic
-		if !auto || !changed && s.now().Before(s.nextLocked(p)) {
+		auto, now := s.opt.Automatic && p.Database.Automatic, s.now()
+		if !auto || !changed && now.Before(s.nextLocked(p, now)) {
 			s.mu.Unlock()
 			return
 		}
@@ -175,15 +175,15 @@ func (s *Service) keepCredit(p settings.Places) {
 }
 
 // nextLocked is when the source of p is next due by itself. A file of another
-// address counts as another source, also after a restart.
-func (s *Service) nextLocked(p settings.Places) time.Time {
+// address counts as another source, also after a restart. now is one reading of
+// the clock for the question and the answer, or what is due never is.
+func (s *Service) nextLocked(p settings.Places, now time.Time) time.Time {
 	source, from := p.Database.Source, ""
 	if source == URL {
 		from = origin(p.Database.Address)
 	}
 	st, spec := s.st, sourceSpec{}
 	spec, _ = specOf(source)
-	now := s.now()
 	next := now
 	switch {
 	case st.Error != "" && st.TrySource == source && st.TryOrigin == from:
