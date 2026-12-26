@@ -43,7 +43,7 @@ const (
 	emailCodeFailures   = 10
 	emailCodeFailWindow = 15 * time.Minute
 	// emailCodePerDay is how many codes an address is sent in a day, on top of
-	// its messages an hour (mailSlot): it bounds the guesses a day at
+	// its codes an hour (askedCode): it bounds the guesses a day at
 	// emailCodePerDay * emailCodeTries.
 	emailCodePerDay = 10
 	// signupTicketTTL is how long the step that names a new account may take
@@ -318,7 +318,7 @@ func (s *Service) EmailCodeBegin(ctx context.Context, p EmailCodeParams) (time.T
 	at := s.now().UTC()
 	// The address's allowance and the caller's, before anything is looked up:
 	// what is left of them never tells whether an account was there.
-	if _, ok := s.mailSlot(email, p.IP); ok {
+	if _, ok := s.takeMail(askedCode, email, p.IP); ok {
 		s.afterAnswer(ctx, "sign-in code", func(ctx context.Context) error { return s.emailCodeFor(ctx, p, email, key, at) })
 	}
 	return at.Add(emailCodeTTL), nil, nil

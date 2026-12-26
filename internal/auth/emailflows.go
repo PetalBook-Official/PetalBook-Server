@@ -894,7 +894,7 @@ func (s *Service) Forgot(ctx context.Context, p ForgotParams) error {
 	if !typedAddress(login) {
 		typed = "@" + strings.ToLower(strings.TrimPrefix(login, "@"))
 	}
-	if _, ok := s.mailSlot(typed, p.IP); !ok {
+	if _, ok := s.takeMail(askedReset, typed, p.IP); !ok {
 		return nil
 	}
 	// Everything that depends on whether the login names an account (the

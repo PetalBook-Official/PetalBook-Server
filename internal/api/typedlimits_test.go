@@ -99,6 +99,66 @@ func TestASignInCodeChargesTheAddressTypedWhoeverHoldsIt(t *testing.T) {
 	})
 }
 
+// Asking for resets and codes, which may mail nothing, takes nothing from what
+// an address may be sent for another reason: a registration, an invitation, or
+// the other of the two.
+func TestResetsAndCodesThatMailNothingBlockNoOtherMail(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		srv := fakeMail(t)
+		enableMail(t, f.root, srv)
+		ip := 0
+		from := func() *client { ip++; return a.newClient(fmt.Sprintf("203.0.113.%d", ip)) }
+		spend := func(addr string) {
+			t.Helper()
+			for range 3 {
+				forgot(from(), addr).want(t, 202, "")
+				codeBegin(from(), addr).want(t, 202, "")
+				a.clock.Advance(61 * time.Second)
+			}
+			a.auth.WaitAfterAnswer()
+			settle()
+			if n := countTo(srv, addr); n != 0 {
+				t.Fatalf("%d messages to %s", n, addr)
+			}
+		}
+		spend("asked@example.test")
+		r := f.admA.do("POST", "/api/admin/members/batch", map[string]any{"rows": []map[string]any{{"user": "asked@example.test", "role": "member"}}}).want(t, 200, "")
+		if got := r.body["results"].([]any)[0].(map[string]any)["mail"]; got != "sent" {
+			t.Fatalf("the invitation: %v", got)
+		}
+		spend("new@example.test")
+		f.root.putSetting("registration.mode", "open").want(t, 200, "")
+		register(from(), "new@example.test").want(t, 202, "")
+		lastTo(t, srv, "new@example.test")
+
+		// Codes that are refused to the person leave their reset alone.
+		verifiedUser(t, a, "tang", "tang@example.test")
+		tid := mustUserID(t, a, "tang")
+		f.root.do("PATCH", "/api/users/"+tid, map[string]any{"passkeyRequired": true}).want(t, 200, "")
+		if err := store.InsertPasskey(context.Background(), a.st.Q(), store.PasskeyRow{ID: "pk-1", UserID: tid, CredentialID: "Y3JlZA", Credential: `{"id":"Y3JlZA"}`,
+			Name: "Key", RPID: "notes.example.test", Created: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			codeBegin(from(), "tang@example.test").want(t, 202, "")
+			a.clock.Advance(61 * time.Second)
+		}
+		a.auth.WaitAfterAnswer()
+		settle()
+		if n := countTo(srv, "tang@example.test"); n != 0 {
+			t.Fatalf("%d codes to a person who must use their passkey", n)
+		}
+		forgot(from(), "tang@example.test").want(t, 202, "")
+		lastTo(t, srv, "tang@example.test")
+	})
+}
+
+func register(c *client, addr string) result {
+	return c.do("POST", "/api/register", map[string]any{"name": "New", "email": addr, "password": "a brand new password", "acceptTerms": true, "lang": "en"})
+}
+
 // The answer to a registration waits for nothing that depends on who holds the
 // address: the "you already have an account" message is made after it.
 func TestARegistrationAnswersBeforeAnyWorkForTheHolder(t *testing.T) {
