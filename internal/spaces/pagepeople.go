@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 
-	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -410,7 +409,7 @@ func (m *Manager) AddPagePeople(ctx context.Context, actorID string, h *Handle, 
 			}
 		}
 		for _, a := range mails {
-			row, fresh, changed, err := store.PutPageInvite(ctx, q, store.ShareInvite{ID: page.NewID(m.opt.Now()), SpaceID: k.space, PageID: k.page, Email: a.Email, EmailKey: a.Key, Edit: edit, By: actorID}, m.opt.Now())
+			row, fresh, changed, err := store.PutPageInvite(ctx, q, store.ShareInvite{ID: store.NewRowID(m.opt.Now()), SpaceID: k.space, PageID: k.page, Email: a.Email, EmailKey: a.Key, Edit: edit, By: actorID}, m.opt.Now())
 			if err != nil {
 				return err
 			}
@@ -502,7 +501,9 @@ func (m *Manager) DropPagePerson(ctx context.Context, h *Handle, pageID, userID 
 	if err != nil {
 		return gone, false, err
 	}
-	err = store.DropPageShare(ctx, m.opt.Store.Q(), k.space, k.page, userID)
+	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
+		return store.DropPageShare(ctx, q, k.space, k.page, userID)
+	})
 	m.forgetPerson(k, userID)
 	if errors.Is(err, store.ErrNotFound) {
 		return gone, false, nil
@@ -647,7 +648,7 @@ func (m *Manager) AcceptPageInvite(ctx context.Context, userID, spaceID, pageID 
 		}
 		m.at("invite.read")
 		i = now
-		if err := store.TakeInvites(ctx, q, spaceID, pageID, userID); err != nil {
+		if err := store.TakeInvite(ctx, q, spaceID, pageID, userID, i.ID); err != nil {
 			return err
 		}
 		if err := store.KeepPage(ctx, q, spaceID, pageID, p.Meta.Title(), m.opt.Now()); err != nil {

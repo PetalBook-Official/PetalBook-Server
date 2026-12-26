@@ -341,6 +341,7 @@ var isolationRoutes = map[string]isoEntry{
 	"POST /api/register/confirm":                {kind: isoExempt, reason: "the secret token of a registration is the capability"},
 	"POST /api/register/request":                {kind: isoExempt, reason: "the secret token of the registration a request to join came from is the capability"},
 	"POST /api/register/request/withdraw":       {kind: isoExempt, reason: "the secret token of the registration a request to join came from is the capability"},
+	"POST /api/mail/stop":                       {kind: isoExempt, reason: "the token of the link is good for the mail of its own address alone"},
 	"POST /api/email/confirm":                   {kind: isoExempt, reason: "the secret token of the link is the capability"},
 	"POST /api/password/forgot":                 {kind: isoExempt, reason: "public: answers the same whatever exists; mail goes to the account's own address"},
 	"POST /api/password/reset/check":            {kind: isoExempt, reason: "the secret token of the link is the capability"},

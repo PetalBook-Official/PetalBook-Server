@@ -1020,7 +1020,7 @@ CREATE INDEX page_shares_user ON page_shares(user_id, created);
 
 -- The addresses that were invited to a page and have not accepted: the right is made for the account that holds the
 -- address when it accepts, never before. An ended row stays for as long again and is then deleted. page_id '' is
--- reserved for a whole space. declined hides it from the invited person and from nobody else. sent and sends are of
+-- an invitation to the space, of the personal home. declined hides it from the invited person and from nobody else. sent and sends are of
 -- the mail.
 CREATE TABLE share_invites (
   id         TEXT COLLATE "C" PRIMARY KEY,
@@ -1039,6 +1039,19 @@ CREATE TABLE share_invites (
 );
 CREATE INDEX share_invites_email ON share_invites(email_key, expires);
 CREATE INDEX share_invites_expires ON share_invites(expires);
+CREATE INDEX share_invites_by ON share_invites(invited_by);
+
+-- The invitation mails of an address (to spaces, pages and organisations), and whether it refused them. key_hash is a
+-- MAC of the EmailKey with a key of the server's (secret.Box.Derive), so the table alone does not tell an address, not
+-- even by guessing. day is the days since 1970 (UTC), and sent the mails of that day. refused is 1 for an address that
+-- wants none; such a row is kept, the others are swept after two days.
+CREATE TABLE invited_addresses (
+  key_hash TEXT COLLATE "C" PRIMARY KEY,
+  day      BIGINT NOT NULL,
+  sent     BIGINT NOT NULL,
+  refused  BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX invited_addresses_day ON invited_addresses(day) WHERE refused = 0;
 
 -- The notification centre (3.10 part 4). A row is something that happened to one
 -- person: kind says what (see store/notifications.go for the registry), ref the
@@ -2066,9 +2079,9 @@ CREATE INDEX session_handoffs_expires ON session_handoffs(expires);
 -- (provider_id, subject, identity_label) the approval links to the account,
 -- cleared with the password hash when the request is decided. email_unverified
 -- marks a request held for an organisation's single sign-on (5.14 part 2) whose
--- provider did not vouch for the address (or gave none: email '', and email_key
--- names the identity instead): the account the approval makes then has the
--- address unverified, or none. email_relay marks an address the provider vouched
+-- provider did not vouch for an address or gave none: the address is not kept
+-- (email '', and email_key names the identity instead), and the account the
+-- approval makes has none. email_relay marks an address the provider vouched
 -- for that is a relay (Apple's): it never takes the address from an account that
 -- holds it unverified, as a sign-in that made the account at once would not.
 CREATE TABLE join_requests (

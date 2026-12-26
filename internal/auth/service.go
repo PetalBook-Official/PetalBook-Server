@@ -241,8 +241,11 @@ type Service struct {
 	// for tests (TrustTenantMailForTests).
 	tenantMailMu   sync.Mutex
 	tenantMailOpen atomic.Bool
-	mailCaps       *ratelimit.Window // messages per address and per caller
+	mailCaps       *ratelimit.Window // messages per typed address, per caller, per account for its own addresses
+	heldCaps       *ratelimit.Window // messages that only the holder of an account is sent
 	testCaps       *ratelimit.Window // test messages
+	invitePairs    *ratelimit.Window // invitation mails of one person to one address, a day (invitemail.go)
+	inviteRunKey   []byte            // stands in for the server's key where there is none (inviteKey)
 	regCaps        *ratelimit.Window // registrations per tenant
 	joinCaps       *ratelimit.Window // requests to join by domain, per address and day
 	emergencyCaps  *ratelimit.Window // emergency entries begun, per account and hour
@@ -1212,6 +1215,9 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 	s.markUsersExist()
 	if released != nil {
 		s.emailReleased(ctx, *released, u)
+	}
+	if u.EmailVerified {
+		s.addressProved(ctx, u.Email)
 	}
 	if s.onNewUser != nil {
 		touched := []store.Touched{{UserID: u.ID, TenantID: store.DefaultTenantID}}

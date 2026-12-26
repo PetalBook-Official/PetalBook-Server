@@ -365,8 +365,10 @@ func TestAccountProfile(t *testing.T) {
 		if r.body["hasPassword"] != true || len(c.do("GET", "/api/account/links", nil).want(t, 200, "").body["links"].([]any)) != 0 {
 			t.Fatal(r.raw)
 		}
+		enableMail(t, c, fakeMail(t))
 		r = c.do("PATCH", "/api/account", map[string]any{"name": "Kazuha Z", "email": "k@example.test"}).want(t, 200, "")
-		if r.user()["name"] != "Kazuha Z" || r.user()["email"] != "k@example.test" {
+		// The address is pending until its link is followed.
+		if r.user()["name"] != "Kazuha Z" || r.user()["email"] != "" || r.body["emailPending"] != "k@example.test" {
 			t.Fatal(r.raw)
 		}
 		// The change is visible at once (the user cache was dropped).

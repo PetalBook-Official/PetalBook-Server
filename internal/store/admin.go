@@ -273,7 +273,7 @@ func TransferOwnership(ctx context.Context, q Q, spaceID, newOwner string, now t
 	if err := oneRow(res, err); err != nil {
 		return nil, err
 	}
-	if _, err := DropSpaceInvite(ctx, q, spaceID, newOwner); err != nil {
+	if err := SettleSpaceInvites(ctx, q, spaceID, newOwner, ""); err != nil {
 		return nil, err
 	}
 	if _, err := q.Exec(ctx, `UPDATE space_members SET role = 'editor' WHERE space_id = ? AND role = 'owner' AND user_id <> ?`, spaceID, newOwner); err != nil {

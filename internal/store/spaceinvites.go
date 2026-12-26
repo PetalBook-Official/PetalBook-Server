@@ -1,7 +1,9 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"time"
 )
 
@@ -9,7 +11,8 @@ import (
 // and invitations to a space"; schema.sql: space_invites), and how a person stands
 // to who would invite them.
 
-// MaxSpaceInvites is how many invitations of one space are open at most.
+// MaxSpaceInvites is how many invitations one space has at most, by username and
+// by address together.
 const MaxSpaceInvites = 1000
 
 // Standing is a person as somebody who names them finds them: an enabled account
@@ -88,14 +91,6 @@ func StandingByUsername(ctx context.Context, q Q, spaceID, me, username string, 
 	return oneStanding(standings(ctx, q, spaceID, me, foundSQL(anywhere), `users u WHERE u.username = ? AND u.deleted_at IS NULL`, username))
 }
 
-// StandingByEmail is StandingByUsername for the person of the personal home who
-// holds the address (EmailKey) verified. Nobody is Gone: whose an address is, a block
-// does not say.
-func StandingByEmail(ctx context.Context, q Q, spaceID, me, key string) (s Standing, ok bool, err error) {
-	return oneStanding(standings(ctx, q, spaceID, me, foundSQL(false), `user_emails e JOIN users u ON u.id = e.user_id
-		WHERE e.email_key = ? AND e.email_key <> '' AND e.verified = 1 AND e.verified_by <> '`+VerifiedByTenantAdmin+`' AND u.deleted_at IS NULL AND u.disabled = 0 AND `+homePersonSQL("u"), key))
-}
-
 // Standings are these people of the personal home as me finds them, by id, and
 // whom me blocked whatever became of them (Gone): one statement for 200 of them, and one also for none.
 func Standings(ctx context.Context, q Q, spaceID, me string, ids []string) (map[string]Standing, error) {
@@ -133,7 +128,10 @@ const inviterHolds = `(EXISTS (SELECT 1 FROM space_members im WHERE im.space_id 
 // that a role given back brings none of them back. It reads the rows of one space, at
 // most MaxSpaceInvites. Call it under LockSpace.
 func DropLapsedInvites(ctx context.Context, q Q, spaceID string) error {
-	_, err := q.Exec(ctx, `DELETE FROM space_invites WHERE space_id = ? AND user_id IN (SELECT i.user_id FROM space_invites i WHERE i.space_id = ? AND NOT (`+inviterHolds+`))`, spaceID, spaceID)
+	if _, err := q.Exec(ctx, `DELETE FROM space_invites WHERE space_id = ? AND user_id IN (SELECT i.user_id FROM space_invites i WHERE i.space_id = ? AND NOT (`+inviterHolds+`))`, spaceID, spaceID); err != nil {
+		return err
+	}
+	_, err := q.Exec(ctx, `DELETE FROM share_invites WHERE space_id = ? AND page_id = '' AND id IN (SELECT i.id FROM share_invites i WHERE i.space_id = ? AND i.page_id = '' AND NOT (`+inviterHolds+`))`, spaceID, spaceID)
 	return err
 }
 
@@ -155,12 +153,6 @@ func InviteToSpace(ctx context.Context, q Q, spaceID, userID, role, by string, n
 	return n == 1, err
 }
 
-// CountSpaceInvites is how many invitations of a space are open.
-func CountSpaceInvites(ctx context.Context, q Q, spaceID string) (n int, err error) {
-	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM space_invites WHERE space_id = ?`, spaceID).Scan(&n)
-	return n, err
-}
-
 // SpaceInvite is an open invitation to a space. By is empty when the inviter's
 // account is gone.
 type SpaceInvite struct {
@@ -168,6 +160,8 @@ type SpaceInvite struct {
 	User, By           PersonRef
 	Role               string
 	Created            int64
+	// ID and Email are of an invitation of an address, "" for one by username.
+	ID, Email string
 }
 
 const spaceInviteFrom = `SELECT i.space_id, s.name, u.id, u.username, u.name, COALESCE(b.id, ''), COALESCE(b.username, ''), COALESCE(b.name, ''), i.role, i.created
@@ -196,22 +190,46 @@ func ListInvitesOfSpace(ctx context.Context, q Q, spaceID string) ([]SpaceInvite
 	return spaceInvites(ctx, q, `i.space_id = ? AND `+inviterHolds+` AND `+inSpaceTenantSQL("u", "s")+` ORDER BY i.created DESC, i.user_id DESC LIMIT ?`, spaceID, MaxSpaceInvites)
 }
 
-// invitationHolds is what makes an invitation one its person can accept now: the
-// space is on and still takes them, and who invited them can sign in, could still
-// invite them (inviterHolds) and is not blocked by them.
+// invitationHolds is what makes an invitation one its person (the users row u) can
+// accept now: the space is on and still takes them, and who invited them can sign
+// in, could still invite them (inviterHolds) and is not blocked by them.
 var invitationHolds = `s.disabled = 0 AND s.tenant_id = '` + DefaultTenantID + `' AND s.personal_of IS NULL AND u.disabled = 0 AND b.id IS NOT NULL AND b.disabled = 0
-	AND ` + inviterHolds + ` AND ` + inSpaceTenantSQL("u", "s") + ` AND NOT EXISTS (SELECT 1 FROM person_blocks pb WHERE pb.user_id = i.user_id AND pb.blocked = i.invited_by)`
+	AND ` + inviterHolds + ` AND ` + inSpaceTenantSQL("u", "s") + ` AND NOT EXISTS (SELECT 1 FROM person_blocks pb WHERE pb.user_id = u.id AND pb.blocked = i.invited_by)`
 
 // ListInvitesOfPerson are the invitations a person can accept now, the last first,
-// at most limit.
-func ListInvitesOfPerson(ctx context.Context, q Q, userID string, limit int) ([]SpaceInvite, error) {
-	return spaceInvites(ctx, q, `i.user_id = ? AND `+invitationHolds+` ORDER BY i.created DESC, i.space_id DESC LIMIT ?`, userID, limit)
+// at most limit, one for each space: by username, or else of an address they hold.
+func ListInvitesOfPerson(ctx context.Context, q Q, userID string, limit int, now time.Time) ([]SpaceInvite, error) {
+	out, err := spaceInvites(ctx, q, `i.user_id = ? AND `+invitationHolds+` ORDER BY i.created DESC, i.space_id DESC LIMIT ?`, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	byAddress, err := addressInvitations(ctx, q, `u.id = ? ORDER BY i.created DESC, i.space_id DESC, i.id DESC LIMIT ?`, ms(now), userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	there := map[string]bool{}
+	for _, i := range out {
+		there[i.SpaceID] = true
+	}
+	for _, i := range byAddress {
+		if !there[i.SpaceID] {
+			there[i.SpaceID] = true
+			out = append(out, i)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b SpaceInvite) int {
+		return cmp.Or(cmp.Compare(b.Created, a.Created), cmp.Compare(b.SpaceID, a.SpaceID))
+	})
+	return out[:min(len(out), limit)], nil
 }
 
-// SpaceInviteFor is the invitation of the person to the space, if they can accept it
-// now; ErrNotFound for every other.
-func SpaceInviteFor(ctx context.Context, q Q, spaceID, userID string) (SpaceInvite, error) {
+// SpaceInviteFor is the invitation to the space that the person's list gives, if
+// there is one; ErrNotFound for every other.
+func SpaceInviteFor(ctx context.Context, q Q, spaceID, userID string, now time.Time) (SpaceInvite, error) {
 	l, err := spaceInvites(ctx, q, `i.space_id = ? AND i.user_id = ? AND `+invitationHolds, spaceID, userID)
+	if err == nil && len(l) == 0 {
+		l, err = addressInvitations(ctx, q, `u.id = ? AND i.space_id = ? ORDER BY i.created DESC, i.id DESC LIMIT 1`, ms(now), userID, spaceID)
+	}
 	if err != nil {
 		return SpaceInvite{}, err
 	}

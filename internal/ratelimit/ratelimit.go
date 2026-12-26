@@ -46,9 +46,12 @@
 //     turned away (the per-minute allowance of the sign-in endpoints, the
 //     starts of single sign-on, bearer-token checks).
 //   - Closed: they are refused until an entry runs out. Only for caps that
-//     must fail closed and guard no sign-in: outgoing mail (a Window made
-//     with KeepLive, which also never forgets a live entry). Unchanged by the
-//     sketch below.
+//     must fail closed and guard no sign-in (a Window made with KeepLive,
+//     which also never forgets a live entry). Unchanged by the sketch below.
+//
+// The caps of outgoing mail are Windows made with KeepLive and Open: no live
+// entry is forgotten, and a new key is counted in the sketch, so filling a
+// table stops nobody's mail.
 //
 // # The overflow sketch
 //

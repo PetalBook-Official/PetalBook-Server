@@ -409,6 +409,9 @@ func LeaveSpace(ctx context.Context, q Q, spaceID, userID string) (Touched, Touc
 	if _, err := q.Exec(ctx, `DELETE FROM space_members WHERE space_id = ? AND user_id = ?`, spaceID, userID); err != nil {
 		return before, after, err
 	}
+	if err := hideInvites(ctx, q, spaceID, "", userID); err != nil {
+		return before, after, err
+	}
 	// The same person's favourites and drafts in the space stay with the
 	// person (they are restored with them); counted for the next owner.
 	if err := settleOwner(ctx, q, spaceID); err != nil {
@@ -808,6 +811,7 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM page_openers WHERE user_id = ?`,
 		`DELETE FROM page_shares WHERE user_id = ?`,
 		`UPDATE page_shares SET shared_by = '' WHERE shared_by = ?`,
+		`DELETE FROM share_invites WHERE invited_by = ? AND page_id = ''`, // a space's go with who sent them
 		`UPDATE share_invites SET invited_by = '' WHERE invited_by = ?`,
 		`DELETE FROM person_blocks WHERE user_id = ?`,
 		`DELETE FROM person_blocks WHERE blocked = ?`,

@@ -653,6 +653,8 @@ var routeTable = []route{
 	{"GET", "/api/spaces/{space}/people", inSpace(perm.Members).always(), true, false, false, (*server).findSpacePeople},
 	{"PATCH", "/api/spaces/{space}/members/{user}", inSpace(perm.Members).always(), true, false, false, (*server).patchMember},
 	{"DELETE", "/api/spaces/{space}/members/{user}", inSpaceOrSelf(perm.Members).always(), true, false, false, (*server).removeMember},
+	{"DELETE", "/api/spaces/{space}/invited/{id}", inSpace(perm.Members).always(), true, false, false, (*server).withdrawAddress},
+	{"POST", "/api/spaces/{space}/invited/{id}/resend", inSpace(perm.Members).always(), true, false, false, (*server).resendAddress},
 
 	{"GET", "/api/spaces/{space}/remote", inSpace(perm.Manage).always(), true, false, false, (*server).getRemote},
 	{"POST", "/api/spaces/{space}/remote/key", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).remoteKey},

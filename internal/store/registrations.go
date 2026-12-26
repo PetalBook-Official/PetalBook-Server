@@ -168,8 +168,8 @@ const (
 	// proves the address (a copied link proves nothing about it).
 	TokenWelcome     = "welcome"
 	TokenWelcomeMail = "welcome_mail"
-	// TokenPrimaryClaim is the link of an address another account holds
-	// unverified that the person asked to make their primary one (PATCH
+	// TokenPrimaryClaim is the link of an address the person asked to make
+	// their primary one (PATCH
 	// /api/account): it has no row until the link is followed, and an account
 	// has one at a time (a new one replaces the earlier).
 	TokenPrimaryClaim = "claim_primary"
@@ -193,6 +193,24 @@ func ReplaceEmailToken(ctx context.Context, q Q, t EmailToken) error {
 	_, err = q.Exec(ctx, `INSERT INTO email_tokens(hash, kind, user_id, email, created, expires, used) VALUES (?, ?, ?, ?, ?, ?, 0)`,
 		t.Hash, t.Kind, t.UserID, t.Email, ms(t.Created), ms(t.Expires))
 	return err
+}
+
+// RenewEmailToken starts the time of the person's waiting link of a kind and
+// address again, the link itself unchanged; false when none waits.
+func RenewEmailToken(ctx context.Context, q Q, userID, kind, email string, now, expires time.Time) (bool, error) {
+	return MoveEmailToken(ctx, q, userID, kind, email, kind, email, now, expires)
+}
+
+// MoveEmailToken is RenewEmailToken for a link that is to be of the kind toKind
+// from now on, for toEmail: another spelling of the same mailbox.
+func MoveEmailToken(ctx context.Context, q Q, userID, kind, email, toKind, toEmail string, now, expires time.Time) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE email_tokens SET kind = ?, email = ?, created = ?, expires = ? WHERE user_id = ? AND kind = ? AND email = ? AND used = 0 AND expires > ?`,
+		toKind, toEmail, ms(now), ms(expires), userID, kind, email, ms(now))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // FindEmailToken returns the token with this hash if it is of the kind, unused
@@ -289,7 +307,7 @@ func CountEmailTokens(ctx context.Context, q Q, userID, kind string, now time.Ti
 }
 
 // EmailClaim is a verification link of an address the account has no row for:
-// the claim of an address another account holds unverified.
+// an address that waits to be added.
 type EmailClaim struct {
 	Email   string
 	Created time.Time

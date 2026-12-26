@@ -476,17 +476,19 @@ func (s *server) patchAccount(c *call) {
 		return
 	}
 	u, pending, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, req.Lang, langOf(c, ""), s.auth.ClientAddr(c.r))
+	if u != nil {
+		// Also when the link could not be sent: the names were stored.
+		s.flagPersonNames(*u, old.Name, old.Username)
+	}
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	s.flagPersonNames(*u, old.Name, old.Username)
 	if req.Email != nil && pending == "" && u.Email != old.Email {
 		// The verified old address is told, with no link in the note.
-		s.auth.NoteEmailChange(old, langOf(c, ""), s.auth.ClientAddr(c.r))
+		s.auth.NoteEmailChange(old, langOf(c, ""))
 	}
-	// EmailPending is an address that waits for its link (another account holds
-	// it without having proved it); the account keeps its own until then.
+	// EmailPending is an address that waits for its link; the account keeps its own until then.
 	writeJSON(c.w, http.StatusOK, struct {
 		User         userResp `json:"user"`
 		EmailPending string   `json:"emailPending,omitempty"`
@@ -730,7 +732,7 @@ func (s *server) patchUser(c *call) {
 	// administrator vouched for it the new one is sent the link that proves it.
 	verification := ""
 	if before != nil && u.Email != before.Email {
-		s.auth.NoteEmailChange(*before, langOf(c, ""), s.auth.ClientAddr(c.r))
+		s.auth.NoteEmailChange(*before, langOf(c, ""))
 		if u.Email != "" && !u.EmailVerified {
 			switch err := s.auth.RequestEmailVerify(c.r.Context(), *u, langOf(c, ""), s.auth.ClientAddr(c.r)); {
 			case err == nil:

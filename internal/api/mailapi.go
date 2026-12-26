@@ -33,6 +33,7 @@ var mailRoutes = []route{
 	{"POST", "/api/account/emails/primary", signedIn.on(settings.AccountsMultipleEmails), true, false, false, (*server).accountEmailPrimary},
 	{"DELETE", "/api/account/emails/{email}", signedIn.on(settings.AccountsMultipleEmails), true, false, false, (*server).accountEmailRemove},
 	{"POST", "/api/email/confirm", public.always(), true, false, false, (*server).emailConfirm},
+	{"POST", "/api/mail/stop", public.always(), true, false, false, (*server).mailStop},
 
 	{"POST", "/api/password/forgot", public.always(), true, false, false, (*server).passwordForgot},
 	{"POST", "/api/password/reset/check", public.always(), true, false, false, (*server).passwordResetCheck},
@@ -479,6 +480,32 @@ func (s *server) emailConfirm(c *call) {
 		return
 	}
 	if err := s.auth.ConfirmEmail(c.r.Context(), req.Token, s.auth.ClientAddr(c.r)); err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	c.w.WriteHeader(http.StatusNoContent)
+}
+
+// mailStop stops the mail of invitations to the address of a token, or allows it
+// again. A token that is not good is answered alike.
+func (s *server) mailStop(c *call) {
+	var req struct {
+		Token string `json:"token"`
+		Stop  *bool  `json:"stop"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if req.Stop == nil {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Stop is true or false.")
+		return
+	}
+	ctx := c.r.Context()
+	err := s.auth.AllowPublic(ctx, s.auth.ClientAddr(c.r))
+	if err == nil {
+		err = s.auth.StopInviteMail(ctx, req.Token, *req.Stop)
+	}
+	if err != nil {
 		s.fail(c.w, err)
 		return
 	}

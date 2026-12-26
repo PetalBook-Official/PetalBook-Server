@@ -105,6 +105,8 @@ var allowedOverQuota = map[string]bool{
 	"POST /api/spaces/{space}/members/batch":                                  true,
 	"PATCH /api/spaces/{space}/members/{user}":                                true,
 	"DELETE /api/spaces/{space}/members/{user}":                               true,
+	"DELETE /api/spaces/{space}/invited/{id}":                                 true,
+	"POST /api/spaces/{space}/invited/{id}/resend":                            true,
 	"POST /api/spaces/{space}/remote/key":                                     true,
 	"PUT /api/spaces/{space}/remote":                                          true, // to storage that is not counted is a way out
 	"POST /api/spaces/{space}/remote/job/retry":                               true, // the same connection again

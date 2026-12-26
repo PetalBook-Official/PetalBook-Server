@@ -212,11 +212,15 @@ func (s *Service) InviteMany(ctx context.Context, actor store.User, access authz
 		if sender == "" {
 			continue
 		}
-		key, ok := store.EmailKey(invs[i].Email)
-		if !ok {
-			key = invs[i].Email
+		if _, ok := s.mailCaps.TakeAll(ratelimit.Cost{Key: "bulk:" + actor.ID, Limit: MailBulkPerHour}); !ok {
+			out[i].Mail = MailLimited
+			continue
 		}
-		if _, ok := s.mailCaps.TakeAll(ratelimit.Cost{Key: "to:" + key, Limit: mailCapPerAddress}, ratelimit.Cost{Key: "bulk:" + actor.ID, Limit: MailBulkPerHour}); !ok {
+		// The limits of an address are of invitations alone: "limited" says nothing of an account.
+		if ok, err := s.takeInviteMail(ctx, actor.ID, invs[i].Email); err != nil {
+			s.log.Warn("could not count the mail of an invitation; its link is handed over", "error", err)
+			continue
+		} else if !ok {
 			out[i].Mail = MailLimited
 			continue
 		}

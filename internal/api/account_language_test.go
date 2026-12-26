@@ -102,7 +102,7 @@ func TestMailIsInThePersonsLanguageThenTheRequestsThenTheDefault(t *testing.T) {
 		enableMail(t, root, srv)
 		chinese := func(subject string) bool { return strings.Contains(subject, "确认") }
 		c := a.addUser("tang", pw, "member")
-		c.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
+		c.unproved("tang@example.test")
 		send := func(hdr ...string) string {
 			t.Helper()
 			a.clock.Advance(2 * time.Hour) // the address's hourly allowance
@@ -254,7 +254,7 @@ func TestTheForgotMailFallsBackToTheOrganisationsDefault(t *testing.T) {
 		f := newDomFx(t, a)
 		enableMail(t, f.root, srv)
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/language.default", map[string]any{"value": "zh-CN"}).want(t, 200, "")
-		f.admB.do("PATCH", "/api/account", map[string]any{"email": "adm-b@example.test"}).want(t, 200, "")
+		f.admB.unproved("adm-b@example.test")
 		f.admB.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 		tok := srv.Wait(1)[0].Token(t)
 		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")

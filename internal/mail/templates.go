@@ -16,8 +16,11 @@ const (
 	// KindEmailClaimPrimary is the same for an address the person asked to make their primary one (the
 	// address they sign in with); Vars.Replaces says that it takes the place of the current one.
 	KindEmailClaimPrimary = "email_claim_primary"
-	KindRegister          = "register"
-	KindRegisterDup       = "register_exists"
+	// KindEmailHeld tells an address somebody asked to add to an account that another account has it:
+	// no link, and no name of either.
+	KindEmailHeld   = "email_held"
+	KindRegister    = "register"
+	KindRegisterDup = "register_exists"
 	// KindRegisterOrg confirms a registration that makes an organisation;
 	// KindRegisterOrgRefused says that none was made (a cap was reached).
 	KindRegisterOrg        = "register_org"
@@ -78,17 +81,19 @@ const (
 	// organisation they are in (Vars.Org), changed and must be agreed to again
 	// (5.14). A notice with no link.
 	KindTermsChanged = "terms_changed"
-	// KindPageInvite tells an address that a page was shared with it (Vars.Name and
-	// Username of who did, Vars.Title, Vars.Email). Its link is the page's address,
+	// KindSpaceInvite tells an address that it was invited to a space, and
+	// KindPageInvite that a page was shared with it (Vars.Name and Username of who
+	// did, Email, Register, Stop): invitations.go. Their link is a plain address,
 	// which opens nothing by itself.
-	KindPageInvite = "page_invite"
+	KindSpaceInvite = "space_invite"
+	KindPageInvite  = "page_invite"
 )
 
 // Kinds is every kind of message, for the code that classifies them.
-var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
+var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindEmailHeld, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindWelcome, KindTest, KindEmergencySignin,
-	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindSignInCode, KindSignUpCode, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged, KindPageInvite}
+	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindSignInCode, KindSignUpCode, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged, KindSpaceInvite, KindPageInvite}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -97,8 +102,8 @@ type Vars struct {
 	Username string
 	Org      string // the name of the organisation a registration makes or joins
 	Email    string
-	Title    string // page_invite: the page's
-	Edit     bool   // page_invite: to edit it, not only to read
+	Register bool   // space_invite, page_invite: anybody can make an account here
+	Stop     string // space_invite, page_invite: the link that stops such mail to the address
 	Link     string
 	Links    []Link // reset: one per account sharing the address
 	Provider string // "sign in with {provider}"
@@ -165,6 +170,8 @@ type body struct {
 	linkLabel string
 	links     []Link
 	foot      string
+	// stop is a link after foot with words of its own.
+	stop, stopLabel string
 }
 
 // Render builds a message of the kind in the language.
@@ -189,6 +196,10 @@ func Render(kind, lang string, v Vars) Message {
 	if b.foot != "" {
 		text.WriteString(b.foot + "\n")
 		ht.WriteString(`<p style="color:#666">` + html.EscapeString(b.foot) + "</p>\n")
+	}
+	if b.stop != "" {
+		text.WriteString(b.stopLabel + ": " + b.stop + "\n")
+		ht.WriteString(`<p style="color:#666"><a href="` + html.EscapeString(b.stop) + `" style="color:#666">` + html.EscapeString(b.stopLabel) + "</a></p>\n")
 	}
 	return Message{Subject: b.subject, Text: text.String(), HTML: "<!doctype html><html><body>\n" + ht.String() + "</body></html>"}
 }
@@ -239,6 +250,8 @@ func en(kind string, v Vars) body {
 			what = "it replaces the current address of that account as the one you sign in with and where notices go"
 		}
 		return body{subject: "Confirm this as the address of an account", paras: []string{fmt.Sprintf("Someone asked to make %s the primary address of the account %s on %s. Follow this link to confirm that it is yours: %s, and if another account has it without having confirmed it, it is moved away from that account. It works once and for %d hours.", v.Email, account(v), v.Site, what, v.Hours)}, link: v.Link, foot: ignore}
+	case KindEmailHeld:
+		return body{subject: "This address is already in use", paras: []string{fmt.Sprintf("Someone asked to add %s to an account on %s. The address already belongs to an account there, so nothing was changed and no link was made. If this was you, sign in to the account that has the address, or remove the address from that account first.", v.Email, v.Site)}, foot: ignore}
 	case KindRegister:
 		return body{subject: "Confirm your registration", paras: []string{fmt.Sprintf("Follow this link to finish making your account on %s. It works once and for %d hours.", v.Site, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterOrg:
@@ -312,22 +325,12 @@ func en(kind string, v Vars) body {
 			of = "the terms of the organization " + v.Org + " on " + v.Site
 		}
 		return body{subject: "The terms changed on " + v.Site, paras: []string{fmt.Sprintf("%s changed. The next time you open %s you will be asked to read them and agree again before you go on. Nothing else is needed now.", capitalize(of), v.Site)}}
-	case KindPageInvite:
-		title, what := v.Title, "read"
-		if title == "" {
-			title = "Untitled"
-		}
-		if v.Edit {
-			what = "read and edit"
-		}
-		return body{subject: fmt.Sprintf("%s shared %q with you", v.Name, title), paras: []string{
-			fmt.Sprintf("%s shared the page %q on %s with you. You can %s it.", account(v), title, v.Site, what),
-			fmt.Sprintf("To open it, sign in with an account that has the address %s.", v.Email)}, link: v.Link, linkLabel: "Open the page",
-			foot: "If you were not expecting this, you can ignore this message."}
+	case KindSpaceInvite, KindPageInvite:
+		return invitationEN(kind, v)
 	case KindEmailChanged:
 		return body{subject: "The email address of your account was changed", paras: []string{fmt.Sprintf("The email address of your account on %s was changed. If this was not you, tell an administrator.", v.Site)}}
 	case KindEmailAdded:
-		return body{subject: "An email address was added to your account", paras: []string{fmt.Sprintf("%s was added to your account on %s. It counts once the link sent to it is followed. If this was not you, remove it and change your password.", v.Email, v.Site)}}
+		return body{subject: "An email address is being added to your account", paras: []string{fmt.Sprintf("A request was made to add %s to your account on %s. It is added once the link sent to it is followed. If this was not you, cancel the request on your profile page and change your password.", v.Email, v.Site)}}
 	case KindEmailRemoved:
 		return body{subject: "An email address was removed from your account", paras: []string{fmt.Sprintf("%s was removed from your account on %s. If this was not you, tell an administrator.", v.Email, v.Site)}}
 	case KindEmailPrimary:
@@ -357,6 +360,8 @@ func zh(kind string, v Vars) body {
 			what = "它会取代该账号现在的邮箱，成为登录用的主邮箱，通知也发到这里"
 		}
 		return body{subject: "确认这个邮箱作为账号的主邮箱", paras: []string{fmt.Sprintf("有人要把 %s 设为 %s 上账号 %s 的主邮箱。点开下面的链接确认它是你的：%s；如果另一个账号持有它但没有确认过，它会从那个账号移走。链接只能用一次，%d 小时内有效。", v.Email, v.Site, account(v), what, v.Hours)}, link: v.Link, foot: ignore}
+	case KindEmailHeld:
+		return body{subject: "这个邮箱已被使用", paras: []string{fmt.Sprintf("有人要把 %s 添加到 %s 上的一个账号。该邮箱已经属于那里的一个账号，因此没有任何改动，也没有生成链接。如果是你本人操作，请登录持有该邮箱的账号，或先将邮箱从该账号删除。", v.Email, v.Site)}, foot: ignore}
 	case KindRegister:
 		return body{subject: "确认你的注册", paras: []string{fmt.Sprintf("点开下面的链接，完成在 %s 上创建账号。链接只能用一次，%d 小时内有效。", v.Site, v.Hours)}, link: v.Link, foot: ignore}
 	case KindRegisterOrg:
@@ -429,22 +434,12 @@ func zh(kind string, v Vars) body {
 			of = v.Site + " 上组织「" + v.Org + "」的服务条款"
 		}
 		return body{subject: v.Site + " 的条款有变更", paras: []string{fmt.Sprintf("%s有变更。下次打开 %s 时，需要先阅读并重新同意才能继续使用。现在不需要做别的。", of, v.Site)}}
-	case KindPageInvite:
-		title, what := v.Title, "阅读"
-		if title == "" {
-			title = "无标题"
-		}
-		if v.Edit {
-			what = "阅读和编辑"
-		}
-		return body{subject: fmt.Sprintf("%s 与你共享了「%s」", v.Name, title), paras: []string{
-			fmt.Sprintf("%s 与你共享了 %s 上的页面「%s」，你可以%s。", account(v), v.Site, title, what),
-			fmt.Sprintf("打开页面需要登录持有邮箱地址 %s 的账号。", v.Email)}, link: v.Link, linkLabel: "打开页面",
-			foot: "如果你没有预期这封邮件，忽略即可。"}
+	case KindSpaceInvite, KindPageInvite:
+		return invitationZH(kind, v)
 	case KindEmailChanged:
 		return body{subject: "你账号的邮箱地址被改了", paras: []string{fmt.Sprintf("你在 %s 上的账号的邮箱地址被改了。如果不是你本人，请告诉管理员。", v.Site)}}
 	case KindEmailAdded:
-		return body{subject: "你的账号添加了一个邮箱", paras: []string{fmt.Sprintf("%s 被添加到你在 %s 上的账号。点开发到它的链接后它才生效。如果不是你本人，请删掉它并修改密码。", v.Email, v.Site)}}
+		return body{subject: "有一个邮箱正在添加到你的账号", paras: []string{fmt.Sprintf("有请求要把 %s 添加到你在 %s 上的账号。点开发到它的链接后才会添加。如果不是你本人，请在个人资料页撤销该请求并修改密码。", v.Email, v.Site)}}
 	case KindEmailRemoved:
 		return body{subject: "你的账号删掉了一个邮箱", paras: []string{fmt.Sprintf("%s 已从你在 %s 上的账号删除。如果不是你本人，请告诉管理员。", v.Email, v.Site)}}
 	case KindEmailPrimary:

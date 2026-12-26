@@ -577,7 +577,7 @@ func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *ten
 		}
 		sp = append(sp, o)
 	}
-	open, err := store.ListInvitesOfPerson(ctx, q, u.ID, store.MaxSpaceInvites)
+	open, err := store.ListInvitesOfPerson(ctx, q, u.ID, store.MaxSpaceInvites, m.opt.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -587,6 +587,7 @@ func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *ten
 		Role    string `json:"role"`
 		By      string `json:"by"`
 		Created string `json:"created"`
+		Email   string `json:"email,omitempty"`
 	}
 	inv := []inviteOut{}
 	var sets map[string]store.SpaceRoleDef
@@ -602,7 +603,7 @@ func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *ten
 				role = n
 			}
 		}
-		inv = append(inv, inviteOut{i.SpaceID, i.SpaceName, role, i.By.Username, rfc(time.UnixMilli(i.Created))})
+		inv = append(inv, inviteOut{i.SpaceID, i.SpaceName, role, i.By.Username, rfc(time.UnixMilli(i.Created)), i.Email})
 	}
 	return map[string]any{
 		"personalHome":  map[string]any{"role": u.Role, "groups": home},

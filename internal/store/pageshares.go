@@ -20,6 +20,9 @@ const (
 	// InviteMaxSends how many there are at most.
 	InviteResendAfter = 10 * time.Minute
 	InviteMaxSends    = 5
+	// MaxPageInvitesListed bounds the invitations a page lists (sharing.peoplePerPage
+	// is at most that; ended ones are beside them).
+	MaxPageInvitesListed = 1000
 )
 
 func pageRole(edit bool) string {
@@ -85,10 +88,15 @@ func SetPageShareRole(ctx context.Context, q Q, spaceID, pageID, userID string, 
 	return oneRow(res, err)
 }
 
-// DropPageShare takes a person off a page; ErrNotFound for one who is not on it.
+// DropPageShare takes a person off a page, and what was sent to their addresses
+// meanwhile is no way back (hideInvites); ErrNotFound for one who is not on it. Call
+// it inside Tx.
 func DropPageShare(ctx context.Context, q Q, spaceID, pageID, userID string) error {
 	res, err := q.Exec(ctx, `DELETE FROM page_shares WHERE space_id = ? AND page_id = ? AND user_id = ?`, spaceID, pageID, userID)
-	return oneRow(res, err)
+	if err := oneRow(res, err); err != nil {
+		return err
+	}
+	return hideInvites(ctx, q, spaceID, pageID, userID)
 }
 
 // KeepPage makes the row of page_sharing the people of a page hang on, or brings
@@ -109,8 +117,14 @@ func CountPagePeople(ctx context.Context, q Q, spaceID, pageID string, now time.
 }
 
 // dropSharesIn takes the person's name off the pages of the organisation's
-// spaces.
+// spaces, and hides the invitations of their addresses to those pages, as
+// DropPageShare does.
 func dropSharesIn(ctx context.Context, q Q, tenant, userID string) error {
+	if _, err := q.Exec(ctx, `UPDATE share_invites SET declined = 1 WHERE declined = 0 AND email_key IN `+holdsKeys+`
+		AND EXISTS (SELECT 1 FROM page_shares n JOIN spaces s ON s.id = n.space_id
+			WHERE n.space_id = share_invites.space_id AND n.page_id = share_invites.page_id AND n.user_id = ? AND s.tenant_id = ?)`, userID, userID, tenant); err != nil {
+		return err
+	}
 	_, err := q.Exec(ctx, `DELETE FROM page_shares WHERE user_id = ? AND space_id IN (SELECT id FROM spaces WHERE tenant_id = ?)`, userID, tenant)
 	return err
 }
@@ -156,12 +170,13 @@ type ShareInvite struct {
 	Edit                bool
 	By                  string // who invited
 	ByID, ByName        string // their account and its name now, "" when it is gone
+	ByUsername          string
 	Created, Expires    int64
 	Sent, Sends         int64
 	Declined            bool
 }
 
-const shareInviteFrom = `SELECT i.id, i.space_id, i.page_id, i.email, i.email_key, i.role, i.invited_by, COALESCE(b.id, ''), COALESCE(b.name, ''), i.created, i.expires, i.sent, i.sends, i.declined
+const shareInviteFrom = `SELECT i.id, i.space_id, i.page_id, i.email, i.email_key, i.role, i.invited_by, COALESCE(b.id, ''), COALESCE(b.name, ''), COALESCE(b.username, ''), i.created, i.expires, i.sent, i.sends, i.declined
 	FROM share_invites i LEFT JOIN users b ON b.id = i.invited_by AND b.deleted_at IS NULL `
 
 func shareInvites(ctx context.Context, q Q, where string, args ...any) ([]ShareInvite, error) {
@@ -175,7 +190,7 @@ func shareInvites(ctx context.Context, q Q, where string, args ...any) ([]ShareI
 		var i ShareInvite
 		var role string
 		var declined int64
-		if err := rows.Scan(&i.ID, &i.SpaceID, &i.PageID, &i.Email, &i.EmailKey, &role, &i.By, &i.ByID, &i.ByName, &i.Created, &i.Expires, &i.Sent, &i.Sends, &declined); err != nil {
+		if err := rows.Scan(&i.ID, &i.SpaceID, &i.PageID, &i.Email, &i.EmailKey, &role, &i.By, &i.ByID, &i.ByName, &i.ByUsername, &i.Created, &i.Expires, &i.Sent, &i.Sends, &declined); err != nil {
 			return nil, err
 		}
 		i.Edit, i.Declined = role == OrgRoleEditor, declined != 0
@@ -186,7 +201,7 @@ func shareInvites(ctx context.Context, q Q, where string, args ...any) ([]ShareI
 
 // ListPageInvites are the invitations of a page, the last one first.
 func ListPageInvites(ctx context.Context, q Q, spaceID, pageID string) ([]ShareInvite, error) {
-	return shareInvites(ctx, q, `WHERE i.space_id = ? AND i.page_id = ? ORDER BY i.created DESC, i.id DESC`, spaceID, pageID)
+	return shareInvites(ctx, q, `WHERE i.space_id = ? AND i.page_id = ? ORDER BY i.created DESC, i.id DESC LIMIT ?`, spaceID, pageID, MaxPageInvitesListed)
 }
 
 // GetPageInvite is one of them; ErrNotFound for one that is not of the page.
@@ -241,7 +256,7 @@ func DropPageInvite(ctx context.Context, q Q, spaceID, pageID, id string) error 
 	return oneRow(res, err)
 }
 
-// SendPageInvite counts a mail of an invitation; false, and nothing counted,
+// SendPageInvite counts a mail of an invitation, to a page or a space; false, and nothing counted,
 // when there was one a moment ago, there were InviteMaxSends, or it has ended.
 func SendPageInvite(ctx context.Context, q Q, id string, now time.Time) (bool, error) {
 	res, err := q.Exec(ctx, `UPDATE share_invites SET sent = ?, sends = sends + 1 WHERE id = ? AND sends < ? AND sent <= ? AND expires > ?`,
@@ -267,26 +282,21 @@ func notSilenced(t string) string {
 			WHERE s.id = ` + t + `.space_id AND s.personal_of IS NULL AND s.tenant_id <> '` + DefaultTenantID + `' AND m.user_id = ? AND m.state = 'active'))`
 }
 
-// SilencedAt says whether the account that holds the address (EmailKey) verified
-// has blocked by: nothing is sent there then, and by is not told.
-func SilencedAt(ctx context.Context, q Q, key, by string) (bool, error) {
-	var n int
-	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM user_emails e JOIN person_blocks b ON b.user_id = e.user_id AND b.blocked = ?
-		WHERE e.email_key = ? AND e.email_key <> '' AND e.verified = 1 AND e.verified_by <> '`+VerifiedByTenantAdmin+`'`, by, key).Scan(&n)
-	return n > 0, err
-}
-
 // InviteFor is the invitation to the page that waits for an address the person
 // holds verified, and that they did not decline; ErrNotFound for none, and for one
 // of somebody they blocked (notSilenced).
 func InviteFor(ctx context.Context, q Q, spaceID, pageID, userID string, now time.Time) (ShareInvite, error) {
-	return oneInvite(shareInvites(ctx, q, `WHERE i.space_id = ? AND i.page_id = ? AND i.expires > ? AND i.declined = 0 AND i.email_key IN `+holdsKeys+` AND `+notSilenced("i")+` ORDER BY i.created DESC, i.id DESC LIMIT 1`,
-		spaceID, pageID, ms(now), userID, userID, userID))
+	return oneInvite(shareInvites(ctx, q, `WHERE i.space_id = ? AND i.page_id = ? AND i.expires > ? AND i.declined = 0 AND i.email_key IN `+holdsKeys+` AND `+notSilenced("i")+`
+		AND NOT EXISTS (SELECT 1 FROM page_shares n WHERE n.space_id = i.space_id AND n.page_id = i.page_id AND n.user_id = ?)
+		ORDER BY i.created DESC, i.id DESC LIMIT 1`, spaceID, pageID, ms(now), userID, userID, userID, userID))
 }
 
-// InvitesFor are all of these the person has, the last first, at most limit.
+// InvitesFor are all of these the person has, the last first, at most limit;
+// none for a page they are on by name, which is not offered to them.
 func InvitesFor(ctx context.Context, q Q, userID string, now time.Time, limit int) ([]ShareInvite, error) {
-	return shareInvites(ctx, q, `WHERE i.page_id <> '' AND i.expires > ? AND i.declined = 0 AND i.email_key IN `+holdsKeys+` AND `+notSilenced("i")+` ORDER BY i.created DESC, i.id DESC LIMIT ?`, ms(now), userID, userID, userID, limit)
+	return shareInvites(ctx, q, `WHERE i.page_id <> '' AND i.expires > ? AND i.declined = 0 AND i.email_key IN `+holdsKeys+` AND `+notSilenced("i")+`
+		AND NOT EXISTS (SELECT 1 FROM page_shares n WHERE n.space_id = i.space_id AND n.page_id = i.page_id AND n.user_id = ?)
+		ORDER BY i.created DESC, i.id DESC LIMIT ?`, ms(now), userID, userID, userID, userID, limit)
 }
 
 // DeclineInvites hides the invitations to the page from the person.
@@ -295,11 +305,14 @@ func DeclineInvites(ctx context.Context, q Q, spaceID, pageID, userID string) er
 	return err
 }
 
-// TakeInvites deletes the invitations to the page for the addresses the person
-// holds: they are on it now.
-func TakeInvites(ctx context.Context, q Q, spaceID, pageID, userID string) error {
-	_, err := q.Exec(ctx, `DELETE FROM share_invites WHERE space_id = ? AND page_id = ? AND email_key IN `+holdsKeys, spaceID, pageID, userID)
-	return err
+// TakeInvite ends the invitation a person accepted: that row goes, and those to
+// other addresses of theirs are not shown to them any more and go on waiting for
+// who shares, since a row that vanished would say whose the address is.
+func TakeInvite(ctx context.Context, q Q, spaceID, pageID, userID, id string) error {
+	if _, err := q.Exec(ctx, `DELETE FROM share_invites WHERE id = ? AND space_id = ? AND page_id = ?`, id, spaceID, pageID); err != nil {
+		return err
+	}
+	return hideInvites(ctx, q, spaceID, pageID, userID)
 }
 
 // --- the address the others see ------------------------------------------------------
@@ -358,6 +371,9 @@ func ShownEmails(ctx context.Context, q Q, tenant string, users []string) (map[s
 		names = append(names, d)
 	}
 	slices.Sort(names)
+	if len(names) == 0 && len(users) > 0 {
+		names = []string{""} // asked also of people with no address, so that they take as long
+	}
 	for chunk := range slices.Chunk(names, 200) {
 		args := make([]any, len(chunk))
 		for i, d := range chunk {
@@ -464,10 +480,15 @@ func ColleagueByEmail(ctx context.Context, q Q, tenant, key string) (Colleague, 
 	if err != nil {
 		return Colleague{}, err
 	}
+	// The same statements whether a member has the address: one with a hidden address
+	// is told by nothing from an address nobody has.
+	if len(l) == 0 {
+		l = []Colleague{{}}
+	}
 	if err := fillEmails(ctx, q, tenant, l); err != nil {
 		return Colleague{}, err
 	}
-	if len(l) == 1 && storedEmailKey(l[0].Email) == key {
+	if len(l) == 1 && l[0].ID != "" && storedEmailKey(l[0].Email) == key {
 		return l[0], nil
 	}
 	return Colleague{}, ErrNotFound
