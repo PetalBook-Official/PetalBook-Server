@@ -587,7 +587,7 @@ func ClaimTodo(ctx context.Context, q Q, id string, seen, now time.Time, c TodoC
 type TodoPerson struct {
 	// Disabled or Deleted: nothing is sent to them.
 	Disabled, Deleted bool
-	// Leaving: they asked for their account to be deleted and the deletion waits (account_deletions). No email goes to
+	// Leaving: the deletion of their account waits (account_deletions). No email goes to
 	// them: its link leads to a sign-in, and signing in cancels the deletion.
 	Leaving bool
 	// Email is the primary address; Verified says it counts (a provider vouched for it, or an administrator, or the

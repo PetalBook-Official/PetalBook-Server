@@ -489,7 +489,12 @@
     "title": "删除已取消",
     "paragraph": "由于你已登录，你在 {site} 上账号 {account} 的计划删除已取消，账号保持不变。",
     "paragraph2": "申请删除时撤销的 API 令牌和应用访问权限仍处于撤销状态。如有需要，请重新创建。",
-    "footer": "如果登录的不是你本人，请修改密码。"
+    "footer": "如果登录的不是你本人，请修改密码。",
+    "apple": {
+      "subject": "你的账号删除已取消",
+      "title": "删除已取消",
+      "paragraph": "你在 {site} 上的账号 {account} 因“通过 Apple 登录”被终止而计划删除。由于该账号已可重新登录，删除已取消，账号保持不变。"
+    }
   },
   "account_deletion_blocked": {
     "subject": "你的账号未能删除",

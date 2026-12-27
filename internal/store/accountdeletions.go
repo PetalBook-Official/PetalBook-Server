@@ -1,8 +1,8 @@
 package store
 
 // A person's deletion of their own account (docs/api.md, "Deleting your own
-// account"): the row of account_deletions that says it is asked for, until it is
-// carried out or canceled. Each statement is one indexed read or write.
+// account"), and the one that follows when Apple ends their only way in: the row
+// of account_deletions that says it waits, until it is carried out or canceled. Each statement is one indexed read or write.
 
 import (
 	"context"
@@ -12,27 +12,42 @@ import (
 	"time"
 )
 
-// AccountDeletion is a deletion a person asked for.
+// DeletionByApple is the cause of a deletion that no person asked for: Apple said that they ended Sign in with
+// Apple, which was their only way in.
+const DeletionByApple = "apple"
+
+// AppleDeletionDays is how long that one waits (the owner's decision: the person did not ask it of this server and may
+// not hear of it, so it waits longer than one they asked for).
+const AppleDeletionDays = 30
+
+func appleDeletionDue(now time.Time) time.Time { return now.Add(AppleDeletionDays * 24 * time.Hour) }
+
+// DeletionOnHold is AccountDeletion.Blocked while Sign in with Apple does not work here (HoldAppleDeletions).
+const DeletionOnHold = "apple_off"
+
+// AccountDeletion is a deletion that waits for its day.
 type AccountDeletion struct {
 	UserID string
-	// Asked is when it was asked for; Due when it is carried out; Next when the
+	// Cause is why: "" when the person asked for it, or DeletionByApple.
+	Cause string
+	// Asked is when it was asked for (when the person ended it at Apple); Due when it is carried out; Next when the
 	// server tries next.
 	Asked, Due, Next time.Time
 	// Started is when the attempt under way began (zero while none is).
 	Started time.Time
-	// Blocked is why the last attempt was refused ("" for none).
+	// Blocked is why the last attempt was refused ("" for none), or that it is on hold.
 	Blocked string
 	// The mail that says it is done: the address, the name, the username and the language, copied when an
 	// attempt begins.
 	MailTo, MailName, MailUser, MailLang string
 }
 
-const accountDeletionCols = `user_id, asked, due, next, started, blocked, mail_to, mail_name, mail_user, mail_lang`
+const accountDeletionCols = `user_id, cause, asked, due, next, started, blocked, mail_to, mail_name, mail_user, mail_lang`
 
 func scanAccountDeletion(sc interface{ Scan(...any) error }) (*AccountDeletion, error) {
 	var d AccountDeletion
 	var asked, due, next, started int64
-	if err := sc.Scan(&d.UserID, &asked, &due, &next, &started, &d.Blocked, &d.MailTo, &d.MailName, &d.MailUser, &d.MailLang); err != nil {
+	if err := sc.Scan(&d.UserID, &d.Cause, &asked, &due, &next, &started, &d.Blocked, &d.MailTo, &d.MailName, &d.MailUser, &d.MailLang); err != nil {
 		return nil, mapNoRows(err)
 	}
 	d.Asked, d.Due, d.Next = fromMS(asked), fromMS(due), fromMS(next)
@@ -48,7 +63,7 @@ func scanAccountDeletion(sc interface{ Scan(...any) error }) (*AccountDeletion, 
 // changed).
 func ScheduleAccountDeletion(ctx context.Context, q Q, userID string, now, due time.Time) error {
 	res, err := q.Exec(ctx, `INSERT INTO account_deletions(user_id, asked, due, next) VALUES (?, ?, ?, ?)
-		ON CONFLICT (user_id) DO UPDATE SET asked = excluded.asked, due = excluded.due, next = excluded.next, blocked = ''
+		ON CONFLICT (user_id) DO UPDATE SET asked = excluded.asked, due = excluded.due, next = excluded.next, blocked = '', cause = ''
 		WHERE account_deletions.started = 0`, userID, ms(now), ms(due), ms(due))
 	if err != nil {
 		return err
@@ -59,6 +74,51 @@ func ScheduleAccountDeletion(ctx context.Context, q Q, userID string, now, due t
 	return nil
 }
 
+// RestartAppleDeletion gives a person whose deletion Apple caused all its days again: they could not sign in for a
+// while, so they could not cancel it. An attempt under way ends. A deletion they asked for stays as it is.
+func RestartAppleDeletion(ctx context.Context, q Q, userID string, now time.Time) error {
+	due := ms(appleDeletionDue(now))
+	_, err := q.Exec(ctx, `UPDATE account_deletions SET due = ?, next = ?, started = 0, blocked = '' WHERE user_id = ? AND cause = ?`, due, due, userID, DeletionByApple)
+	return err
+}
+
+// HoldAppleDeletion is HoldAppleDeletions for one person.
+func HoldAppleDeletion(ctx context.Context, q Q, userID string, now time.Time) error {
+	due := ms(appleDeletionDue(now))
+	_, err := q.Exec(ctx, `UPDATE account_deletions SET due = ?, next = ?, started = 0, blocked = ? WHERE user_id = ? AND cause = ?`, due, due, DeletionOnHold, userID, DeletionByApple)
+	return err
+}
+
+// HoldAppleDeletions puts the deletions that Apple caused for the people of an Apple provider on hold, or (works) gives
+// those on hold all their days again: while its sign-in does not work here nobody can cancel. One that has begun goes
+// on. It says how many it changed. The table holds only the accounts that wait for their day.
+func HoldAppleDeletions(ctx context.Context, q Q, providerID string, works bool, now time.Time) (int64, error) {
+	due, set, was := ms(appleDeletionDue(now)), DeletionOnHold, `blocked <> ?`
+	if works {
+		set, was = "", `blocked = ?`
+	}
+	res, err := q.Exec(ctx, `UPDATE account_deletions SET due = ?, next = ?, blocked = ? WHERE cause = ? AND started = 0 AND `+was+`
+		AND EXISTS (SELECT 1 FROM linked_accounts l WHERE l.user_id = account_deletions.user_id AND l.provider_id = ? AND l.signin = 1)
+		AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = account_deletions.user_id AND u.delete_pending <> '' AND u.disabled = 1)`,
+		due, due, set, DeletionByApple, DeletionOnHold, providerID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// ScheduleAppleDeletion records that the account is to be deleted at due, since the person ended their only way in at
+// Apple (at). It says whether it did: a deletion that is there already stays as it is, whoever caused it.
+func ScheduleAppleDeletion(ctx context.Context, q Q, userID string, at, due time.Time) (bool, error) {
+	res, err := q.Exec(ctx, `INSERT INTO account_deletions(user_id, cause, asked, due, next) VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id) DO NOTHING`,
+		userID, DeletionByApple, ms(at), ms(due), ms(due))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
 // ErrDeletionStarted: the deletion of the account is being carried out.
 var ErrDeletionStarted = errors.New("the deletion of the account is under way")
 
@@ -67,8 +127,8 @@ func GetAccountDeletion(ctx context.Context, q Q, userID string) (*AccountDeleti
 	return scanAccountDeletion(q.QueryRow(ctx, `SELECT `+accountDeletionCols+` FROM account_deletions WHERE user_id = ?`, userID))
 }
 
-// AddressLeaving says whether the address is one of a person who asked for
-// their account to be deleted and whose deletion waits: one read by the unique
+// AddressLeaving says whether the address is one of a person whose account's
+// deletion waits: one read by the unique
 // index of the addresses.
 func AddressLeaving(ctx context.Context, q Q, email string) (bool, error) {
 	key, ok := EmailKey(email)
@@ -82,15 +142,14 @@ func AddressLeaving(ctx context.Context, q Q, email string) (bool, error) {
 }
 
 // CancelAccountDeletion deletes the person's deletion while no attempt of it is
-// under way, and says whether there was one (a sign-in cancels it): one write
-// by the primary key.
-func CancelAccountDeletion(ctx context.Context, q Q, userID string) (bool, error) {
-	res, err := q.Exec(ctx, `DELETE FROM account_deletions WHERE user_id = ? AND started = 0`, userID)
-	if err != nil {
-		return false, err
+// under way, and says whether there was one, and its cause (a sign-in cancels
+// it): one write by the primary key.
+func CancelAccountDeletion(ctx context.Context, q Q, userID string) (cause string, canceled bool, err error) {
+	err = q.QueryRow(ctx, `DELETE FROM account_deletions WHERE user_id = ? AND started = 0 RETURNING cause`, userID).Scan(&cause)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
 	}
-	n, _ := res.RowsAffected()
-	return n == 1, nil
+	return cause, err == nil, err
 }
 
 // DueAccountDeletions are, earliest first, at most limit people whose deletion
@@ -152,11 +211,17 @@ func FinishAccountDeletion(ctx context.Context, q Q, userID string) error {
 	return err
 }
 
-// AccountDeletionsDue are the due times of the deletions of the given people
-// who have one (the administration's list marks them): one read by the primary
+// DeletionMark is when an account is deleted, and why (AccountDeletion.Cause).
+type DeletionMark struct {
+	Due   time.Time
+	Cause string
+}
+
+// AccountDeletionsDue are the marks of the deletions of the given people who
+// have one (the administration's list marks them): one read by the primary
 // key.
-func AccountDeletionsDue(ctx context.Context, q Q, ids []string) (map[string]time.Time, error) {
-	out := map[string]time.Time{}
+func AccountDeletionsDue(ctx context.Context, q Q, ids []string) (map[string]DeletionMark, error) {
+	out := map[string]DeletionMark{}
 	if len(ids) == 0 {
 		return out, nil
 	}
@@ -164,18 +229,18 @@ func AccountDeletionsDue(ctx context.Context, q Q, ids []string) (map[string]tim
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := q.Query(ctx, `SELECT user_id, due FROM account_deletions WHERE user_id IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ")+`)`, args...)
+	rows, err := q.Query(ctx, `SELECT user_id, due, cause FROM account_deletions WHERE user_id IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ")+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id string
+		var id, cause string
 		var due int64
-		if err := rows.Scan(&id, &due); err != nil {
+		if err := rows.Scan(&id, &due, &cause); err != nil {
 			return nil, err
 		}
-		out[id] = fromMS(due)
+		out[id] = DeletionMark{fromMS(due), cause}
 	}
 	return out, rows.Err()
 }

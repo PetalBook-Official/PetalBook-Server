@@ -293,7 +293,7 @@ func DeleteRepoLink(ctx context.Context, q Q, providerID, userID, require string
 			return err
 		}
 		if _, err := q.Exec(ctx, `UPDATE linked_accounts SET access_enc = '', refresh_enc = '', access_expires = 0, refresh_expires = 0, renew_at = 0,
-			state = 'ok', version = version + 1 WHERE provider_id = ? AND user_id = ? AND signin = 1`, providerID, userID); err != nil {
+			state = 'ok', version = version + 1 WHERE provider_id = ? AND user_id = ? AND signin = 1 AND `+repoLinkSQL, providerID, userID); err != nil {
 			return err
 		}
 		if len(had) > 0 {
@@ -327,7 +327,8 @@ func holdsTokensOf(ctx context.Context, q Q, cond string, args ...any) ([]string
 
 // DeleteUserRepoLinks removes every repository link a person has (they are
 // being deleted; the rows would go with the person by cascade, this settles
-// the count of connected people first). The remotes that synced with their
+// the count of connected people first). What a link to Apple holds stays, to be
+// revoked at the purge. The remotes that synced with their
 // tokens lose access, as in DeleteRepoLink; it returns the spaces they are in.
 func DeleteUserRepoLinks(ctx context.Context, q Q, userID, require string, now time.Time) ([]string, error) {
 	var ids []string
@@ -340,7 +341,7 @@ func DeleteUserRepoLinks(ctx context.Context, q Q, userID, require string, now t
 			return err
 		}
 		if _, err := q.Exec(ctx, `UPDATE linked_accounts SET access_enc = '', refresh_enc = '', access_expires = 0, refresh_expires = 0, renew_at = 0,
-			state = 'ok', version = version + 1 WHERE user_id = ? AND signin = 1`, userID); err != nil {
+			state = 'ok', version = version + 1 WHERE user_id = ? AND signin = 1 AND `+repoLinkSQL, userID); err != nil {
 			return err
 		}
 		for _, p := range had {
@@ -406,7 +407,7 @@ type DueLinkCursor struct {
 func DueLinkRenewals(ctx context.Context, q Q, now time.Time, after DueLinkCursor, limit int) ([]RepoLink, error) {
 	ra := syncOrZero(after.RenewAt)
 	rows, err := q.Query(ctx, `SELECT `+repoLinkRead+` FROM linked_accounts
-		WHERE refresh_enc <> '' AND state = 'ok' AND renew_at > 0 AND renew_at <= ?
+		WHERE state = 'ok' AND renew_at > 0 AND renew_at <= ?
 		AND (renew_at > ? OR (renew_at = ? AND id > ?))
 		ORDER BY renew_at, id LIMIT ?`, ms(now), ra, ra, after.ID, limit)
 	if err != nil {
@@ -429,7 +430,7 @@ func DueLinkRenewals(ctx context.Context, q Q, now time.Time, after DueLinkCurso
 // looked for due links at, so a link that came due during the pass is in it.
 func NextLinkRenewal(ctx context.Context, q Q, t time.Time) (time.Time, bool, error) {
 	var next sql.NullInt64
-	err := q.QueryRow(ctx, `SELECT MIN(renew_at) FROM linked_accounts WHERE refresh_enc <> '' AND state = 'ok' AND renew_at > ?`, ms(t)).Scan(&next)
+	err := q.QueryRow(ctx, `SELECT MIN(renew_at) FROM linked_accounts WHERE state = 'ok' AND renew_at > 0 AND renew_at > ?`, ms(t)).Scan(&next)
 	if err != nil || !next.Valid {
 		return time.Time{}, false, err
 	}

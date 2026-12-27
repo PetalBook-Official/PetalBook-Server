@@ -549,7 +549,12 @@
     "title": "Deletion canceled",
     "paragraph": "The scheduled deletion of your account {account} on {site} was canceled because you signed in. The account remains as it is.",
     "paragraph2": "API tokens and application access revoked when the deletion was requested remain revoked. Create new ones if you need them.",
-    "footer": "If you did not sign in, change your password."
+    "footer": "If you did not sign in, change your password.",
+    "apple": {
+      "subject": "The deletion of your account was canceled",
+      "title": "Deletion canceled",
+      "paragraph": "The deletion of your account {account} on {site}, scheduled after Sign in with Apple was ended, was canceled because the account can be signed in to again. The account remains as it is."
+    }
   },
   "account_deletion_blocked": {
     "subject": "Your account could not be deleted",

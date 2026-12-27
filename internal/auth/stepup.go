@@ -238,6 +238,8 @@ type SignInOption struct {
 	Name  string `json:"name"`
 	Icon  string `json:"icon"`
 	Start string `json:"start"`
+	// Native is PublicProvider's.
+	Native string `json:"native,omitempty"`
 }
 
 // ReverifyView is what a person can verify with now: GET /api/session/reverify.
@@ -300,7 +302,7 @@ func (s *Service) ReverifyView(ctx context.Context, p *Principal, purpose string
 			continue
 		}
 		if rt := s.provs.getID(l.ProviderID); rt != nil && rt.row.Enabled {
-			v.SignIn = append(v.SignIn, SignInOption{Slug: rt.row.Slug, Name: rt.row.Name, Icon: rt.row.Icon, Start: "/api/auth/" + rt.row.Kind + "/" + rt.row.Slug + "/start"})
+			v.SignIn = append(v.SignIn, SignInOption{Slug: rt.row.Slug, Name: rt.row.Name, Icon: rt.row.Icon, Start: "/api/auth/" + rt.row.Kind + "/" + rt.row.Slug + "/start", Native: rt.native()})
 		}
 	}
 	// Someone whose only way in is a provider re-verifies by signing in through
@@ -332,7 +334,7 @@ func (s *Service) codeAddresses(ctx context.Context, p *Principal, purpose strin
 		if !until.IsZero() && r.Created.After(until) || !serves(p, purpose, r.Created) {
 			continue
 		}
-		if r.Holds() && s.mailable(ctx, r.Email) {
+		if r.Holds() && !r.Undeliverable && s.mailable(ctx, r.Email) {
 			if r.Primary {
 				out = append([]string{r.Email}, out...)
 			} else {

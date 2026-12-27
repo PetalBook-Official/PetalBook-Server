@@ -77,8 +77,11 @@ func (s *Service) OnlyWayInIs(ctx context.Context, user, tenant string) (bool, e
 	}
 	left, org := ways.total(), false
 	for _, l := range links {
-		if rt := s.provs.getID(l.ProviderID); rt != nil && rt.row.Owner == tenant && ways.links[l.ID] {
-			left, org = left-1, true
+		if rt := s.provs.getID(l.ProviderID); rt != nil && rt.row.Owner == tenant {
+			if ways.links[l.ID] {
+				left--
+			}
+			org = org || ways.links[l.ID] || ways.scoped[l.ID]
 		}
 	}
 	return org && left == 0, nil

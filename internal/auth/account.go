@@ -586,6 +586,7 @@ func (s *Service) unlinkAccount(ctx context.Context, userID, linkID, actor, by, 
 	})
 	if err == nil {
 		s.cfg.Spaces.AccessLost(lost) // the spaces show it at once
+		s.wakeJobs()                  // Apple's tokens are given back
 	}
 	return err
 }
@@ -854,6 +855,10 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 			} else {
 				// Enabled again: their old cookies no longer say disabled.
 				if err := store.DeleteUserSessionEnds(ctx, q, u.ID, store.EndDisabled); err != nil {
+					return err
+				}
+				// Nor could they cancel a deletion that Apple's notice caused.
+				if err := store.RestartAppleDeletion(ctx, q, u.ID, s.now()); err != nil {
 					return err
 				}
 			}
@@ -1283,15 +1288,18 @@ const (
 // passkeys when local sign-in is not refused to them (the passkeys also need to
 // be on), and each linked account whose provider is set up and on. It is the
 // one rule behind the guards of unlinking and deleting a passkey and behind the
-// `removable` of the account's list of methods.
+// `removable` of the account's list of methods. A link that an organization's
+// rule made (store.Link.Scoped) opens no session for the whole account, so it
+// counts for none of them.
 type signInWays struct {
 	password bool
-	links    map[string]bool // id -> works now
+	links    map[string]bool // id -> works now, for the whole account
+	scoped   map[string]bool // id -> works now, for its organization only
 	passkeys map[string]bool
 }
 
 func (s *Service) signInWaysOf(ctx context.Context, u *store.User, hasPassword bool, links []store.Link, passkeyIDs []string) *signInWays {
-	w := &signInWays{links: map[string]bool{}, passkeys: map[string]bool{}}
+	w := &signInWays{links: map[string]bool{}, scoped: map[string]bool{}, passkeys: map[string]bool{}}
 	st := s.sec(ctx)
 	local := !s.localRefusedUser(ctx, st, u)
 	w.password = hasPassword && local
@@ -1300,7 +1308,8 @@ func (s *Service) signInWaysOf(ctx context.Context, u *store.User, hasPassword b
 	}
 	for _, l := range links {
 		rt := s.provs.getID(l.ProviderID)
-		w.links[l.ID] = rt != nil && s.signInOn(ctx, rt)
+		on := rt != nil && s.signInOn(ctx, rt)
+		w.links[l.ID], w.scoped[l.ID] = on && !l.Scoped, on && l.Scoped
 	}
 	return w
 }

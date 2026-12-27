@@ -136,9 +136,16 @@ type providerRT struct {
 	// apple signs the client secret of a provider made from the Apple
 	// template (nil for any other, or while it has no key).
 	apple *appleSecret
+	// appleApp signs it for the server's own app for iOS, a client of its own
+	// at Apple (nil without one, or with one of another team).
+	appleApp *appleSecret
 
-	mu   sync.Mutex
-	oidc *authoidc.Provider
+	mu sync.Mutex
+	// appleHTTP and appleKeys reach Apple outside a sign-in in the browser
+	// (apple.go); made on first use.
+	appleHTTP *http.Client
+	appleKeys *appleKeySet
+	oidc      *authoidc.Provider
 	// oidcSecret is the client secret oidc was made with: an Apple secret
 	// that is renewed makes a new one.
 	oidcSecret string
@@ -176,6 +183,13 @@ type PublicProvider struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
 	Icon string `json:"icon"`
+	// Native is "apple" where the server also takes what the system's own
+	// sheet answers to its app (NativeSignIn).
+	Native string `json:"native,omitempty"`
+}
+
+func (rt *providerRT) public() PublicProvider {
+	return PublicProvider{Slug: rt.row.Slug, Kind: rt.row.Kind, Name: rt.row.Name, Icon: rt.row.Icon, Native: rt.native()}
 }
 
 // providerSet is every provider, in memory.
@@ -269,7 +283,7 @@ func (p *providerSet) set(list []*providerRT, shares map[string][]string) {
 		}
 		if rt.row.Enabled {
 			on = true
-			pub = append(pub, PublicProvider{Slug: rt.row.Slug, Kind: rt.row.Kind, Name: rt.row.Name, Icon: rt.row.Icon})
+			pub = append(pub, rt.public())
 		}
 	}
 	p.mu.Lock()
@@ -345,6 +359,9 @@ func (s *Service) newRT(ctx context.Context, row store.ProviderRow) *providerRT 
 				break
 			}
 			rt.apple = &appleSecret{key: k, teamID: rt.cfg.AppleTeamID, keyID: rt.cfg.AppleKeyID, clientID: rt.cfg.ClientID}
+			if team, bundle, _ := strings.Cut(s.cfg.AppleAppID, "."); bundle != "" && team == rt.cfg.AppleTeamID {
+				rt.appleApp = &appleSecret{key: k, teamID: team, keyID: rt.cfg.AppleKeyID, clientID: bundle}
+			}
 		}
 		return rt
 	}
@@ -718,7 +735,7 @@ func (s *Service) PublicProvidersFor(ctx context.Context, tenant string) []Publi
 		if rt.row.Owner != store.ProviderSite && rt.row.Owner != tenant || !s.signInOn(ctx, rt) || !s.tenantMayUse(ctx, rt, tenant) {
 			continue
 		}
-		out = append(out, PublicProvider{Slug: rt.row.Slug, Kind: rt.row.Kind, Name: rt.row.Name, Icon: rt.row.Icon})
+		out = append(out, rt.public())
 	}
 	return out
 }

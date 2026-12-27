@@ -120,6 +120,9 @@ func compose(c *catalogue, kind string, v Vars) body {
 		return m.report(kind)
 	case KindAccountDeletionScheduled, KindAccountDeletionCanceled, KindAccountDeleted:
 		m.vals["when"] = c.time("format.deletionTime", v.Due.UTC())
+		if v.Cause == "apple" && kind == KindAccountDeletionCanceled {
+			return m.message(kind + ".apple")
+		}
 	case KindAccountDeletionBlocked:
 		m.vals["when"] = c.time("format.deletionTime", v.Due.UTC())
 		return m.with(kind, oneOf(c, kind, v.What, ".paragraph")+".paragraph")

@@ -207,6 +207,52 @@ may be begun with the device's token: to prove an organization's single sign-on,
 provider (with a ticket from a page session that is fresh enough), or to sign the same person in
 again. The proof is then the device's and its pages'.
 
+**Apple's own sheet.** For Sign in with Apple the app for iOS may show the system's sheet
+instead, and sends its answer to `POST /api/app/signin/apple` (`internal/auth/apple.go`). The app
+is a client of its own at Apple (its bundle id, from `--apple-app-id`), whose client secret the
+same key signs. The nonce is made from the attempt's secret, so a token is good in its attempt
+only. The token is checked before the code is exchanged, and both must name the same person;
+from there on it is the code of every provider's answer.
+
+**Apple's tokens and events.** Apple asks that its tokens are revoked when an account is
+deleted. The refresh token of a sign-in is kept, sealed, on the link (`linked_accounts.refresh_enc`,
+one per client), for that alone. Unlinking and the purge of a person put a job (`apple.revoke`)
+in their own transaction, so neither waits for Apple: it is tried for seven days, then a warning
+is logged. A link made again meanwhile ends the job. No list shows these jobs.
+
+`POST /api/auth/apple/{slug}/events` takes what Apple tells of a person (`internal/auth/appleevents.go`);
+only its signature counts. When they ended the consent or deleted the Apple Account, the tokens go,
+and the sessions and devices signed in through Apple end. When a password, a passkey or another
+provider's link signs them in now, the link goes too. Else it stays: Apple gives the same subject when
+they allow it again, which opens their account instead of making a second one. A mailed code does not
+count here, as it may not be sent, or may lead to another account. An event older than the last sign-in with Apple does
+nothing.
+
+When there is no other way in at all (`hasOtherWay`: no password, passkey, other link or address of
+their own, whether or not the settings let it work now), and the account is not disabled, it is also
+scheduled for deletion, 30 days after the event was taken
+(`AppleDeletionDays`), and every session and device ends, so that only a sign-in uses the account
+again and cancels it. It is a row of `account_deletions` with the cause `apple`, carried out by the
+job of a person's own deletion, and its blockers hold. A row that is there already is never touched,
+whoever caused it. When the day comes the job asks once more (`AppleDeletionNow`), and again once it has disabled the
+account and before anything goes, as a sign-in may have come between: with another way in, or a
+sign-in since the event, the row goes and the account stays, enabled. The days run only while the
+person can cancel. While Apple's sign-in does not work here the hourly look holds the rows
+(`HoldAppleDeletions`), and all 30 days start again when it works; they also start again when a
+disabled account is enabled or a deleted one restored. Nobody is mailed that it is scheduled or
+done: who has an address that could be told has another way in. Who deleted the Apple
+Account cannot sign in with it again: the audit row names the event, and the server's log says that
+nothing else signs them in. The answer to Apple is the same whether there is an account or not.
+
+A link that an organization's rule made (`scoped`) opens no session for the whole account, so it is
+not another way, here as when a person removes a method. Events that Apple signed have the limit of
+the hooks' shared senders (1200 a minute for an address); what is not Apple's has 60, and an address
+over a limit is logged.
+
+The same events tell when the forwarding of a hidden address is switched. While it is off the
+address is `undeliverable`, and the queue drops what is addressed to it (`unwanted`), so that a
+code or a reset is answered as for any other address.
+
 - Attempts, codes and tickets are in memory: a restart of the server ends them, and the
   person starts again.
 - A provider is asked once at a time in an attempt; a new one makes the one before void.

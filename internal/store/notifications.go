@@ -59,6 +59,7 @@ const (
 	NotifyAnnouncement           = userstate.NotifyAnnouncement
 	NotifyPageShared             = userstate.NotifyPageShared
 	NotifyOfflineCopyRemoval     = userstate.NotifyOfflineCopyRemoval
+	NotifyDeletionCanceled       = "account_deletion_canceled" // Core's userstate has it from the version this one is merged with
 )
 
 // NotifyKind is one entry of the registry.
@@ -110,6 +111,7 @@ var NotifyKinds = []NotifyKind{
 	{NotifyAnnouncement, true, "the site's announcements, worked out for each person from the running ones"},
 	{NotifyPageShared, false, "somebody sharing a page with the person by name, or with an address they hold"},
 	{NotifyOfflineCopyRemoval, false, "an organisation's administrator asking for the removal of a device's copy of a space"},
+	{NotifyDeletionCanceled, false, "a sign-in canceling the deletion that Apple's notice caused"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.

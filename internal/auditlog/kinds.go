@@ -33,6 +33,8 @@ var registered = []Kind{
 	{Name: "passkey_removed", Category: Security},
 	{Name: "identity_linked", Category: Security},
 	{Name: "identity_unlinked", Category: Security},
+	// The person ended the consent at the provider, which stays their only way to sign in.
+	{Name: "identity_revoked", Category: Security},
 	{Name: "sessions_ended", Category: Security},
 	// The sign-ins of apps: made, made again on a device that has one, ended, over by its age, and a token used twice.
 	{Name: "device_added", Category: Security},
