@@ -215,6 +215,7 @@ var scopeAllowlist = map[string]string{
 	"LeaveSpace":         "one person's membership of a space already found, by ids; reads the other owners of that space",
 	"BeginUserDeletion":  "the record of a deletion of a person the caller found in scope (GetUser), by id",
 	"NoteUserDeletion":   "the record of a deletion of a person the caller found in scope, by id",
+	"UserDeletionBegan":  "the record of a deletion of a person the caller found in scope (GetUser), by id",
 	"ForgetUserDeletion": "the record of a deletion of a person the caller found in scope, by id",
 	"SweepTombstones":    "background job: the rows of purged people that nothing refers to, of every tenant",
 	// --- inserts: the tenant is a column of the new row, chosen by the caller ----
@@ -442,6 +443,7 @@ var deletedAllowlist = map[string]string{
 	"FinishUserDeletion":      "marks the person: it reads and writes a row that is not deleted yet",
 	"RestoreUserRows":         "restores a deleted person",
 	"PurgeUserData":           "purges a deleted person",
+	"UserDeletionBegan":       "the record of a deletion under way, of a person who is not deleted yet",
 	"userDeletionPending":     "the record of a deletion under way, of a person who is not deleted yet (or who was just marked, in the same transaction)",
 	"SweepTombstones":         "the sweep of purged people",
 	"RecycledView":            "the name of the author of a draft kept in an item",

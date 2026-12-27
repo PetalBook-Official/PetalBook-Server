@@ -123,6 +123,7 @@ type Vars struct {
 	Used     int64
 	Due      time.Time // account_deletion_*: when the account is (or was to be) deleted
 	Days     int       // account_deletion_scheduled: the days between the request and the deletion
+	Cause    string    // account_deletion_*, account_deleted: "" when the person asked for it, or "apple"
 	Todo     *TodoMail // todo_reminder: the reminders
 	Report   *ReportMail
 }

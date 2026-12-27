@@ -224,9 +224,17 @@ is logged. A link made again meanwhile ends the job. No list shows these jobs.
 only its signature counts. When they ended the consent or deleted the Apple Account, the tokens go,
 and the sessions and devices signed in through Apple end. With another way to sign in, the link goes
 too. Without one it stays: Apple gives the same subject when they allow it again, which opens
-their account instead of making a second one. Who deleted the Apple Account cannot do that: the
-audit row names the event, and the server's log says that nothing else signs them in. No text is
-touched. An event older than the last sign-in with Apple does nothing.
+their account instead of making a second one. An event older than the last sign-in with Apple does
+nothing.
+
+Without another way in the account is also scheduled for deletion, 30 days after the event was taken
+(`AppleDeletionDays`), and every session and device ends, so that only a sign-in uses the account
+again and cancels it. It is a row of `account_deletions` with the cause `apple`, carried out by the
+job of a person's own deletion, and its blockers hold. A row that is there already is never touched,
+whoever caused it. When the day comes the job asks once more (`AppleStillOnly`): with another way in,
+or a sign-in with Apple since the event, the row goes and the account stays. Who deleted the Apple
+Account cannot sign in with it again: the audit row names the event, and the server's log says that
+nothing else signs them in. The answer to Apple is the same whether there is an account or not.
 
 A link that an organization's rule made (`scoped`) opens no session for the whole account, so it is
 not another way, here as when a person removes a method. Events that Apple signed have the limit of

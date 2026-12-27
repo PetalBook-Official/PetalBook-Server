@@ -41,10 +41,10 @@ func TestAnAccountDeletionIsScheduledStartedAndCanceledByItsRow(t *testing.T) {
 			t.Fatalf("started early: %v %v", ok, err)
 		}
 		// A cancel while nothing is under way removes it; a second finds none.
-		if ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || !ok {
+		if _, ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || !ok {
 			t.Fatalf("%v %v", ok, err)
 		}
-		if ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || ok {
+		if _, ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || ok {
 			t.Fatalf("canceled twice: %v %v", ok, err)
 		}
 		// Asked again and started: a sign-in no longer cancels it, and asking again changes nothing.
@@ -54,7 +54,7 @@ func TestAnAccountDeletionIsScheduledStartedAndCanceledByItsRow(t *testing.T) {
 		if ok, err := store.StartAccountDeletion(ctx, q, "A", due, store.AccountDeletion{MailTo: "a@example.test", MailName: "Alice", MailUser: "alice", MailLang: "en-US"}); err != nil || !ok {
 			t.Fatalf("%v %v", ok, err)
 		}
-		if ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || ok {
+		if _, ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || ok {
 			t.Fatalf("an attempt under way was canceled: %v %v", ok, err)
 		}
 		if err := store.ScheduleAccountDeletion(ctx, q, "A", now, due.Add(time.Hour)); !errors.Is(err, store.ErrDeletionStarted) {
@@ -82,14 +82,58 @@ func TestAnAccountDeletionIsScheduledStartedAndCanceledByItsRow(t *testing.T) {
 		if ids, _ := store.DueAccountDeletions(ctx, q, due.Add(time.Hour), 10); len(ids) != 0 {
 			t.Fatalf("a blocked deletion is tried a day later: %v", ids)
 		}
-		if m, err := store.AccountDeletionsDue(ctx, q, []string{"A", "B"}); err != nil || len(m) != 1 || !m["A"].Equal(due) {
+		if m, err := store.AccountDeletionsDue(ctx, q, []string{"A", "B"}); err != nil || len(m) != 1 || !m["A"].Due.Equal(due) {
 			t.Fatalf("%v %v", m, err)
 		}
-		if ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || !ok {
+		if _, ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || !ok {
 			t.Fatalf("a blocked deletion is canceled by a sign-in: %v %v", ok, err)
 		}
 		if err := store.FinishAccountDeletion(ctx, q, "A"); err != nil {
 			t.Fatal(err)
+		}
+	})
+}
+
+// A deletion that Apple's notice causes never takes the place of one that waits; one the person asks for does.
+func TestADeletionThatAppleCausesMovesNoOther(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		mkUser(t, st, "A", "alice", "member")
+		now := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+		by := func(at, due time.Time, want bool) {
+			t.Helper()
+			if ok, err := store.ScheduleAppleDeletion(ctx, q, "A", at, due); err != nil || ok != want {
+				t.Fatalf("%v %v", ok, err)
+			}
+		}
+		is := func(cause string, asked, due time.Time) {
+			t.Helper()
+			d, err := store.GetAccountDeletion(ctx, q, "A")
+			if err != nil || d.Cause != cause || !d.Asked.Equal(asked) || !d.Due.Equal(due) || !d.Next.Equal(due) {
+				t.Fatalf("%+v %v", d, err)
+			}
+		}
+		first, later := now.Add(30*24*time.Hour), now.Add(40*24*time.Hour)
+		by(now, first, true)
+		by(now.Add(time.Hour), later, false)
+		by(now, now, false)
+		is(store.DeletionByApple, now, first)
+		if err := store.ScheduleAccountDeletion(ctx, q, "A", now, later); err != nil {
+			t.Fatal(err)
+		}
+		is("", now, later)
+		by(now, first, false)
+		is("", now, later)
+		if cause, ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || !ok || cause != "" {
+			t.Fatalf("%q %v %v", cause, ok, err)
+		}
+		by(now, first, true)
+		if m, err := store.AccountDeletionsDue(ctx, q, []string{"A"}); err != nil || m["A"].Cause != store.DeletionByApple {
+			t.Fatalf("%v %v", m, err)
+		}
+		if cause, ok, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil || !ok || cause != store.DeletionByApple {
+			t.Fatalf("%q %v %v", cause, ok, err)
 		}
 	})
 }
@@ -153,7 +197,7 @@ func TestAddressLeavingFollowsTheDeletionOfItsPerson(t *testing.T) {
 		check("ben@example.test", false)
 		check("nobody@example.test", false)
 		check("", false)
-		if _, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil {
+		if _, _, err := store.CancelAccountDeletion(ctx, q, "A"); err != nil {
 			t.Fatal(err)
 		}
 		check("ann@example.test", false)

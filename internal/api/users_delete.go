@@ -224,8 +224,10 @@ type deleteUserIn struct {
 	Reason    string
 	Bulk      string
 	// Self: the person's own deletion of their account (accountdeletion.go), carried out by the server: Actor is
-	// the person, Access is not read, and the blockers are the ones the request checked.
-	Self bool
+	// the person, Access is not read, and the blockers are the ones the request checked. With a Cause
+	// (store.DeletionByApple) the person did not ask for it, and there is no Actor.
+	Self  bool
+	Cause string
 }
 
 // deletedUser is what deleting a person did.
@@ -364,6 +366,9 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 	if in.Self {
 		by = "self"
 	}
+	if in.Cause != "" {
+		by = "system"
+	}
 	if err := s.endAppsOf(ctx, in.Actor.ID, in.IP, id, by); err != nil {
 		return nil, err // as below
 	}
@@ -384,7 +389,9 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 			ids = []string{}
 		}
 		detail := map[string]any{"item": item.ID, "user": id, "username": target.Username, "transfers": transfersDetail(out.Transfers), "recycled": ids, "reason": in.Reason, "bulk": in.Bulk}
-		if in.Self {
+		if in.Cause != "" {
+			detail["by"] = in.Cause
+		} else if in.Self {
 			detail["self"] = true // the person's own deletion of their account (an administrator's has no such key)
 		}
 		s.auth.AuditIn(ctx, auth.AuditEvent{Kind: "user_deleted", Actor: in.Actor.ID, User: id, Username: target.Username, Tenant: store.DefaultTenantID, IP: in.IP,

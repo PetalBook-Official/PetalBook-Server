@@ -102,7 +102,7 @@ func TestAKeptReminderIsNotSentAfterARestartWhileADeletionWaits(t *testing.T) {
 		refusedOnce(t, a, 2)
 		askForDeletion(t, a, "vera")
 		askForDeletion(t, a, "omar")
-		if ok, err := store.CancelAccountDeletion(context.Background(), a.st.Q(), userNamed(t, a, "omar").ID); !ok || err != nil {
+		if _, ok, err := store.CancelAccountDeletion(context.Background(), a.st.Q(), userNamed(t, a, "omar").ID); !ok || err != nil {
 			t.Fatalf("%v %v", ok, err)
 		}
 		// The first service is not asked to stop: its clock never moves, so it tries nothing again.

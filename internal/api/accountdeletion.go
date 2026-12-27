@@ -8,6 +8,10 @@ package api
 // administrator's deletion does it (users_delete.go: the same order, the same rules for spaces), and its recycle
 // item is purged at once, so nothing of the person's own is kept; then the row goes, with the last mail, in one
 // transaction. An hourly look finds what is due, a batch at a time, by the index of account_deletions.
+//
+// The same job carries out the deletion that Apple's notice schedules for a person whose only way in was Sign in with
+// Apple (store.DeletionByApple, internal/auth/appleevents.go), 30 days later. They did not ask for it, so it is looked
+// at again when its day comes, and neither the mails nor the audit log say that they did.
 
 import (
 	"context"
@@ -22,10 +26,6 @@ import (
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
-
-// AccountDeletionDays is how long a deletion waits after it is asked for (the owner's decision: a week to change
-// one's mind). Fixed by the product, not a setting: deleting one's account is a right, not something to configure.
-const AccountDeletionDays = 7
 
 // accountDeletionEvery is how often the server looks for deletions that are due; accountDeletionBatch how many it
 // carries out in one look (the next look takes the rest).
@@ -95,7 +95,7 @@ func (s *server) selfBlockers(ctx context.Context, u store.User, plan *store.Use
 // selfDeletionResp is the preview of GET /api/account/deletion: what deleting the account does, from the records
 // alone, and what keeps it from being done now.
 type selfDeletionResp struct {
-	// GraceDays is how long a scheduled deletion waits (AccountDeletionDays).
+	// GraceDays is how long a scheduled deletion waits (auth.AccountDeletionDays).
 	GraceDays int `json:"graceDays"`
 	// Delete are the spaces deleted with the account: the personal space, and those the person owns alone that
 	// nobody else is in. Transfer the shared spaces they own alone, each handed to its earliest editor who may
@@ -148,7 +148,7 @@ func (s *server) getAccountDeletion(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	out := selfDeletionResp{GraceDays: AccountDeletionDays, Groups: plan.Groups, Blockers: blockers}
+	out := selfDeletionResp{GraceDays: auth.AccountDeletionDays, Groups: plan.Groups, Blockers: blockers}
 	out.Delete = make([]struct {
 		Space planSpaceResp `json:"space"`
 		Bytes int64         `json:"bytes"`
@@ -220,7 +220,7 @@ func (s *server) postAccountDeletion(c *call) {
 		return
 	}
 	now := s.now()
-	due := now.Add(AccountDeletionDays * 24 * time.Hour)
+	due := now.Add(auth.AccountDeletionDays * 24 * time.Hour)
 	if req.Mode == "now" {
 		due = now
 	}
@@ -240,7 +240,7 @@ func (s *server) postAccountDeletion(c *call) {
 	}
 	if err != nil {
 		// A session may still be open, and using it would not cancel the deletion: the request is withdrawn.
-		if _, cerr := store.CancelAccountDeletion(context.WithoutCancel(ctx), s.opt.Store.Q(), u.ID); cerr != nil {
+		if _, _, cerr := store.CancelAccountDeletion(context.WithoutCancel(ctx), s.opt.Store.Q(), u.ID); cerr != nil {
 			s.log.Warn("could not withdraw a deletion of an account whose sessions did not end", "user", u.ID, "error", cerr)
 		}
 		s.fail(c.w, err)
@@ -264,8 +264,8 @@ func (s *server) postAccountDeletion(c *call) {
 		writeJSON(c.w, http.StatusAccepted, answer)
 		return
 	}
-	if m, ok := s.auth.DeletionMailOf(ctx, *u); ok {
-		m.Kind, m.At, m.Days = mail.KindAccountDeletionScheduled, due, AccountDeletionDays
+	if m, ok := s.auth.DeletionMailOf(ctx, *u, ""); ok {
+		m.Kind, m.At, m.Days = mail.KindAccountDeletionScheduled, due, auth.AccountDeletionDays
 		_ = s.auth.MailDeletion(ctx, m, nil)
 	}
 	writeJSON(c.w, http.StatusOK, answer)
@@ -380,7 +380,7 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 	// What the last mail needs, copied before the account's address goes; an attempt cut short kept its own.
 	var mailOf store.AccountDeletion
 	if u != nil {
-		if m, ok := s.auth.DeletionMailOf(ctx, *u); ok {
+		if m, ok := s.auth.DeletionMailOf(ctx, *u, d.Cause); ok {
 			mailOf = store.AccountDeletion{MailTo: m.To, MailName: m.Name, MailUser: m.Username, MailLang: m.Lang}
 		}
 	}
@@ -390,8 +390,22 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 	if d, err = store.GetAccountDeletion(ctx, q, userID); err != nil {
 		return err
 	}
-	last := auth.DeletionMail{To: d.MailTo, Name: d.MailName, Username: d.MailUser, Lang: d.MailLang, At: d.Due}
+	last := auth.DeletionMail{Cause: d.Cause, To: d.MailTo, Name: d.MailName, Username: d.MailUser, Lang: d.MailLang, At: d.Due}
 	item := ""
+	if u != nil && d.Cause == store.DeletionByApple {
+		// Once its first step is taken it only goes on: the account is disabled by it, and parts of it are gone.
+		began, err := store.UserDeletionBegan(ctx, q, userID)
+		stands := began
+		if err == nil && !began {
+			stands, err = s.auth.AppleStillOnly(ctx, u, d.Asked)
+		}
+		if err != nil {
+			return s.releaseAccountDeletion(ctx, userID, err)
+		}
+		if !stands {
+			return s.auth.DropAppleDeletion(ctx, userID)
+		}
+	}
 	if u != nil {
 		plan, err := store.PlanUserDeletion(ctx, q, store.AllTenants(), userID, "", nil)
 		if err != nil {
@@ -407,7 +421,11 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 		if fn := s.accountDeletionHook.Load(); fn != nil && *fn != nil {
 			(*fn)()
 		}
-		res, err := s.deleteUser(ctx, deleteUserIn{Self: true, Actor: *u, Reason: "deleted by the person"}, userID)
+		in := deleteUserIn{Self: true, Actor: *u, Reason: "deleted by the person"}
+		if d.Cause != "" {
+			in = deleteUserIn{Self: true, Cause: d.Cause, Reason: "Sign in with Apple was ended, the only way in"}
+		}
+		res, err := s.deleteUser(ctx, in, userID)
 		if err != nil {
 			// A blocker that appeared after the check (another server, or a change meanwhile) is told as one.
 			var heir *heirRequiredError
@@ -423,7 +441,7 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 		item = res.Item.ID
 	} else {
 		// Deleted already: by an attempt cut short after its last step, or by an administrator meanwhile. The
-		// person asked for their data to go: the item that holds them is purged.
+		// person asked for their data to go, or ended their only way in: the item that holds them is purged.
 		st, err := store.GetUserState(ctx, q, store.AllTenants(), userID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
@@ -477,9 +495,9 @@ func (s *server) blockAccountDeletion(ctx context.Context, u store.User, reason 
 	return s.auth.MailDeletion(ctx, m, nil)
 }
 
-// accountDeletionMarks are the due times of the deletions of the people of a page of the administration's list,
-// for a site administrator (an organisation's administrators manage memberships, not accounts).
-func (s *server) accountDeletionMarks(ctx context.Context, rows []store.UserRow, wide bool) map[string]time.Time {
+// accountDeletionMarks are the due times and causes of the deletions of the people of a page of the administration's
+// list, for a site administrator (an organisation's administrators manage memberships, not accounts).
+func (s *server) accountDeletionMarks(ctx context.Context, rows []store.UserRow, wide bool) map[string]store.DeletionMark {
 	if !wide || len(rows) == 0 {
 		return nil
 	}

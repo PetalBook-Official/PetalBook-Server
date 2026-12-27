@@ -116,7 +116,8 @@ func (s *Service) forwardingAtApple(ctx context.Context, rt *providerRT, e apple
 // sessions and devices signed in with it. The link goes too when they have another way in. When
 // Apple is the only one it stays: Apple gives the same subject when they allow it again, which
 // opens their account; without the link it would make a second one, and the first would be lost.
-// No text is touched.
+// Their account is then scheduled for deletion, which that sign-in cancels (accountdeletion.go), and
+// every session and device of theirs ends, so that nobody goes on using an account that is about to go.
 func (s *Service) revokedAtApple(ctx context.Context, rt *providerRT, e appleEvent) error {
 	codes := s.EmailCodeOn(ctx, "")
 	s.credMu.Lock()
@@ -127,9 +128,11 @@ func (s *Service) revokedAtApple(ctx context.Context, rt *providerRT, e appleEve
 		unlinked, revoked bool
 		tell              string
 		of                *store.User
+		scheduled         bool
+		due               time.Time
 	)
 	err := s.st.Tx(ctx, func(q store.Q) error {
-		user, devices, unlinked, revoked, tell, of = "", nil, false, false, "", nil
+		user, devices, unlinked, revoked, tell, of, scheduled = "", nil, false, false, "", nil, false
 		l, err := store.FindLink(ctx, q, rt.row.ID, e.Subject)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
@@ -144,25 +147,21 @@ func (s *Service) revokedAtApple(ctx context.Context, rt *providerRT, e appleEve
 		if err := store.DropLinkTokens(ctx, q, l.ID, s.now()); err != nil {
 			return err
 		}
-		ways, err := s.loadWays(ctx, q, l.UserID)
-		if errors.Is(err, store.ErrNotFound) {
+		if of, err = store.GetUser(ctx, q, store.AllTenants(), l.UserID); errors.Is(err, store.ErrNotFound) {
 			return nil // in the recycle bin: there is nothing else to end
 		}
 		if err != nil {
 			return err
 		}
 		user = l.UserID
-		if of, err = store.GetUser(ctx, q, store.AllTenants(), user); err != nil {
-			return err
-		}
 		addrs, err := store.UserEmails(ctx, q, user)
 		if err != nil {
 			return err
 		}
-		for _, a := range addrs {
-			if tell == "" && a.Holds() && !isAppleRelay(a.Email) {
-				tell = a.Email
-			}
+		tell = ownAddress(addrs)
+		another, err := s.otherWayIn(ctx, q, of, l.ID, codes && tell != "")
+		if err != nil {
+			return err
 		}
 		ended, err := store.EndUserSessionsByMethod(ctx, q, user, "sso:"+rt.row.Slug, store.EndElsewhere, s.now())
 		if err != nil {
@@ -171,13 +170,24 @@ func (s *Service) revokedAtApple(ctx context.Context, rt *providerRT, e appleEve
 		if devices, err = store.EndUserProviderDevices(ctx, q, user, rt.row.ID, s.now()); err != nil {
 			return err
 		}
-		if ways.remaining(wayLink, l.ID) > 0 || codes && tell != "" && !s.localRefusedUser(ctx, s.sec(ctx), of) {
+		if another {
 			unlinked = true
 			_, err := store.DeleteLink(ctx, q, l.ID, user, s.requirement(), s.now())
 			return err
 		}
 		revoked = ended > 0 || len(devices) > 0 || l.Tokens != "" // else it was told before
-		return nil
+		if err := store.DeleteUserSessions(ctx, q, user, "", store.EndElsewhere, s.now()); err != nil {
+			return err
+		}
+		others, err := store.EndAppDevices(ctx, q, user, nil, "system", store.AppSignedOut, s.now())
+		if err != nil {
+			return err
+		}
+		devices = append(devices, others...)
+		// Counted from now, when it is told: one that comes late leaves the person all the days.
+		due = s.now().Add(AppleDeletionDays * 24 * time.Hour)
+		scheduled, err = store.ScheduleAppleDeletion(ctx, q, user, earlier(e.at(), s.now()), due)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("an event of Sign in with Apple: %w", err)
@@ -202,8 +212,80 @@ func (s *Service) revokedAtApple(ctx context.Context, rt *providerRT, e appleEve
 	case revoked:
 		s.AuditIn(ctx, AuditEvent{Kind: "identity_revoked", User: user, Detail: detail})
 	}
+	if scheduled {
+		s.AuditIn(ctx, AuditEvent{Kind: "account_deletion_scheduled", User: user, Username: of.Username, Tenant: store.DefaultTenantID,
+			Detail: map[string]any{"mode": "scheduled", "due": due.UTC().Format(time.RFC3339), "by": store.DeletionByApple, "event": event}})
+		if m, ok := s.DeletionMailOf(ctx, *of, store.DeletionByApple); ok {
+			m.Kind, m.At, m.Days = mail.KindAccountDeletionScheduled, due, AppleDeletionDays
+			_ = s.MailDeletion(ctx, m, nil)
+		}
+	}
 	if !unlinked && event == "account-deleted" {
 		s.log.Warn("a person's Apple Account was deleted, and they have no other way to sign in", "provider", rt.row.Slug, "user", user)
 	}
 	return nil
+}
+
+// ownAddress is the first of the addresses that the person holds and that is not a hidden one of
+// Apple's, which ends with their consent; "" without one.
+func ownAddress(addrs []store.EmailRow) string {
+	for _, a := range addrs {
+		if a.Holds() && !isAppleRelay(a.Email) {
+			return a.Email
+		}
+	}
+	return ""
+}
+
+// otherWayIn says whether the person could sign in now without the link: with a password, a
+// passkey or another provider, or (code) with a code mailed to an address of their own (ownAddress).
+func (s *Service) otherWayIn(ctx context.Context, q store.Q, u *store.User, link string, code bool) (bool, error) {
+	ways, err := s.loadWays(ctx, q, u.ID)
+	if err != nil {
+		return false, err
+	}
+	return ways.remaining(wayLink, link) > 0 || code && !s.localRefusedUser(ctx, s.sec(ctx), u), nil
+}
+
+// AppleStillOnly says, when the day of a deletion that Apple's notice caused has come, whether what
+// it stands on still holds: the link is there and has signed nobody in since then, and it is the
+// person's only way in.
+func (s *Service) AppleStillOnly(ctx context.Context, u *store.User, since time.Time) (bool, error) {
+	q := s.st.Q()
+	links, err := store.ListLinks(ctx, q, u.ID)
+	if err != nil {
+		return false, err
+	}
+	addrs, err := store.UserEmails(ctx, q, u.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, l := range links {
+		if rt := s.provs.getID(l.ProviderID); rt == nil || rt.row.Template != TemplateApple || l.Scoped {
+			continue
+		}
+		if l.LastUsed.After(since) || l.SigninSince.After(since) {
+			return false, nil
+		}
+		another, err := s.otherWayIn(ctx, q, u, l.ID, ownAddress(addrs) != "" && s.EmailCodeOn(ctx, ""))
+		return !another && err == nil, err
+	}
+	return false, nil
+}
+
+// DropAppleDeletion ends a deletion that Apple's notice caused and that no longer stands
+// (AppleStillOnly), and tells the person as a sign-in does.
+func (s *Service) DropAppleDeletion(ctx context.Context, userID string) error {
+	if err := store.FinishAccountDeletion(ctx, s.st.Q(), userID); err != nil {
+		return err
+	}
+	s.deletionCanceled(ctx, "", userID, "server", store.DeletionByApple)
+	return nil
+}
+
+func earlier(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }

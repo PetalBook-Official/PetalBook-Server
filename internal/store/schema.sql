@@ -2487,9 +2487,11 @@ CREATE TABLE drop_prefs (
   expiry_days BIGINT NOT NULL CHECK (expiry_days IN (0, 1, 7, 30))
 );
 
--- A person's deletion of their own account (docs/api.md, "Deleting your own
--- account"): one row while one is asked for and not carried out. due is when it
--- is carried out (Unix milliseconds; the time it was asked for "now"); next is
+-- The deletion of an account that waits for its day (docs/api.md, "Deleting your
+-- own account"): one row until it is carried out. due is when it
+-- is carried out (Unix milliseconds; the time it was asked for "now"); cause is
+-- '' when the person asked, or 'apple': Apple said that they ended their only way
+-- in, and asked is when that happened; next is
 -- when the server tries next (due, or a day after an attempt that a blocker
 -- stopped); started is when the attempt under way began (0 while none is: a
 -- sign-in deletes the row then, which cancels the deletion). blocked is the
@@ -2504,6 +2506,7 @@ CREATE TABLE account_deletions (
   next      BIGINT NOT NULL,
   started   BIGINT NOT NULL DEFAULT 0,
   blocked   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  cause     TEXT COLLATE "C" NOT NULL DEFAULT '',
   mail_to   TEXT COLLATE "C" NOT NULL DEFAULT '',
   mail_name TEXT COLLATE "C" NOT NULL DEFAULT '',
   mail_user TEXT COLLATE "C" NOT NULL DEFAULT '',

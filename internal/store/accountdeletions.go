@@ -1,8 +1,8 @@
 package store
 
 // A person's deletion of their own account (docs/api.md, "Deleting your own
-// account"): the row of account_deletions that says it is asked for, until it is
-// carried out or canceled. Each statement is one indexed read or write.
+// account"), and the one that follows when Apple ends their only way in: the row
+// of account_deletions that says it waits, until it is carried out or canceled. Each statement is one indexed read or write.
 
 import (
 	"context"
@@ -12,10 +12,16 @@ import (
 	"time"
 )
 
-// AccountDeletion is a deletion a person asked for.
+// DeletionByApple is the cause of a deletion that no person asked for: Apple said that they ended Sign in with
+// Apple, which was their only way in.
+const DeletionByApple = "apple"
+
+// AccountDeletion is a deletion that waits for its day.
 type AccountDeletion struct {
 	UserID string
-	// Asked is when it was asked for; Due when it is carried out; Next when the
+	// Cause is why: "" when the person asked for it, or DeletionByApple.
+	Cause string
+	// Asked is when it was asked for (when the person ended it at Apple); Due when it is carried out; Next when the
 	// server tries next.
 	Asked, Due, Next time.Time
 	// Started is when the attempt under way began (zero while none is).
@@ -27,12 +33,12 @@ type AccountDeletion struct {
 	MailTo, MailName, MailUser, MailLang string
 }
 
-const accountDeletionCols = `user_id, asked, due, next, started, blocked, mail_to, mail_name, mail_user, mail_lang`
+const accountDeletionCols = `user_id, cause, asked, due, next, started, blocked, mail_to, mail_name, mail_user, mail_lang`
 
 func scanAccountDeletion(sc interface{ Scan(...any) error }) (*AccountDeletion, error) {
 	var d AccountDeletion
 	var asked, due, next, started int64
-	if err := sc.Scan(&d.UserID, &asked, &due, &next, &started, &d.Blocked, &d.MailTo, &d.MailName, &d.MailUser, &d.MailLang); err != nil {
+	if err := sc.Scan(&d.UserID, &d.Cause, &asked, &due, &next, &started, &d.Blocked, &d.MailTo, &d.MailName, &d.MailUser, &d.MailLang); err != nil {
 		return nil, mapNoRows(err)
 	}
 	d.Asked, d.Due, d.Next = fromMS(asked), fromMS(due), fromMS(next)
@@ -48,7 +54,7 @@ func scanAccountDeletion(sc interface{ Scan(...any) error }) (*AccountDeletion, 
 // changed).
 func ScheduleAccountDeletion(ctx context.Context, q Q, userID string, now, due time.Time) error {
 	res, err := q.Exec(ctx, `INSERT INTO account_deletions(user_id, asked, due, next) VALUES (?, ?, ?, ?)
-		ON CONFLICT (user_id) DO UPDATE SET asked = excluded.asked, due = excluded.due, next = excluded.next, blocked = ''
+		ON CONFLICT (user_id) DO UPDATE SET asked = excluded.asked, due = excluded.due, next = excluded.next, blocked = '', cause = ''
 		WHERE account_deletions.started = 0`, userID, ms(now), ms(due), ms(due))
 	if err != nil {
 		return err
@@ -59,6 +65,18 @@ func ScheduleAccountDeletion(ctx context.Context, q Q, userID string, now, due t
 	return nil
 }
 
+// ScheduleAppleDeletion records that the account is to be deleted at due, since the person ended their only way in at
+// Apple (at). It says whether it did: a deletion that is there already stays as it is, whoever caused it.
+func ScheduleAppleDeletion(ctx context.Context, q Q, userID string, at, due time.Time) (bool, error) {
+	res, err := q.Exec(ctx, `INSERT INTO account_deletions(user_id, cause, asked, due, next) VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id) DO NOTHING`,
+		userID, DeletionByApple, ms(at), ms(due), ms(due))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
 // ErrDeletionStarted: the deletion of the account is being carried out.
 var ErrDeletionStarted = errors.New("the deletion of the account is under way")
 
@@ -67,8 +85,8 @@ func GetAccountDeletion(ctx context.Context, q Q, userID string) (*AccountDeleti
 	return scanAccountDeletion(q.QueryRow(ctx, `SELECT `+accountDeletionCols+` FROM account_deletions WHERE user_id = ?`, userID))
 }
 
-// AddressLeaving says whether the address is one of a person who asked for
-// their account to be deleted and whose deletion waits: one read by the unique
+// AddressLeaving says whether the address is one of a person whose account's
+// deletion waits: one read by the unique
 // index of the addresses.
 func AddressLeaving(ctx context.Context, q Q, email string) (bool, error) {
 	key, ok := EmailKey(email)
@@ -82,15 +100,14 @@ func AddressLeaving(ctx context.Context, q Q, email string) (bool, error) {
 }
 
 // CancelAccountDeletion deletes the person's deletion while no attempt of it is
-// under way, and says whether there was one (a sign-in cancels it): one write
-// by the primary key.
-func CancelAccountDeletion(ctx context.Context, q Q, userID string) (bool, error) {
-	res, err := q.Exec(ctx, `DELETE FROM account_deletions WHERE user_id = ? AND started = 0`, userID)
-	if err != nil {
-		return false, err
+// under way, and says whether there was one, and its cause (a sign-in cancels
+// it): one write by the primary key.
+func CancelAccountDeletion(ctx context.Context, q Q, userID string) (cause string, canceled bool, err error) {
+	err = q.QueryRow(ctx, `DELETE FROM account_deletions WHERE user_id = ? AND started = 0 RETURNING cause`, userID).Scan(&cause)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
 	}
-	n, _ := res.RowsAffected()
-	return n == 1, nil
+	return cause, err == nil, err
 }
 
 // DueAccountDeletions are, earliest first, at most limit people whose deletion
@@ -152,11 +169,17 @@ func FinishAccountDeletion(ctx context.Context, q Q, userID string) error {
 	return err
 }
 
-// AccountDeletionsDue are the due times of the deletions of the given people
-// who have one (the administration's list marks them): one read by the primary
+// DeletionMark is when an account is deleted, and why (AccountDeletion.Cause).
+type DeletionMark struct {
+	Due   time.Time
+	Cause string
+}
+
+// AccountDeletionsDue are the marks of the deletions of the given people who
+// have one (the administration's list marks them): one read by the primary
 // key.
-func AccountDeletionsDue(ctx context.Context, q Q, ids []string) (map[string]time.Time, error) {
-	out := map[string]time.Time{}
+func AccountDeletionsDue(ctx context.Context, q Q, ids []string) (map[string]DeletionMark, error) {
+	out := map[string]DeletionMark{}
 	if len(ids) == 0 {
 		return out, nil
 	}
@@ -164,18 +187,18 @@ func AccountDeletionsDue(ctx context.Context, q Q, ids []string) (map[string]tim
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := q.Query(ctx, `SELECT user_id, due FROM account_deletions WHERE user_id IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ")+`)`, args...)
+	rows, err := q.Query(ctx, `SELECT user_id, due, cause FROM account_deletions WHERE user_id IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ")+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id string
+		var id, cause string
 		var due int64
-		if err := rows.Scan(&id, &due); err != nil {
+		if err := rows.Scan(&id, &due, &cause); err != nil {
 			return nil, err
 		}
-		out[id] = fromMS(due)
+		out[id] = DeletionMark{fromMS(due), cause}
 	}
 	return out, rows.Err()
 }

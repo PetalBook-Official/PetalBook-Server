@@ -506,6 +506,14 @@ func userDeletionPending(ctx context.Context, q Q, userID string) (p UserDeletio
 	return p, true, nil
 }
 
+// UserDeletionBegan says whether a deletion of the person has taken its first step
+// (they are disabled by it), so that it can only go on.
+func UserDeletionBegan(ctx context.Context, q Q, userID string) (bool, error) {
+	var began bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND delete_pending <> '' AND disabled <> 0)`, userID).Scan(&began)
+	return began, err
+}
+
 // NoteUserDeletion adds a transfer or a membership left to the deletion under
 // way (one at a time, after each is done).
 func NoteUserDeletion(ctx context.Context, q Q, userID string, t *UserTransfer, l *UserLeft) error {
