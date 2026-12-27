@@ -84,6 +84,11 @@ func start(t *testing.T, c serveConfig) *running {
 	if c.listen == "" {
 		c.listen = "127.0.0.1:0"
 	}
+	if c.lockWait == 0 {
+		// The lock of a server that stopped just now lasts a moment longer when another test started a process
+		// meanwhile: that one has the file open until it is another program.
+		c.lockWait = 10 * time.Second
+	}
 	ready := make(chan net.Addr, 1)
 	c.onReady = func(a net.Addr) { ready <- a }
 	done := make(chan error, 1)
