@@ -642,7 +642,9 @@ func (s *server) mySettings(c *call) {
 		Settings []item          `json:"settings"`
 		// Contact is legal.contact in effect for the organisation, "" for none.
 		Contact string `json:"contact"`
-	}{features, out, s.contactFor(ctx, tenant)}); err != nil {
+		// HelpURL is legal.helpUrl in effect for the organisation, "" for none.
+		HelpURL string `json:"helpUrl"`
+	}{features, out, s.contactFor(ctx, tenant), s.helpURLFor(ctx, tenant)}); err != nil {
 		s.fail(c.w, err)
 		return
 	}
