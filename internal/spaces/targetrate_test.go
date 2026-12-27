@@ -50,3 +50,60 @@ func TestTheHourlyCapOfAGitHubTargetHasABurstAndRefills(t *testing.T) {
 		t.Fatal("taken from an empty bucket")
 	}
 }
+
+// What the wait lets through is there to take, to the last fraction of one: a
+// move that is claimed and refused has lost its turn.
+func TestAWaitThatIsOverIsEnoughToTake(t *testing.T) {
+	t.Parallel()
+	for _, perHour := range []int{7, 60, 100, 333} {
+		for _, step := range []time.Duration{time.Second, 7 * time.Second, 20 * time.Second} {
+			var b createBucket
+			now := time.Unix(1_800_000_000, 0)
+			b.take("k", perHour, burstOf(perHour), 0, now)
+			for i := range 2000 {
+				wait := b.wait("k", "", false, perHour, now)
+				if wait == 0 {
+					if left, ok := b.take("k", perHour, 1, reserveOf(perHour), now); !ok {
+						t.Fatalf("%d an hour, step %d of %v: let through, and refused for %v", perHour, i, step, left)
+					}
+				} else if b.wait("k", "", false, perHour, now.Add(wait)) != 0 {
+					t.Fatalf("%d an hour, step %d of %v: not over after its own %v", perHour, i, step, wait)
+				}
+				now = now.Add(step)
+			}
+		}
+	}
+}
+
+// What a move that was claimed will take is not offered to the next one, so
+// that they get it in the order of their turns, not of their speed.
+func TestWhatAClaimedMoveWillTakeIsNotOfferedTwice(t *testing.T) {
+	t.Parallel()
+	const perHour = 60
+	var b createBucket
+	now := time.Unix(1_800_000_000, 0)
+	b.take("k", perHour, burstOf(perHour)-reserveOf(perHour)-2, 0, now) // two are left for moves
+	free := func(id string) bool { return b.wait("k", id, false, perHour, now) == 0 }
+	b.expect("k", "both", 2)
+	if !free("both") || free("one") {
+		t.Fatalf("free for the one that takes two %v, for another %v", free("both"), free("one"))
+	}
+	b.take("k", perHour, 1, reserveOf(perHour), now)
+	b.took("k", "both", 1)
+	if !free("both") || free("one") {
+		t.Fatal("the second of two is offered to another")
+	}
+	// One that runs is not held back by one that was claimed after it.
+	b.expect("k", "late", 2)
+	if !free("both") {
+		t.Fatal("a move that runs waits for a later one")
+	}
+	b.expect("k", "late", 0)
+	b.expect("k", "both", 0) // it ended without it
+	if !free("one") {
+		t.Fatal("what a move did not take is not offered again")
+	}
+	if len(b.claimed) != 0 {
+		t.Fatalf("kept for nobody: %v", b.claimed)
+	}
+}

@@ -66,7 +66,7 @@ func TestTheAttachmentRepositoryThroughTheAPI(t *testing.T) {
 			t.Fatalf("a browser that has it: %d", code)
 		}
 		// The old one is still read from the space until moved.
-		if code, h, body := fileGet(admin, base+"/files/"+strings.TrimPrefix(oldPath, "/")); code != 200 || body != "OLD" || h.Get("ETag") != "" || h.Get("Last-Modified") == "" {
+		if code, h, body := fileGet(admin, base+"/files/"+strings.TrimPrefix(oldPath, "/")); code != 200 || body != "OLD" || !strings.HasPrefix(h.Get("ETag"), `"f-`) || h.Get("Last-Modified") == "" {
 			t.Fatalf("%d %q %v", code, body, h)
 		}
 		// Not in the table: 404 without asking the remote.
@@ -90,7 +90,7 @@ func TestTheAttachmentRepositoryThroughTheAPI(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		if code, h, body := fileGet(admin, base+"/files/"+strings.TrimPrefix(oldPath, "/")); code != 200 || body != "OLD" || h.Get("ETag") == "" {
+		if code, h, body := fileGet(admin, base+"/files/"+strings.TrimPrefix(oldPath, "/")); code != 200 || body != "OLD" || h.Get("ETag") != `"`+gitstore.BlobID([]byte("OLD"))+`"` {
 			t.Fatalf("after the move: %d %q %v", code, body, h)
 		}
 		// Nothing left to move; the repository cannot be removed.
@@ -214,7 +214,7 @@ func TestMovingTheAttachmentsBackThroughTheAPI(t *testing.T) {
 			t.Fatal(mv.raw)
 		}
 		waitMoveState("back")
-		if code, h, body := fileGet(admin, oldPath); code != 200 || body != "OLD" || h.Get("ETag") != "" {
+		if code, h, body := fileGet(admin, oldPath); code != 200 || body != "OLD" || !strings.HasPrefix(h.Get("ETag"), `"f-`) {
 			t.Fatalf("after the move back: %d %q %v", code, body, h)
 		}
 		admin.do("POST", base+"/remote/assets/move-back", nil).want(t, 200, "")

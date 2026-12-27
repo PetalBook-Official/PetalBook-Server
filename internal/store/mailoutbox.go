@@ -23,6 +23,9 @@ type MailOutboxRow struct {
 	Handed bool
 }
 
+// MailOutboxKeep is how long a notice that was not delivered is still sent after a restart.
+const MailOutboxKeep = 24 * time.Hour
+
 // InsertMailOutbox keeps a notice that was queued.
 func InsertMailOutbox(ctx context.Context, q Q, r MailOutboxRow) error {
 	_, err := q.Exec(ctx, `INSERT INTO mail_outbox(id, kind, route, owner, security, to_addr, subject, body_text, body_html, from_name, queued)
@@ -36,15 +39,6 @@ func InsertMailOutbox(ctx context.Context, q Q, r MailOutboxRow) error {
 func SetMailOutboxHanded(ctx context.Context, q Q, id string, handed bool) error {
 	_, err := q.Exec(ctx, `UPDATE mail_outbox SET handed = ? WHERE id = ?`, b2i(handed), id)
 	return err
-}
-
-// DeleteMailOutboxHanded removes the notices that were being handed over and says how many.
-func DeleteMailOutboxHanded(ctx context.Context, q Q) (int64, error) {
-	res, err := q.Exec(ctx, `DELETE FROM mail_outbox WHERE handed = 1`)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
 }
 
 // DeleteMailOutbox removes a notice that was delivered, given up or dropped; a

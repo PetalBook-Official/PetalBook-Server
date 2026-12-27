@@ -42,6 +42,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"petalbook.app/server/internal/store"
@@ -189,9 +190,18 @@ type Turner interface {
 
 // Gate is a Handler that may hold a queued job back without claiming it: it is
 // not started before NotBefore (zero: now). Nothing is written, so a restart
-// asks again.
+// asks again. All the jobs of one scan are asked with the same now: what
+// becomes free meanwhile would go to whoever is asked just then, and not to
+// whose turn it is.
 type Gate interface {
-	NotBefore(j *store.Job) time.Time
+	NotBefore(j *store.Job, now time.Time) time.Time
+}
+
+// Claimer is a Handler that is told of a job as it is claimed, before Run and
+// before the Gate of any other job is asked again: what the job will use up can
+// be kept for it.
+type Claimer interface {
+	Claimed(j *store.Job)
 }
 
 // Admitter is a Handler that may refuse a job as it is added: Admit runs in the
@@ -300,6 +310,9 @@ type Runner struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wakeup chan struct{}
+	// held is when a restored site was restored, until what came with the backup
+	// may go on (store.Held) and has been recovered.
+	held atomic.Pointer[time.Time]
 
 	mu       sync.Mutex
 	handlers map[string]Handler
@@ -388,7 +401,8 @@ func (r *Runner) handler(kind string) Handler {
 
 // Start recovers the jobs a stop left queued or running (each by its kind's
 // Recover; a kind with no handler here is left alone) and starts running jobs.
-// It reads the active jobs once.
+// It reads the active jobs once. On a restored site the jobs that came with the
+// backup wait, unrecovered, until an administrator lets them go (store.Held).
 func (r *Runner) Start() {
 	r.mu.Lock()
 	if r.started || r.closed {
@@ -398,12 +412,30 @@ func (r *Runner) Start() {
 	r.started = true
 	r.wg.Add(1)
 	r.mu.Unlock()
-	r.recover()
+	h, held := r.opt.Store.Held()
+	if held {
+		// A restored site: what came with the backup is not touched before an
+		// administrator lets it go, not even to undo what a stop interrupted.
+		r.held.Store(&h.Since)
+		r.recover(func(j *store.Job) bool { return !j.Created.Before(h.Since) })
+		r.wg.Add(1) // the loop holds the group: Close cannot be waiting yet
+		go func() {
+			defer r.wg.Done()
+			if r.opt.Store.WaitReleased(r.ctx) {
+				r.recover(func(j *store.Job) bool { return j.Created.Before(h.Since) })
+				r.held.Store(nil)
+				r.Wake()
+			}
+		}()
+	} else {
+		r.recover(func(*store.Job) bool { return true })
+	}
 	go r.loop()
 	r.Wake()
 }
 
-func (r *Runner) recover() {
+// recover settles the jobs a stop left that which names.
+func (r *Runner) recover(which func(*store.Job) bool) {
 	ctx := r.ctx
 	act, err := store.ActiveJobs(ctx, r.opt.Store.Q())
 	if err != nil {
@@ -413,7 +445,7 @@ func (r *Runner) recover() {
 	counts := map[Outcome]int{}
 	for _, j := range act {
 		h := r.handler(j.Kind)
-		if h == nil {
+		if h == nil || !which(j) {
 			continue
 		}
 		out := r.recoverOf(ctx, h, j)
@@ -801,7 +833,13 @@ func (r *Runner) dispatch() error {
 		}
 		return err
 	}
+	// On a restored site the jobs that came with the backup wait until an
+	// administrator lets them go; one asked for since runs.
+	if since := r.held.Load(); since != nil {
+		act = slices.DeleteFunc(act, func(j *store.Job) bool { return j.Created.Before(*since) })
+	}
 	r.takeTurns(act)
+	scan := r.opt.Now()
 	var failed error
 	var next time.Time // the earliest time a waiting job is waiting for
 	for _, j := range act {
@@ -821,7 +859,7 @@ func (r *Runner) dispatch() error {
 		at := j.NotBefore
 		if g, ok := h.(Gate); ok {
 			if !r.guard(j, "NotBefore", func() {
-				if t := g.NotBefore(j); t.After(at) {
+				if t := g.NotBefore(j, scan); t.After(at) {
 					at = t
 				}
 			}) {
@@ -829,7 +867,7 @@ func (r *Runner) dispatch() error {
 				continue
 			}
 		}
-		if at.After(r.opt.Now()) {
+		if at.After(scan) {
 			if next.IsZero() || at.Before(next) {
 				next = at
 			}
@@ -867,6 +905,9 @@ func (r *Runner) dispatch() error {
 		j.State, j.Runner, j.Attempt, j.Started, j.Updated, j.Progressed = store.JobRunning, r.opt.ID, j.Attempt+1, now, now, now
 		j.Stalled, j.NotBefore = j.Stalled+1, time.Time{}
 		r.serve(h, j)
+		if c, ok := h.(Claimer); ok {
+			r.guard(j, "Claimed", func() { c.Claimed(j) })
+		}
 		r.start(h, j, cl, shares)
 	}
 	if !next.IsZero() {

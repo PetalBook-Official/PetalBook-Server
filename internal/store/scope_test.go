@@ -49,6 +49,7 @@ var scopeAllowlist = map[string]string{
 	"SoleSiteAdmin":  "whether the person is the site's only administrator: the administrators of the server, not of a tenant",
 	"SoleAdminOrgs":  "one person's own memberships in every organization, by their id: the blockers of deleting their own account",
 	// --- to-dos: a person's own rows, bound to their user id; the organisation is only a filter on the spaces they are in ---
+	"AddTodo":    "locks the row of the person who owns the to-do and reads theirs by its id; another person's with that id is refused, and nothing of it is told",
 	"InsertTodo": "locks and counts the rows of the person who owns the to-do (the user row), and nothing of another's",
 	"SaveTodo":   "locks the person's user row and changes the to-do by its id and revision, which is the person's own",
 	"ListTodos":  "the rows of one person by their user id; tenant is an optional filter through the spaces' tenant column",

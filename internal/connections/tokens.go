@@ -461,6 +461,12 @@ func (t *Tokens) doRenew(ctx context.Context, providerID, userID string, force b
 		if !ok || !isRefresher {
 			return "", Errorf(providerID, http.StatusConflict, CodeNotConfigured, "This provider is not set up.")
 		}
+		if t.heldBack(row) {
+			if !force && now.Before(row.AccessExpires) {
+				return string(access), nil // not cached: it is renewed once the site is released
+			}
+			return "", errHeld(providerID)
+		}
 		// The lease first, then the host: of all the processes that share the
 		// database, one hands this refresh token to the host.
 		until := now.Add(renewLease)

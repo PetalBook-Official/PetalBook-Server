@@ -186,6 +186,12 @@ func (t *Tokens) CopyPair(ctx context.Context, providerID, key string, c Copies)
 		if !ok || !isRefresher {
 			return Pair{}, Errorf(providerID, http.StatusConflict, CodeNotConfigured, "This provider is not set up.")
 		}
+		if _, held := t.opt.Store.Held(); held {
+			if now.Before(p.AccessExpires) {
+				return p, nil
+			}
+			return Pair{}, errHeld(providerID)
+		}
 		until := now.Add(renewLease)
 		claimed, err := c.Claim(ctx, now, until)
 		if err != nil {

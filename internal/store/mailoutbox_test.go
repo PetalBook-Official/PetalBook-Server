@@ -52,9 +52,6 @@ func TestMailOutbox(t *testing.T) {
 		if n, err := store.DeleteMailOutboxBefore(ctx, st.Q(), now.Add(-24*time.Hour)); err != nil || n != 1 {
 			t.Fatalf("deleted %d, %v", n, err)
 		}
-		if n, err := store.DeleteMailOutboxHanded(ctx, st.Q()); err != nil || n != 1 {
-			t.Fatalf("deleted %d that were handed over, %v", n, err)
-		}
 		if err := store.DeleteMailOutbox(ctx, st.Q(), "b"); err != nil {
 			t.Fatal(err)
 		}

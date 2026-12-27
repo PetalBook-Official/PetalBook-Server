@@ -1040,6 +1040,10 @@ func (m *Manager) RunPull(ctx context.Context) {
 	if m.single != nil || m.opt.PullInterval <= 0 {
 		return
 	}
+	// A restored site syncs nothing and makes no hook by itself while it is held.
+	if !m.opt.Store.WaitReleased(ctx) {
+		return
+	}
 	tick := m.opt.PullInterval / 4
 	if tick > 5*time.Second {
 		tick = 5 * time.Second
