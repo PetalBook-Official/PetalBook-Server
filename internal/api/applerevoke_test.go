@@ -163,7 +163,8 @@ func TestApplesTokensAreRevokedWithTheLink(t *testing.T) {
 			a.clock.Advance(24 * time.Hour)
 			a.h.WakeJobs()
 			eventually(t, "another try", func() bool {
-				return f.jobs(t) == 0 || waiting() && a.countRows(t, "SELECT COALESCE(MAX(attempt), 0) FROM jobs WHERE kind = 'apple.revoke'") > before
+				// In one query: between two, the job can start.
+				return f.jobs(t) == 0 || a.countRows(t, fmt.Sprintf("SELECT COUNT(*) FROM jobs WHERE kind = 'apple.revoke' AND state = 'queued' AND not_before > 0 AND attempt > %d", before)) == 1
 			})
 			if day < 6 && f.jobs(t) == 0 {
 				t.Fatalf("given up on day %d", day)
