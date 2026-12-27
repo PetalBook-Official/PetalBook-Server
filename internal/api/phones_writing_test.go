@@ -1,7 +1,9 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -341,6 +344,69 @@ func (p *writer) inStep() {
 	}
 }
 
+// add puts a file into a page on the phone, in parts as the page of the app does.
+func (p *writer) add(page, name string, data []byte) string {
+	p.t.Helper()
+	up := p.at + "/uploads/" + strings.ReplaceAll(name, ".", "-")
+	for at := 0; at < len(data); at += 2 << 20 {
+		p.ok("PUT", up, obj{"at": at, "size": len(data), "data": base64.StdEncoding.EncodeToString(data[at:min(len(data), at+2<<20)])})
+	}
+	return p.ok("POST", p.at+"/pages/"+page+"/assets?name="+name, obj{"upload": path.Base(up), "size": len(data)})["path"].(string)
+}
+
+// Files added without a network, small and large, to a page and to a new one: here at
+// once, and on the server once with their pages, though an answer is lost and both start anew.
+func TestPhonesAddFilesWithoutANetwork(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		a.setup("root", pw)
+		w := newPhonesWorld(t, a)
+		one := w.create("One", "one\n")
+		p := w.phone("edith", "Edith's phone")
+		p.inStep()
+
+		p.off.Store(true)
+		large := bytes.Repeat([]byte("0123456789abcdef"), 3<<20/16)
+		made := p.create("Fresh", "Made", "made\n")
+		files := map[string][]byte{}
+		for _, f := range []struct {
+			page, last, name string
+			data             []byte
+		}{{one, "one\n", "small.png", pngBytes}, {made, "made\n", "large.bin", large}} {
+			at := strings.TrimPrefix(p.add(f.page, f.name, f.data), "/")
+			p.write(f.page, f.last, f.last+"[f](../"+at+")\n")
+			files[at] = f.data
+		}
+		p.restart()
+		for at, data := range files {
+			if code, b := phoneReads(t, p.e, "/device"+p.at+"/files/"+at); code != http.StatusOK || b != string(data) {
+				t.Errorf("%s without a network: %d, %d bytes", at, code, len(b))
+			}
+		}
+
+		w.lose.Store(true)
+		p.off.Store(false)
+		_ = p.e.SyncNow(t.Context()) // it fails, unless the engine had begun by itself
+		if w.lose.Load() {
+			t.Fatal("nothing was sent")
+		}
+		w.restart()
+		p.restart()
+		p.settle()
+		for at, data := range files {
+			if code, _, b := fileGet(w.tm.owner, spacePath(w.tm.sid)+"/files/"+at); code != http.StatusOK || b != string(data) {
+				t.Errorf("%s on the server: %d, %d bytes", at, code, len(b))
+			}
+			if l := w.having(path.Base(at)); len(l) != 1 {
+				t.Errorf("%s is shown by %v", at, l)
+			}
+		}
+		if n := len(strings.Fields(rg(t, w.root(), "ls-files", "assets"))); n != len(files) {
+			t.Errorf("%d files on the server, want %d", n, len(files))
+		}
+	})
+}
+
 // Everything a person does, by two people on their phones and one of them at a
 // computer: without a network, with the app ended and started, with the answer lost and
 // the server started anew before it is asked again.
@@ -373,7 +439,7 @@ func TestPhonesWriteWithoutANetwork(t *testing.T) {
 		p.ok("POST", p.at+"/folders/move", obj{"from": "Drawer", "to": "Chest"})
 		p.ok("DELETE", p.at+"/folders?path=Old", nil)
 		p.ok("DELETE", p.at+"/pages/"+three, nil)
-		p.refused("POST", p.at+"/pages/"+one+"/assets?name=b.png", nil, 409, "online_only")
+		p.refused("GET", p.at+"/pages/"+one+"/history", nil, 409, "online_only")
 
 		q.write(one, "l2", "of Olive")
 		q.write(one, "l6", "six of Olive")

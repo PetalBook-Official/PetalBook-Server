@@ -285,7 +285,7 @@ when none). `repeat` is always null in step 1.
 |---|---|---|
 | `GET /api/todos?state=open\|done&cursor=&limit=` | | `{"items": [To-do], "next": "…"}`. `open` (default): by `sort_key`, then id (overdue and upcoming by time, those with no time last); `done`: newest first. `limit` 1 to 100, default 50. Page titles are refreshed from the indexes of spaces that are open (one query per open space, for the ids on the page); closed spaces are not opened. |
 | `GET /api/todos/due?before=<RFC 3339>` | | `{"count": n}`: open to-dos with a time before `before` (the client sends the end of its local today), counted on `todos_open`, stopping at 100. The web asks it with the bell's poll. |
-| `POST /api/todos` | `{"title", "remindAt"?, "tz"?, "email"?}` | `201 To-do` with no page. |
+| `POST /api/todos` | `{"title", "id"?, "remindAt"?, "tz"?, "email"?}` | `201 To-do` with no page. `id` is given by the device that makes it; one the person has already is `200` as it is now. |
 | `GET /api/spaces/{space}/pages/{id}/todo` | | `{"todo": To-do \| null}`: the caller's to-do on the page (one seek of `todos_page`). |
 | `PUT /api/spaces/{space}/pages/{id}/todo` | `{"remindAt"?, "tz"?, "email"?, "title"?, "done"?, "rev"?}` | `200 To-do`, made or changed (setting a time on a done one reopens it). Needs read permission in the space; the page must exist. |
 | `DELETE /api/spaces/{space}/pages/{id}/todo` | | `204`. |
