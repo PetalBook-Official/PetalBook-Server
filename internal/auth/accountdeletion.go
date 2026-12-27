@@ -18,9 +18,8 @@ import (
 const (
 	// AccountDeletionDays: one the person asked for (the owner's decision: a week to change one's mind).
 	AccountDeletionDays = 7
-	// AppleDeletionDays: one that follows when Apple says that the person ended their only way in (the owner's
-	// decision: they did not ask it of this server and may not hear of it, so it waits longer).
-	AppleDeletionDays = 30
+	// AppleDeletionDays: one that follows when Apple says that the person ended their only way in.
+	AppleDeletionDays = store.AppleDeletionDays
 )
 
 func init() {

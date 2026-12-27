@@ -21,6 +21,7 @@ import (
 
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/spaces"
@@ -288,6 +289,9 @@ func (s *server) queueAccountDeletion(ctx context.Context, userID string, done *
 // accountDeletionRound carries out the deletions that are due, a batch at a time and one after the other (each a
 // job it waits for), and says how many it ran. A job that fails leaves its row: the next round tries it again.
 func (s *server) accountDeletionRound(ctx context.Context) (int, error) {
+	if err := s.auth.HoldAppleDeletions(ctx); err != nil {
+		return 0, err
+	}
 	ids, err := store.DueAccountDeletions(ctx, s.opt.Store.Q(), s.now(), accountDeletionBatch)
 	if err != nil {
 		return 0, err
@@ -377,10 +381,11 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	// What the last mail needs, copied before the account's address goes; an attempt cut short kept its own.
+	// What the last mail needs, copied before the account's address goes; an attempt cut short kept its own. Who had
+	// Apple only has no address that can be told.
 	var mailOf store.AccountDeletion
-	if u != nil {
-		if m, ok := s.auth.DeletionMailOf(ctx, *u, d.Cause); ok {
+	if u != nil && d.Cause == "" {
+		if m, ok := s.auth.DeletionMailOf(ctx, *u, ""); ok {
 			mailOf = store.AccountDeletion{MailTo: m.To, MailName: m.Name, MailUser: m.Username, MailLang: m.Lang}
 		}
 	}
@@ -390,20 +395,27 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 	if d, err = store.GetAccountDeletion(ctx, q, userID); err != nil {
 		return err
 	}
-	last := auth.DeletionMail{Cause: d.Cause, To: d.MailTo, Name: d.MailName, Username: d.MailUser, Lang: d.MailLang, At: d.Due}
+	last := auth.DeletionMail{To: d.MailTo, Name: d.MailName, Username: d.MailUser, Lang: d.MailLang, At: d.Due}
 	item := ""
 	if u != nil && d.Cause == store.DeletionByApple {
-		// Once its first step is taken it only goes on: the account is disabled by it, and parts of it are gone.
-		began, err := store.UserDeletionBegan(ctx, q, userID)
-		stands := began
-		if err == nil && !began {
-			stands, err = s.auth.AppleStillOnly(ctx, u, d.Asked)
-		}
+		// Once parts of the account may be gone it only goes on.
+		p, _, err := store.PendingUserDeletion(ctx, q, userID)
 		if err != nil {
 			return s.releaseAccountDeletion(ctx, userID, err)
 		}
-		if !stands {
-			return s.auth.DropAppleDeletion(ctx, userID)
+		began := u.Disabled && p.Cause == d.Cause
+		if u.Disabled && !began {
+			// By an administrator: the person cannot cancel. Their days start again when they are enabled.
+			return store.RestartAppleDeletion(ctx, q, userID, now)
+		}
+		if d.Blocked == store.DeletionOnHold && !began {
+			// On hold until now: whether the sign-in works again is for the round to say (HoldAppleDeletions).
+			return store.HoldAppleDeletion(ctx, q, userID, now)
+		}
+		if !began || !p.Sure {
+			if err := s.appleStands(ctx, *d, began); err != nil {
+				return s.appleDeletionStopped(ctx, userID, err)
+			}
 		}
 	}
 	if u != nil {
@@ -423,14 +435,18 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 		}
 		in := deleteUserIn{Self: true, Actor: *u, Reason: "deleted by the person"}
 		if d.Cause != "" {
-			in = deleteUserIn{Self: true, Cause: d.Cause, Reason: "Sign in with Apple was ended, the only way in"}
+			in = deleteUserIn{Self: true, Cause: d.Cause, Reason: "Sign in with Apple was ended, the only way in",
+				Still: func(ctx context.Context) error { return s.appleStands(ctx, *d, true) }}
 		}
 		res, err := s.deleteUser(ctx, in, userID)
 		if err != nil {
 			// A blocker that appeared after the check (another server, or a change meanwhile) is told as one.
 			var heir *heirRequiredError
 			var ae *auth.Error
+			var stopped *appleStoppedError
 			switch {
+			case errors.As(err, &stopped):
+				return s.appleDeletionStopped(ctx, userID, err)
 			case errors.As(err, &heir):
 				return s.blockAccountDeletion(ctx, *u, "needs_heir", last)
 			case errors.As(err, &ae) && ae.Code == "last_admin":
@@ -464,6 +480,52 @@ func (s *server) carryOutAccountDeletion(ctx context.Context, userID string) err
 	}
 	last.Kind = mail.KindAccountDeleted
 	return s.auth.MailDeletion(ctx, last, func(q store.Q) error { return store.FinishAccountDeletion(ctx, q, userID) })
+}
+
+// appleStoppedError: a deletion that Apple's notice caused is not carried out now.
+type appleStoppedError struct{ verdict auth.AppleVerdict }
+
+func (*appleStoppedError) Error() string {
+	return "the deletion after the end of Sign in with Apple does not go on"
+}
+
+// appleStands says whether the deletion that Apple's notice caused goes on (an appleStoppedError when not); disabled:
+// the attempt has disabled the account.
+func (s *server) appleStands(ctx context.Context, d store.AccountDeletion, disabled bool) error {
+	var at time.Time
+	if disabled {
+		at = d.Started
+	}
+	v, err := s.auth.AppleDeletionNow(ctx, d.UserID, d.Asked, at)
+	if err == nil && v != auth.AppleStands {
+		err = &appleStoppedError{v}
+	}
+	return err
+}
+
+// appleDeletionStopped ends an attempt that appleStands stopped: what it did is undone (it disabled the account at
+// most), and the deletion is dropped or waits.
+func (s *server) appleDeletionStopped(ctx context.Context, userID string, cause error) error {
+	var stopped *appleStoppedError
+	if !errors.As(cause, &stopped) {
+		return s.releaseAccountDeletion(ctx, userID, cause)
+	}
+	ctx = context.WithoutCancel(ctx)
+	q := s.opt.Store.Q()
+	p, _, err := store.PendingUserDeletion(ctx, q, userID)
+	if err != nil {
+		return err
+	}
+	if p.Cause == store.DeletionByApple {
+		off := false
+		if _, err := s.auth.UpdateUser(ctx, store.User{}, authz.SubjectOf(true, nil), "", userID, auth.UserPatch{Disabled: &off}); err != nil {
+			return err
+		}
+	}
+	if stopped.verdict == auth.AppleOnHold {
+		return store.HoldAppleDeletion(ctx, q, userID, s.now())
+	}
+	return s.auth.DropAppleDeletion(ctx, userID)
 }
 
 // blockAccountDeletion records that a due deletion was refused: it is tried again a day later, and the person

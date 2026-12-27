@@ -16,6 +16,15 @@ import (
 // Apple, which was their only way in.
 const DeletionByApple = "apple"
 
+// AppleDeletionDays is how long that one waits (the owner's decision: the person did not ask it of this server and may
+// not hear of it, so it waits longer than one they asked for).
+const AppleDeletionDays = 30
+
+func appleDeletionDue(now time.Time) time.Time { return now.Add(AppleDeletionDays * 24 * time.Hour) }
+
+// DeletionOnHold is AccountDeletion.Blocked while Sign in with Apple does not work here (HoldAppleDeletions).
+const DeletionOnHold = "apple_off"
+
 // AccountDeletion is a deletion that waits for its day.
 type AccountDeletion struct {
 	UserID string
@@ -26,7 +35,7 @@ type AccountDeletion struct {
 	Asked, Due, Next time.Time
 	// Started is when the attempt under way began (zero while none is).
 	Started time.Time
-	// Blocked is why the last attempt was refused ("" for none).
+	// Blocked is why the last attempt was refused ("" for none), or that it is on hold.
 	Blocked string
 	// The mail that says it is done: the address, the name, the username and the language, copied when an
 	// attempt begins.
@@ -63,6 +72,39 @@ func ScheduleAccountDeletion(ctx context.Context, q Q, userID string, now, due t
 		return ErrDeletionStarted
 	}
 	return nil
+}
+
+// RestartAppleDeletion gives a person whose deletion Apple caused all its days again: they could not sign in for a
+// while, so they could not cancel it. An attempt under way ends. A deletion they asked for stays as it is.
+func RestartAppleDeletion(ctx context.Context, q Q, userID string, now time.Time) error {
+	due := ms(appleDeletionDue(now))
+	_, err := q.Exec(ctx, `UPDATE account_deletions SET due = ?, next = ?, started = 0, blocked = '' WHERE user_id = ? AND cause = ?`, due, due, userID, DeletionByApple)
+	return err
+}
+
+// HoldAppleDeletion is HoldAppleDeletions for one person.
+func HoldAppleDeletion(ctx context.Context, q Q, userID string, now time.Time) error {
+	due := ms(appleDeletionDue(now))
+	_, err := q.Exec(ctx, `UPDATE account_deletions SET due = ?, next = ?, started = 0, blocked = ? WHERE user_id = ? AND cause = ?`, due, due, DeletionOnHold, userID, DeletionByApple)
+	return err
+}
+
+// HoldAppleDeletions puts the deletions that Apple caused for the people of an Apple provider on hold, or (works) gives
+// those on hold all their days again: while its sign-in does not work here nobody can cancel. One that has begun goes
+// on. It says how many it changed. The table holds only the accounts that wait for their day.
+func HoldAppleDeletions(ctx context.Context, q Q, providerID string, works bool, now time.Time) (int64, error) {
+	due, set, was := ms(appleDeletionDue(now)), DeletionOnHold, `blocked <> ?`
+	if works {
+		set, was = "", `blocked = ?`
+	}
+	res, err := q.Exec(ctx, `UPDATE account_deletions SET due = ?, next = ?, blocked = ? WHERE cause = ? AND started = 0 AND `+was+`
+		AND EXISTS (SELECT 1 FROM linked_accounts l WHERE l.user_id = account_deletions.user_id AND l.provider_id = ? AND l.signin = 1)
+		AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = account_deletions.user_id AND u.delete_pending <> '' AND u.disabled = 1)`,
+		due, due, set, DeletionByApple, DeletionOnHold, providerID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // ScheduleAppleDeletion records that the account is to be deleted at due, since the person ended their only way in at

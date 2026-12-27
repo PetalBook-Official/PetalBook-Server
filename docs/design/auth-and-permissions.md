@@ -222,17 +222,25 @@ is logged. A link made again meanwhile ends the job. No list shows these jobs.
 
 `POST /api/auth/apple/{slug}/events` takes what Apple tells of a person (`internal/auth/appleevents.go`);
 only its signature counts. When they ended the consent or deleted the Apple Account, the tokens go,
-and the sessions and devices signed in through Apple end. With another way to sign in, the link goes
-too. Without one it stays: Apple gives the same subject when they allow it again, which opens
-their account instead of making a second one. An event older than the last sign-in with Apple does
+and the sessions and devices signed in through Apple end. When a password, a passkey or another
+provider's link signs them in now, the link goes too. Else it stays: Apple gives the same subject when
+they allow it again, which opens their account instead of making a second one. A mailed code does not
+count here, as it may not be sent, or may lead to another account. An event older than the last sign-in with Apple does
 nothing.
 
-Without another way in the account is also scheduled for deletion, 30 days after the event was taken
+When there is no other way in at all (`hasOtherWay`: no password, passkey, other link or address of
+their own, whether or not the settings let it work now), and the account is not disabled, it is also
+scheduled for deletion, 30 days after the event was taken
 (`AppleDeletionDays`), and every session and device ends, so that only a sign-in uses the account
 again and cancels it. It is a row of `account_deletions` with the cause `apple`, carried out by the
 job of a person's own deletion, and its blockers hold. A row that is there already is never touched,
-whoever caused it. When the day comes the job asks once more (`AppleStillOnly`): with another way in,
-or a sign-in with Apple since the event, the row goes and the account stays. Who deleted the Apple
+whoever caused it. When the day comes the job asks once more (`AppleDeletionNow`), and again once it has disabled the
+account and before anything goes, as a sign-in may have come between: with another way in, or a
+sign-in since the event, the row goes and the account stays, enabled. The days run only while the
+person can cancel. While Apple's sign-in does not work here the hourly look holds the rows
+(`HoldAppleDeletions`), and all 30 days start again when it works; they also start again when a
+disabled account is enabled or a deleted one restored. Nobody is mailed that it is scheduled or
+done: who has an address that could be told has another way in. Who deleted the Apple
 Account cannot sign in with it again: the audit row names the event, and the server's log says that
 nothing else signs them in. The answer to Apple is the same whether there is an account or not.
 

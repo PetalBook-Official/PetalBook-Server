@@ -857,6 +857,10 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 				if err := store.DeleteUserSessionEnds(ctx, q, u.ID, store.EndDisabled); err != nil {
 					return err
 				}
+				// Nor could they cancel a deletion that Apple's notice caused.
+				if err := store.RestartAppleDeletion(ctx, q, u.ID, s.now()); err != nil {
+					return err
+				}
 			}
 			old["disabled"], changed["disabled"] = u.Disabled, disabled
 		}

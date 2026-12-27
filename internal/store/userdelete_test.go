@@ -120,13 +120,13 @@ func TestAStaleDeletionRecordIsNotReused(t *testing.T) {
 		if err := store.SetDisabled(ctx, q, "OLIVE", true); err != nil {
 			t.Fatal(err)
 		}
-		if _, began, err := store.BeginUserDeletion(ctx, q, "OLIVE", true); err != nil || !began {
+		if _, began, err := store.BeginUserDeletion(ctx, q, "OLIVE", true, ""); err != nil || !began {
 			t.Fatalf("%v %v", began, err)
 		}
 		if err := store.SetDisabled(ctx, q, "OLIVE", false); err != nil {
 			t.Fatal(err)
 		}
-		p, began, err := store.BeginUserDeletion(ctx, q, "OLIVE", false)
+		p, began, err := store.BeginUserDeletion(ctx, q, "OLIVE", false, "")
 		if err != nil || !began || p.WasDisabled {
 			t.Fatalf("after enabling: %+v %v %v", p, began, err)
 		}
@@ -136,7 +136,7 @@ func TestAStaleDeletionRecordIsNotReused(t *testing.T) {
 		if _, err := q.Exec(ctx, `UPDATE users SET delete_pending = '{"wasDisabled":true}', disabled = 0 WHERE id = 'OLIVE'`); err != nil {
 			t.Fatal(err)
 		}
-		p, began, err = store.BeginUserDeletion(ctx, q, "OLIVE", false)
+		p, began, err = store.BeginUserDeletion(ctx, q, "OLIVE", false, "")
 		if err != nil || !began || p.WasDisabled {
 			t.Fatalf("enabled with a record: %+v %v %v", p, began, err)
 		}
@@ -149,7 +149,7 @@ func TestAStaleDeletionRecordIsNotReused(t *testing.T) {
 		if err := store.NoteUserDeletion(ctx, q, "OLIVE", &store.UserTransfer{Space: "S1", Name: "Team", To: "X"}, nil); err != nil {
 			t.Fatal(err)
 		}
-		p, began, err = store.BeginUserDeletion(ctx, q, "OLIVE", true)
+		p, began, err = store.BeginUserDeletion(ctx, q, "OLIVE", true, "")
 		if err != nil || began || p.WasDisabled || len(p.Transfers) != 1 {
 			t.Fatalf("under way: %+v %v %v", p, began, err)
 		}

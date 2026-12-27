@@ -460,9 +460,13 @@ type userRecords struct {
 // knew: whether the person was disabled before it disabled them, and the spaces
 // it handed on and left.
 type UserDeletionPending struct {
-	WasDisabled bool           `json:"wasDisabled"`
-	Transfers   []UserTransfer `json:"transfers"`
-	Left        []UserLeft     `json:"left"`
+	WasDisabled bool `json:"wasDisabled"`
+	// Cause is that of a deletion no person asked for (DeletionByApple). Its reason is looked at once more when the
+	// person is disabled, before anything goes: Sure says that it held, and that the deletion only goes on.
+	Cause     string         `json:"cause,omitempty"`
+	Sure      bool           `json:"sure,omitempty"`
+	Transfers []UserTransfer `json:"transfers"`
+	Left      []UserLeft     `json:"left"`
 }
 
 // BeginUserDeletion records that a deletion of the person starts, before
@@ -471,15 +475,16 @@ type UserDeletionPending struct {
 // just begun, or the earlier attempt's), and began when it is this one. A
 // deletion's first step disables the person, so a record on a person who is not
 // disabled is stale (an attempt that never got that far, or one an
-// administrator ended by enabling them): it is replaced, never reused.
-func BeginUserDeletion(ctx context.Context, q Q, userID string, wasDisabled bool) (p UserDeletionPending, began bool, err error) {
-	raw, _ := json.Marshal(UserDeletionPending{WasDisabled: wasDisabled})
+// administrator ended by enabling them): it is replaced, never reused. cause is
+// UserDeletionPending.Cause.
+func BeginUserDeletion(ctx context.Context, q Q, userID string, wasDisabled bool, cause string) (p UserDeletionPending, began bool, err error) {
+	raw, _ := json.Marshal(UserDeletionPending{WasDisabled: wasDisabled, Cause: cause})
 	res, err := q.Exec(ctx, `UPDATE users SET delete_pending = ? WHERE id = ? AND (delete_pending = '' OR disabled = 0) AND deleted_at IS NULL`, string(raw), userID)
 	if err != nil {
 		return p, false, err
 	}
 	n, _ := res.RowsAffected()
-	p, _, err = userDeletionPending(ctx, q, userID)
+	p, _, err = PendingUserDeletion(ctx, q, userID)
 	return p, n == 1, err
 }
 
@@ -490,9 +495,9 @@ func ForgetUserDeletion(ctx context.Context, q Q, userID string) error {
 	return err
 }
 
-// userDeletionPending reads the deletion under way of the person (ok false:
+// PendingUserDeletion reads the deletion under way of the person (ok false:
 // none is).
-func userDeletionPending(ctx context.Context, q Q, userID string) (p UserDeletionPending, ok bool, err error) {
+func PendingUserDeletion(ctx context.Context, q Q, userID string) (p UserDeletionPending, ok bool, err error) {
 	var raw string
 	if err := q.QueryRow(ctx, `SELECT delete_pending FROM users WHERE id = ?`, userID).Scan(&raw); err != nil {
 		return p, false, mapNoRows(err)
@@ -506,18 +511,22 @@ func userDeletionPending(ctx context.Context, q Q, userID string) (p UserDeletio
 	return p, true, nil
 }
 
-// UserDeletionBegan says whether a deletion of the person has taken its first step
-// (they are disabled by it), so that it can only go on.
-func UserDeletionBegan(ctx context.Context, q Q, userID string) (bool, error) {
-	var began bool
-	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND delete_pending <> '' AND disabled <> 0)`, userID).Scan(&began)
-	return began, err
+// SureUserDeletion notes that the reason of the deletion under way held (UserDeletionPending.Sure).
+func SureUserDeletion(ctx context.Context, q Q, userID string) error {
+	p, ok, err := PendingUserDeletion(ctx, q, userID)
+	if err != nil || !ok {
+		return err
+	}
+	p.Sure = true
+	raw, _ := json.Marshal(p)
+	_, err = q.Exec(ctx, `UPDATE users SET delete_pending = ? WHERE id = ? AND deleted_at IS NULL`, string(raw), userID)
+	return err
 }
 
 // NoteUserDeletion adds a transfer or a membership left to the deletion under
 // way (one at a time, after each is done).
 func NoteUserDeletion(ctx context.Context, q Q, userID string, t *UserTransfer, l *UserLeft) error {
-	p, _, err := userDeletionPending(ctx, q, userID)
+	p, _, err := PendingUserDeletion(ctx, q, userID)
 	if err != nil {
 		return err
 	}
@@ -595,7 +604,7 @@ func FinishUserDeletion(ctx context.Context, q Q, sc Scope, in FinishUserDeletio
 		return nil, err
 	}
 	// What an earlier attempt of this deletion did and knew comes first.
-	pending, ok, err := userDeletionPending(ctx, q, in.UserID)
+	pending, ok, err := PendingUserDeletion(ctx, q, in.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -686,6 +695,9 @@ func RestoreUserRows(ctx context.Context, q Q, it *RecycleItem, now time.Time, m
 	if deleted.Valid && recycleItem == it.ID {
 		res, err := q.Exec(ctx, `UPDATE users SET deleted_at = NULL, recycle_item = '', delete_pending = '', disabled = ? WHERE id = ?`, b2i(rec.WasDisabled), it.UserID)
 		if err := oneRow(res, err); err != nil {
+			return out, err
+		}
+		if err := RestartAppleDeletion(ctx, q, it.UserID, now); err != nil {
 			return out, err
 		}
 		conn, dorm, err := personFlags(ctx, q, it.UserID)

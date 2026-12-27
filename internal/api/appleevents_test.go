@@ -171,13 +171,13 @@ func TestAppleRevokedByAPersonWithAnotherWay(t *testing.T) {
 			t.Error("what Apple ended was given back")
 		}
 
-		// A code to an address of her own is a way in; one to a hidden address dies with the consent.
+		// A code is no reason to take the link away: where none is sent, or to another account, she would be locked out.
 		ann, bob := userOf(f.onTheWeb(t, "ann"), t), userOf(f.onTheWeb(t, "bob"), t)
 		a.clock.Advance(time.Minute)
 		for _, who := range []string{"s-ann", "s-bob"} {
 			f.event(t, "consent-revoked", who, nil).want(t, 200, "")
 		}
-		if links(ann) != 0 || links(bob) != 1 {
+		if links(ann) != 1 || links(bob) != 1 {
 			t.Errorf("ann %d, bob %d", links(ann), links(bob))
 		}
 	})

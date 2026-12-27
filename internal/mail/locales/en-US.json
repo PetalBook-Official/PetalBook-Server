@@ -542,19 +542,7 @@
     "paragraph2": "To cancel, sign in to {site} before that time; nothing else is needed.",
     "paragraph3": "You have been signed out on every device, and your API tokens and the access of connected applications were revoked.",
     "paragraph4": "Once the account is deleted, your personal space, your drafts and the data held about your account cannot be recovered. Pages you wrote in shared spaces remain in those spaces.",
-    "footer": "If you did not ask for this, sign in to cancel the deletion and change your password.",
-    "apple": {
-      "subject": "Your account is scheduled for deletion",
-      "title": "Your account will be deleted",
-      "paragraph": {
-        "plural": "days",
-        "one": "Apple informed {site} that you stopped using Sign in with Apple for your account {account}, or that your Apple Account was deleted. As there is no other way to sign in to it, the account will be deleted on {when}, in {days} day.",
-        "other": "Apple informed {site} that you stopped using Sign in with Apple for your account {account}, or that your Apple Account was deleted. As there is no other way to sign in to it, the account will be deleted on {when}, in {days} days."
-      },
-      "paragraph2": "To keep the account, sign in to {site} with Apple before that time; nothing else is needed.",
-      "paragraph3": "You have been signed out on every device.",
-      "paragraph4": "Once the account is deleted, your personal space, your drafts and the data held about your account cannot be recovered. Pages you wrote in shared spaces remain in those spaces."
-    }
+    "footer": "If you did not ask for this, sign in to cancel the deletion and change your password."
   },
   "account_deletion_canceled": {
     "subject": "The deletion of your account was canceled",
@@ -583,21 +571,12 @@
     },
     "other": {
       "paragraph": "The deletion of your account {account} on {site}, due on {when}, could not be carried out: something still depends on this account. It is tried again once a day."
-    },
-    "apple": {
-      "paragraph2": "To keep the account, sign in with Apple again, which cancels the scheduled deletion."
     }
   },
   "account_deleted": {
     "subject": "Your account was deleted",
     "title": "Your account was deleted",
     "paragraph": "Your account {account} on {site} was deleted at your request. Your personal space, your drafts and the data held about your account were removed, and this address is no longer linked to an account on {site}.",
-    "footer": "This is the last message about this account.",
-    "apple": {
-      "subject": "Your account was deleted",
-      "title": "Your account was deleted",
-      "paragraph": "Your account {account} on {site} was deleted because Sign in with Apple, the only way to sign in to it, was ended. Your personal space, your drafts and the data held about your account were removed, and this address is no longer linked to an account on {site}.",
-      "footer": "This is the last message about this account."
-    }
+    "footer": "This is the last message about this account."
   }
 }

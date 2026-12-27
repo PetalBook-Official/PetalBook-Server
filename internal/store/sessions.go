@@ -253,6 +253,13 @@ func DeleteSession(ctx context.Context, q Q, id string) error {
 	return err
 }
 
+// SessionsEndedDisabled says whether disabling the user, at since or later, ended a session of theirs.
+func SessionsEndedDisabled(ctx context.Context, q Q, userID string, since time.Time) (bool, error) {
+	var ended bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_ends WHERE user_id = ? AND reason = ? AND ended >= ?)`, userID, EndDisabled, ms(since)).Scan(&ended)
+	return ended, err
+}
+
 // DeleteUserSessions ends every session of the user except keep ("" keeps none).
 //
 // reason says why (one of the End* constants, never ""): a row of session_ends is
