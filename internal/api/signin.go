@@ -165,8 +165,11 @@ func (s *server) getAuthProviders(c *call) {
 		EmailCode bool `json:"emailCode"`
 		// Contact is where people reach the administrators (legal.contact), "" for none.
 		Contact string `json:"contact"`
+		// HelpURL is the help center's address (legal.helpUrl), "" for none.
+		HelpURL string `json:"helpUrl"`
 	}{info.Providers, info.Mode, info.Local, info.SSO, info.Passkey, rules.PasswordOpen || s.auth.DomainJoinOpen(c.r.Context()), s.auth.MailEnabled(), s.auth.OrgCreation(c.r.Context()).Open,
-		info.IdentifierFirst, info.SSOEntry, s.auth.EmailCodeOn(c.r.Context(), tenant), s.contactFor(c.r.Context(), cmp.Or(tenant, store.DefaultTenantID))})
+		info.IdentifierFirst, info.SSOEntry, s.auth.EmailCodeOn(c.r.Context(), tenant), s.contactFor(c.r.Context(), cmp.Or(tenant, store.DefaultTenantID)),
+		s.helpURLFor(c.r.Context(), cmp.Or(tenant, store.DefaultTenantID))})
 }
 
 // discoverSSO is POST /api/auth/discover {"email"}: where the domain of the
