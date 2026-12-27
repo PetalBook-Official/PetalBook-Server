@@ -78,6 +78,45 @@ func TestTodosAreMadeListedChangedAndDeleted(t *testing.T) {
 	})
 }
 
+func TestATodoIsMadeOnceForTheIDTheDeviceGaveIt(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		me := mustUserID(t, a, "kazuha")
+		const id = "0199aabbccdd000001"
+		body := map[string]any{"id": id, "title": "Water", "remindAt": todoAt(a, time.Hour), "tz": "UTC"}
+		if r := c.do("POST", "/api/todos", body).want(t, 201, ""); r.body["id"] != id {
+			t.Fatalf("%s", r.raw)
+		}
+		c.do("PATCH", "/api/todos/"+id, map[string]any{"title": "Changed elsewhere", "rev": 1}).want(t, 200, "")
+		// Sent again when its time has passed and the list is full: it is there, as it is now.
+		for i := 1; i < store.TodoMaxOpen; i++ {
+			now := a.clock.Now()
+			if err := store.InsertTodo(context.Background(), a.st.Q(), store.Todo{ID: fmt.Sprintf("FILL%06d", i), UserID: me, Title: "t", Channels: store.TodoChannelApp, TZ: "UTC", Rev: 1, Created: now, Updated: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.clock.Advance(3 * time.Hour)
+		// Nor does it count as a change.
+		for range 125 {
+			if r := c.do("POST", "/api/todos", body).want(t, 200, ""); r.body["title"] != "Changed elsewhere" || r.body["rev"] != float64(2) {
+				t.Fatalf("%s", r.raw)
+			}
+		}
+		c.do("POST", "/api/todos", map[string]any{"title": "one too many"}).want(t, 409, "todos_full")
+		// Deleted, it can be made again under its id.
+		c.do("DELETE", "/api/todos/"+id, nil).want(t, 204, "")
+		c.do("POST", "/api/todos", map[string]any{"id": id, "title": "Water"}).want(t, 201, "")
+		// Another person's id gets the answer of one that is none, and tells nothing of the to-do.
+		other := a.addUser("mika", pw, "member")
+		taken := other.do("POST", "/api/todos", map[string]any{"id": id, "title": "x"}).want(t, 400, "invalid")
+		none := other.do("POST", "/api/todos", map[string]any{"id": "X", "title": "x"}).want(t, 400, "invalid")
+		if taken.body["message"] != none.body["message"] {
+			t.Fatalf("%s %s", taken.raw, none.raw)
+		}
+	})
+}
+
 func TestTodosRefuseWhatIsNotATodo(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
