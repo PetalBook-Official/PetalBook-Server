@@ -200,6 +200,9 @@ type Options struct {
 	// Places says where addresses are (accounts mode): the caller runs its
 	// Run. Nil: no database and no online details.
 	Places *ipplaces.Service
+	// RemoteUnsafe lets the addresses of the places of addresses be http and
+	// private ones when they are saved (--remote-unsafe).
+	RemoteUnsafe bool
 }
 
 type server struct {

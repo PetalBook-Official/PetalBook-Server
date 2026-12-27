@@ -139,12 +139,21 @@ higher one.
 **Places of addresses.** The audit log shows where each address is, from a
 database in `ip-places/` of the data directory: by default DB-IP City Lite
 (about 125 MB), renewed monthly by a server with a `--public-url` that is not on
-this machine; an administrator chooses the source, or none. A backup can leave
-the directory out, as `backup create` does: all of it is fetched again. To use a database of your own,
-put it at `ip-places/own.mmdb`, choose "Own file" and keep a copy elsewhere.
-What leaves the server: a download from the chosen source, and, only when the
-online details are switched on and a site administrator asks, that one address
-to ipinfo.io.
+this machine. An administrator chooses the source instead (DB-IP City or
+Country, GeoLite2 City, IPinfo Lite, a MaxMind DB file at a download address),
+or none. A backup can leave the directory out, as `backup create` does: all of
+it is fetched again. To use a database of your own, put it at
+`ip-places/own.mmdb`, choose "Own file" and keep a copy elsewhere. The details of one address can also be asked of an
+online source, off until an administrator switches it on: ipinfo.io, MaxMind
+(GeoLite, GeoIP City Plus, GeoIP Insights), IP2Location.io, Ipregistry,
+ipgeolocation.io, ipdata, or an address of your own that answers in JSON.
+
+What leaves the server: a download from the chosen source of the database, with
+its account, key or token where it needs one; and, only when the online details
+are on and a site administrator asks, that one address to the chosen online
+source, with that source's key. "Test" sends the address of a public name server
+in the same way. Addresses of your own are `https` on public hosts; a server
+started with `--remote-unsafe` also takes `http` and private ones.
 
 **One process per data directory.** `serve` holds a lock on the data directory
 (in single-user mode, the space's `.git` folder) while it runs. A second process

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,7 +23,8 @@ import (
 	"github.com/KazuhaHub/authcore/geoip"
 	"github.com/oschwald/maxminddb-golang"
 
-	"petalbook.app/server/internal/secrets"
+	"petalbook.app/server/internal/dailyfetch"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -90,11 +93,11 @@ func (s *Service) Update(ctx context.Context) error {
 	if s == nil {
 		return ErrOff
 	}
-	c, err := s.config(ctx)
+	p, _, err := s.opt.Settings.PlacesOf(ctx)
 	if err != nil {
 		return err
 	}
-	if c.source == Off {
+	if p.Database.Source == Off {
 		return ErrOff
 	}
 	s.mu.Lock()
@@ -107,79 +110,89 @@ func (s *Service) Update(ctx context.Context) error {
 	return nil
 }
 
-// fingerprint is what of the settings and secrets the database depends on.
-func (s *Service) fingerprint(ctx context.Context) (string, error) {
-	c, err := s.config(ctx)
-	if err != nil {
-		return "", err
-	}
-	name := ""
-	out := c.source
-	switch c.source {
+// fingerprint is what of the settings the database depends on. A secret is in
+// it as the count of its changes.
+func fingerprint(p settings.Places) string {
+	d := p.Database
+	of := []any{d.Source}
+	switch d.Source {
 	case MaxMindCity:
-		name, out = secrets.MaxMindLicenseKey, out+"|"+c.account
+		of = append(of, p.MaxmindAccount, p.Rev["maxmind"])
 	case IPInfoLite:
-		name = secrets.IPInfoToken
+		of = append(of, p.Rev["ipinfo"])
+	case URL:
+		of = append(of, d.Address, d.Header, p.Rev[secretDatabase])
 	}
-	if name != "" {
-		list, err := s.opt.Secrets.List(ctx, s.opt.Query, "")
-		if err != nil {
-			return "", err
-		}
-		for _, m := range list {
-			if m.Name == name && m.Set {
-				out += "|" + strconv.FormatInt(m.UpdatedAt.UnixNano(), 10)
-			}
-		}
-	}
-	return out, nil
+	b, _ := json.Marshal(of)
+	return string(b)
 }
 
 // tick looks once whether there is something to do, and does it.
 func (s *Service) tick(ctx context.Context) {
-	c, err := s.config(ctx)
+	p, _, err := s.opt.Settings.PlacesOf(ctx)
 	if err != nil {
 		return
 	}
-	print, err := s.fingerprint(ctx)
-	if err != nil {
-		return
-	}
+	source := p.Database.Source
+	s.keepCredit(p)
+	print := fingerprint(p)
 	s.mu.Lock()
 	changed, forced := print != s.seen, s.pending
 	s.seen, s.pending = print, false
-	if c.source == Off {
+	if source == Off {
 		s.running = false
 		s.mu.Unlock()
 		s.drop()
 		return
 	}
 	if !forced {
-		auto, now := s.opt.Automatic && c.update, s.now()
-		if !auto || !changed && now.Before(s.nextLocked(c.source, now)) {
+		auto, now := s.opt.Automatic && p.Database.Automatic, s.now()
+		if !auto || !changed && now.Before(s.nextLocked(p, now)) {
 			s.mu.Unlock()
 			return
 		}
 		s.running = true
 	}
 	s.mu.Unlock()
-	s.fetch(ctx, c, forced)
+	s.fetch(ctx, p, forced)
 }
 
-// nextLocked is when source is next due by itself, now being now: one reading
-// of the clock for the question and the answer, or what is due never is.
-func (s *Service) nextLocked(source string, now time.Time) time.Time {
+// keepCredit writes a credit line that changed for the file in use, without
+// fetching it again.
+func (s *Service) keepCredit(p settings.Places) {
+	s.mu.Lock()
+	credit := s.creditLocked(p)
+	if s.watcher == nil || credit == s.st.Credit {
+		s.mu.Unlock()
+		return
+	}
+	s.st.Credit = credit
+	st := s.st
+	s.mu.Unlock()
+	if err := s.writeState(st); err != nil {
+		s.log.Warn("could not write the state of the address database", "error", err)
+	}
+}
+
+// nextLocked is when the source of p is next due by itself. A file of another
+// address counts as another source, also after a restart. now is one reading of
+// the clock for the question and the answer, or what is due never is.
+func (s *Service) nextLocked(p settings.Places, now time.Time) time.Time {
+	source, from := p.Database.Source, ""
+	if source == URL {
+		from = origin(p.Database.Address)
+	}
 	st, spec := s.st, sourceSpec{}
 	spec, _ = specOf(source)
 	next := now
 	switch {
-	case st.Error != "" && st.TrySource == source:
+	case st.Error != "" && st.TrySource == source && st.TryOrigin == from:
 		wait := day
 		if st.Error != whyMissingKey && st.Error != whyMissingFile && st.Tries < 6 {
 			wait = min(day, time.Hour<<max(st.Tries-1, 0))
 		}
 		next = st.LastTry.Add(wait)
-	case s.watcher == nil || st.Source != source:
+	case s.watcher == nil || st.Source != source || st.Origin != from:
 	case spec.monthly():
 		u := now.UTC()
 		if st.Month == u.Format("2006-01") {
@@ -218,19 +231,23 @@ func (s *Service) drop() {
 	s.sweep("")
 }
 
-// fetch gets the database of c.source and records how it went.
-func (s *Service) fetch(ctx context.Context, c config, forced bool) {
+// fetch gets the database of p's source and records how it went.
+func (s *Service) fetch(ctx context.Context, p settings.Places, forced bool) {
+	source, from := p.Database.Source, ""
+	if source == URL {
+		from = origin(p.Database.Address)
+	}
 	s.mu.Lock()
 	old := s.st
 	s.mu.Unlock()
-	st, installed, err := s.get(ctx, c, forced, old)
+	st, installed, err := s.get(ctx, p, forced, old)
 	if ctx.Err() != nil {
 		s.mu.Lock()
 		s.running = false
 		s.mu.Unlock()
 		return
 	}
-	st.LastTry, st.TrySource = s.now().UTC(), c.source
+	st.LastTry, st.TrySource, st.TryOrigin = s.now().UTC(), source, from
 	if err != nil {
 		var f *failure
 		if !errors.As(err, &f) {
@@ -240,16 +257,16 @@ func (s *Service) fetch(ctx context.Context, c config, forced bool) {
 			if errors.Is(err, syscall.ENOSPC) {
 				code = whyNoSpace
 			}
-			s.log.Warn("could not fetch the address database", "source", c.source, "error", err)
+			s.log.Warn("could not fetch the address database", "source", source, "error", err)
 			f = &failure{code: code}
 		}
-		s.log.Warn("the address database was not updated", "source", c.source, "code", f.code, "status", f.status)
+		s.log.Warn("the address database was not updated", "source", source, "code", f.code, "status", f.status)
 		st = old
 		st.LastTry, st.Error = s.now().UTC(), f.code
-		if old.TrySource != c.source {
+		if old.TrySource != source || old.TryOrigin != from {
 			st.Tries = 0
 		}
-		st.TrySource, st.Tries = c.source, st.Tries+1
+		st.TrySource, st.TryOrigin, st.Tries = source, from, st.Tries+1
 	} else {
 		st.Error, st.Tries = "", 0
 	}
@@ -265,13 +282,13 @@ func (s *Service) fetch(ctx context.Context, c config, forced bool) {
 			}
 		}
 		tries := 1
-		if old.TrySource == c.source {
+		if old.TrySource == source && old.TryOrigin == from {
 			tries = old.Tries + 1
 		}
 		at := st.LastTry
 		installed = false
 		st = old
-		st.LastTry, st.TrySource, st.Error, st.Tries = at, c.source, why, tries
+		st.LastTry, st.TrySource, st.TryOrigin, st.Error, st.Tries = at, source, from, why, tries
 	}
 	var closing *geoip.Watcher
 	s.mu.Lock()
@@ -290,13 +307,14 @@ func (s *Service) fetch(ctx context.Context, c config, forced bool) {
 
 // get fetches, checks and renames the database. It answers the state that
 // names it, and installed false when the one in use stays.
-func (s *Service) get(ctx context.Context, c config, forced bool, old stateFile) (stateFile, bool, error) {
-	spec, ok := specOf(c.source)
+func (s *Service) get(ctx context.Context, p settings.Places, forced bool, old stateFile) (stateFile, bool, error) {
+	source, credit := p.Database.Source, p.Database.Credit
+	spec, ok := specOf(source)
 	if !ok {
 		return old, false, fail(whyFailed)
 	}
-	have := s.Source() == c.source
-	if c.source == Own {
+	have := s.Source() == source
+	if source == Own {
 		path := filepath.Join(s.opt.Dir, ownFile)
 		fi, err := os.Stat(path)
 		if err != nil || !fi.Mode().IsRegular() {
@@ -314,45 +332,71 @@ func (s *Service) get(ctx context.Context, c config, forced bool, old stateFile)
 			return old, false, err
 		}
 		defer f.Close()
-		st, err := s.install(c.source, f, nil)
+		st, err := s.install(source, f, nil)
 		if err != nil {
 			return old, false, err
 		}
-		st.OwnSize, st.OwnTime = fi.Size(), fi.ModTime()
+		st.OwnSize, st.OwnTime, st.Credit = fi.Size(), fi.ModTime(), credit
 		return st, true, nil
 	}
 
-	var user, password string
-	switch c.source {
+	// What goes with the request: the account and key of a fixed source, or the
+	// secret bound to the address of the site's own.
+	ask := download{source: source, address: spec.url}
+	switch source {
 	case MaxMindCity:
-		key, ok, err := s.opt.Secrets.Open(ctx, s.opt.Query, "", secrets.MaxMindLicenseKey)
+		key, _, err := s.secretFor(ctx, s.opt.Query, p, "maxmind")
 		if err != nil {
 			return old, false, err
 		}
-		if !ok || c.account == "" {
+		if key == "" || p.MaxmindAccount == "" {
 			return old, false, fail(whyMissingKey)
 		}
-		user, password = c.account, key
+		ask.user, ask.password, ask.secret = p.MaxmindAccount, key, key
 	case IPInfoLite:
-		token, ok, err := s.opt.Secrets.Open(ctx, s.opt.Query, "", secrets.IPInfoToken)
+		token, _, err := s.secretFor(ctx, s.opt.Query, p, "ipinfo")
 		if err != nil {
 			return old, false, err
 		}
-		if !ok {
+		if token == "" {
 			return old, false, fail(whyMissingKey)
 		}
-		user = token
+		ask.user, ask.secret = token, token
+	case URL:
+		d, key := p.Database, ""
+		if checkOwn("database", d.Address, d.Header, true, false, s.opt.Unsafe) != nil {
+			return old, false, fail(whyFailed)
+		}
+		if takesSecret(d.Address, d.Header) {
+			var err error
+			if key, _, err = s.secretFor(ctx, s.opt.Query, p, secretDatabase); err != nil {
+				return old, false, err
+			}
+			if key == "" {
+				return old, false, fail(whyMissingKey)
+			}
+		}
+		ask.address, ask.secret = fill(d.Address, "", key), key
+		if d.Header != "" {
+			ask.header, ask.value = d.Header, key
+		}
 	}
 	if err := s.room(spec.expected); err != nil {
 		return old, false, err
 	}
 	if !spec.monthly() {
-		st, err := s.request(ctx, c.source, spec.url, user, password)
-		return st, err == nil, err
+		st, err := s.request(ctx, ask)
+		if err != nil {
+			return old, false, err
+		}
+		if source == URL {
+			st.Origin, st.Credit = origin(p.Database.Address), credit
+		}
+		return st, true, nil
 	}
 	now := s.now().UTC()
 	month := now.Format("2006-01")
-	st, err := s.request(ctx, c.source, strings.ReplaceAll(spec.url, "{month}", month), "", "")
+	st, err := s.request(ctx, download{source: source, address: strings.ReplaceAll(spec.url, "{month}", month)})
 	var f *failure
 	if errors.As(err, &f) && f.code == whyNotFound {
 		// Not out yet: the month before, when it is newer than what is here.
@@ -360,7 +404,7 @@ func (s *Service) get(ctx context.Context, c config, forced bool, old stateFile)
 		if !forced && have && old.Month >= month {
 			return old, false, nil
 		}
-		st, err = s.request(ctx, c.source, strings.ReplaceAll(spec.url, "{month}", month), "", "")
+		st, err = s.request(ctx, download{source: source, address: strings.ReplaceAll(spec.url, "{month}", month)})
 	}
 	if err != nil {
 		return old, false, err
@@ -382,28 +426,81 @@ func (s *Service) room(expected int64) error {
 
 var errRedirect = errors.New("redirect refused")
 
-// request downloads address and installs what it holds.
-func (s *Service) request(ctx context.Context, source, address, user, password string) (stateFile, error) {
+// download is one request for a database file. Its address may hold a secret:
+// it is never logged or part of an error.
+type download struct {
+	source, address string
+	user, password  string
+	header, value   string
+	// secret is what none of its addresses on another host may hold.
+	secret string
+}
+
+var escape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+// holds says whether an address has the secret anywhere in it, as it is or
+// escaped, also when the address is itself inside another. A wrong escape
+// beside it hides nothing.
+func holds(address, secret string) bool {
+	if secret == "" {
+		return false
+	}
+	repeats, whole := dailyfetch.Repeats(secret), strings.ToLower(secret)
+	for _, t := range []string{address, strings.ReplaceAll(address, "+", " ")} {
+		for range 4 {
+			if repeats(t) || strings.Contains(strings.ToLower(t), whole) {
+				return true
+			}
+			t = escape.ReplaceAllStringFunc(t, func(e string) string {
+				b, _ := hex.DecodeString(e[1:])
+				return string(b)
+			})
+		}
+	}
+	return false
+}
+
+// request downloads what d names and installs what it holds.
+func (s *Service) request(ctx context.Context, d download) (stateFile, error) {
+	source := d.source
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.address, nil)
 	if err != nil {
 		return stateFile{}, fail(whyFailed)
 	}
-	if user != "" {
-		req.SetBasicAuth(user, password)
+	if d.user != "" {
+		req.SetBasicAuth(d.user, d.password)
 	}
-	client := &http.Client{Transport: s.download, CheckRedirect: func(next *http.Request, via []*http.Request) error {
-		// MaxMind and IPinfo send the download on to signed storage; DB-IP
-		// does not.
-		if source != MaxMindCity && source != IPInfoLite {
+	if d.header != "" {
+		req.Header.Set(d.header, d.value)
+	}
+	transport := s.download
+	if source == URL {
+		transport = s.ownDownload
+	}
+	client := &http.Client{Transport: transport, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		// MaxMind and IPinfo send the download on to signed storage, and an
+		// address of the site's own may; DB-IP does not.
+		if source != MaxMindCity && source != IPInfoLite && source != URL {
 			return http.ErrUseLastResponse
 		}
-		if len(via) > 3 || next.URL.Scheme != "https" {
+		// http only for an address of the site's own that was http all along.
+		plain := source == URL && s.opt.Unsafe && next.URL.Scheme == "http" && via[len(via)-1].URL.Scheme == "http"
+		if len(via) > 3 || next.URL.Scheme != "https" && !plain {
 			return errRedirect
 		}
+		// The address before may hold the secret.
+		next.Header.Del("Referer")
 		if next.URL.Host != via[0].URL.Host {
+			// "To www" with the same query would send the secret on.
+			if holds(next.URL.String(), d.secret) {
+				return errRedirect
+			}
 			next.Header.Del("Authorization")
+			if d.header != "" {
+				next.Header.Del(d.header)
+			}
 		}
 		return nil
 	}}

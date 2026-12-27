@@ -169,8 +169,6 @@ func (s *server) secretChanged(c *call, tenant, name, what string) {
 			}
 		case secrets.CaptchaSecret:
 			s.settings.Invalidate() // the captcha check is built from it
-		case secrets.MaxMindLicenseKey, secrets.IPInfoToken:
-			s.places.Changed()
 		}
 	}
 	if tenant != "" && name == secrets.MailPassword && s.auth != nil {

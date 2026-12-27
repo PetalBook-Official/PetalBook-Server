@@ -666,12 +666,12 @@ func runServe(ctx context.Context, c serveConfig) error {
 	if cfg.accounts {
 		dir := filepath.Join(c.data, "ip-places")
 		if places, err = ipplaces.New(ipplaces.Options{Dir: dir, Settings: settings.Of(st), Secrets: secrets.Of(st, mgr.Secrets()), Query: st.Q(),
-			Automatic: hasPublicHost(cfg.publicURL), Free: func() (uint64, bool) { return api.DiskFree(dir) }, Logger: log}); err != nil {
+			Automatic: hasPublicHost(cfg.publicURL), Unsafe: c.remoteUnsafe, Free: func() (uint64, bool) { return api.DiskFree(dir) }, Logger: log}); err != nil {
 			log.Warn("no places of addresses: their database cannot be kept", "error", err)
 			places = nil
 		}
 	}
-	handler := api.New(api.Options{Places: places, Todos: todoSched, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, Apps: cfg.apps, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
+	handler := api.New(api.Options{Places: places, RemoteUnsafe: c.remoteUnsafe, Todos: todoSched, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, Apps: cfg.apps, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
 		RestrictHost: loopback, AllowOrigins: cfg.origins, Logger: log, Domains: dom, Avatars: avatar.NewFetcher(c.remoteUnsafe)})
 	var webOpts []webui.Option
 	if svc != nil {

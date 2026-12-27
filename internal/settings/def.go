@@ -175,7 +175,7 @@ func (d *Def) refuseGeneric() error {
 	if d.OwnRoute == "" {
 		return nil
 	}
-	return bad("%s is changed with PATCH %s only", d.Key, d.OwnRoute)
+	return bad("%s is changed through %s only", d.Key, d.OwnRoute)
 }
 
 // looser reports whether v is looser than above under the key's strictness;

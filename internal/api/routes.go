@@ -448,6 +448,8 @@ var routeTable = []route{
 	{"POST", "/api/admin/audit/purge", needs(authz.SiteAuditPurge).always(), true, false, false, (*server).adminAuditPurge},
 	{"POST", "/api/admin/audit/{id}/ip-details", needs(authz.TenantAuditRead), true, false, false, (*server).adminIPDetails},
 	{"GET", "/api/admin/ip-places", needs(authz.SiteSettingsManage).always(), true, false, false, (*server).adminIPPlaces},
+	{"PUT", "/api/admin/ip-places", needs(authz.SiteSettingsManage).always(), true, false, false, (*server).adminPutIPPlaces},
+	{"POST", "/api/admin/ip-places/test", needs(authz.SiteSettingsManage).always(), true, false, false, (*server).adminTestIPPlaces},
 	{"POST", "/api/admin/ip-places/update", needs(authz.SiteSettingsManage).always(), true, false, false, (*server).adminUpdateIPPlaces},
 	{"GET", "/api/admin/scopes", signedIn.always(), true, false, false, (*server).adminScopes},
 	{"GET", "/api/admin/tenants", needs(authz.SiteTenantsManage).always(), true, false, false, (*server).adminListTenants},

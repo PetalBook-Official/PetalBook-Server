@@ -8,6 +8,7 @@ const (
 	DBIPCountry = "dbip-country"
 	MaxMindCity = "maxmind-city"
 	IPInfoLite  = "ipinfo-lite"
+	URL         = "url"
 	Own         = "own"
 	Off         = "off"
 )
@@ -35,18 +36,21 @@ const (
 	day  = 24 * time.Hour
 )
 
-// specs are the sources, in the order the setting offers them. There is no
-// address a setting can name.
+// specs are the sources, in the order the setting offers them. The address of
+// URL is the setting's.
 var specs = []sourceSpec{
 	{id: DBIPCity, url: "https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz", expected: 130 * mib},
 	{id: DBIPCountry, url: "https://download.db-ip.com/free/dbip-country-lite-{month}.mmdb.gz", expected: 10 * mib},
 	{id: MaxMindCity, url: "https://download.maxmind.com/geoip/databases/GeoLite2-City/download?suffix=tar.gz", expected: 100 * mib, every: week},
 	{id: IPInfoLite, url: "https://ipinfo.io/data/ipinfo_lite.mmdb", expected: 100 * mib, every: week},
+	// The size of a file of the site's own address is not known: the cap is
+	// what has to fit.
+	{id: URL, expected: 400 * mib, every: week},
 	{id: Own, every: day},
 	{id: Off},
 }
 
-// SourceIDs are the sources, for the setting's choices.
+// SourceIDs are the sources of the database.
 func SourceIDs() []string {
 	out := make([]string, len(specs))
 	for i, s := range specs {
