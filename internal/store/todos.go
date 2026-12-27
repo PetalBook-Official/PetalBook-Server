@@ -43,6 +43,8 @@ var (
 	ErrTodosFull = errors.New("store: the person has too many open to-dos")
 	// ErrTodoExists: the person has a to-do on the page already.
 	ErrTodoExists = errors.New("store: the person has a to-do on that page")
+	// ErrTodoID: another person's to-do has that id.
+	ErrTodoID = errors.New("store: the id is another to-do's")
 	// ErrTodoChanged: the row is not at the revision the change was made from.
 	ErrTodoChanged = errors.New("store: the to-do was changed")
 )
@@ -88,6 +90,11 @@ func (t Todo) SortKey() int64 {
 // NewTodoID is an id for a to-do made at t: it sorts by time.
 func NewTodoID(t time.Time) string { return NewNotificationID(t) }
 
+// ValidTodoID says whether an id has the form of NewTodoID's: 18 hexadecimal digits in lower case.
+func ValidTodoID(id string) bool {
+	return len(id) == 18 && strings.Trim(id, "0123456789abcdef") == ""
+}
+
 const todoColumns = `t.id, t.user_id, t.space_id, t.page_id, t.title, t.page_title, t.remind_at, t.next_fire, t.tz, t.rrule, t.channels, t.done_at, t.fired_at, t.lost_at, t.mail_at, t.late, t.rev, t.created, t.updated`
 
 func scanTodo(sc interface{ Scan(...any) error }) (Todo, error) {
@@ -125,9 +132,33 @@ func openTodos(ctx context.Context, q Q, user string) (n int, err error) {
 	return
 }
 
+// AddTodo adds a row whose id the person's own device may have given it, once however often it is asked: made is false,
+// and nothing is written, when the person has a to-do with that id, which is returned as it is now (also when they hold
+// TodoMaxOpen open ones). ErrTodoID when the id is another person's; the rest as InsertTodo.
+func AddTodo(ctx context.Context, q Q, t Todo) (row Todo, made bool, err error) {
+	err = atomically(ctx, q, func(q Q) error {
+		// The person's lock first: the same id sent twice at once is one after the other.
+		if err := lockRow(ctx, q, "users", t.UserID); err != nil {
+			return err
+		}
+		var err error
+		if row, err = GetTodo(ctx, q, t.UserID, t.ID); err == nil || !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if err := InsertTodo(ctx, q, t); errors.Is(err, ErrTodoExists) && !t.HasPage() {
+			return ErrTodoID
+		} else if err != nil {
+			return err
+		}
+		row, made = t, true
+		return nil
+	})
+	return row, made, err
+}
+
 // InsertTodo adds a row, in one step under the person's lock (their users row; what serialises two connections on
 // PostgreSQL). ErrTodosFull when it is open and the person holds TodoMaxOpen open ones, ErrTodoExists when they have a
-// to-do on the page. A done row is added with the oldest past TodoMaxDone deleted. Nothing is written on a refusal.
+// to-do on the page, or the id is taken. A done row is added with the oldest past TodoMaxDone deleted. Nothing is written on a refusal.
 func InsertTodo(ctx context.Context, q Q, t Todo) error {
 	return atomically(ctx, q, func(q Q) error {
 		if err := lockRow(ctx, q, "users", t.UserID); err != nil {
@@ -144,7 +175,7 @@ func InsertTodo(ctx context.Context, q Q, t Todo) error {
 		}
 		res, err := q.Exec(ctx, `INSERT INTO todos(id, user_id, space_id, page_id, title, page_title, remind_at, next_fire, sort_key, tz, rrule, channels, done_at, fired_at, lost_at, mail_at, late, rev, created, updated)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (space_id, page_id, user_id) DO NOTHING`,
+			ON CONFLICT DO NOTHING`,
 			t.ID, t.UserID, nullSpace(t.SpaceID), t.PageID, t.Title, t.PageTitle, nullMS(t.RemindAt), nullMS(t.NextFire), t.SortKey(), t.TZ, t.RRule, t.Channels,
 			nullMS(t.DoneAt), nullMS(t.FiredAt), nullMS(t.LostAt), nullMS(t.MailAt), b2i(t.Late), max(t.Rev, 1), ms(t.Created), ms(t.Updated))
 		if err != nil {

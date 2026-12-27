@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,6 +119,91 @@ func TestTodosAreTheirPersonsAlone(t *testing.T) {
 			t.Fatalf("save: %v", err)
 		}
 	})
+}
+
+func TestTodoIsAddedOnceForItsID(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "U1", "u1", "member")
+		mkUser(t, st, "U2", "u2", "member")
+		row := todoRow("U1", "", "", todoBase)
+		row.ID = "0199aabbccdd000001"
+		// Sent several times at once, one is made.
+		var wg sync.WaitGroup
+		var count atomic.Int32
+		for range 8 {
+			wg.Go(func() {
+				got, made, err := store.AddTodo(ctx, st.Q(), row)
+				if err != nil || got.ID != row.ID {
+					t.Errorf("%v %v", got, err)
+				}
+				if made {
+					count.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if count.Load() != 1 {
+			t.Fatalf("made %d times", count.Load())
+		}
+		// Changed since, it is answered as it is and stays so, also by a person who has no room.
+		cur, err := store.GetTodo(ctx, st.Q(), "U1", row.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := cur
+		next.Title = "Changed"
+		if cur, err = store.SaveTodo(ctx, st.Q(), cur, next); err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i < store.TodoMaxOpen; i++ {
+			r := todoRow("U1", "", "", time.Time{})
+			r.ID = fmt.Sprintf("O%04d", i)
+			addTodo(t, st, r)
+		}
+		got, made, err := store.AddTodo(ctx, st.Q(), row)
+		if err != nil || made || got.Title != "Changed" || got.Rev != cur.Rev {
+			t.Fatalf("%+v %v %v", got, made, err)
+		}
+		if _, _, err := store.AddTodo(ctx, st.Q(), todoRow("U1", "", "", time.Time{})); !errors.Is(err, store.ErrTodosFull) {
+			t.Fatalf("%v", err)
+		}
+		// Another person's id is refused, and their to-do stays as it was.
+		theirs := row
+		theirs.UserID = "U2"
+		if _, made, err := store.AddTodo(ctx, st.Q(), theirs); made || !errors.Is(err, store.ErrTodoID) {
+			t.Fatalf("%v %v", made, err)
+		}
+		if l, _ := store.ListTodos(ctx, st.Q(), "U2", false, "", 10, ""); len(l) != 0 {
+			t.Fatalf("%d", len(l))
+		}
+		// Two people at once with one id: one of them has it.
+		var errs [2]error
+		mkUser(t, st, "U3", "u3", "member")
+		for i, u := range []string{"U2", "U3"} {
+			wg.Go(func() {
+				r := todoRow(u, "", "", time.Time{})
+				r.ID = "0199aabbccdd000002"
+				_, _, errs[i] = store.AddTodo(ctx, st.Q(), r)
+			})
+		}
+		wg.Wait()
+		if (errs[0] == nil) == (errs[1] == nil) || !errors.Is(errors.Join(errs[:]...), store.ErrTodoID) {
+			t.Fatalf("%v", errs)
+		}
+	})
+}
+
+func TestTodoIDForm(t *testing.T) {
+	t.Parallel()
+	if !store.ValidTodoID(store.NewTodoID(todoBase)) {
+		t.Fatal("the server's own is not of the form")
+	}
+	for _, id := range []string{"", "0199aabbccdd00000", "0199aabbccdd0000011", "0199AABBCCDD000001", "0199aabbccdd00000g", "0199aabbccdd 00001"} {
+		if store.ValidTodoID(id) {
+			t.Errorf("%q", id)
+		}
+	}
 }
 
 func TestTodoIsOnePerPersonAndPage(t *testing.T) {
