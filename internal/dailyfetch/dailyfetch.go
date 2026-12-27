@@ -1602,9 +1602,9 @@ func cut(s string, max int) string {
 	return string([]rune(s)[:max])
 }
 
-// pathText follows a path of names and positions (`data.0.q`, `[0].q`) in a
-// decoded JSON value and returns what is there if it is a text or a number.
-func pathText(doc any, path string) (string, bool) {
+// At follows a path of names and positions (`data.0.q`, `[0].q`) in a decoded
+// JSON value and returns what is there.
+func At(doc any, path string) (any, bool) {
 	cur := doc
 	path = strings.ReplaceAll(strings.ReplaceAll(path, "[", "."), "]", "")
 	for _, seg := range strings.Split(path, ".") {
@@ -1615,18 +1615,38 @@ func pathText(doc any, path string) (string, bool) {
 		case map[string]any:
 			next, ok := v[seg]
 			if !ok {
-				return "", false
+				return nil, false
 			}
 			cur = next
 		case []any:
 			i, err := strconv.Atoi(seg)
 			if err != nil || i < 0 || i >= len(v) {
-				return "", false
+				return nil, false
 			}
 			cur = v[i]
 		default:
-			return "", false
+			return nil, false
 		}
+	}
+	return cur, true
+}
+
+// Repeats says of a text whether it has one of the values in it, whole or a
+// fragment of it, as it is or with its query escapes: the check that keeps an
+// answer from saying a secret back.
+func Repeats(values ...string) func(string) bool {
+	a := API{}
+	for _, v := range values {
+		a.Headers = append(a.Headers, Header{Value: v})
+	}
+	return secretsOf(a).in
+}
+
+// pathText is At for what is a text or a number.
+func pathText(doc any, path string) (string, bool) {
+	cur, ok := At(doc, path)
+	if !ok {
+		return "", false
 	}
 	switch v := cur.(type) {
 	case string:

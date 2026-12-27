@@ -108,6 +108,9 @@ type Service struct {
 	lastCheck atomic.Int64 // Unix ms of the last read
 	seenRev   atomic.Int64
 
+	// places is audit.places as last read (PlacesOf).
+	places atomic.Pointer[placesSnapshot]
+
 	// Who is told when cached values are dropped (see OnInvalidate).
 	lmu       sync.Mutex
 	listeners []func(tenant string)

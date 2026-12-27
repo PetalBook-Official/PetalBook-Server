@@ -47,6 +47,10 @@ var registered = []Kind{
 	// A site administrator had the server send an address of the log to the
 	// online provider (POST /api/admin/audit/{id}/ip-details).
 	{Name: "ip_details_viewed", Category: Security, Visibility: Site},
+	// The settings of the places of addresses or their secrets changed, and the
+	// online source was tried. Hosts only: never an address or a value.
+	{Name: "ip_places_changed", Category: Security, Visibility: Site},
+	{Name: "ip_places_tested", Category: Security, Visibility: Site},
 	{Name: "password_reset_requested", Category: Security},
 	{Name: "password_reset", Category: Security},
 	{Name: "password_set_by_admin", Sensitive: true, Category: Security},

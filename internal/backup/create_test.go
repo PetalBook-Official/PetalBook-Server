@@ -150,6 +150,17 @@ func (f *failAfter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// failAtEnd fails the write that holds the last record of a zip file.
+type failAtEnd struct{ w io.Writer }
+
+func (f failAtEnd) Write(p []byte) (int, error) {
+	if i := bytes.LastIndex(p, []byte("PK\x05\x06")); i >= 0 {
+		n, _ := f.w.Write(p[:i])
+		return n, errors.New("disk full (injected)")
+	}
+	return f.w.Write(p)
+}
+
 func TestCreateFailureLeavesNothing(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, "sqlite")
@@ -161,11 +172,17 @@ func TestCreateFailureLeavesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Failures at the start, in the middle, and in the last bytes (the central directory).
-	for _, after := range []int{0, 200, 20000, int(fi.Size()) / 2, int(fi.Size()) - 40} {
+	// Failures at the start, in the middle, and at the record that ends the file (-1): two backups of one site
+	// differ by some bytes, so no number of bytes says where that is.
+	for _, after := range []int{0, 200, 20000, int(fi.Size()) / 2, -1} {
 		dir := t.TempDir()
 		o := s.options(filepath.Join(dir, "site.zip"))
-		o.WrapOutput = func(w io.Writer) io.Writer { return &failAfter{w: w, n: after} }
+		o.WrapOutput = func(w io.Writer) io.Writer {
+			if after < 0 {
+				return failAtEnd{w}
+			}
+			return &failAfter{w: w, n: after}
+		}
 		if _, err := Create(context.Background(), o); err == nil {
 			t.Fatalf("a write failure after %d bytes was not reported", after)
 		}

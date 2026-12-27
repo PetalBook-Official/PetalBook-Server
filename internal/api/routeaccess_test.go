@@ -481,6 +481,8 @@ var routeAccessAdded = map[string][4]string{
 	// details pass the key of the log, and the handler refuses whoever does not
 	// see all of it.
 	"GET /api/admin/ip-places":              {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/ip-places":              {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/ip-places/test":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/ip-places/update":      {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/audit/{id}/ip-details": {"ok", "ok", "403 forbidden", "403 token_scope"},
 

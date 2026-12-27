@@ -1,10 +1,6 @@
 package settings
 
-import (
-	"strings"
-
-	"petalbook.app/server/internal/auditlog"
-)
+import "petalbook.app/server/internal/auditlog"
 
 // The audit log's retention (3.6 c): one table for every tenant, so site only,
 // and all of it the site's to set: there is no floor. A row is kept while it is
@@ -24,13 +20,11 @@ const (
 	// A tenant may only lengthen the site's.
 	AuditRetentionDays = "audit.retentionDays"
 
-	// The places of addresses in the log (docs/api.md, "Places of addresses"):
-	// which database, whether the server renews it by itself, the MaxMind
-	// account, and whether a site administrator may ask the online provider.
-	AuditPlacesSource  = "audit.places.source"
-	AuditPlacesUpdate  = "audit.places.update"
-	AuditPlacesAccount = "audit.places.maxmindAccount"
-	AuditPlacesOnline  = "audit.places.online"
+	// AuditPlaces is the document of the places of addresses (docs/api.md, "Places
+	// of addresses"): the database, the online source and the MaxMind account.
+	// It is read and written by PUT /api/admin/ip-places only, together with the
+	// secrets of the sources (see Places).
+	AuditPlaces = "audit.places"
 
 	// AuditDefaultKeepDays is the default of AuditKeepDays.
 	AuditDefaultKeepDays = 90
@@ -43,19 +37,7 @@ func AuditCategoryKeepDays(c auditlog.Category) string { return AuditKeepDays + 
 
 const auditWhy = "the audit log is one table for every tenant"
 
-const (
-	placesWhy = "the database is one file of the server"
-	onlineWhy = "only site administrators may ask"
-)
-
-// maxmindAccount takes the account id: up to 20 digits, or nothing.
-func maxmindAccount(v any) (any, error) {
-	s, _ := v.(string)
-	if s = strings.TrimSpace(s); len(s) > 20 || strings.Trim(s, "0123456789") != "" {
-		return nil, bad("The account ID is up to 20 digits.")
-	}
-	return s, nil
-}
+const placesWhy = "one database and one online source for the server"
 
 // Definitions are the settings that exist, in the order the pages show them:
 // baseDefinitions, then the audit log's. The switch of each optional audit
@@ -77,12 +59,7 @@ func Definitions() []*Def {
 		&Def{Key: AuditKeepMode, Kind: Choice, Layers: []Layer{Site}, Default: "or", Choices: []string{"or", "and"}, Lower: Lower{Mode: Allow}, ServerWide: auditWhy},
 		&Def{Key: AuditOptionalKeepDays, Kind: Limit, Layers: []Layer{Site}, Default: int64(30), Min: 1, Max: AuditMaxKeepDays, Lower: Lower{Mode: Allow}, ServerWide: auditWhy},
 	)
-	defs = append(defs,
-		&Def{Key: AuditPlacesSource, Kind: Choice, Layers: []Layer{Site}, Default: "dbip-city", Choices: []string{"dbip-city", "dbip-country", "maxmind-city", "ipinfo-lite", "own", "off"}, Lower: Lower{Mode: Allow}, ServerWide: placesWhy},
-		&Def{Key: AuditPlacesUpdate, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow}, ServerWide: placesWhy},
-		&Def{Key: AuditPlacesAccount, Kind: Text, Layers: []Layer{Site}, Default: "", Check: maxmindAccount, Lower: Lower{Mode: Allow}, ServerWide: placesWhy},
-		&Def{Key: AuditPlacesOnline, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow}, ServerWide: onlineWhy},
-	)
+	defs = append(defs, &Def{Key: AuditPlaces, Kind: Doc, Layers: []Layer{Site}, Default: DefaultPlaces().doc(), Lower: Lower{Mode: Allow}, ServerWide: placesWhy, OwnRoute: "/api/admin/ip-places"})
 	for _, c := range auditlog.Categories() {
 		defs = append(defs, &Def{Key: AuditCategoryKeepDays(c.ID), Kind: Limit, Layers: []Layer{Site}, Default: nil, Min: 0, Max: AuditMaxKeepDays, Nullable: true, Lower: Lower{Mode: Allow}, ServerWide: auditWhy})
 	}
