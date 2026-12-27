@@ -937,7 +937,7 @@ func TestAPersonWhoseDeletionWaitsGetsNoReminderEmail(t *testing.T) {
 			t.Fatalf("%+v", got)
 		}
 		// Signing in cancels the deletion: the next reminder is emailed again.
-		if ok, err := store.CancelAccountDeletion(ctx, st.Q(), "U1"); !ok || err != nil {
+		if _, ok, err := store.CancelAccountDeletion(ctx, st.Q(), "U1"); !ok || err != nil {
 			t.Fatalf("%v %v", ok, err)
 		}
 		e.todo("U1", "", "", time.Minute, true)

@@ -303,7 +303,7 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 			t.Fatal(err)
 		}
 	}
-	cfg := auth.Config{Logger: log, Store: st, Spaces: mgr, PublicURL: o.public, PasskeyOrigins: o.apps.PasskeyOrigins(), TrustedProxies: trusted, HTTPClient: o.httpc, RemoteUnsafe: !o.ghStrict,
+	cfg := auth.Config{Logger: log, Store: st, Spaces: mgr, PublicURL: o.public, PasskeyOrigins: o.apps.PasskeyOrigins(), AppleAppID: o.apps.AppleAppID(), TrustedProxies: trusted, HTTPClient: o.httpc, RemoteUnsafe: !o.ghStrict,
 		Password: fastPasswords, Now: clk.Now, OrgDomains: dom.OfTenant, ManagedDomain: dom.Managed,
 		RouteDomain: dom.Route, RoutedProviders: dom.RoutedProviders, JoinDomain: dom.Join, JoiningTenants: dom.JoiningTenants}
 	if hosts != nil {

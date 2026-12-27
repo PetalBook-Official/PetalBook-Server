@@ -548,6 +548,13 @@ func TestTheLeavePlanSaysWhenTheOrganisationsSignInIsTheOnlyWayIn(t *testing.T) 
 		if p := c.do("GET", "/api/account/tenants/"+f.tenB+"/leave", nil).want(t, 200, ""); p.body["onlyWayIn"] != true {
 			t.Fatalf("the plan: %s", p.raw)
 		}
+		// The same when the link is one of the domain rule's, which signs in to Acme alone.
+		if _, err := a.st.Q().Exec(context.Background(), `UPDATE linked_accounts SET scoped = 1`); err != nil {
+			t.Fatal(err)
+		}
+		if only, err := a.auth.OnlyWayInIs(context.Background(), userOf(c, t), f.tenB); err != nil || !only {
+			t.Errorf("a link for the organisation only: %v %v", only, err)
+		}
 		// A person with a password signs in after leaving as before.
 		f.personal(t, "pat", "pat@elsewhere.example", true, false)
 		pat := f.signInAs(t, "pat")

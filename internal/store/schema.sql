@@ -172,7 +172,10 @@ CREATE INDEX tenant_members_admins ON tenant_members(tenant_id, joined, user_id)
 -- address per account, its UPN, copied to users.email*. Signing in and
 -- resetting by address read a verified row; there may be several rows per
 -- account (the others are not primary).
--- verified_by as users.email_verified_by.
+-- verified_by as users.email_verified_by. undeliverable is what Apple last told of
+-- a hidden address of its own, whose forwarding the person can switch: the time
+-- (ms) it was switched off, or that time negative when it was switched on; 0 is
+-- never. So an event that comes late does not undo a newer one.
 CREATE TABLE user_emails (
   user_id     TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   email       TEXT COLLATE "C" NOT NULL,
@@ -181,6 +184,7 @@ CREATE TABLE user_emails (
   verified    BIGINT NOT NULL DEFAULT 0,
   verified_by TEXT COLLATE "C" NOT NULL DEFAULT '',
   created     BIGINT NOT NULL,
+  undeliverable BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, email)
 );
 CREATE UNIQUE INDEX user_emails_key ON user_emails(email_key) WHERE email_key <> '';
@@ -1621,7 +1625,11 @@ CREATE INDEX app_device_saml_name ON app_device_saml(provider_id, name_id);
 -- numeric id on GitHub, GitLab or Gitea. An account is found by the provider's
 -- own id and the subject, never by an issuer string. The token columns are for
 -- repository links (GitHub, GitLab, Gitea; sealed, bound to the provider and the
--- person); a sign-in link has none. version counts replacements of the tokens.
+-- person); a sign-in link has none, but for one to Apple: its refresh_enc keeps
+-- Apple's refresh tokens, sealed and bound to the provider, which are only ever
+-- given back (jobs of the kind apple.revoke) and never renewed (renew_at 0, so
+-- a sign-in that replaces them touches no index).
+-- version counts replacements of the tokens.
 -- state is ok, or expired: the tokens are gone and the person must authorise
 -- again. renew_at is when the one renewal loop next renews the refresh token (0:
 -- never); the partial index serves "the next one due" and "all due now".
@@ -1664,7 +1672,7 @@ CREATE TABLE linked_accounts (
   UNIQUE (provider_id, user_id)
 );
 CREATE INDEX linked_accounts_user ON linked_accounts(user_id);
-CREATE INDEX linked_accounts_renew ON linked_accounts(renew_at) WHERE refresh_enc <> '' AND state = 'ok';
+CREATE INDEX linked_accounts_renew ON linked_accounts(renew_at) WHERE renew_at > 0;
 
 -- The installations of an App-kind provider (GitHub), each connected to its
 -- one owner on this server: a person (owner_user: their own GitHub account) or
@@ -2479,9 +2487,11 @@ CREATE TABLE drop_prefs (
   expiry_days BIGINT NOT NULL CHECK (expiry_days IN (0, 1, 7, 30))
 );
 
--- A person's deletion of their own account (docs/api.md, "Deleting your own
--- account"): one row while one is asked for and not carried out. due is when it
--- is carried out (Unix milliseconds; the time it was asked for "now"); next is
+-- The deletion of an account that waits for its day (docs/api.md, "Deleting your
+-- own account"): one row until it is carried out. due is when it
+-- is carried out (Unix milliseconds; the time it was asked for "now"); cause is
+-- '' when the person asked, or 'apple': Apple said that they ended their only way
+-- in, and asked is when that happened; next is
 -- when the server tries next (due, or a day after an attempt that a blocker
 -- stopped); started is when the attempt under way began (0 while none is: a
 -- sign-in deletes the row then, which cancels the deletion). blocked is the
@@ -2496,6 +2506,7 @@ CREATE TABLE account_deletions (
   next      BIGINT NOT NULL,
   started   BIGINT NOT NULL DEFAULT 0,
   blocked   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  cause     TEXT COLLATE "C" NOT NULL DEFAULT '',
   mail_to   TEXT COLLATE "C" NOT NULL DEFAULT '',
   mail_name TEXT COLLATE "C" NOT NULL DEFAULT '',
   mail_user TEXT COLLATE "C" NOT NULL DEFAULT '',

@@ -310,6 +310,8 @@ type server struct {
 	todoWrites *ratelimit.Bucket
 	// hookGate limits the deliveries of the webhooks of spaces' remotes per address (hooks.go).
 	hookGate, hookAddrGate *ratelimit.Bucket
+	// appleWarned is when an address was last said to be over a limit of Apple's events (appleevents.go).
+	appleWarned *ratelimit.Bucket
 	// hookPool and appPool bound the bodies of the hooks and of the App's push
 	// events read at once (hooks.go).
 	hookPool, appPool chan struct{}
@@ -552,6 +554,7 @@ func New(opt Options) *Handler {
 	s.writes = localapi.NewWrites(localapi.WriteLimits{}, now)
 	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)
 	s.hookAddrGate = ratelimit.NewBucket(maxGateKeys, hookAddrPerMinute, hookAddrPerMinute, now).OnFull(ratelimit.Overflow)
+	s.appleWarned = ratelimit.NewBucket(maxGateKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.tlsGate = ratelimit.NewBucket(4, tlsAskAll, tlsAskAll, now).OnFull(ratelimit.Overflow)
 	s.tlsNameGate = ratelimit.NewBucket(maxGateKeys, tlsAskPerName, tlsAskPerName, now).OnFull(ratelimit.Overflow)
 	s.hookPool, s.appPool = make(chan struct{}, hookReaders), make(chan struct{}, appReaders)
@@ -623,6 +626,9 @@ func New(opt Options) *Handler {
 	s.jobs.Register(store.JobTenantMove, tenantMoveKind{s: s})
 	s.jobs.Register(store.JobTenantMerge, tenantMoveKind{s: s, merge: true})
 	s.jobs.Register(accountDeleteKind, accountDeleteJob{s})
+	if s.auth != nil {
+		s.auth.UseJobs(s.jobs)
+	}
 	if opt.Spaces != nil && opt.Store != nil {
 		// The exports, the actions of the recycle bin and the moves of
 		// attachments run on the same runner.
@@ -718,7 +724,7 @@ func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOption
 		OwnHost: s.ownHost, OwnOrigin: s.ownOrigin,
 		// The token endpoint takes a form, as RFC 6749 says; it checks the type itself.
 		RawBody: func(r *http.Request) bool {
-			return oauthForm(r) || avatarUpload(r) || spaceIconUpload(r) || isSCIMPath(r)
+			return oauthForm(r) || isAppleEvent(r) || avatarUpload(r) || spaceIconUpload(r) || isSCIMPath(r)
 		},
 		// A refusal of a request for /oauth/* is in the OAuth error shape.
 		Refuse: func(w http.ResponseWriter, r *http.Request, status int, msg string) bool {
@@ -738,9 +744,12 @@ func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOption
 // fromIdentityProvider is true for the requests an identity provider's site
 // sends the browser to, or the provider itself makes: the redirects of
 // OpenID Connect and GitHub, the form posted to a SAML ACS or by form_post, and the metadata.
-// None changes anything unless it matches a sign-in this browser started.
+// None changes anything unless it matches a sign-in this browser started, or Apple signed it.
 func fromIdentityProvider(r *http.Request) bool {
 	p := r.URL.Path
+	if isAppleEvent(r) {
+		return true
+	}
 	switch r.Method {
 	case http.MethodGet:
 		if rest, ok := strings.CutPrefix(p, "/api/auth/"); ok {

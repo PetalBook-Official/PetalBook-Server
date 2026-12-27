@@ -104,3 +104,6 @@ func (h *Handler) SetAccountDeletionHook(fn func()) { h.s.accountDeletionHook.St
 // WaitInvitations waits for what follows invitations of addresses after their
 // answer.
 func (h *Handler) WaitInvitations() { h.s.invitations.Wait() }
+
+// WakeJobs makes the runner look at its queue: the test's clock has moved, its timers have not.
+func (h *Handler) WakeJobs() { h.s.jobs.Wake() }

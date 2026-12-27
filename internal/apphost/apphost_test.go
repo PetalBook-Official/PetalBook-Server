@@ -67,6 +67,10 @@ func TestWhatTheHostSaysOfItsApps(t *testing.T) {
 			t.Errorf("%s: %d %s", path, r.Code, r.Body)
 		}
 	}
+	// The app for iOS needs it for the way back of the system's sheet, and for passkeys.
+	if r := get(a, PathApple); !strings.Contains(r.Body.String(), `"webcredentials":{"apps":["ABCDE12345.org.example.notes"]}`) {
+		t.Error(r.Body)
+	}
 	if o := a.PasskeyOrigins(); len(o) != 2 || o[1] != "android:apk-key-hash:ABEiM0RVZneImaq7zN3u_wARIjNEVWZ3iJmqu8zd7v8" {
 		t.Errorf("%v", o)
 	}

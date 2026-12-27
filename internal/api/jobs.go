@@ -142,7 +142,7 @@ func (s *server) adminGetJob(c *call) {
 			err = store.ErrNotFound
 		}
 	}
-	if err == nil && !c.can(jobKeyOf(j.Kind)) {
+	if err == nil && (j.Kind == store.JobAppleRevoke || !c.can(jobKeyOf(j.Kind))) { // nobody follows that one
 		err = store.ErrNotFound
 	}
 	if errors.Is(err, store.ErrNotFound) {

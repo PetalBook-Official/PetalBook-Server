@@ -406,12 +406,14 @@ type emailResp struct {
 	// no row until its link is followed, and DELETE withdraws it.
 	Pending bool   `json:"pending,omitempty"`
 	Created string `json:"created"`
+	// Undeliverable: a hidden address of Apple's whose forwarding is off.
+	Undeliverable bool `json:"undeliverable,omitempty"`
 }
 
 func toEmails(rows []store.EmailRow) []emailResp {
 	out := make([]emailResp, len(rows))
 	for i, r := range rows {
-		out[i] = emailResp{r.Email, r.Primary, r.Verified, r.Verified && r.VerifiedBy == store.VerifiedByTenantAdmin, false, rfc3339(r.Created)}
+		out[i] = emailResp{r.Email, r.Primary, r.Verified, r.Verified && r.VerifiedBy == store.VerifiedByTenantAdmin, false, rfc3339(r.Created), r.Undeliverable}
 	}
 	return out
 }

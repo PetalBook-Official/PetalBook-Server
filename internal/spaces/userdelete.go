@@ -304,6 +304,7 @@ func (m *Manager) purgeUserItem(ctx context.Context, it *store.RecycleItem) erro
 		return err
 	}
 	if err == nil {
+		m.runner().Wake() // a link to Apple left its tokens to a job
 		m.RemoveFeedbackFiles(shots)
 		m.RemoveDropFiles(dropFiles)
 		for _, j := range acctData {

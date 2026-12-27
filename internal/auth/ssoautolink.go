@@ -97,7 +97,7 @@ func (s *Service) autoLink(ctx context.Context, rt *providerRT, c claimed, email
 		}
 	}
 	link := store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: u.ID, Subject: c.subject, Email: c.email, EmailTrusted: true,
-		SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now()}
+		SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now(), Tokens: c.tokens}
 	added := false
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		added = false

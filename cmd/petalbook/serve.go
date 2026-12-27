@@ -598,7 +598,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		fgs.SetHostAllowed(mgr.HostAllowed)
 		ghm.SetHostAllowed(mgr.HostAllowed)
 		conns.OnChange(func(_, userID string) { mgr.ConnectionFixed(userID) })
-		if svc, err = auth.New(ctx, auth.Config{Store: st, Spaces: mgr, PublicURL: cfg.publicURL, PasskeyOrigins: cfg.apps.PasskeyOrigins(), URLFor: hosts.URLFor, ServesHost: hosts.Serves, TrustedProxies: cfg.proxies,
+		if svc, err = auth.New(ctx, auth.Config{Store: st, Spaces: mgr, PublicURL: cfg.publicURL, PasskeyOrigins: cfg.apps.PasskeyOrigins(), AppleAppID: cfg.apps.AppleAppID(), URLFor: hosts.URLFor, ServesHost: hosts.Serves, TrustedProxies: cfg.proxies,
 			HTTPClient: c.oidcHTTPClient, RemoteUnsafe: c.remoteUnsafe, Password: passwordParams, Logger: log, OrgDomains: dom.OfTenant, ManagedDomain: dom.Managed,
 			RouteDomain: dom.Route, RoutedProviders: dom.RoutedProviders, JoinDomain: dom.Join, JoiningTenants: dom.JoiningTenants}); err != nil {
 			return err

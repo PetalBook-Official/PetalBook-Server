@@ -253,6 +253,13 @@ func DeleteSession(ctx context.Context, q Q, id string) error {
 	return err
 }
 
+// SessionsEndedDisabled says whether disabling the user, at since or later, ended a session of theirs.
+func SessionsEndedDisabled(ctx context.Context, q Q, userID string, since time.Time) (bool, error) {
+	var ended bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_ends WHERE user_id = ? AND reason = ? AND ended >= ?)`, userID, EndDisabled, ms(since)).Scan(&ended)
+	return ended, err
+}
+
 // DeleteUserSessions ends every session of the user except keep ("" keeps none).
 //
 // reason says why (one of the End* constants, never ""): a row of session_ends is
@@ -287,6 +294,20 @@ func EndSessionsByMethod(ctx context.Context, q Q, method, reason string, at tim
 	}
 	_, err := q.Exec(ctx, `DELETE FROM sessions WHERE method = ? OR method = ?`, method, restricted)
 	return err
+}
+
+// EndUserSessionsByMethod is EndSessionsByMethod for one person; it says how many ended.
+func EndUserSessionsByMethod(ctx context.Context, q Q, userID, method, reason string, at time.Time) (int64, error) {
+	restricted := "restricted:" + method
+	if _, err := q.Exec(ctx, `INSERT INTO session_ends(id, user_id, reason, ended) SELECT id, user_id, ?, ? FROM sessions WHERE user_id = ? AND (method = ? OR method = ?)
+		ON CONFLICT(id) DO UPDATE SET reason = excluded.reason, ended = excluded.ended`, reason, ms(at), userID, method, restricted); err != nil {
+		return 0, err
+	}
+	res, err := q.Exec(ctx, `DELETE FROM sessions WHERE user_id = ? AND (method = ? OR method = ?)`, userID, method, restricted)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // Why a session ended without the person signing out.

@@ -249,9 +249,9 @@ func TestLookupsUseTheirIndexes(t *testing.T) {
 				sql  string
 				args []any
 			}{
-				{`SELECT id FROM linked_accounts WHERE refresh_enc <> '' AND state = 'ok' AND renew_at > 0 AND renew_at <= ?
+				{`SELECT id FROM linked_accounts WHERE state = 'ok' AND renew_at > 0 AND renew_at <= ?
 					AND (renew_at > ? OR (renew_at = ? AND id > ?)) ORDER BY renew_at, id LIMIT ?`, []any{now + 500_000, now + 100_000, now + 100_000, "K00100", 50}},
-				{`SELECT MIN(renew_at) FROM linked_accounts WHERE refresh_enc <> '' AND state = 'ok' AND renew_at > ?`, []any{now + 500_000}},
+				{`SELECT MIN(renew_at) FROM linked_accounts WHERE state = 'ok' AND renew_at > 0 AND renew_at > ?`, []any{now + 500_000}},
 			} {
 				if plan := explain(t, st, q, c.sql, c.args...); !strings.Contains(plan, "linked_accounts_renew") {
 					t.Errorf("%s does not read linked_accounts_renew:\n%s", c.sql, plan)
