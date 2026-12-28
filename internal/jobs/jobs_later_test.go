@@ -26,11 +26,12 @@ func (tm *timers) after(d time.Duration) <-chan time.Time {
 // not.
 func (f *fix) settled(id string) {
 	f.t.Helper()
-	f.drain()
 	gate := f.k.gate(id)
 	select {
 	case <-gate:
+		// It ran as soon as it was started, and its wake-up may be there already.
 	default:
+		f.drain()
 		close(gate)
 	}
 	select {
