@@ -297,6 +297,7 @@ func TestOneRepositoryAndBranchBelongToOneSpace(t *testing.T) {
 func TestSizeNeverBlocksARemovalAndWhatDoesNotFitIsLeftOutAndSaid(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pagesOpts(func(o *api.Options) { o.PagesMaxFile = 3000 }), func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		e := pagesSetup(t, a, true)
 		e.enable(t, e.target(nil))
 		pa := mkPage(t, e.owner, e.sid, "Alpha", "see it", nil)

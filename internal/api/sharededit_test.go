@@ -316,6 +316,7 @@ func TestAReaderOfTheSpaceEditsOnePageOfIt(t *testing.T) {
 func TestPeopleFromOutsideStopBeforeAQuota(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		f := newSharedFx(t, a)
 		nina := f.editors(t)
 		const limit = 1 << 20
@@ -337,6 +338,7 @@ func TestPeopleFromOutsideStopBeforeAQuota(t *testing.T) {
 func TestTheLargestFileOfAPersonFromOutside(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		f := newSharedFx(t, a)
 		nina := f.editors(t)
 		site := func(m map[string]any) {

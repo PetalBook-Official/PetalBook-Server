@@ -13,6 +13,7 @@ func TestRoomFreedByADeleteIsSeenByTheNextUpload(t *testing.T) {
 	t.Parallel()
 	for _, what := range []string{"page", "folder"} {
 		eachAccounts(t, storageOpts(&netSwitch{}, nil), func(t *testing.T, a *acc) {
+			a.setSetting(t, "attachments.types", []string{"*"})
 			admin := a.setup("kazuha", pw)
 			sid := admin.personalSpace()
 			base := "/api/spaces/" + sid
