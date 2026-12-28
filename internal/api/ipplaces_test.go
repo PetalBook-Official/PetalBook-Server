@@ -216,7 +216,7 @@ func TestPlacesSettingsAndSecretsChangeTogether(t *testing.T) {
 			return v
 		}
 		fresh := state()
-		if b, _ := json.Marshal(fresh.body["settings"]); string(b) != `{"database":{"address":"","automatic":true,"credit":"","header":"","source":"dbip-city"},"maxmindAccount":"","online":{"address":"","credit":"","fields":{},"header":"","on":false,"provider":"ipinfo"}}` {
+		if b, _ := json.Marshal(fresh.body["settings"]); string(b) != `{"database":{"address":"","automatic":true,"credit":"","header":"","source":"dbip-city"},"mail":true,"maxmindAccount":"","online":{"address":"","credit":"","fields":{},"header":"","on":false,"provider":"ipinfo"}}` {
 			t.Errorf("a new server: %s", b)
 		}
 		if len(fresh.body["secrets"].(map[string]any)) != 8 || fresh.body["database"].(map[string]any)["credit"] != "" {

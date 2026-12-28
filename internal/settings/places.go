@@ -13,6 +13,8 @@ type Places struct {
 	Database       PlacesDatabase `json:"database"`
 	Online         PlacesOnline   `json:"online"`
 	MaxmindAccount string         `json:"maxmindAccount"`
+	// Mail says whether the mail about a sign-in on a new device has the place of its address.
+	Mail bool `json:"mail"`
 	// Rev counts, for each secret by its name in the API, how often it was set or cleared, so that a change of a
 	// secret is a change of the document: every process on the state database learns of it through the settings'
 	// revision. It is stored and never answered.
@@ -41,7 +43,7 @@ type PlacesOnline struct {
 // DefaultPlaces is the document of a new server.
 func DefaultPlaces() Places {
 	return Places{Database: PlacesDatabase{Source: "dbip-city", Automatic: true},
-		Online: PlacesOnline{Provider: "ipinfo", Fields: map[string]string{}}}
+		Online: PlacesOnline{Provider: "ipinfo", Fields: map[string]string{}}, Mail: true}
 }
 
 func (p Places) doc() map[string]any {

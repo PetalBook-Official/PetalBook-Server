@@ -534,6 +534,9 @@ func New(opt Options) *Handler {
 		opt.Spaces.SetDraftRefs(opt.Drafts.AssetRefs)
 	}
 	s.places = opt.Places
+	if opt.Auth != nil {
+		opt.Auth.UsePlaces(opt.Places.ForMail)
+	}
 	s.detailsGate = ratelimit.NewBucket(maxGateKeys, detailsPerMinute, detailsPerMinute, now)
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)
 	s.openGate = ratelimit.NewBucket(maxGateKeys, openPerMinute, openPerWindow, now)

@@ -22,5 +22,8 @@ func (s *server) getSession(c *call) {
 		}
 		s.spaces.PrefetchFor(s.bgCtx, c.p.User.ID, prior)
 	}
+	if !s.single && c.viewAs == nil {
+		s.markBrowser(c, s.auth.KnownCookieOf(c.r, c.p, false))
+	}
 	shared((*localapi.Handlers).Session)(s, c)
 }

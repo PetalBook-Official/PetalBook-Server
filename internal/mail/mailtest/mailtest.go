@@ -48,6 +48,8 @@ type Options struct {
 	User, Password string
 	// FailData answers the end of the message with this code and text instead of accepting it.
 	FailData string
+	// Leave says which accepted messages are not among Messages (nil: none).
+	Leave func(Message) bool
 }
 
 // Server is a fake SMTP server.
@@ -283,9 +285,11 @@ func (s *Server) handle(c net.Conn) {
 			if !end.Refuse {
 				m := parse(b.String())
 				m.Hello, m.From, m.To, m.Auth = hello, from, to, user
-				s.mu.Lock()
-				s.msgs = append(s.msgs, m)
-				s.mu.Unlock()
+				if s.opt.Leave == nil || !s.opt.Leave(m) {
+					s.mu.Lock()
+					s.msgs = append(s.msgs, m)
+					s.mu.Unlock()
+				}
 			}
 			if end.Drop {
 				return

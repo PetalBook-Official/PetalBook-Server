@@ -23,6 +23,8 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 	want = append(want, mail.KindReportReceived, mail.KindModerationNotice)
 	// The address of the spaces or a shared page, with a mark and no secret, and the link that stops such mail (TestOnlyPlainLinksAreKept).
 	want = append(want, mail.KindSpaceInvite, mail.KindPageInvite)
+	// When and where a sign-in was, and no link.
+	want = append(want, mail.KindNewDevice)
 	var got []string
 	for _, k := range mail.Kinds {
 		if mailKinds[k].durable {

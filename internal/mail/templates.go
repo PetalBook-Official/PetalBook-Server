@@ -60,6 +60,9 @@ const (
 	// such action was done (Vars.What).
 	KindReverifyCode  = "reverify_code"
 	KindAccountNotice = "account_notice"
+	// KindNewDevice tells the primary address that the account was signed in to on
+	// a device it had not been used on (Vars.Device). A notice with no link.
+	KindNewDevice = "new_device"
 	// KindSignInCode carries the six-digit code that signs a person in to the
 	// account that holds the address (Vars.Code, Vars.Minutes, and where and when
 	// it was asked for: Vars.From, Vars.At); KindSignUpCode the code that lets
@@ -94,7 +97,7 @@ const (
 var Kinds = []string{KindVerify, KindEmailClaim, KindEmailClaimPrimary, KindEmailHeld, KindRegister, KindRegisterDup, KindRegisterOrg, KindRegisterOrgRefused,
 	KindRegisterJoin, KindRegisterJoinRequest, KindJoinApproved, KindJoinDenied, KindReset, KindResetSSO, KindEmailChanged,
 	KindEmailAdded, KindEmailRemoved, KindEmailPrimary, KindInvite, KindInviteCode, KindWelcome, KindTest, KindEmergencySignin,
-	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindSignInCode, KindSignUpCode, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged, KindSpaceInvite, KindPageInvite}
+	KindEmergencyUnready, KindEmergencyAction, KindReverifyCode, KindAccountNotice, KindNewDevice, KindSignInCode, KindSignUpCode, KindStorageAlert, KindStorageWaitsAlert, KindQuotaNear, KindQuotaOver, KindTermsChanged, KindSpaceInvite, KindPageInvite}
 
 // Vars are what a template may use.
 type Vars struct {
@@ -126,6 +129,7 @@ type Vars struct {
 	Cause    string    // account_deletion_canceled: "" when the person had asked for the deletion, or "apple"
 	Todo     *TodoMail // todo_reminder: the reminders
 	Report   *ReportMail
+	Device   *Device // new_device
 }
 
 // The Vars.What of KindAccountNotice, one per high-risk action of an account.
@@ -175,7 +179,9 @@ type body struct {
 	// strong is a string set in bold where a paragraph has it (an address).
 	strong string
 	code   string
-	rows   []row
+	// details are a table of what a message is about.
+	details []detail
+	rows    []row
 	// after are paragraphs below the rows.
 	after []string
 	// link is where the button leads, and button the verb phrase on it.
@@ -190,6 +196,9 @@ type body struct {
 // row is one item of a list: a reminder, or one of several accounts, which has
 // a link and a button of its own.
 type row struct{ title, detail, link, button string }
+
+// detail is one line of the table: what it is, and the value.
+type detail struct{ label, value string }
 
 // Render builds a message of the kind in the language.
 func Render(kind, lang string, v Vars) Message {
@@ -221,6 +230,12 @@ func textPart(b body, set templateSet) string {
 		block(p)
 	}
 	block(b.code)
+	for i, d := range b.details {
+		s.WriteString(d.label + set.colon + d.value + "\n")
+		if i == len(b.details)-1 {
+			s.WriteString("\n")
+		}
+	}
 	for _, r := range b.rows {
 		switch {
 		case r.link != "":

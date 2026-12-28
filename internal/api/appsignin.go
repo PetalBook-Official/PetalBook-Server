@@ -460,6 +460,9 @@ func (s *server) appSignInFinish(c *call) {
 		kind = "device_reauthorized"
 	}
 	s.auditDevice(ctx, kind, d.UserID, s.auth.ClientAddr(c.r), *d, "device")
+	if !again {
+		s.auth.NoteApp(ctx, c.p, *d, s.auth.ClientAddr(c.r))
+	}
 	s.auth.Logout(context.WithoutCancel(ctx), ck.Value)
 	http.SetCookie(c.w, s.auth.ClearSessionCookie())
 	a.answer, a.answered = &appSignedIn{AppTokens: tok}, now

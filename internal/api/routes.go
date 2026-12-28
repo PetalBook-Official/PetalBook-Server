@@ -792,6 +792,8 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		// also for the request that lifts the hold of a session (a new
 		// password, a first passkey), which is not a public route.
 		r = r.WithContext(auth.WithSignInLanguage(r.Context(), r.Header.Get("Accept-Language")))
+		// So it is with the browser and the address, which the mail about a new device is about.
+		r = r.WithContext(auth.WithSignInRequest(r.Context(), r))
 		c := &call{w: w, r: r, emergencyOK: emergencyRoutes[rt.method+" "+rt.pattern]}
 		if !s.ofAppSignIn(c, rt) {
 			return

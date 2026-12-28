@@ -101,7 +101,7 @@ func htmlPart(b body, set templateSet, lang, site string) string {
 	}
 	// What follows the rows, the code and the paragraphs.
 	afterRows := len(b.after) > 0 || b.link != "" || len(notes) > 0
-	afterCode := len(b.rows) > 0 || afterRows
+	afterCode := len(b.details) > 0 || len(b.rows) > 0 || afterRows
 	afterParas := b.code != "" || afterCode
 	for i, p := range b.paras {
 		para(p, i < len(b.paras)-1 || afterParas)
@@ -109,6 +109,14 @@ func htmlPart(b body, set templateSet, lang, site string) string {
 	if b.code != "" {
 		w(`<div class="box t" style="margin:8px 0 `, below(afterCode, "20px"), `;padding:18px 12px;border-radius:12px;background:#f7f2f4;text-align:center;font-family:`, monoFamily,
 			`;font-size:32px;line-height:40px;font-weight:600;letter-spacing:8px;text-indent:8px;color:#171717;`, wrap, `">`, esc(b.code), "</div>\n")
+	}
+	if len(b.details) > 0 {
+		w(`<table role="presentation" class="box" width="100%" cellpadding="0" cellspacing="0" bgcolor="#f7f2f4" style="margin:0 0 `, below(len(b.rows) > 0 || afterRows, "16px"),
+			`;border-radius:12px;background:#f7f2f4"><tr><td style="padding:14px 16px 4px">`, "\n")
+		for _, d := range b.details {
+			w(`<div class="m" style="font-size:13px;line-height:18px;color:#737373">`, esc(d.label), `</div><div class="t" style="margin:0 0 10px;font-size:16px;line-height:22px;color:#171717;`, wrap, `">`, esc(d.value), "</div>\n")
+		}
+		w("</td></tr></table>\n")
 	}
 	for i, r := range b.rows {
 		w(`<div class="box" style="margin:0 0 `, below(i < len(b.rows)-1 || afterRows, "8px"), `;padding:12px 16px;border-radius:12px;background:#f7f2f4;`, wrap, `"><div class="t" style="font-size:16px;line-height:24px;color:#171717">`, esc(r.title), "</div>")

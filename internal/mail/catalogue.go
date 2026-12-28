@@ -42,7 +42,7 @@ var (
 var numbers = []string{"count", "days", "hours", "minutes", "percent", "seconds"}
 
 // listLengths are the entries that are lists, and how many each has.
-var listLengths = map[string]int{"format.weekdays": 7, "format.weekdaysShort": 7, "format.months": 12, "format.monthsShort": 12, "format.sizeUnits": 6}
+var listLengths = map[string]int{"format.weekdays": 7, "format.weekdaysShort": 7, "format.months": 12, "format.monthsShort": 12, "format.sizeUnits": 6, "format.placeOrder": 3}
 
 var categoryForms = map[string]plural.Form{"zero": plural.Zero, "one": plural.One, "two": plural.Two, "few": plural.Few, "many": plural.Many, "other": plural.Other}
 

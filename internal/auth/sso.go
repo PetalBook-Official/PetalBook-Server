@@ -1288,6 +1288,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		return s.ssoFailFor(kind, slug, e.intent, "disabled", ip, user, clear...)
 	}
 	var tok string
+	ctx, note := noteLater(ctx)
 	if only != "" {
 		tok, err = s.issueScopedSession(ctx, user.ID, "sso:"+slug, only)
 	} else if restricted {
@@ -1309,6 +1310,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		return s.ssoFail(kind, slug, e.intent, "internal", ip, clear...)
 	}
 	out.Session = tok
+	note()
 	// The use is recorded once the sign-in is through every check: a refused one leaves the time alone.
 	if link != nil && !restricted {
 		if err := store.TouchLink(ctx, s.st.Q(), link, c.email, c.emailVerified, c.label(), s.withAppleGrant(rt, link.Tokens, c.apple), s.now()); err != nil {

@@ -140,19 +140,19 @@ func (s *Service) inviteHash(email string) (string, error) {
 	if !ok {
 		key = email
 	}
-	b, err := s.inviteMAC(inviteHashKey, key)
+	b, err := s.purposeMAC(inviteHashKey, key)
 	return base64.RawURLEncoding.EncodeToString(b), err
 }
 
 func (s *Service) signInviteStop(hash string) (string, error) {
-	b, err := s.inviteMAC(inviteStopKey, hash)
+	b, err := s.purposeMAC(inviteStopKey, hash)
 	if err != nil {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b[:inviteStopMAC]), nil
 }
 
-func (s *Service) inviteMAC(purpose, text string) ([]byte, error) {
+func (s *Service) purposeMAC(purpose, text string) ([]byte, error) {
 	key := s.inviteRunKey
 	if s.cfg.Secrets != nil || s.cfg.Spaces != nil {
 		if box := s.rawBox(); box != nil {

@@ -521,6 +521,7 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, newPassword 
 	case lifted:
 		s.releaseHold(p.SessionID)
 		s.afterSignIn(ctx, p.User.ID, "")
+		s.noteLifted(ctx, p)
 	}
 	// The session that asked is read anew too: its verification is gone.
 	s.evictUser(p.User.ID, "")

@@ -219,6 +219,16 @@ func (s *server) startSession(c *call, token string) {
 		c.signIn.startedIn(s.auth.SessionID(token))
 	}
 	http.SetCookie(c.w, s.auth.SessionCookie(c.r.Context(), token))
+	if c.signIn == nil {
+		s.markBrowser(c, s.auth.KnownCookie(c.r.Context(), c.r, s.auth.SessionID(token), true))
+	}
+}
+
+// markBrowser sends the cookie by which a later sign-in knows the browser, if there is one to send.
+func (s *server) markBrowser(c *call, ck *http.Cookie) {
+	if ck != nil {
+		http.SetCookie(c.w, ck)
+	}
 }
 
 type credentials struct {
@@ -292,11 +302,15 @@ func (s *server) logout(c *call) {
 	// A session made through a SAML provider goes on to the identity provider's
 	// logout, when it has one: the answer then says where (the request is signed).
 	idpLogout := ""
+	var known *http.Cookie
 	if ck, err := c.r.Cookie(s.auth.SessionCookieName()); err == nil {
 		idpLogout = s.auth.SAMLLogoutURL(c.r.Context(), ck.Value)
+		// Its mark is of now: what is ended from elsewhere later makes it a new browser, what was before does not.
+		known = s.auth.KnownCookie(c.r.Context(), c.r, s.auth.SessionID(ck.Value), true)
 		s.auth.Logout(c.r.Context(), ck.Value)
 	}
 	http.SetCookie(c.w, s.auth.ClearSessionCookie())
+	s.markBrowser(c, known)
 	if idpLogout != "" {
 		writeJSON(c.w, http.StatusOK, struct {
 			IdpLogout string `json:"idpLogout"`
@@ -557,6 +571,8 @@ func (s *server) changePassword(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// What this browser had is of before the new password.
+	s.markBrowser(c, s.auth.KnownCookieOf(c.r, c.p, true))
 	// The other sessions ended with it: one notice says both.
 	s.auth.NoteAccount(c.r.Context(), c.user(), mail.NoticePasswordChanged, langOf(c, ""))
 	c.w.WriteHeader(http.StatusNoContent)

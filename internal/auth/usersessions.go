@@ -81,8 +81,12 @@ func (s *Service) OwnSessions(ctx context.Context, p *Principal) ([]SessionView,
 
 // EndOwnSession ends one of the person's own sessions, the current one too; NotFound for any other.
 func (s *Service) EndOwnSession(ctx context.Context, p *Principal, id, ip string) error {
+	why := store.EndElsewhere
+	if id == p.SessionID {
+		why = "" // a logout
+	}
 	if err := s.st.Tx(ctx, func(q store.Q) error {
-		return store.EndUserSession(ctx, q, id, p.User.ID, store.EndElsewhere, s.now())
+		return store.EndUserSession(ctx, q, id, p.User.ID, why, s.now())
 	}); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return errf(NotFound, "No such session.")

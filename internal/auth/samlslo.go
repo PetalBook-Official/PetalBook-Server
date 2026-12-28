@@ -45,9 +45,9 @@ const (
 	sloMaxBytes = 64 << 10
 	// sloRequestLife is the validity of the LogoutRequest PetalBook sends.
 	sloRequestLife = 5 * time.Minute
-	// EndIdP is the reason the sign-in page gives for a session the identity
-	// provider ended: the same as being signed out elsewhere.
-	endIdP = store.EndElsewhere
+	// endIdP is the reason kept for a session the identity provider ended. The
+	// sign-in page says the same as for being signed out elsewhere.
+	endIdP = store.EndProvider
 )
 
 // samlSLOURL is the address of the provider's logout endpoint, on the host its
