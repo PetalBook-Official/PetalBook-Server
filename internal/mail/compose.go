@@ -106,6 +106,8 @@ func compose(c *catalogue, kind string, v Vars) body {
 		b := m.message(kind)
 		b.title, b.paras = of.title, of.paras
 		return b
+	case KindNewDevice:
+		return m.device()
 	case KindQuotaNear, KindQuotaOver:
 		return m.quota(kind)
 	case KindTermsChanged:

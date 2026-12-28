@@ -161,6 +161,25 @@ var browserMarks = []struct{ mark, browser string }{
 	{"Chrome/", "chrome"}, {"CriOS/", "chrome"}, {"Chromium/", "chrome"},
 }
 
+// systemMarks are looked for in this order: a phone also claims to be the system further down.
+var systemMarks = []struct{ mark, os string }{
+	{"Windows", "windows"}, {"Android", "android"}, {"iPhone", "ios"}, {"iPad", "ios"}, {"iPod", "ios"},
+	{"CrOS", "chromeos"}, {"Macintosh", "macos"}, {"Linux", "linux"},
+}
+
+// OfBrowser is what a User-Agent alone says of a browser, for a request that no page made (the answer of a sign-in
+// provider): its system and its browser, "" for a system that is not known.
+func OfBrowser(ua string) Client {
+	c := Client{Platform: "web", Browser: browserOf(ua)}
+	for _, m := range systemMarks {
+		if strings.Contains(ua, m.mark) {
+			c.OS = m.os
+			break
+		}
+	}
+	return c
+}
+
 func browserOf(ua string) string {
 	for _, m := range browserMarks {
 		if strings.Contains(ua, m.mark) {

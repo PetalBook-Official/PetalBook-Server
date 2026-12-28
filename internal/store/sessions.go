@@ -78,6 +78,8 @@ type Proof struct {
 	For   string `json:"for,omitempty"`
 	ForAt int64  `json:"forAt,omitempty"`
 	ForBy string `json:"forBy,omitempty"`
+	// First, on the personal home's proof: when the session began nobody had used the account yet.
+	First bool `json:"first,omitempty"`
 }
 
 // The methods of a proof.
@@ -197,6 +199,9 @@ func LookupSession(ctx context.Context, q Q, id string) (*Session, string, error
 		return nil, "", err
 	}
 	if !userID.Valid {
+		if reason.String == EndProvider {
+			reason.String = EndElsewhere
+		}
 		return nil, reason.String, ErrNotFound
 	}
 	return &Session{ID: id, UserID: userID.String, Created: fromMS(created.Int64), LastUsed: fromMS(used.Int64), Held: held.Int64 != 0,
@@ -316,7 +321,17 @@ const (
 	EndElsewhere = "signed_out_elsewhere" // signed out everywhere, or revoked by an administrator
 	EndPassword  = "password_changed"
 	EndDisabled  = "disabled"
+	// EndProvider is a logout that the person's identity provider asked for. LookupSession says EndElsewhere for it:
+	// only what asks whether a browser is still known (auth's newdevice.go) tells the two apart.
+	EndProvider = "signed_out_by_provider"
 )
+
+// SessionEndedByProvider says whether a session was ended with EndProvider.
+func SessionEndedByProvider(ctx context.Context, q Q, id string) (bool, error) {
+	var by bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_ends WHERE id = ? AND reason = ?)`, id, EndProvider).Scan(&by)
+	return by, err
+}
 
 // EndSession records why a session of the user ended and deletes it.
 func EndSession(ctx context.Context, q Q, id, userID, reason string, at time.Time) error {

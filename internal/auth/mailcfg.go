@@ -476,6 +476,8 @@ var mailKinds = map[string]mailClass{
 	// code is never held back (it is the person's own request, and it is a code: memory-only); the notice is
 	// held to the allowance, as the address notices are.
 	mail.KindReverifyCode: {true, true, false}, mail.KindAccountNotice: {true, false, true},
+	// The notice of a sign-in on a new device: kept, and never held back. An account has its own allowance (newdevice.go).
+	mail.KindNewDevice: {true, true, true},
 	// The codes that sign a person in or let them sign up: security mail, never held back, memory-only.
 	mail.KindSignInCode: {true, true, false}, mail.KindSignUpCode: {true, true, false},
 	// The alert to the server's administrators that its storage is nearly full: the site's own sender, never held.

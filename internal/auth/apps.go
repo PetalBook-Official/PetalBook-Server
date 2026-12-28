@@ -255,5 +255,6 @@ func SignInProofs(p *Principal) (map[string]store.Proof, error) {
 	}
 	home.Reverified, home.ReverifiedBy = 0, ""
 	home.For, home.ForAt, home.ForBy = "", 0, ""
+	home.First = false
 	return map[string]store.Proof{store.DefaultTenantID: home}, nil
 }

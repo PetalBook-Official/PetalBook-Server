@@ -33,6 +33,7 @@ func (s *Service) initLimits(now ratelimit.Clock) {
 	s.starts = ratelimit.NewBucket(10_000, 30, 20, now).OnFull(ratelimit.Open) // starts of single sign-on: 30 a minute, a burst of 20
 	s.mailCaps = newHourCaps(maxLimitKeys, now).OnFull(ratelimit.Open)
 	s.heldCaps = newHourCaps(maxLimitKeys, now).OnFull(ratelimit.Open)
+	s.newDevices = ratelimit.NewWindow(maxLimitKeys, 24*time.Hour, ratelimit.KeepLive, now).OnFull(ratelimit.Open)
 	s.testCaps = newHourCaps(4, now)
 	// Of one inviter to one address. Full, it still counts each pair in its sketch, and the count of the address
 	// (invited_addresses) stands behind it.

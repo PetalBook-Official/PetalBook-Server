@@ -20,12 +20,15 @@ type AppDevice struct {
 	CurrentTenant            string
 	RefreshHash, RefreshPrev string
 	RefreshGen, RefreshFloor int64
-	// Ended is zero while the sign-in holds. EndedBy is device, self, admin or system.
+	// Ended is zero while the sign-in holds. EndedBy is device, self, admin, provider (a logout its identity provider asked for) or system.
 	Ended                      time.Time
 	EndedBy, EndReason, Copies string
 	// Dropped are the offline copies, as they were, that the device's own sign-out took
 	// off the list. Only what ends a sign-in sets it.
 	Dropped []OfflineCopy
+	// LeftAt is set by SignInAppDevice on a new device whose app had been one of the person's before: when that sign-in
+	// ended. Only one that ended on the device itself, by its age or by the identity provider is told so.
+	LeftAt time.Time
 }
 
 // Holds says that a refresh token is good, by its hash: it is the live one, or the one
@@ -117,7 +120,7 @@ func SignInAppDevice(ctx context.Context, q Q, d *AppDevice, was, from string) (
 		if err := q.QueryRow(ctx, `SELECT 1 FROM users WHERE id = ? AND deleted_at IS NULL AND disabled = 0`+forUpdate(q), d.UserID).Scan(&one); err != nil {
 			return mapNoRows(err)
 		}
-		again = false
+		again, d.LeftAt = false, time.Time{}
 		if was != "" {
 			l, err := appDevices(ctx, q, `SELECT `+appDeviceCols+` FROM app_devices WHERE id = ? AND user_id = ? AND platform = ? AND ended = 0`+forUpdate(q), was, d.UserID, d.Platform)
 			if err != nil {
@@ -137,6 +140,14 @@ func SignInAppDevice(ctx context.Context, q Q, d *AppDevice, was, from string) (
 					return err
 				}
 				return endDeviceSessions(ctx, q, d.ID, EndElsewhere, d.SignedIn)
+			}
+			var left int64
+			err = q.QueryRow(ctx, `SELECT ended FROM app_devices WHERE id = ? AND user_id = ? AND platform = ? AND ended > 0
+				AND (ended_by IN ('device', 'provider') OR end_reason = '`+AppExpired+`')`, was, d.UserID, d.Platform).Scan(&left)
+			if err == nil {
+				d.LeftAt = fromMS(left)
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
 			}
 		}
 		var active, fresh int
@@ -333,7 +344,7 @@ func EndSAMLDevices(ctx context.Context, q Q, provider, nameID string, indexes [
 				return err
 			}
 			if slices.Contains(tenants, DefaultTenantID) {
-				gone, err := endAppDevices(ctx, q, "system", AppSignedOut, now, `ended = 0 AND id = ?`, d.ID)
+				gone, err := endAppDevices(ctx, q, "provider", AppSignedOut, now, `ended = 0 AND id = ?`, d.ID)
 				if err != nil {
 					return err
 				}

@@ -61,7 +61,9 @@
     "deletionTime": "{year} 年 {month} 月 {day} 日 {hour}:{minute}（UTC）",
     "reminderTime": "{year}年{month}月{day}日 {weekdayShort} {hour}:{minute}",
     "reminderZone": "{when}（{zone}）",
-    "reminderSpace": "{space} · {when}"
+    "reminderSpace": "{space} · {when}",
+    "placeOrder": ["country", "region", "city"],
+    "placeSeparator": " "
   },
   "common": {
     "copyHint": "按钮无法打开？请复制此链接：",
@@ -260,6 +262,24 @@
     "title": "注册验证码",
     "paragraph": "请输入此验证码，在 {site} 上用此邮箱创建账号。验证码 {minutes} 分钟内有效，只能使用一次。",
     "footer": "如果不是你本人请求的，请忽略这封邮件：没有验证码不会创建账号。请勿将验证码告诉任何人。"
+  },
+  "new_device": {
+    "subject": "新设备登录了你的账号",
+    "title": "新设备登录了你的账号",
+    "paragraph": "你在 {site} 的账号 {account} 在一台近期没有用过的设备上登录了。",
+    "time": "时间",
+    "device": "设备",
+    "unknownDevice": "未知设备",
+    "app": {
+      "name": "应用",
+      "web": "PetalBook 网页版",
+      "desktop": "PetalBook 电脑版",
+      "ios": "PetalBook iPhone 和 iPad 版",
+      "android": "PetalBook Android 版"
+    },
+    "address": "IP",
+    "place": "大概地区",
+    "advice": "如果不是你本人，请修改密码并退出其他设备。"
   },
   "account_notice": {
     "subject": "你的账号有安全相关的改动",

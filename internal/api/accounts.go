@@ -218,6 +218,16 @@ func (s *server) startSession(c *call, token string) {
 		c.signIn.startedIn(s.auth.SessionID(token))
 	}
 	http.SetCookie(c.w, s.auth.SessionCookie(c.r.Context(), token))
+	if c.signIn == nil {
+		s.markBrowser(c, s.auth.KnownCookie(c.r.Context(), c.r, s.auth.SessionID(token), true))
+	}
+}
+
+// markBrowser sends the cookie by which a later sign-in knows the browser, if there is one to send.
+func (s *server) markBrowser(c *call, ck *http.Cookie) {
+	if ck != nil {
+		http.SetCookie(c.w, ck)
+	}
 }
 
 type credentials struct {
@@ -556,6 +566,8 @@ func (s *server) changePassword(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// What this browser had is of before the new password.
+	s.markBrowser(c, s.auth.KnownCookieOf(c.r, c.p, true))
 	// The other sessions ended with it: one notice says both.
 	s.auth.NoteAccount(c.r.Context(), c.user(), mail.NoticePasswordChanged, langOf(c, ""))
 	c.w.WriteHeader(http.StatusNoContent)

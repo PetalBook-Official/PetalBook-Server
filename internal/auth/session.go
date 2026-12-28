@@ -600,6 +600,7 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 		scope = sessionScopeOf(ctx)
 	}
 	proof.Only = scope
+	proof.First = s.firstSignIn(ctx, userID)
 	info := ClientInfoFrom(ctx)
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.InsertSession(ctx, q, store.Session{ID: hashToken(token), UserID: userID, Created: now, LastUsed: now, Held: held, UserAgent: ua, Method: method,
@@ -615,6 +616,9 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 	}
 	if err == nil && !held && !restricted {
 		s.afterSignIn(ctx, userID, only)
+	}
+	if err == nil && !held && client == "web" {
+		s.noteBrowser(ctx, userID, proof.First)
 	}
 	return token, err
 }
@@ -651,8 +655,16 @@ func (s *Service) releaseHeld(ctx context.Context, p *Principal) error {
 	s.releaseHold(p.SessionID)
 	if lifted {
 		s.afterSignIn(ctx, p.User.ID, "")
+		s.noteLifted(ctx, p)
 	}
 	return nil
+}
+
+// noteLifted is noteBrowser for a session whose hold has just ended. The sign-in of an app is noted when it is finished.
+func (s *Service) noteLifted(ctx context.Context, p *Principal) {
+	if !p.SignIn {
+		s.noteBrowser(ctx, p.User.ID, p.Proofs[store.DefaultTenantID].First)
+	}
 }
 
 // typedKey is what failed sign-ins are counted by: what was typed, and never
