@@ -283,14 +283,19 @@ func TestANewAppIsMailed(t *testing.T) {
 		// An app that signs out takes nothing from a browser that has.
 		browser.do("POST", "/api/logout", nil)
 		a.clock.Advance(time.Second)
+		q.pageOf(t)
 		a.form("/oauth/revoke", url.Values{"client_id": {q.clientID()}, "token": {q.refresh}}).want(t, 200, "")
 		f.signIn(browser, pw)
 		f.mails(0, "a browser after an app signed out")
+		left := q.id
 		q = signIn(q.id)
 		f.mails(0, "the app again")
+		a.clock.Advance(time.Second)
 		browser.do("DELETE", "/api/account/sessions", nil).want(t, 200, "")
 		signIn(q.id)
 		f.mails(1, "a device that was signed out from elsewhere")
+		signIn(left)
+		f.mails(1, "what that device was before, which it had ended itself")
 
 		// Another person's device is no device of theirs.
 		verifiedUser(t, a, "walt", "walt@example.test")

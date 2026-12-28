@@ -301,13 +301,15 @@ func (s *server) logout(c *call) {
 	// A session made through a SAML provider goes on to the identity provider's
 	// logout, when it has one: the answer then says where (the request is signed).
 	idpLogout := ""
+	var known *http.Cookie
 	if ck, err := c.r.Cookie(s.auth.SessionCookieName()); err == nil {
 		idpLogout = s.auth.SAMLLogoutURL(c.r.Context(), ck.Value)
 		// Its mark is of now: what is ended from elsewhere later makes it a new browser, what was before does not.
-		s.markBrowser(c, s.auth.KnownCookie(c.r.Context(), c.r, s.auth.SessionID(ck.Value), true))
+		known = s.auth.KnownCookie(c.r.Context(), c.r, s.auth.SessionID(ck.Value), true)
 		s.auth.Logout(c.r.Context(), ck.Value)
 	}
 	http.SetCookie(c.w, s.auth.ClearSessionCookie())
+	s.markBrowser(c, known)
 	if idpLogout != "" {
 		writeJSON(c.w, http.StatusOK, struct {
 			IdpLogout string `json:"idpLogout"`

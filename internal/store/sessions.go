@@ -336,10 +336,12 @@ func SessionEndedByProvider(ctx context.Context, q Q, id string) (bool, error) {
 	return by, err
 }
 
-// SignedOutElsewhere says whether a session of the user was ended from elsewhere (EndElsewhere) after the time.
+// SignedOutElsewhere says whether a browser or an app of the user was signed out from elsewhere after the time: a session
+// ended with EndElsewhere, or a device by the person or an administrator.
 func SignedOutElsewhere(ctx context.Context, q Q, userID string, after time.Time) (bool, error) {
 	var ended bool
-	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_ends WHERE user_id = ? AND reason = ? AND ended > ?)`, userID, EndElsewhere, ms(after)).Scan(&ended)
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_ends WHERE user_id = ? AND reason = ? AND ended > ?)
+		OR EXISTS (SELECT 1 FROM app_devices WHERE user_id = ? AND ended > ? AND ended_by IN ('self', 'admin'))`, userID, EndElsewhere, ms(after), userID, ms(after)).Scan(&ended)
 	return ended, err
 }
 

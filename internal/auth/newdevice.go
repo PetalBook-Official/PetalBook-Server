@@ -34,7 +34,7 @@ import (
 const (
 	knownFor = SessionEndKeep
 	// knownRenew is how old a mark may be before a visit writes it again.
-	knownRenew = 24 * time.Hour
+	knownRenew = time.Hour
 	// knownAccounts is how many accounts one browser has marks of.
 	knownAccounts = 5
 	knownPurpose  = "browsers that signed in"
@@ -162,11 +162,18 @@ func (s *Service) browserKnown(ctx context.Context, userID string, m *knownMark)
 		}
 	}
 	if !live {
-		if since, err := store.SignedOutElsewhere(ctx, s.st.Q(), userID, m.at); err != nil || since {
-			return false, err
-		}
+		return s.nothingTakenBack(ctx, userID, m.at)
 	}
 	return s.passwordOlder(ctx, userID, m.at)
+}
+
+// nothingTakenBack says whether, since a device was last signed in, nobody signed one of the account's out from elsewhere
+// or set a new password.
+func (s *Service) nothingTakenBack(ctx context.Context, userID string, at time.Time) (bool, error) {
+	if since, err := store.SignedOutElsewhere(ctx, s.st.Q(), userID, at); err != nil || since {
+		return false, err
+	}
+	return s.passwordOlder(ctx, userID, at)
 }
 
 // passwordOlder says whether the account's password, if it has one, was set by then.
@@ -250,7 +257,7 @@ func (s *Service) NoteApp(ctx context.Context, p *Principal, d store.AppDevice, 
 	lang := requestLanguage(ctx)
 	s.afterAnswer(ctx, "the mail about a new device", func(ctx context.Context) error {
 		if !d.LeftAt.IsZero() {
-			if known, err := s.passwordOlder(ctx, d.UserID, d.LeftAt); err != nil || known {
+			if known, err := s.nothingTakenBack(ctx, d.UserID, d.LeftAt); err != nil || known {
 				return err
 			}
 		}

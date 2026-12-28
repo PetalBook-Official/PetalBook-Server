@@ -286,7 +286,7 @@ func endAppDevices(ctx context.Context, q Q, by, reason string, now time.Time, c
 			if _, err := q.Exec(ctx, `UPDATE app_devices SET ended = ?, ended_by = ?, end_reason = ?, end_copies = '`+CopiesKeep+`', proofs = '{}' WHERE id = ? AND ended = 0`, ms(now), by, reason, d.ID); err != nil {
 				return err
 			}
-			why := EndElsewhere
+			why := EndDevice // who ended it is in the device's row
 			if reason == AppExpired {
 				why = EndExpired
 			}

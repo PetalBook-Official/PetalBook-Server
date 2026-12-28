@@ -302,7 +302,8 @@ func TestLogoutEndsTheSession(t *testing.T) {
 			copyOf.cookies[k] = v
 		}
 		c.do("POST", "/api/logout", nil).want(t, 204, "")
-		if len(c.cookies) != 0 {
+		// What is left says only that the browser was used (auth/newdevice.go).
+		if delete(c.cookies, knownCookie); len(c.cookies) != 0 {
 			t.Fatal("the cookie was not cleared")
 		}
 		// The token itself is dead, not just forgotten by this browser.
