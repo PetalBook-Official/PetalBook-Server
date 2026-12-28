@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"html"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +24,8 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 	want = append(want, mail.KindReportReceived, mail.KindModerationNotice)
 	// The address of the spaces or a shared page, with a mark and no secret, and the link that stops such mail (TestOnlyPlainLinksAreKept).
 	want = append(want, mail.KindSpaceInvite, mail.KindPageInvite)
+	// When and where a sign-in was, and no link but the one in the credit of the places (TestOnlyPlainLinksAreKept).
+	want = append(want, mail.KindNewDevice)
 	var got []string
 	for _, k := range mail.Kinds {
 		if mailKinds[k].durable {
@@ -79,6 +82,17 @@ func TestOnlyPlainLinksAreKept(t *testing.T) {
 	} {
 		if got := s.keepable(mail.KindTodoReminder, mail.Message{Text: "Open: " + link + "\n", HTML: `<a href="` + link + `">x</a>`}); got != want {
 			t.Errorf("%s: kept %v, want %v", link, got, want)
+		}
+	}
+	// The credit of a source of places has its address, and lets no other one in.
+	credit := "Places by A&B: https://places.example.org/?a=1&b=2"
+	for text, want := range map[string]bool{
+		credit: true,
+		credit + "\nhttps://places.example.org/?a=1&b=2&t=x": false,
+		credit + "\nhttps://pb.example.test/reset#tok":       false,
+	} {
+		if got := s.keepable(mail.KindNewDevice, mail.Message{Text: text, HTML: html.EscapeString(text), Credit: credit}); got != want {
+			t.Errorf("%s: kept %v, want %v", text, got, want)
 		}
 	}
 	// An invitation has links of its own, and only those.

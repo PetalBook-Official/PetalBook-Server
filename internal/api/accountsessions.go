@@ -37,6 +37,7 @@ func (s *server) endMySession(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	s.markBrowser(c, s.auth.KnownCookieOf(c.r, c.p, true))
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
@@ -51,6 +52,8 @@ func (s *server) endMyOtherSessions(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	// This browser stays known; the marks of before are good no more.
+	s.markBrowser(c, s.auth.KnownCookieOf(c.r, c.p, true))
 	writeJSON(c.w, http.StatusOK, struct {
 		Ended int `json:"ended"`
 	}{n})

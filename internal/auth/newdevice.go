@@ -27,6 +27,9 @@ import (
 // A mark is good for as long as the record of why a session ended is kept, counted from when
 // it was last written, and is not written again once its session has ended. So a browser that
 // was signed out from elsewhere is found in session_ends or has a mark that is too old.
+//
+// Signing out writes the mark once more. A mark whose session is gone is good only when no session of the account was
+// ended from elsewhere after it, or somebody could keep a copy from a sign-in that they ended themselves.
 
 const (
 	knownFor = SessionEndKeep
@@ -150,10 +153,16 @@ func (s *Service) browserKnown(ctx context.Context, userID string, m *knownMark)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return false, err
 	}
+	live := err == nil
 	switch ended {
 	case "", store.EndExpired:
 	default:
 		if by, err := store.SessionEndedByProvider(ctx, s.st.Q(), m.session); err != nil || !by {
+			return false, err
+		}
+	}
+	if !live {
+		if since, err := store.SignedOutElsewhere(ctx, s.st.Q(), userID, m.at); err != nil || since {
 			return false, err
 		}
 	}
@@ -175,10 +184,27 @@ func (s *Service) firstSignIn(ctx context.Context, userID string) bool {
 	return err == nil && at.IsZero()
 }
 
+type noteLaterKey struct{}
+
+// noteLater keeps what noteBrowser has to do under the context until the function is called: for a sign-in that can still
+// fail once its session is made.
+func noteLater(ctx context.Context) (context.Context, func()) {
+	var kept func()
+	return context.WithValue(ctx, noteLaterKey{}, &kept), func() {
+		if kept != nil {
+			kept()
+		}
+	}
+}
+
 // noteBrowser mails the person about a sign-in that has become usable, when the browser is one
 // they have not used. first: it is the first of the account.
 func (s *Service) noteBrowser(ctx context.Context, userID string, first bool) {
 	if first || !s.MailEnabled() {
+		return
+	}
+	if kept, _ := ctx.Value(noteLaterKey{}).(*func()); kept != nil {
+		*kept = func() { s.noteBrowser(context.WithValue(ctx, noteLaterKey{}, nil), userID, first) }
 		return
 	}
 	now := s.now()
@@ -195,10 +221,15 @@ func (s *Service) noteBrowser(ctx context.Context, userID string, first bool) {
 		if info.OS == "" {
 			info.OS = said.OS
 		}
-		info.Browser = said.Browser
+		if !info.App() {
+			info.Browser = said.Browser
+		}
 		v.IP = s.ClientAddr(r)
 	}
 	v.App, v.OS, v.Browser = "web", info.OS, info.Browser
+	if info.App() {
+		v.App = info.Platform // an app that signs in as a browser does
+	}
 	lang := requestLanguage(ctx)
 	s.afterAnswer(ctx, "the mail about a new device", func(ctx context.Context) error {
 		known, err := s.browserKnown(ctx, userID, mark)

@@ -139,7 +139,7 @@ func SignInAppDevice(ctx context.Context, q Q, d *AppDevice, was, from string) (
 				if err := logout(q); err != nil {
 					return err
 				}
-				return endDeviceSessions(ctx, q, d.ID, EndElsewhere, d.SignedIn)
+				return endDeviceSessions(ctx, q, d.ID, EndDevice, d.SignedIn)
 			}
 			var left int64
 			err = q.QueryRow(ctx, `SELECT ended FROM app_devices WHERE id = ? AND user_id = ? AND platform = ? AND ended > 0
@@ -372,7 +372,7 @@ func EndSAMLDevices(ctx context.Context, q Q, provider, nameID string, indexes [
 			if _, err := q.Exec(ctx, `UPDATE app_devices SET proofs = ? WHERE id = ?`, encodeProofs(d.Proofs), d.ID); err != nil {
 				return err
 			}
-			if err := endDeviceSessions(ctx, q, d.ID, EndElsewhere, now); err != nil {
+			if err := endDeviceSessions(ctx, q, d.ID, EndDevice, now); err != nil {
 				return err
 			}
 			changed = append(changed, d.ID)

@@ -167,14 +167,14 @@ func ListUserSessions(ctx context.Context, q Q, userID string) ([]Session, error
 	return out, rows.Err()
 }
 
-// EndUserSession ends one session of the user, recording reason; ErrNotFound when
-// the user has no such session.
+// EndUserSession ends one session of the user, recording reason ("" records
+// nothing, as a logout does); ErrNotFound when the user has no such session.
 func EndUserSession(ctx context.Context, q Q, id, userID, reason string, at time.Time) error {
 	res, err := q.Exec(ctx, `DELETE FROM sessions WHERE id = ? AND user_id = ?`, id, userID)
 	if err != nil {
 		return err
 	}
-	if err := oneRow(res, nil); err != nil {
+	if err := oneRow(res, nil); err != nil || reason == "" {
 		return err
 	}
 	_, err = q.Exec(ctx, `INSERT INTO session_ends(id, user_id, reason, ended) VALUES (?, ?, ?, ?)
@@ -199,7 +199,7 @@ func LookupSession(ctx context.Context, q Q, id string) (*Session, string, error
 		return nil, "", err
 	}
 	if !userID.Valid {
-		if reason.String == EndProvider {
+		if reason.String == EndProvider || reason.String == EndDevice {
 			reason.String = EndElsewhere
 		}
 		return nil, reason.String, ErrNotFound
@@ -324,6 +324,9 @@ const (
 	// EndProvider is a logout that the person's identity provider asked for. LookupSession says EndElsewhere for it:
 	// only what asks whether a browser is still known (auth's newdevice.go) tells the two apart.
 	EndProvider = "signed_out_by_provider"
+	// EndDevice is the end of a session of the page in an app, with the app's sign-in or before its next one. LookupSession
+	// says EndElsewhere for it too: it is no reason to take a browser of the person for a new one.
+	EndDevice = "signed_out_with_app"
 )
 
 // SessionEndedByProvider says whether a session was ended with EndProvider.
@@ -331,6 +334,13 @@ func SessionEndedByProvider(ctx context.Context, q Q, id string) (bool, error) {
 	var by bool
 	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_ends WHERE id = ? AND reason = ?)`, id, EndProvider).Scan(&by)
 	return by, err
+}
+
+// SignedOutElsewhere says whether a session of the user was ended from elsewhere (EndElsewhere) after the time.
+func SignedOutElsewhere(ctx context.Context, q Q, userID string, after time.Time) (bool, error) {
+	var ended bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_ends WHERE user_id = ? AND reason = ? AND ended > ?)`, userID, EndElsewhere, ms(after)).Scan(&ended)
+	return ended, err
 }
 
 // EndSession records why a session of the user ended and deletes it.

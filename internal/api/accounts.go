@@ -303,6 +303,8 @@ func (s *server) logout(c *call) {
 	idpLogout := ""
 	if ck, err := c.r.Cookie(s.auth.SessionCookieName()); err == nil {
 		idpLogout = s.auth.SAMLLogoutURL(c.r.Context(), ck.Value)
+		// Its mark is of now: what is ended from elsewhere later makes it a new browser, what was before does not.
+		s.markBrowser(c, s.auth.KnownCookie(c.r.Context(), c.r, s.auth.SessionID(ck.Value), true))
 		s.auth.Logout(c.r.Context(), ck.Value)
 	}
 	http.SetCookie(c.w, s.auth.ClearSessionCookie())

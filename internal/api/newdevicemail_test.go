@@ -103,6 +103,28 @@ func TestANewBrowserIsMailed(t *testing.T) {
 		f.signIn(two, pw)
 		f.mails(1, "a browser that was signed out from elsewhere")
 
+		// Also one that had signed out by itself before, with what it had then: a copy is no way around it.
+		old := *two.cookies[knownCookie]
+		two.do("POST", "/api/logout", nil)
+		f.signIn(two, pw)
+		f.mails(0, "the same browser again")
+		a.clock.Advance(time.Second)
+		one.do("DELETE", "/api/account/sessions", nil).want(t, 200, "")
+		*two.cookies[knownCookie] = old
+		f.signIn(two, pw)
+		f.mails(1, "a mark from before the sign-out from elsewhere")
+
+		// Who ends their own session in the list has signed out.
+		var current string
+		for _, x := range one.do("GET", "/api/account/sessions", nil).want(t, 200, "").body["sessions"].([]any) {
+			if x := x.(map[string]any); x["current"] == true {
+				current = x["id"].(string)
+			}
+		}
+		one.do("DELETE", "/api/account/sessions/"+current, nil).want(t, 204, "")
+		f.signIn(one, pw)
+		f.mails(0, "a browser that ended its own session")
+
 		// So is every other one after a new password, also one that had signed out before.
 		two.do("POST", "/api/logout", nil)
 		a.clock.Advance(time.Second)
@@ -143,8 +165,8 @@ func TestAMarkOfABrowserIsOfOneAccount(t *testing.T) {
 		if n := countTo(f.srv, "walt@example.test"); n != 0 {
 			t.Errorf("%d messages to walt", n)
 		}
-		c.cookies[knownCookie].Value = "x" + c.cookies[knownCookie].Value
 		c.do("POST", "/api/logout", nil)
+		c.cookies[knownCookie].Value = "x" + c.cookies[knownCookie].Value
 		f.signIn(c, pw)
 		f.mails(1, "a mark that was changed")
 	})
@@ -258,6 +280,14 @@ func TestANewAppIsMailed(t *testing.T) {
 		browser := a.newClient("")
 		f.signIn(browser, pw)
 		f.mails(1, "a browser")
+		// An app that signs out takes nothing from a browser that has.
+		browser.do("POST", "/api/logout", nil)
+		a.clock.Advance(time.Second)
+		a.form("/oauth/revoke", url.Values{"client_id": {q.clientID()}, "token": {q.refresh}}).want(t, 200, "")
+		f.signIn(browser, pw)
+		f.mails(0, "a browser after an app signed out")
+		q = signIn(q.id)
+		f.mails(0, "the app again")
 		browser.do("DELETE", "/api/account/sessions", nil).want(t, 200, "")
 		signIn(q.id)
 		f.mails(1, "a device that was signed out from elsewhere")
@@ -316,6 +346,18 @@ func TestABrowserIsKnownToASAMLSignIn(t *testing.T) {
 		if n := again(a.newClient(""), "idx-1"); n != 1 {
 			t.Fatalf("%d messages for a new browser", n)
 		}
+		// A sign-in that fails after its session was made is none.
+		a.exec(t, `DROP TABLE saml_sessions`)
+		n := a.newClient("")
+		at := idp.begin(t, n, samlSlug, map[string]any{})
+		if r := n.postACS(samlSlug, at.response, at.relay, at.cookie); r.resp.Header.Get("Location") == "/" {
+			t.Fatal("signed in without the row of the session")
+		}
+		a.auth.WaitAfterAnswer()
+		settle()
+		if n := countTo(srv, "ann@example.test"); n != 1 {
+			t.Fatalf("%d messages after a failed sign-in", n)
+		}
 	})
 }
 
@@ -356,6 +398,14 @@ func TestTheMailOfANewDeviceSaysWhereInTheReadersLanguage(t *testing.T) {
 		f.mails(1, "a private address")
 		if m := lastTo(t, f.srv, veraMail); strings.Contains(m.Text, "地区") || strings.Contains(m.Text, "DB-IP") {
 			t.Errorf("a place for a private address:\n%s", m.Text)
+		}
+
+		// The line of the source has an address; the message is kept all the same.
+		f.srv.SetFailData("451 try later")
+		f.signIn(a.newClient("203.0.113.9"), pw)
+		a.auth.WaitAfterAnswer()
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM mail_outbox WHERE kind = 'new_device'`); n != 1 {
+			t.Errorf("%d messages with a place kept", n)
 		}
 	})
 }

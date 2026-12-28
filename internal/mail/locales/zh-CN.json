@@ -266,7 +266,7 @@
   "new_device": {
     "subject": "新设备登录了你的账号",
     "title": "新设备登录了你的账号",
-    "paragraph": "你在 {site} 的账号 {account} 在一台近期没有用过的设备上登录了。",
+    "paragraph": "有人在一台近期没有用过的设备上登录了你在 {site} 的账号 {account}。",
     "time": "时间",
     "device": "设备",
     "unknownDevice": "未知设备",

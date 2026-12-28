@@ -314,7 +314,7 @@
   "new_device": {
     "subject": "A new device signed in to your account",
     "title": "New device signed in",
-    "paragraph": "Your account {account} on {site} was signed in to on a device that it was not used on lately.",
+    "paragraph": "Someone signed in to your account {account} on {site} from a device that has not been used with it recently.",
     "time": "Time",
     "device": "Device",
     "unknownDevice": "Unknown device",

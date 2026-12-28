@@ -204,7 +204,11 @@ type detail struct{ label, value string }
 func Render(kind, lang string, v Vars) Message {
 	c := catalogueFor(lang)
 	b, set := compose(c, kind, v), templateSet{copyHint: c.text("common.copyHint", nil), colon: c.text("format.colon", nil)}
-	return Message{Subject: b.subject, Text: textPart(b, set), HTML: htmlPart(b, set, c.tag, v.Site)}
+	m := Message{Subject: b.subject, Text: textPart(b, set), HTML: htmlPart(b, set, c.tag, v.Site)}
+	if kind == KindNewDevice && v.Device != nil {
+		m.Credit = v.Device.Place.Credit
+	}
+	return m
 }
 
 // catalogueFor is the catalogue of the language, or of what it falls back to.
