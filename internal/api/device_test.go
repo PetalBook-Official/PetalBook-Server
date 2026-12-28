@@ -330,6 +330,7 @@ func TestADeviceIsRefusedInTheWordsOfTheContract(t *testing.T) {
 func TestADeviceSendsTooMuch(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		tm := newTeam(t, a)
 		d := newDevice(t, a, tm.editor, "write", tm.sid)
 		// Said in the header: refused before a byte of it is sent.

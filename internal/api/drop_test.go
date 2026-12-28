@@ -553,6 +553,7 @@ func TestMovingADropItemToTheInboxMakesAPageAndRemovesTheItem(t *testing.T) {
 func TestMovingAFileToTheInboxThatTheSpaceCannotTakeLeavesEverythingAsItWas(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{api: func(o *api.Options) { o.MaxUpload = 10 }}, func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		root := a.setup("kazuha", pw)
 		fl := dropFile(root, "big.bin", bytes.Repeat([]byte{1}, 50)).want(t, 201, "").body
 		space := root.personalSpace()

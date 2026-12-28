@@ -380,6 +380,8 @@ type copyResp struct {
 	Sizes        *copySizes `json:"sizes,omitempty"`
 	Attachments  string     `json:"attachments"`
 	MaxFileBytes int64      `json:"maxFileBytes,omitempty"`
+	// AttachmentTypes is what may be attached, extensions or ["*"].
+	AttachmentTypes []string `json:"attachmentTypes,omitempty"`
 }
 
 type copyPerms struct {
@@ -418,6 +420,7 @@ func (s *server) describeCopies(ctx context.Context, sts []copyState) ([]copyRes
 		if s.settings != nil {
 			r.MaxFileBytes = s.settings.FileLimit(ctx, in.TenantID)
 		}
+		r.AttachmentTypes = s.attachmentTypes(ctx, in.TenantID)
 		if z, ok := sizes[in.ID]; ok {
 			r.Sizes = &copySizes{z.Text, z.Attachments, z.History}
 		}
@@ -655,6 +658,8 @@ type headResp struct {
 	Role   string  `json:"role"`
 	State  string  `json:"state"`
 	Reason string  `json:"reason,omitempty"`
+	// Rules is another word whenever maxFileBytes or attachmentTypes of the space is; with ok only.
+	Rules string `json:"rules,omitempty"`
 }
 
 func (s *server) copyHeads(c *call) {
@@ -706,6 +711,9 @@ func (s *server) copyHeads(c *call) {
 	for i, a := range in.Spaces {
 		st := sts[a.ID]
 		out[i] = headResp{ID: a.ID, Role: st.info.Role, State: st.state, Reason: st.reason}
+		if st.state == copyOK {
+			out[i].Rules = s.copyRules(ctx, st.info.TenantID)
+		}
 		if tip, ok := tips[a.ID]; ok {
 			out[i].Tip = &tip
 		}

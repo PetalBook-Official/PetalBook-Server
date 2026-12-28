@@ -14,6 +14,7 @@ import (
 	"petalbook.app/core/client/drafts"
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/export"
+	"petalbook.app/core/engine/filetypes"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/ratelimit"
@@ -585,6 +586,15 @@ func (s *server) postSharedAsset(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Give the file's name in the name parameter.")
 		return
 	}
+	// The type first, by the rule of the page's space, then whether the server takes attachments at all.
+	types := s.attachmentTypes(c.r.Context(), e.g.Tenant)
+	if err := filetypes.Check(types, name); err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if s.refuseCritical(c, "upload_attachment") {
+		return
+	}
 	ctx, limit := c.r.Context(), e.by.MaxFile
 	if n := c.r.ContentLength; n > limit {
 		tooLarge(c.w, limit, n, name)
@@ -593,7 +603,12 @@ func (s *server) postSharedAsset(c *call) {
 	rc := http.NewResponseController(c.w)
 	_ = rc.SetReadDeadline(time.Now().Add(sharedUploadTimeout))
 	_ = rc.SetWriteDeadline(time.Now().Add(sharedUploadTimeout + time.Minute))
-	a, err := e.sp.PutAssetFrom(e.by, e.id, name, http.MaxBytesReader(c.w, c.r.Body, limit), limit, func(size int64) error {
+	body, err := filetypes.CheckReader(types, name, http.MaxBytesReader(c.w, c.r.Body, limit))
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	a, err := e.sp.PutAssetFrom(e.by, e.id, name, body, limit, func(size int64) error {
 		if err := s.stillEdits(c, e); err != nil {
 			return err
 		}

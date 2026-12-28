@@ -294,6 +294,7 @@ func TestLinksToPagesThatAreNotPublicAreTextAndLeakNothing(t *testing.T) {
 func TestAttachmentsAreServedOnlyWhenAPublicPageRefersToThem(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		a.setup("kazuha", pw)
 		tm := newTeam(t, a)
 		goPublic(t, tm.owner, tm.sid, "handbook", nil)

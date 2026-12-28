@@ -383,14 +383,16 @@ type sharedPageResp struct {
 	Guest     bool            `json:"guest"`
 	OpenLinks []string        `json:"openLinks"`
 	// Of somebody who may edit it (sharededit.go).
-	ReadOnly   string                  `json:"readOnly,omitempty"`
-	EditTitle  *bool                   `json:"editTitle,omitempty"`
-	StoreAfter int                     `json:"storeAfter,omitempty"`
-	MaxUpload  int64                   `json:"maxUpload,omitempty"`
-	Draft      *sharedDraftResp        `json:"draft,omitempty"`
-	Committed  *localapi.CommittedResp `json:"committed,omitempty"`
-	TextRev    string                  `json:"textRev,omitempty"`
-	Merged     bool                    `json:"merged,omitempty"`
+	ReadOnly   string `json:"readOnly,omitempty"`
+	EditTitle  *bool  `json:"editTitle,omitempty"`
+	StoreAfter int    `json:"storeAfter,omitempty"`
+	MaxUpload  int64  `json:"maxUpload,omitempty"`
+	// AttachmentTypes is what somebody who may edit may attach here.
+	AttachmentTypes []string                `json:"attachmentTypes,omitempty"`
+	Draft           *sharedDraftResp        `json:"draft,omitempty"`
+	Committed       *localapi.CommittedResp `json:"committed,omitempty"`
+	TextRev         string                  `json:"textRev,omitempty"`
+	Merged          bool                    `json:"merged,omitempty"`
 }
 
 type sharedSpaceRef struct {
@@ -511,6 +513,7 @@ func (s *server) sharedTextOf(c *call, g spaces.PageGrounds, sp *space.Space, p 
 		s.sharedPages.given.add(editorKey(c.user().ID, spaceID, p.ID), t.shown.Given())
 		out.EditTitle, out.StoreAfter = &g.Title, sharedStoreAfter
 		out.MaxUpload = s.pageFileLimit(c.r.Context(), g, &c.p.User)
+		out.AttachmentTypes = s.attachmentTypes(c.r.Context(), g.Tenant)
 		if g.Budget {
 			out.StoreAfter = linkStoreAfter
 		}

@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"petalbook.app/core/engine/filetypes"
 	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/store"
 )
@@ -50,6 +51,9 @@ const (
 	DailyAPI            = "daily.api"
 	DailyDefault        = "daily.default"
 
+	// AttachmentsTypes is which types of files may be attached: the list
+	// filetypes.Normalize accepts.
+	AttachmentsTypes = "attachments.types"
 	// AttachmentsAutoCleanup is whether the server removes, once a day, the
 	// attachments of a space that no page refers to, and AttachmentsAutoCleanupDays
 	// how old a file must be (since it came into the space) before it goes: site,
@@ -503,6 +507,10 @@ func baseDefinitions() []*Def {
 		{Key: PeopleShowEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: PeopleHomeSearch, Kind: Choice, Layers: []Layer{Site}, Default: PeopleKnown, Choices: []string{PeopleAll, PeopleKnown}, Lower: Lower{Mode: Allow}, Strict: StrictOrder,
 			ServerWide: "the personal home is the site’s own"},
+		// Which types may be attached (docs/api.md, "Which types may be
+		// attached"): ["*"], or extensions, among which "@shown" stands for
+		// what a page can show. Only what is added is judged.
+		{Key: AttachmentsTypes, Kind: List, Layers: []Layer{Site, Tenant}, Default: []string{filetypes.AtShown}, Lower: Lower{Mode: Allow}, Check: checkTypes, Strict: StrictSubset, Expand: filetypes.Expand},
 		{Key: AttachmentsAutoCleanup, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: AttachmentsAutoCleanupDays, Kind: Limit, Layers: []Layer{Site, Tenant, Space}, Default: int64(30), Min: 7, Max: 365, Lower: Lower{Mode: Allow}},
 		// The default of the daily text: the shape of /api/admin/daily's default;
@@ -803,6 +811,15 @@ func checkPlatforms(v any) (any, error) {
 		if !slices.Contains(out, p) {
 			out = append(out, p)
 		}
+	}
+	return out, nil
+}
+
+// checkTypes is the list of attachments.types.
+func checkTypes(v any) (any, error) {
+	out, err := filetypes.Normalize(v.([]string))
+	if err != nil {
+		return nil, bad("%s: %v", AttachmentsTypes, err)
 	}
 	return out, nil
 }

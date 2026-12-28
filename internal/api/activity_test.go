@@ -16,6 +16,7 @@ import (
 func TestOptionalAuditCategoriesWriteRowsOnlyWhenOn(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		ctx := context.Background()
 		f := newTenFx(t, a)
 		base := "/api/spaces/" + f.spaceA
