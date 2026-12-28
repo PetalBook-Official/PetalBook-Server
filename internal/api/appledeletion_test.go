@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"petalbook.app/server/internal/mail/mailtest"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -329,9 +328,8 @@ func TestTheMailsOfTheDeletionThatAppleCaused(t *testing.T) {
 		_, id := f.ends(t, "bob")
 		f.onTheWeb(t, "bob")
 		waitSubject(t, srv, appleRelay, "The deletion of your account was canceled")
-		newDevice := func(m mailtest.Message) bool { return strings.Contains(m.Subject, "new device") }
 		for _, m := range srv.Messages() {
-			if m.To == appleRelay && !newDevice(m) && (!strings.Contains(m.Text, "Sign in with Apple") || strings.Contains(m.Text, "API token")) {
+			if m.To == appleRelay && (!strings.Contains(m.Text, "Sign in with Apple") || strings.Contains(m.Text, "API token")) {
 				t.Error(m.Text)
 			}
 		}
@@ -341,13 +339,7 @@ func TestTheMailsOfTheDeletionThatAppleCaused(t *testing.T) {
 			t.Fatal("not deleted")
 		}
 		settle()
-		n := 0
-		for _, m := range srv.Messages() {
-			if m.To == appleRelay && !newDevice(m) {
-				n++
-			}
-		}
-		if n != 1 {
+		if n := countTo(srv, appleRelay); n != 1 {
 			t.Errorf("%d messages to a hidden address that Apple no longer forwards", n)
 		}
 	})

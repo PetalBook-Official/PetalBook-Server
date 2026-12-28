@@ -281,12 +281,12 @@ func (s *Service) mailNewDevice(ctx context.Context, userID, lang string, v mail
 	}
 	lang = s.mailLang(ctx, store.DefaultTenantID, u, lang)
 	if f := s.placeOf.Load(); f != nil && v.IP != "" {
-		v.Place = (*f)(v.IP, lang)
+		v.Place = (*f)(ctx, v.IP, lang)
 	}
 	return s.sendMail(store.DefaultTenantID, mail.KindNewDevice, lang, u.Email, mail.Vars{Name: u.Name, Username: u.Username, Device: &v})
 }
 
 // UsePlaces installs what says where an address is, from what the server has on its own disk.
-func (s *Service) UsePlaces(f func(ip, lang string) mail.Place) {
+func (s *Service) UsePlaces(f func(ctx context.Context, ip, lang string) mail.Place) {
 	s.placeOf.Store(&f)
 }

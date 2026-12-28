@@ -59,6 +59,8 @@ func (s *server) adminIPPlaces(c *call) { s.writeIPPlaces(c, http.StatusOK) }
 type ipPlacesReq struct {
 	// settings is the whole document; nil: as stored.
 	settings *settings.Places
+	// mail is settings.mail; nil: as stored, for a client from before there was one.
+	mail *bool
 	// secrets are those that change: a text sets one, nil clears it.
 	secrets map[string]*string
 }
@@ -69,7 +71,10 @@ func (r ipPlacesReq) apply(cur settings.Places) settings.Places {
 		return cur
 	}
 	next := *r.settings
-	next.Rev = cur.Rev
+	next.Rev, next.Mail = cur.Rev, cur.Mail
+	if r.mail != nil {
+		next.Mail = *r.mail
+	}
 	return next
 }
 
@@ -110,12 +115,14 @@ func (s *server) readIPPlaces(c *call) (ipPlacesReq, bool) {
 		Database       *settings.PlacesDatabase `json:"database"`
 		Online         *settings.PlacesOnline   `json:"online"`
 		MaxmindAccount string                   `json:"maxmindAccount"`
+		Mail           *bool                    `json:"mail"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body.Settings))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&doc) != nil || doc.Database == nil || doc.Online == nil {
 		return refused("settings", "settings is the whole document, as GET gives it.")
 	}
+	req.mail = doc.Mail
 	req.settings = &settings.Places{Database: *doc.Database, Online: *doc.Online, MaxmindAccount: doc.MaxmindAccount}
 	return req, true
 }

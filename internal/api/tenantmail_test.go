@@ -20,7 +20,7 @@ const tenantSMTPPassword = "t3nant-smtp-secret"
 // tenant's sender is never plain. It is trusted by the service of a.
 func tenantSMTP(t *testing.T, a *acc) *mailtest.Server {
 	t.Helper()
-	srv := mailtest.New(t, mailtest.Options{StartTLS: true, User: "acme-bot", Password: tenantSMTPPassword})
+	srv := mailtest.New(t, mailtest.Options{StartTLS: true, User: "acme-bot", Password: tenantSMTPPassword, Leave: aboutNewDevice})
 	a.auth.TrustTenantMailForTests(srv.Roots)
 	return srv
 }

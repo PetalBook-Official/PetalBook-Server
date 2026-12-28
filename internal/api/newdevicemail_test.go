@@ -33,7 +33,7 @@ type newDeviceFx struct {
 }
 
 func newNewDeviceFx(t *testing.T, a *acc) *newDeviceFx {
-	f := &newDeviceFx{t: t, a: a, srv: fakeMail(t), root: a.setup("root", pw)}
+	f := &newDeviceFx{t: t, a: a, srv: fakeMailOfAll(t), root: a.setup("root", pw)}
 	enableMail(t, f.root, f.srv)
 	verifiedUser(t, a, "vera", veraMail)
 	return f
@@ -319,7 +319,7 @@ func TestABrowserIsKnownToASAMLSignIn(t *testing.T) {
 	idp := newFakeSAML(t, false)
 	eachAccounts(t, sloOpts(), func(t *testing.T, a *acc) {
 		a.setSetting(t, "registration.mode", "open")
-		srv := fakeMail(t)
+		srv := fakeMailOfAll(t)
 		admin := samlFixture(t, a, idp, nil)
 		enableMail(t, admin, srv)
 		c := samlSignedIn(t, a, idp, "ann", "idx-1")
@@ -407,6 +407,27 @@ func TestTheMailOfANewDeviceSaysWhereInTheReadersLanguage(t *testing.T) {
 		if m := lastTo(t, f.srv, veraMail); strings.Contains(m.Text, "地区") {
 			t.Errorf("a place for a private address:\n%s", m.Text)
 		}
+
+		// The site can leave the place out. Who does not know of the choice does not change it.
+		put := func(change func(set map[string]any)) {
+			t.Helper()
+			set := f.root.do("GET", "/api/admin/ip-places", nil).want(t, 200, "").body["settings"].(map[string]any)
+			change(set)
+			f.root.do("PUT", "/api/admin/ip-places", obj{"settings": set}).want(t, 200, "")
+		}
+		put(func(set map[string]any) {
+			if set["mail"] != true {
+				t.Errorf("mail is %v on a new server", set["mail"])
+			}
+			set["mail"] = false
+		})
+		put(func(set map[string]any) { delete(set, "mail") })
+		f.signIn(a.newClient("203.0.113.10"), pw)
+		f.mails(1, "without the place")
+		if m := lastTo(t, f.srv, veraMail); strings.Contains(m.Text, "地区") || !strings.Contains(m.Text, "203.0.113.10") {
+			t.Errorf("the place is switched off:\n%s", m.Text)
+		}
+		put(func(set map[string]any) { set["mail"] = true })
 
 		// A message with a place is kept as any other.
 		f.srv.SetFailData("451 try later")

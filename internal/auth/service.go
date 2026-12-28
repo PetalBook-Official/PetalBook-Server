@@ -251,7 +251,7 @@ type Service struct {
 	mailCaps       *ratelimit.Window // messages per typed address, per caller, per account for its own addresses
 	heldCaps       *ratelimit.Window // messages that only the holder of an account is sent
 	newDevices     *ratelimit.Window // messages about a new device, by account
-	placeOf        atomic.Pointer[func(ip, lang string) mail.Place]
+	placeOf        atomic.Pointer[func(ctx context.Context, ip, lang string) mail.Place]
 	testCaps       *ratelimit.Window // test messages
 	invitePairs    *ratelimit.Window // invitation mails of one person to one address, a day (invitemail.go)
 	inviteRunKey   []byte            // stands in for the server's key where there is none (inviteKey)
