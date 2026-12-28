@@ -394,6 +394,7 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/admin/usage/clients":                      {kind: isoExempt, reason: "counts of the whole server, for the site's key only: an organisation's administrator is refused (clientinfo_test.go)"},
 	"GET /api/admin/usage/versions":                     {kind: isoExempt, reason: "counts of the whole server, for the site's key only: an organisation's administrator is refused (clientinfo_test.go)"},
 	"GET /api/account/usage":                            {kind: isoExempt, reason: "the caller's own usage"},
+	"GET /api/account/usage/spaces":                     {kind: isoList},
 	"PUT /api/account/avatar":                           {kind: isoExempt, reason: "the caller's own picture"},
 	"DELETE /api/account/avatar":                        {kind: isoExempt, reason: "the caller's own picture"},
 	"GET /api/avatars/users/{id}":                       {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.userB} }},

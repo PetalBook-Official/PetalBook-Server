@@ -72,6 +72,7 @@ func init() {
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
 	"POST /api/mail/stop":                          {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/account/usage/spaces":                {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/spaces/{space}/invited/{id}":      {"ok", "ok", "403 no_permission", "403 token_scope"},
 	"POST /api/spaces/{space}/invited/{id}/resend": {"ok", "ok", "403 no_permission", "403 token_scope"},
 	"GET /api/account/blocks":                      {"ok", "ok", "ok", "403 token_scope"},

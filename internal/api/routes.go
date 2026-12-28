@@ -297,6 +297,7 @@ var routeTable = []route{
 	{"GET", "/api/avatars/tenants/{id}", signedIn.always(), true, false, false, (*server).getTenantLogo},
 	{"GET", "/api/avatars/spaces/{id}", signedIn.always(), false, false, false, (*server).getSpaceAvatar},
 	{"GET", "/api/account/usage", signedIn.always(), true, false, false, (*server).accountUsage},
+	{"GET", "/api/account/usage/spaces", signedIn.always(), true, false, false, (*server).accountUsageSpaces},
 	// The person's own sign-ins (their devices).
 	{"GET", "/api/account/sessions", signedIn.always(), true, false, false, (*server).mySessions},
 	{"DELETE", "/api/account/sessions", signedIn.always(), true, false, false, (*server).endMyOtherSessions},
