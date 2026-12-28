@@ -354,6 +354,10 @@ type BeginResult struct {
 	// Binding is set too for a SAML link: the host-only cookie that ties the
 	// attempt to the signed-in browser.
 	Binding *http.Cookie
+	// Name is what the provider is called. Asks says, of an attempt with AppBegin.Ask, that
+	// the provider asks the person; else the caller has to, before the browser goes to URL.
+	Name string
+	Asks bool
 }
 
 func (s *Service) ssoCookie(binding string) *http.Cookie {
@@ -414,6 +418,19 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 	if rt == nil || rt.row.Kind != kind {
 		return nil, errf(NotFound, "Single sign-on is not configured.")
 	}
+	res, err := s.ssoBegin(ctx, rt, p, ip)
+	if err != nil {
+		return nil, err
+	}
+	res.Name = rt.row.Name
+	if p.App != nil && p.App.Ask {
+		res.URL, res.Asks = asking(res.URL)
+	}
+	return res, nil
+}
+
+func (s *Service) ssoBegin(ctx context.Context, rt *providerRT, p BeginParams, ip string) (*BeginResult, error) {
+	kind := rt.row.Kind
 	e, err := s.attemptOf(ctx, rt, p, ip)
 	if err != nil {
 		return nil, err
@@ -445,6 +462,10 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 		}
 		e.state, e.stateValue = az.State, az.State.Value
 		u := withLoginHint(az.URL, p.LoginHint)
+		if p.App != nil {
+			e.stateValue += ofApp(p.App.Platform)
+			u = withParam(u, "state", e.stateValue)
+		}
 		if rt.cfg.ResponseMode == "form_post" {
 			// Apple posts its answer (it must, when the name or the address
 			// is asked for); the post is turned back into the callback here.
@@ -459,6 +480,9 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 			return nil, unavailable(rt.secretErr)
 		}
 		e.stateValue, e.verifier = randomToken(), oauth2.GenerateVerifier()
+		if p.App != nil {
+			e.stateValue += ofApp(p.App.Platform)
+		}
 		cfg := s.githubOAuth(rt, p.Intent == "test")
 		return &BeginResult{Slug: rt.row.Slug, URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
 	case KindOAuth2:
@@ -466,6 +490,9 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 			return nil, unavailable(errors.New("the provider's client secret or settings are unreadable"))
 		}
 		e.stateValue, e.verifier = randomToken(), oauth2.GenerateVerifier()
+		if p.App != nil {
+			e.stateValue += ofApp(p.App.Platform)
+		}
 		cfg := s.oauth2Config(rt)
 		return &BeginResult{Slug: rt.row.Slug, URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
 	case KindSAML:
@@ -474,6 +501,9 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 			return nil, unavailable(err)
 		}
 		binding := randomToken()
+		if p.App != nil {
+			binding += ofApp(p.App.Platform)
+		}
 		// The address goes as the request's Subject only to a provider whose
 		// NameID is the address (emailAddress): an identity provider that
 		// honours a Subject authenticates that subject alone (3.6 d4).
@@ -590,8 +620,9 @@ func (s *Service) attemptOf(ctx context.Context, rt *providerRT, p BeginParams, 
 
 // --- finishing -------------------------------------------------------------------
 
-// Outcome is how a callback ends: always a redirect.
+// Outcome is how a callback ends: a redirect, but for the attempt of an app that is over.
 type Outcome struct {
+	// Redirect is "" when nobody waits for the answer (AppFlow).
 	Redirect string
 	// Code is why it failed, as Redirect says it; "" when it did not.
 	Code string
@@ -738,6 +769,9 @@ func (s *Service) oidcComplete(ctx context.Context, slug, binding, sessionToken 
 		return s.ssoFail(kind, slug, "", "idp_error", ip)
 	}
 	*took = e
+	if e.app != nil {
+		state = strings.TrimSuffix(state, ofApp(e.app.Platform)) // as the library made it
+	}
 	if e.slug != slug || e.kind != kind {
 		return s.ssoFail(kind, slug, e.intent, "expired", ip, clear...)
 	}
@@ -858,14 +892,21 @@ func (s *Service) samlComplete(ctx context.Context, slug string, r *http.Request
 		cookieVal = ck.Value
 	}
 	lost := ""
-	if ck, err := r.Cookie(samlAppCookieName(slug)); err == nil {
-		if platform, binding, _ := strings.Cut(ck.Value, "."); ctEqual(binding, relay) {
-			cookieVal, lost = binding, platform
+	if appOf(relay) != "" {
+		cookieVal = "" // the browser's own sign-in has no part in it
+		held, binding := "", ""
+		if ck, err := r.Cookie(samlAppCookieName(slug)); err == nil {
+			held, binding, _ = strings.Cut(ck.Value, ".")
+		}
+		if lost = lostOf(relay, held); ctEqual(binding, relay) {
+			cookieVal = binding
 			clear[0] = s.samlAppCookie(slug, "", -1)
 		}
 	}
 	if off && cookieVal == "" {
-		return s.ssoFail(KindSAML, slug, "", "provider_unavailable", ip)
+		out := s.ssoFail(KindSAML, slug, "", "provider_unavailable", ip)
+		out.Lost = lost
+		return out
 	}
 	prov, err := s.samlFor(rt)
 	if err != nil {
@@ -878,7 +919,9 @@ func (s *Service) samlComplete(ctx context.Context, slug string, r *http.Request
 	case cookieVal != "" || relay != "":
 		var res takeResult
 		if cookieVal == "" {
-			return s.ssoFail(KindSAML, slug, "", "expired", ip)
+			out := s.ssoFail(KindSAML, slug, "", "expired", ip)
+			out.Lost = lost
+			return out
 		}
 		e, res = s.pending.take(cookieVal, relay)
 		switch res {

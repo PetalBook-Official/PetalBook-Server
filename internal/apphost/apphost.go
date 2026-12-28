@@ -1,7 +1,8 @@
-// Package apphost ties the PetalBook apps for phones to the host of the server: the two
-// files their systems read, the addresses a sign-in comes back to, and the origin a passkey
-// of the Android app is used from. Which apps those are is the operator's to say; without
-// that there is none of it.
+// Package apphost ties the PetalBook apps to the host of the server: the two files the
+// systems of phones read, the addresses a sign-in comes back to, and the origin a passkey
+// of the Android app is used from. Which apps for phones those are is the operator's to say;
+// without that there is none of it. The app for desktops needs nothing of the host: its
+// sign-in comes back to an address of the person's own computer.
 package apphost
 
 import (
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"petalbook.app/core/engine/locale"
@@ -30,7 +32,26 @@ const (
 
 	IOS     = "ios"
 	Android = "android"
+	Desktop = "desktop"
 )
+
+// desktopRedirects are the registered redirect URIs of the app for desktops, which listens
+// on a port that its system picks at each sign-in (RFC 8252 section 7.3).
+var desktopRedirects = []string{"http://127.0.0.1/callback", "http://[::1]/callback"}
+
+var desktopRedirectRe = regexp.MustCompile(`^http://(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})/callback$`)
+
+// DesktopRedirect says whether a sign-in of the app for desktops may come back to the
+// address: one of desktopRedirects with a port, and in no other spelling. A name such as
+// localhost may lead elsewhere (RFC 8252 section 8.3).
+func DesktopRedirect(uri string) bool {
+	m := desktopRedirectRe.FindStringSubmatch(uri)
+	if m == nil {
+		return false
+	}
+	port, err := strconv.Atoi(m[1])
+	return err == nil && port <= 65535
+}
 
 // Apps are the apps that belong to the host.
 type Apps struct {
@@ -81,6 +102,8 @@ func (a Apps) Has(platform string) bool {
 		return a.apple != ""
 	case Android:
 		return len(a.android) > 0
+	case Desktop:
+		return true
 	}
 	return false
 }
@@ -128,12 +151,16 @@ func (a Apps) Handler(issuer string) http.Handler {
 	}
 	mux.Handle("GET "+PathApple, doc(IOS, func() any { return a.association() }))
 	mux.Handle("GET "+PathAndroid, doc(Android, func() any { return a.assetLinks() }))
-	for _, p := range []string{IOS, Android} {
+	client := func(p string, redirects []string) {
 		mux.Handle("GET "+PathClients+p, doc(p, func() any {
 			return map[string]any{"client_id": issuer + PathClients + p, "client_name": "PetalBook", "client_uri": issuer,
-				"redirect_uris": []string{issuer + PathCallback + p}, "grant_types": []string{"authorization_code", "refresh_token"},
+				"redirect_uris": redirects, "grant_types": []string{"authorization_code", "refresh_token"},
 				"response_types": []string{"code"}, "token_endpoint_auth_method": "none"}
 		}))
+	}
+	client(Desktop, desktopRedirects)
+	for _, p := range []string{IOS, Android} {
+		client(p, []string{issuer + PathCallback + p})
 		mux.HandleFunc("GET "+PathCallback+p, func(w http.ResponseWriter, r *http.Request) {
 			if !a.Has(p) {
 				none(w)

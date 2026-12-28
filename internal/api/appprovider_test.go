@@ -89,7 +89,7 @@ func appBack(t *testing.T, state, loc string) url.Values {
 }
 
 func (s *sheet) give(c *client, q url.Values) result {
-	return c.do("POST", "/api/app/signin/code", obj{"code": q.Get("code"), "verifier": s.verifier})
+	return c.do("POST", "/api/app/signin/code", obj{"code": q.Get("code"), "verifier": s.verifier, "redirect_uri": s.p.Get("redirect_uri")})
 }
 
 // asks begins an attempt with the credential of the device.

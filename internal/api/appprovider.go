@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/store"
@@ -20,6 +21,10 @@ import (
 // app's own address with a code. The app gives the code with the attempt's secret and the
 // verifier (appSignInCode), and has a session of its sign-in as after a password.
 //
+// The app of a desktop shows it in the person's own browser, and the answer goes to a port
+// of that computer (RFC 8252). Any program there can do the same, with a session that the
+// browser has with the provider, so nobody is signed in without being asked (appask.go).
+//
 // So what is seen in the sheet, or by whoever else opens the address, is worth nothing: the
 // code is good once, for a minute, and with the two secrets that never leave the app.
 
@@ -31,6 +36,14 @@ type appFlow struct {
 	s                *server
 	a                *appAttempt
 	state, challenge string
+	redirect         string // where the answer goes
+	// tie is the value of a cookie of the browser that opened the address, where the person
+	// has to be asked: another browser that opens it is another person's, or a program's.
+	tie string
+
+	// ask is the question that is asked first, nil when there is none (any more); a.mu
+	// guards it.
+	ask *appQuestion
 
 	// code and what it is for, once the provider has answered; a.mu guards them.
 	code    string
@@ -45,15 +58,19 @@ func (f *appFlow) Answer(redeem auth.Redeem, failed string) string {
 	now := f.s.now()
 	if f.a.flow != f || f.a.answer != nil || f.code != "" || now.After(f.a.expires) {
 		failed = "expired" // the app asked again since, or is done
+		if f.a.platform == apphost.Desktop {
+			return "" // it does not listen there any more, and another program may
+		}
 	}
 	if failed != "" {
 		return f.back(url.Values{"error": {failed}})
 	}
-	f.code, f.expires, f.redeem = randomText(32), now.Add(appCodeTTL), redeem
+	// It names its attempt, for appCodeLost.
+	f.code, f.expires, f.redeem = f.a.id+"."+randomText(32), now.Add(appCodeTTL), redeem
 	return f.back(url.Values{"code": {f.code}})
 }
 
-func (f *appFlow) back(v url.Values) string { return f.s.oauth.AppAnswer(f.a.platform, f.state, v) }
+func (f *appFlow) back(v url.Values) string { return f.s.oauth.AppAnswer(f.redirect, f.state, v) }
 
 // appAuthorize is GET /oauth/authorize for the client of an app; false for another's. It
 // comes before the switch of MCP, which it has nothing to do with, and reads no session:
@@ -82,13 +99,27 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 		http.Redirect(w, r, base+r.URL.RequestURI(), http.StatusFound)
 		return true
 	}
-	f := &appFlow{s: s, a: a, state: req.State, challenge: req.Challenge}
+	f := &appFlow{s: s, a: a, state: req.State, challenge: req.Challenge, redirect: req.Redirect}
+	ask := asksFirst(a.platform, r)
+	if ask {
+		f.tie = randomText(32)
+	}
 	a.mu.Lock()
 	over := a.answer != nil
+	if a.platform == apphost.Desktop && !over {
+		over = !s.openedBy(r, f)
+	}
 	if !over {
 		a.flow = f // what was asked before is void
 	}
 	a.mu.Unlock()
+	if over && a.platform == apphost.Desktop {
+		s.oauth.WriteProblem(w, r, oauth.AppProblem())
+		return true
+	}
+	if ask && !over {
+		http.SetCookie(w, s.auth.FlowCookie(appAskCookie, f.tie, appAskTTL))
+	}
 	fail := func(code string) bool {
 		http.Redirect(w, r, f.back(url.Values{"error": {code}}), http.StatusFound)
 		return true
@@ -105,17 +136,110 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 	if !ok {
 		return fail("provider_unavailable")
 	}
+	p.App.Ask = ask
 	p.LoginHint = q.Get("login_hint")
 	res, err := s.auth.SSOBegin(r.Context(), kind, q.Get("provider"), p, s.auth.ClientAddr(r))
 	if err != nil {
 		return fail(s.startFailure(err))
 	}
+	if p.App.Ask && !res.Asks {
+		s.appAsk(w, r, f, res)
+		return true
+	}
+	setAttemptCookies(w, res)
+	http.Redirect(w, r, res.URL, http.StatusFound)
+	return true
+}
+
+// asksFirst says whether the person has to be asked before the provider answers: on a desktop
+// always, as any program there can open the address (appask.go). A program may also call
+// itself the app of a phone and open the browser of the computer. On an iPhone the sheet
+// takes the way back before it is asked for, so there appCodeLost sees to it. An Android
+// browser may show the page of the way back in the app's own sign-in, so there it goes by
+// the browser, which says the same whoever gives it an address. One that asks for a computer's
+// pages, as on large tablets, has the question too. It is no more than that: a program of the
+// person's own can start their browser so that it says something else.
+func asksFirst(platform string, r *http.Request) bool {
+	return platform == apphost.Desktop || platform == apphost.Android && !strings.Contains(r.UserAgent(), "Android")
+}
+
+// sameBrowser says whether the request is of the browser that was given the tie.
+func (s *server) sameBrowser(r *http.Request, tie string) bool {
+	ck, err := r.Cookie(s.auth.FlowCookieName(appAskCookie))
+	return err == nil && tie != "" && subtle.ConstantTimeCompare([]byte(ck.Value), []byte(tie)) == 1
+}
+
+// maxOpened is how many addresses of one attempt can be opened: the app makes one each time
+// the person presses the button, and after most ends it begins another attempt.
+const maxOpened = 16
+
+// openedBy says whether a desktop's flow may begin in the browser of the request, and notes
+// it. The app opens its address once. A second browser there means that somebody else has it,
+// and nobody can tell who was first: neither goes on, and it stays so. An address is known by
+// its challenge, whatever else in it was changed, for only what was asked with that challenge
+// is good for the app's verifier. a.mu is held.
+func (s *server) openedBy(r *http.Request, f *appFlow) bool {
+	a := f.a
+	tie, known := a.opened[f.challenge]
+	switch {
+	case known && s.sameBrowser(r, tie):
+	case known:
+		a.opened[f.challenge] = "" // no browser's
+		if a.flow != nil && a.flow.challenge == f.challenge {
+			a.flow = nil
+		}
+		return false
+	case len(a.opened) >= maxOpened:
+		// Nobody presses it so often. Nothing here can begin any more.
+		for challenge := range a.opened {
+			a.opened[challenge] = ""
+		}
+		a.flow = nil
+		return false
+	}
+	if a.opened == nil {
+		a.opened = map[string]string{}
+	}
+	a.opened[f.challenge] = f.tie
+	return true
+}
+
+// endFlow ends what was asked last, for good: the address of a desktop begins nothing any
+// more. a.mu is held.
+func (a *appAttempt) endFlow() {
+	if _, ok := a.opened[a.flow.challenge]; ok {
+		a.opened[a.flow.challenge] = ""
+	}
+	a.flow = nil
+}
+
+// appCodeLost is GET /app/callback/ios. The sheet of an iPhone ends at this address and gives
+// it to the app, which is how the app has the code; the server is not asked. When it is, the
+// code stands in a browser that is no app's sheet, where a program that called itself the app
+// could read it, so it is void.
+func (s *server) appCodeLost(w http.ResponseWriter, r *http.Request, page http.Handler) {
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		page.ServeHTTP(w, r)
+		return
+	}
+	id, _, _ := strings.Cut(code, ".")
+	if a := s.signIns.named(id, s.now()); a != nil && a.platform == apphost.IOS {
+		a.mu.Lock()
+		if f := a.flow; f != nil && subtle.ConstantTimeCompare([]byte(f.code), []byte(code)) == 1 {
+			a.endFlow()
+		}
+		a.mu.Unlock()
+	}
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	s.oauth.WriteProblem(w, r, oauth.AppProblem())
+}
+
+func setAttemptCookies(w http.ResponseWriter, res *auth.BeginResult) {
 	http.SetCookie(w, res.Cookie)
 	if res.Binding != nil {
 		http.SetCookie(w, res.Binding)
 	}
-	http.Redirect(w, r, res.URL, http.StatusFound)
-	return true
 }
 
 // asks is what the attempt asks a provider for: a sign-in, one of the person of the device,
@@ -171,6 +295,9 @@ func (s *server) appSignInCode(c *call) {
 	var in struct {
 		Code     string `json:"code"`
 		Verifier string `json:"verifier"`
+		// Redirect is the redirect_uri the app asked with. The app of a desktop has to name
+		// it, as its address is a port of its own; for a phone there is only one.
+		Redirect string `json:"redirect_uri"`
 	}
 	if !s.readJSONMax(c.w, c.r, &in, false, authBodyLimit) {
 		return
@@ -178,9 +305,12 @@ func (s *server) appSignInCode(c *call) {
 	a.mu.Lock()
 	f := a.flow
 	good := f != nil && a.answer == nil && f.code != "" && !s.now().After(f.expires) &&
-		subtle.ConstantTimeCompare([]byte(f.code), []byte(in.Code)) == 1 && oauth.AppVerifies(f.challenge, in.Verifier)
-	if f != nil && f.code != "" {
-		a.flow = nil // one try, good or not
+		subtle.ConstantTimeCompare([]byte(f.code), []byte(in.Code)) == 1 && oauth.AppVerifies(f.challenge, in.Verifier) &&
+		(in.Redirect == f.redirect || in.Redirect == "" && a.platform != apphost.Desktop)
+	if f != nil && (f.code != "" || a.platform == apphost.Desktop) {
+		// One try, good or not. The app of a desktop ends what it asked for in the browser
+		// with a code that is none.
+		a.endFlow()
 	}
 	a.mu.Unlock()
 	if !good {

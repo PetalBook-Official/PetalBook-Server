@@ -207,6 +207,19 @@ may be begun with the device's token: to prove an organization's single sign-on,
 provider (with a ticket from a page session that is fresh enough), or to sign the same person in
 again. The proof is then the device's and its pages'.
 
+The app of a desktop opens the same address in the person's own browser and listens on a port of
+`127.0.0.1` or `[::1]` for the answer. Another program there could do the same, so the person is
+always asked: Google, Microsoft and GitHub are sent `prompt=select_account`, Apple asks by itself,
+and before any other provider the server shows a page of its own (`internal/api/appask.go`), whose
+answer is taken once and only from that page in that browser. An answer for an attempt that is
+over ends on a page of the server, never at the port; the `state` a provider is given ends in the
+platform, so it is told from a sign-in of the browser's own. The same address in a second browser
+ends the request for both, and the app has to name its `redirect_uri` again with the code.
+
+A program on a computer may call itself the app of a phone. An iPhone's sheet never asks the server
+for `/app/callback/ios`, so a code that arrives there is void. For Android the page above is shown
+when the browser does not say that it runs on Android.
+
 **Apple's own sheet.** For Sign in with Apple the app for iOS may show the system's sheet
 instead, and sends its answer to `POST /api/app/signin/apple` (`internal/auth/apple.go`). The app
 is a client of its own at Apple (its bundle id, from `--apple-app-id`), whose client secret the

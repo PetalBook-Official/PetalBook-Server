@@ -815,7 +815,14 @@ func TestOAuthCrossSiteRules(t *testing.T) {
 		// But nothing of the API is.
 		tm.owner.do("GET", "/api/spaces", nil, site...).want(t, 403, "forbidden")
 		tm.owner.do("GET", "/api/account/grants", nil, site...).want(t, 403, "forbidden")
-		anon.do("POST", "/oauth/authorize", map[string]any{}).want(t, 404, "not_found")
+		// The page of the authorization endpoint that a desktop's sign-in shows is answered by
+		// its own form alone (appask.go).
+		form := []string{"Content-Type", "application/x-www-form-urlencoded"}
+		anon.do("POST", "/oauth/authorize", map[string]any{}).want(t, 415, "")
+		anon.do("POST", "/oauth/authorize", "answer=continue", append(form, site...)...).want(t, 403, "invalid_request")
+		if r := anon.do("POST", "/oauth/authorize", "answer=continue", form...); r.code != 400 || r.resp.Header.Get("Location") != "" {
+			t.Fatalf("%d %s", r.code, r.raw)
+		}
 		// The token endpoint does not take JSON for a form, and leaves no cookie on its answer.
 		anon.do("POST", "/oauth/token", map[string]any{"grant_type": "refresh_token"}).want(t, 400, "invalid_request")
 	})

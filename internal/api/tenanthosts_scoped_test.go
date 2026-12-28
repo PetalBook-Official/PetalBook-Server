@@ -176,10 +176,10 @@ func TestAGETOfAHandoffMakesNoSessionAndOnlyThePersonsOwnPOSTDoes(t *testing.T) 
 				t.Errorf("the page does not say %q:\n%s", want, r.raw)
 			}
 		}
-		for _, h := range []string{"no-store", "no-referrer"} {
-			if !strings.Contains(r.resp.Header.Get("Cache-Control")+r.resp.Header.Get("Referrer-Policy"), h) {
-				t.Errorf("header %s", h)
-			}
+		// A browser posts the form of a no-referrer page with the origin "null", which is refused
+		// below as another site's: no person could go on. Nor may the page say otherwise itself.
+		if h := r.resp.Header; h.Get("Cache-Control") != "no-store" || h.Get("Referrer-Policy") != "same-origin" || strings.Contains(r.raw, "referrer") {
+			t.Errorf("headers %v\n%s", h, r.raw)
 		}
 		if csp := r.resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "form-action 'self'") {
 			t.Errorf("the page can be framed or posted elsewhere: %q", csp)

@@ -82,6 +82,10 @@ func (s *server) mountOAuth(mux *http.ServeMux) {
 				writeError(w, http.StatusNotFound, "not_found", "No such endpoint.")
 				return
 			}
+			if r.URL.Path == apphost.PathCallback+apphost.IOS {
+				s.appCodeLost(w, r, apps)
+				return
+			}
 			apps.ServeHTTP(w, r)
 		})
 	}
@@ -94,6 +98,7 @@ func (s *server) mountOAuth(mux *http.ServeMux) {
 			mcp.ServeHTTP(w, r)
 		}
 	})
+	mux.HandleFunc("POST "+oauth.PathAuthorize, s.appAsked)
 }
 
 // oauthAuthorize is GET /oauth/authorize. The person must have a session; if

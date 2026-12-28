@@ -22,9 +22,11 @@ type app struct {
 const signinHeader = "PetalBook-Signin"
 
 // beginApp begins the sign-in of an app and gives a client whose requests are a part of it.
-func (a *acc) beginApp(t *testing.T, in obj) *client {
+func (a *acc) beginApp(t *testing.T, in obj) *client { return a.beginAppAt(t, "", in) }
+
+func (a *acc) beginAppAt(t *testing.T, ip string, in obj) *client {
 	t.Helper()
-	r := a.newClient("").do("POST", "/api/app/signin", in).want(t, 200, "")
+	r := a.newClient(ip).do("POST", "/api/app/signin", in).want(t, 200, "")
 	c := a.newClient("")
 	c.headers[signinHeader] = r.body["secret"].(string)
 	c.attempt, _ = r.body["attempt"].(string)
