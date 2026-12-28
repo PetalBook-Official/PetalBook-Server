@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"hash/fnv"
+	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -13,8 +15,8 @@ import (
 )
 
 // Which types may be attached (docs/api.md, "Which types may be attached"): the value of attachments.types of the
-// organization a space is in, asked at every way a new file comes in. Only the name is looked at, and nothing of the body
-// is read for a refusal.
+// organization a space is in, asked at every way a new file comes in: for its name before anything of the body is read, and
+// then for its first bytes.
 
 // attachmentTypes is what may be attached in the tenant's spaces, written out: extensions, or ["*"]. Nil where there is
 // no rule: single-user mode, and settings that cannot be read. One lookup in the settings cache.
@@ -47,6 +49,12 @@ func ofType(h func(*server, *call)) func(*server, *call) {
 // refuseType answers an attachment of a device's change at path `at` that the space does not take, and reports whether
 // err was such a refusal.
 func refuseType(w http.ResponseWriter, at string, err error) bool {
+	var other *filetypes.ContentError
+	if errors.As(err, &other) {
+		writeJSON(w, http.StatusUnsupportedMediaType, deviceRefusal{Error: "file_content_mismatch", Message: other.Error(),
+			Path: at, Name: other.Name, Type: &other.Type})
+		return true
+	}
 	var not *filetypes.NotAllowedError
 	if !errors.As(err, &not) {
 		return false
@@ -54,6 +62,16 @@ func refuseType(w http.ResponseWriter, at string, err error) bool {
 	writeJSON(w, http.StatusUnsupportedMediaType, deviceRefusal{Error: "file_type_not_allowed", Message: not.Error(),
 		Path: at, Name: not.Name, Type: &not.Type, Allowed: not.Allowed})
 	return true
+}
+
+// firstBytes is what filetypes.CheckContent looks at of a file on the disk.
+func firstBytes(name string) ([]byte, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, filetypes.HeadSize))
 }
 
 // copyRules is the word of heads that is another one whenever the largest file or the types of a space are.

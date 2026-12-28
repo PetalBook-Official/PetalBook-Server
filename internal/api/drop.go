@@ -740,7 +740,8 @@ func (s *server) dropInboxFailed(c *call, err error) bool {
 func (s *server) dropFileToPage(c *call, h *spaces.Handle, author space.Author, it store.DropItem, limit int64) (*space.Page, error) {
 	ctx := c.r.Context()
 	// The rule of the personal space; the item stays in the drop area.
-	if err := filetypes.Check(s.attachmentTypes(ctx, h.Info.TenantID), it.Name); err != nil {
+	types := s.attachmentTypes(ctx, h.Info.TenantID)
+	if err := filetypes.Check(types, it.Name); err != nil {
 		return nil, err
 	}
 	if limit > 0 && it.Bytes > limit {
@@ -754,11 +755,15 @@ func (s *server) dropFileToPage(c *call, h *spaces.Handle, author space.Author, 
 		return nil, err
 	}
 	defer f.Close()
+	body, err := filetypes.CheckReader(types, it.Name, f)
+	if err != nil {
+		return nil, err
+	}
 	p, err := h.Space.Create(author, space.CreateInput{Folder: h.Info.Inbox, Meta: dropTitle(it.Name)})
 	if err != nil {
 		return nil, err
 	}
-	a, err := h.Space.PutAssetFrom(author, p.ID, it.Name, f, limit, func(size int64) error { return s.spaces.CheckQuotaRoom(ctx, h, size, true) })
+	a, err := h.Space.PutAssetFrom(author, p.ID, it.Name, body, limit, func(size int64) error { return s.spaces.CheckQuotaRoom(ctx, h, size, true) })
 	if err != nil {
 		// Nothing is left behind: the page that has no file is taken out again.
 		_ = h.Space.Delete(author, p.ID)

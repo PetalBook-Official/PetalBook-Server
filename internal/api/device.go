@@ -714,7 +714,7 @@ func (a *applying) prepare() bool {
 			}
 			// New bytes are judged by the space's rule on types; what is there already with them is not.
 			if asset && !f.Deleted && (out.Data != nil || out.File != "") {
-				if !a.typed(at, id) {
+				if !a.typed(at, out, id) {
 					return false
 				}
 			}
@@ -779,7 +779,7 @@ func (a *applying) prepare() bool {
 		case had.ID != "":
 			return a.taken(at)
 		}
-		if !moved && !a.typed(at, nil) {
+		if !moved && !a.typed(at, out, nil) {
 			return false
 		}
 		if moved {
@@ -795,10 +795,23 @@ func (a *applying) prepare() bool {
 	return true
 }
 
-// typed reports whether the file with new bytes at the path may be attached, and answers when it may not. id names its
+// typed reports whether the file with new bytes at the path may be attached, by its name and by its first bytes, and
+// answers when it may not. id names its
 // content, for one that may be there already; nil when the caller has seen that it is not.
-func (a *applying) typed(at string, id func() (string, error)) bool {
-	err := filetypes.Check(a.s.attachmentTypes(a.c.r.Context(), a.c.sp.Info.TenantID), at)
+func (a *applying) typed(at string, f space.ApplyFile, id func() (string, error)) bool {
+	types := a.s.attachmentTypes(a.c.r.Context(), a.c.sp.Info.TenantID)
+	err := filetypes.Check(types, at)
+	if err == nil {
+		head := f.Data
+		if f.File != "" {
+			var rerr error
+			if head, rerr = firstBytes(f.File); rerr != nil {
+				a.s.deviceFail(a.c, rerr)
+				return false
+			}
+		}
+		err = filetypes.CheckContent(types, at, head)
+	}
 	if err == nil {
 		return true
 	}

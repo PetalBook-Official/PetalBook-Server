@@ -187,3 +187,58 @@ func TestAnImportLeavesOutWhatTheSpaceDoesNotTake(t *testing.T) {
 		}
 	})
 }
+
+// Content that is certainly not of the type the name says is refused at each of the server's own ways in.
+func TestContentOfAnotherTypeIsRefused(t *testing.T) {
+	t.Parallel()
+	const archive = "PK\x03\x04 the rest"
+	mismatch := func(t *testing.T, r result) {
+		t.Helper()
+		r.want(t, 415, "file_content_mismatch")
+		if n, _ := r.body["name"].(string); !strings.HasSuffix(n, "p.png") || r.body["type"] != "png" || r.body["allowed"] != nil {
+			t.Fatalf("%s", r.raw)
+		}
+	}
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		mismatch(t, f.mem.do("POST", f.path("/pages/"+f.id+"/assets?name=p.png"), archive, "Content-Type", "application/octet-stream"))
+		f.openToBy(t, "organization")
+		f.mem.do("PUT", f.sharing(f.id), obj{"who": "organization", "access": "edit"}).want(t, 200, "")
+		mismatch(t, f.mate.do("POST", f.shared("/assets?name=p.png"), archive, "Content-Type", "application/octet-stream"))
+		f.mate.do("POST", f.shared("/assets?name=p.png"), "png", "Content-Type", "application/octet-stream").want(t, 201, "")
+	})
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		it := dropFile(c, "p.png", []byte(archive)).want(t, 201, "").body
+		pages := func() int {
+			return len(c.do("GET", "/api/spaces/"+c.personalSpace()+"/pages", nil).want(t, 200, "").body["items"].([]any))
+		}
+		before := pages()
+		mismatch(t, c.do("POST", "/api/drop/"+it["id"].(string)+"/inbox", nil))
+		if pages() != before || len(dropIDs(dropList(t, c, ""))) != 1 {
+			t.Fatal("a page was made, or the item went")
+		}
+		siteTypes(c, "", "*").want(t, 200, "")
+		c.do("POST", "/api/drop/"+it["id"].(string)+"/inbox", nil).want(t, 200, "")
+	})
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("kazuha", pw)
+		tm := newTeam(t, a)
+		id := newPage(t, tm.owner, tm.sid, "Alpha")["id"].(string)
+		d := newDevice(t, a, tm.editor, "write", tm.sid)
+		a.flush(tm.sid)
+		d.keep(tm.sid).want(t, 200, "")
+		at := "assets/" + id + "/p.png"
+		file := obj{"path": at, "sha256": d.stage(archive)}
+		r := d.apply(tm.sid, "chg-1", file).want(t, 415, "file_content_mismatch")
+		if r.body["path"] != at || r.body["type"] != "png" || r.body["allowed"] != nil {
+			t.Fatalf("%s", r.raw)
+		}
+		siteTypes(root, "", "*").want(t, 200, "")
+		d.apply(tm.sid, "chg-2", file).want(t, 200, "")
+		siteTypes(root, "", "@shown").want(t, 200, "")
+		// Made already, and there already.
+		d.apply(tm.sid, "chg-2", file).want(t, 200, "")
+		d.apply(tm.sid, "chg-3", file).want(t, 200, "")
+	})
+}

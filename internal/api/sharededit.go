@@ -587,7 +587,8 @@ func (s *server) postSharedAsset(c *call) {
 		return
 	}
 	// The type first, by the rule of the page's space, then whether the server takes attachments at all.
-	if err := filetypes.Check(s.attachmentTypes(c.r.Context(), e.g.Tenant), name); err != nil {
+	types := s.attachmentTypes(c.r.Context(), e.g.Tenant)
+	if err := filetypes.Check(types, name); err != nil {
 		s.fail(c.w, err)
 		return
 	}
@@ -602,7 +603,12 @@ func (s *server) postSharedAsset(c *call) {
 	rc := http.NewResponseController(c.w)
 	_ = rc.SetReadDeadline(time.Now().Add(sharedUploadTimeout))
 	_ = rc.SetWriteDeadline(time.Now().Add(sharedUploadTimeout + time.Minute))
-	a, err := e.sp.PutAssetFrom(e.by, e.id, name, http.MaxBytesReader(c.w, c.r.Body, limit), limit, func(size int64) error {
+	body, err := filetypes.CheckReader(types, name, http.MaxBytesReader(c.w, c.r.Body, limit))
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	a, err := e.sp.PutAssetFrom(e.by, e.id, name, body, limit, func(size int64) error {
 		if err := s.stillEdits(c, e); err != nil {
 			return err
 		}
