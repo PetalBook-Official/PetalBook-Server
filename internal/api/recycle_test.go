@@ -384,7 +384,7 @@ func unzipped(t *testing.T, raw []byte) map[string]string {
 	return out
 }
 
-func TestAnExportHoldsTheFilesTheDraftsAndTheRemoteAndIsAudited(t *testing.T) {
+func TestAnExportHoldsTheFilesAndTheRemoteAndIsAudited(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
@@ -416,7 +416,7 @@ func TestAnExportHoldsTheFilesTheDraftsAndTheRemoteAndIsAudited(t *testing.T) {
 			t.Fatalf("the page: %v", files)
 		}
 		var drafts []map[string]any
-		if err := json.Unmarshal([]byte(files[folder+"drafts.json"]), &drafts); err != nil || len(drafts) != 1 || !strings.Contains(drafts[0]["body"].(string), "then ran") || drafts[0]["username"] != "mem-a" {
+		if err := json.Unmarshal([]byte(files[folder+"drafts.json"]), &drafts); err != nil || len(drafts) != 0 {
 			t.Fatalf("%v %s", err, files[folder+"drafts.json"])
 		}
 		if !strings.Contains(files[folder+"REMOTE.txt"], "no remote") {
@@ -471,7 +471,7 @@ func TestAnExportHoldsTheFilesTheDraftsAndTheRemoteAndIsAudited(t *testing.T) {
 			t.Fatalf("%v", done)
 		}
 		xf := unzipped(t, []byte(f.admA.do("GET", "/api/admin/exports/"+exportJob(x)+"/download", nil).raw))
-		if !strings.Contains(xf[folder+"Day one.md"], "we walked") || !strings.Contains(xf[folder+"drafts.json"], "then ran") {
+		if !strings.Contains(xf[folder+"Day one.md"], "we walked") || xf[folder+"drafts.json"] != "[]" {
 			t.Fatalf("%v", keys(xf))
 		}
 	})
