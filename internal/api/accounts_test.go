@@ -253,11 +253,13 @@ func TestCookieNameFollowsThePublicURL(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{public: "http://localhost:8080"}, func(t *testing.T, a *acc) {
 		c := a.setup("kazuha", pw)
-		if _, ok := c.cookies["petalbook_session"]; !ok || len(c.cookies) != 1 {
-			t.Fatalf("%v", c.cookies)
-		}
-		if c.cookies["petalbook_session"].Secure {
-			t.Fatal("a Secure cookie over plain http would never be sent back")
+		// The session, and the mark that the browser was used (auth/newdevice.go).
+		for _, name := range []string{"petalbook_session", "petalbook_known"} {
+			if ck, ok := c.cookies[name]; !ok || len(c.cookies) != 2 {
+				t.Fatalf("%s: %v", name, c.cookies)
+			} else if ck.Secure {
+				t.Fatalf("%s: a Secure cookie over plain http would never be sent back", name)
+			}
 		}
 	})
 }
