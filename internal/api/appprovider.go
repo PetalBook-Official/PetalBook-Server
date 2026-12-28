@@ -101,15 +101,13 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 	}
 	f := &appFlow{s: s, a: a, state: req.State, challenge: req.Challenge, redirect: req.Redirect}
 	ask := asksFirst(a.platform, r)
+	if ask {
+		f.tie = randomText(32)
+	}
 	a.mu.Lock()
 	over := a.answer != nil
 	if a.platform == apphost.Desktop && !over {
-		// The app opens its address once. A second browser there means that somebody else has
-		// it, and nobody can tell who was first: neither goes on.
-		if was := a.flow; was != nil && was.state == f.state && !s.sameBrowser(r, was) {
-			a.endFlow()
-		}
-		over = a.ended == f.state
+		over = !s.openedBy(r, f)
 	}
 	if !over {
 		a.flow = f // what was asked before is void
@@ -118,6 +116,9 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 	if over && a.platform == apphost.Desktop {
 		s.oauth.WriteProblem(w, r, oauth.AppProblem())
 		return true
+	}
+	if ask && !over {
+		http.SetCookie(w, s.auth.FlowCookie(appAskCookie, f.tie, appAskTTL))
 	}
 	fail := func(code string) bool {
 		http.Redirect(w, r, f.back(url.Values{"error": {code}}), http.StatusFound)
@@ -135,13 +136,7 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 	if !ok {
 		return fail("provider_unavailable")
 	}
-	if p.App.Ask = ask; ask {
-		tie := randomText(32)
-		a.mu.Lock()
-		f.tie = tie
-		a.mu.Unlock()
-		http.SetCookie(w, s.auth.FlowCookie(appAskCookie, tie, appAskTTL))
-	}
+	p.App.Ask = ask
 	p.LoginHint = q.Get("login_hint")
 	res, err := s.auth.SSOBegin(r.Context(), kind, q.Get("provider"), p, s.auth.ClientAddr(r))
 	if err != nil {
@@ -161,22 +156,62 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 // itself the app of a phone and open the browser of the computer. On an iPhone the sheet
 // takes the way back before it is asked for, so there appCodeLost sees to it. An Android
 // browser may show the page of the way back in the app's own sign-in, so there it goes by
-// the browser, which a program that only gives it an address cannot make say otherwise. One
-// that asks for a computer's pages, as on large tablets, has the question too.
+// the browser, which says the same whoever gives it an address. One that asks for a computer's
+// pages, as on large tablets, has the question too. It is no more than that: a program of the
+// person's own can start their browser so that it says something else.
 func asksFirst(platform string, r *http.Request) bool {
 	return platform == apphost.Desktop || platform == apphost.Android && !strings.Contains(r.UserAgent(), "Android")
 }
 
-// sameBrowser says whether the request is of the browser that the flow was opened in. a.mu
-// is held.
-func (s *server) sameBrowser(r *http.Request, f *appFlow) bool {
+// sameBrowser says whether the request is of the browser that was given the tie.
+func (s *server) sameBrowser(r *http.Request, tie string) bool {
 	ck, err := r.Cookie(s.auth.FlowCookieName(appAskCookie))
-	return err == nil && f.tie != "" && subtle.ConstantTimeCompare([]byte(ck.Value), []byte(f.tie)) == 1
+	return err == nil && tie != "" && subtle.ConstantTimeCompare([]byte(ck.Value), []byte(tie)) == 1
 }
 
-// endFlow ends what was asked last, for good: its address begins nothing any more. a.mu is
-// held.
-func (a *appAttempt) endFlow() { a.ended, a.flow = a.flow.state, nil }
+// maxOpened is how many addresses of one attempt can be opened: the app makes one each time
+// the person presses the button, and after most ends it begins another attempt.
+const maxOpened = 16
+
+// openedBy says whether a desktop's flow may begin in the browser of the request, and notes
+// it. The app opens its address once. A second browser there means that somebody else has it,
+// and nobody can tell who was first: neither goes on, and it stays so. An address is known by
+// its challenge, whatever else in it was changed, for only what was asked with that challenge
+// is good for the app's verifier. a.mu is held.
+func (s *server) openedBy(r *http.Request, f *appFlow) bool {
+	a := f.a
+	tie, known := a.opened[f.challenge]
+	switch {
+	case known && s.sameBrowser(r, tie):
+	case known:
+		a.opened[f.challenge] = "" // no browser's
+		if a.flow != nil && a.flow.challenge == f.challenge {
+			a.flow = nil
+		}
+		return false
+	case len(a.opened) >= maxOpened:
+		// Nobody presses it so often. Nothing here can begin any more.
+		for challenge := range a.opened {
+			a.opened[challenge] = ""
+		}
+		a.flow = nil
+		return false
+	}
+	if a.opened == nil {
+		a.opened = map[string]string{}
+	}
+	a.opened[f.challenge] = f.tie
+	return true
+}
+
+// endFlow ends what was asked last, for good: the address of a desktop begins nothing any
+// more. a.mu is held.
+func (a *appAttempt) endFlow() {
+	if _, ok := a.opened[a.flow.challenge]; ok {
+		a.opened[a.flow.challenge] = ""
+	}
+	a.flow = nil
+}
 
 // appCodeLost is GET /app/callback/ios. The sheet of an iPhone ends at this address and gives
 // it to the app, which is how the app has the code; the server is not asked. When it is, the

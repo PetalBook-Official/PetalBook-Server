@@ -113,7 +113,7 @@ func (s *server) appAsked(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	f := a.flow
 	var q *appQuestion
-	if f != nil && a.answer == nil && f.ask != nil && subtle.ConstantTimeCompare([]byte(f.ask.token), []byte(form.Get("ask"))) == 1 && s.sameBrowser(r, f) {
+	if f != nil && a.answer == nil && f.ask != nil && subtle.ConstantTimeCompare([]byte(f.ask.token), []byte(form.Get("ask"))) == 1 && s.sameBrowser(r, f.tie) {
 		q, f.ask = f.ask, nil // one answer
 		if form.Get("answer") != "continue" {
 			a.endFlow()

@@ -1,6 +1,8 @@
 package api_test
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"html"
 	"net/http"
@@ -27,12 +29,15 @@ func desktopApp() obj {
 var tabStates atomic.Int64
 
 // newTab is the sheet of a desktop: a tab of the person's own browser. As the app does, each
-// has a state of its own.
+// has a state and a verifier of its own.
 func newTab(t *testing.T, a *acc, c *client, provider string, more ...string) *sheet {
 	t.Helper()
 	state := fmt.Sprintf("state-of-the-desktop-%d", tabStates.Add(1))
-	s := newSheet(t, a, c, provider, append([]string{"client_id", testPublic + "/oauth/clients/desktop", "redirect_uri", desktopBack, "state", state}, more...)...)
-	s.state = s.p.Get("state")
+	verifier := strings.Repeat("v", 43-len(state)) + state
+	sum := sha256.Sum256([]byte(verifier))
+	s := newSheet(t, a, c, provider, append([]string{"client_id", testPublic + "/oauth/clients/desktop", "redirect_uri", desktopBack, "state", state,
+		"code_challenge", base64.RawURLEncoding.EncodeToString(sum[:])}, more...)...)
+	s.state, s.verifier = s.p.Get("state"), verifier
 	return s
 }
 
@@ -667,5 +672,75 @@ func TestAPhonesSignInInTheBrowserOfAComputer(t *testing.T) {
 			}
 			s.give(c, u.Query()).want(t, 204, "")
 		}
+	})
+}
+
+// Who saw the address may change what the server is to compare: another state, or another
+// one first. What counts is what the app's verifier is good for.
+func TestAStrangerCannotChangeTheAddressOfADesktop(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, oauthProviders(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.identity(t, f.own, "duo", "sub-alice")
+		f.identity(t, f.own, "adm-b", "sub-dana")
+		stranger := func(s *sheet, state string) *sheet {
+			p, _ := url.ParseQuery(s.p.Encode())
+			p.Set("state", state)
+			return &sheet{client: a.newClient(""), p: p, verifier: s.verifier, state: state}
+		}
+		for name, states := range map[string][]string{"another state, then the real one": {"another-state-of-mine", ""}, "another state alone": {"another-state-of-mine"}, "two others, then the real one": {"another-state-of-mine", "and-one-more-of-mine", ""}} {
+			for _, first := range []bool{true, false} { // the person was first, or the stranger
+				c := a.beginApp(t, desktopApp())
+				s := newTab(t, a, c, "acme-sso")
+				var form url.Values
+				if first {
+					form = s.question(t)
+				}
+				for i, state := range states {
+					o := stranger(s, state)
+					if state == "" {
+						o = stranger(s, s.state)
+					}
+					if r := o.open(); first || i > 0 {
+						isOver(t, name, r)
+					}
+				}
+				if first {
+					isOver(t, name+": the person's answer", s.answers(form))
+				}
+				isOver(t, name+": the person", s.open())
+				isOver(t, name+": the stranger again", stranger(s, "and-another-one-of-mine").open())
+				c.do("POST", "/api/app/signin/code", obj{"code": "x", "verifier": s.verifier, "redirect_uri": desktopBack}).want(t, 409, "signin_expired")
+
+				// What the app asks next is not touched.
+				n := newTab(t, a, c, "acme-sso")
+				loc, _ := finish(t, n.client, n.answer(t, idp, n.allowed(t), "alice"))
+				isOver(t, name+": the one before, once more", s.open())
+				n.give(c, deskBack(t, n.state, loc)).want(t, 204, "")
+			}
+		}
+
+		// The person's own older tab, loaded again, ends itself and not the newer one.
+		c := a.beginApp(t, desktopApp())
+		browser := a.newClient("")
+		older, newer := newTab(t, a, c, "acme-sso"), newTab(t, a, c, "acme-sso")
+		older.cookies, newer.cookies = browser.cookies, browser.cookies
+		older.question(t)
+		form := newer.question(t)
+		isOver(t, "the older tab", older.open())
+		onward(t, newer.answers(form))
+
+		// An attempt remembers so many and no more.
+		c = a.beginApp(t, desktopApp())
+		var s *sheet
+		for i := range 16 {
+			s = newTab(t, a, c, "acme-sso")
+			s.ip = fmt.Sprintf("203.0.113.%d", i+1) // each address may start a few
+			form = s.question(t)
+		}
+		isOver(t, "one too many", newTab(t, a, c, "acme-sso").open())
+		isOver(t, "the last of the good ones", s.answers(form))
+		isOver(t, "any more", newTab(t, a, c, "acme-sso").open())
 	})
 }

@@ -127,8 +127,8 @@ type appAttempt struct {
 	link   *appLink
 	// flow is the last provider that was asked (appprovider.go).
 	flow *appFlow
-	// ended is the state of the last one that was ended for good (endFlow).
-	ended string
+	// opened are the addresses of a desktop that a browser opened, by their challenge (openedBy).
+	opened map[string]string
 }
 
 // proves says whether the attempt is for something of a device that is signed in already,
