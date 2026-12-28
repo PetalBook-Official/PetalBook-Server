@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -51,17 +52,19 @@ type DropItem struct {
 	// Expires is when the sweep deletes the item; zero for never (always, while pinned).
 	Expires time.Time
 	Created time.Time
+	// Key is the client's own name for what it sent ("" for none): one item of a person's at most has it.
+	Key string
 }
 
 // NewDropID is an id for an item made at t: it sorts by time (as notifications' do).
 func NewDropID(t time.Time) string { return NewNotificationID(t) }
 
-const dropColumns = `id, user_id, kind, body, url, title, name, type, bytes, pinned, expires, created`
+const dropColumns = `id, user_id, kind, body, url, title, name, type, bytes, pinned, expires, created, client_key`
 
 func scanDrop(sc interface{ Scan(...any) error }) (DropItem, error) {
 	var it DropItem
 	var pinned, expires, created int64
-	if err := sc.Scan(&it.ID, &it.UserID, &it.Kind, &it.Text, &it.URL, &it.Title, &it.Name, &it.Type, &it.Bytes, &pinned, &expires, &created); err != nil {
+	if err := sc.Scan(&it.ID, &it.UserID, &it.Kind, &it.Text, &it.URL, &it.Title, &it.Name, &it.Type, &it.Bytes, &pinned, &expires, &created, &it.Key); err != nil {
 		return DropItem{}, err
 	}
 	it.Pinned = pinned == 1
@@ -108,8 +111,8 @@ func AddDropItem(ctx context.Context, q Q, it DropItem, maxBytes int64) error {
 			pinned = 1
 			it.Expires = time.Time{}
 		}
-		_, err = q.Exec(ctx, `INSERT INTO drop_items(`+dropColumns+`, fresh) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			it.ID, it.UserID, it.Kind, it.Text, it.URL, it.Title, it.Name, it.Type, it.Bytes, pinned, dropExpiresMS(it.Expires), ms(it.Created), ms(it.Created))
+		_, err = q.Exec(ctx, `INSERT INTO drop_items(`+dropColumns+`, fresh) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			it.ID, it.UserID, it.Kind, it.Text, it.URL, it.Title, it.Name, it.Type, it.Bytes, pinned, dropExpiresMS(it.Expires), ms(it.Created), it.Key, ms(it.Created))
 		return err
 	})
 }
@@ -121,6 +124,64 @@ func GetDropItem(ctx context.Context, q Q, user, id string, now time.Time) (Drop
 		return DropItem{}, ErrNotFound
 	}
 	return it, err
+}
+
+// The statements on keys say client_key <> '' themselves: without it neither database can use the index of the keys
+// for a key that is a parameter.
+
+// ListDropByKeys reads the person's items that have one of the keys, in the order of the list. Expired ones are not
+// among them. The caller bounds the number of keys.
+func ListDropByKeys(ctx context.Context, q Q, user string, keys []string, now time.Time) ([]DropItem, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	args := []any{user}
+	for _, k := range keys {
+		args = append(args, k)
+	}
+	rows, err := q.Query(ctx, `SELECT `+dropColumns+` FROM drop_items WHERE user_id = ? AND client_key IN (`+strings.TrimSuffix(strings.Repeat("?,", len(keys)), ",")+`) AND client_key <> '' AND (expires = 0 OR expires > ?)`, append(args, ms(now))...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DropItem
+	for rows.Next() {
+		it, err := scanDrop(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	// Sorted here: at most a handful, and an ORDER BY would have the database walk the person's list instead.
+	slices.SortFunc(out, func(a, b DropItem) int {
+		if a.Pinned != b.Pinned {
+			if a.Pinned {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
+	return out, rows.Err()
+}
+
+// FreeDropKey deletes the person's item with the key if it has expired: it is gone from the API, and its key is free
+// for a new one. The items returned (none or one) have files for the caller to delete.
+func FreeDropKey(ctx context.Context, q Q, user, key string, now time.Time) ([]DropItem, error) {
+	rows, err := q.Query(ctx, `DELETE FROM drop_items WHERE user_id = ? AND client_key = ? AND client_key <> '' AND expires > 0 AND expires <= ? RETURNING `+dropColumns, user, key, ms(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DropItem
+	for rows.Next() {
+		it, err := scanDrop(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
 }
 
 // DropCursor is what a list asks for to go on after the item: its place in the order (pinned first, then by id).

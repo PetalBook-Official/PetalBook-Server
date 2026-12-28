@@ -112,6 +112,7 @@ func TestDropUploadsAndMovesOfFilesAreRefusedInTheCriticalBandAndTextIsNot(t *te
 		root.putSetting("storage.siteBudget", pressureGiB).want(t, 200, "")
 		space := root.personalSpace()
 		file := dropFile(root, "photo.png", pngBytes).want(t, 201, "").body
+		kept := dropKeyedFile(root, "kept", []byte("kept")).want(t, 201, "").body
 		text := dropText(t, root, "a note")
 		fill(t, a, space, pressureGiB*97/100)
 		if !a.mgr.Critical() {
@@ -125,8 +126,13 @@ func TestDropUploadsAndMovesOfFilesAreRefusedInTheCriticalBandAndTextIsNot(t *te
 			}
 		}
 		refused(dropFile(root, "more.png", pngBytes))
+		refused(dropKeyedFile(root, "new", pngBytes))
+		// A file that is there already takes no room.
+		if got := dropKeyedFile(root, "kept", []byte("kept")).want(t, 200, "").body; got["id"] != kept["id"] {
+			t.Fatalf("%v", got)
+		}
 		refused(root.do("POST", "/api/drop/"+file["id"].(string)+"/inbox", nil))
-		if inboxPages(t, root, space) != pages || len(dropIDs(dropList(t, root, ""))) != 2 || len(dropFiles(t, a)) != 1 {
+		if inboxPages(t, root, space) != pages || len(dropIDs(dropList(t, root, ""))) != 3 || len(dropFiles(t, a)) != 2 {
 			t.Fatal("a refusal changed something")
 		}
 		// Text and links are text saves: never refused, and a text moves to the inbox.

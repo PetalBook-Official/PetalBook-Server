@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,7 +40,7 @@ func init() {
 var dropRoutes = []route{
 	{"GET", "/api/drop", signedIn.always(), true, false, false, (*server).listDrop},
 	{"POST", "/api/drop", signedIn.always(), true, false, false, (*server).addDrop},
-	{"POST", "/api/drop/files", signedIn.always(), true, false, true, unlessCritical("upload_attachment", (*server).uploadDrop)},
+	{"POST", "/api/drop/files", signedIn.always(), true, false, true, (*server).uploadDrop},
 	{"GET", "/api/drop/events", signedIn.always(), true, false, false, (*server).dropEvents},
 	{"PUT", "/api/drop/expiry", signedIn.always(), true, false, false, (*server).putDropExpiry},
 	{"PATCH", "/api/drop/{id}", signedIn.always(), true, false, false, (*server).patchDrop},
@@ -59,6 +60,9 @@ const (
 	// dropUploadsAtOnce is how many uploads one person has running at once.
 	dropUploadsAtOnce = 4
 	dropUploadTimeout = 10 * time.Minute
+	// maxDropKey is the longest key, maxDropKeys how many one request asks for.
+	maxDropKey  = 80
+	maxDropKeys = 25
 )
 
 // dropState is what the drop area keeps in memory: the live streams and the uploads running.
@@ -135,10 +139,11 @@ type dropItem struct {
 	Pinned  bool    `json:"pinned"`
 	Expires *string `json:"expires"`
 	Created string  `json:"created"`
+	Key     string  `json:"key,omitempty"`
 }
 
 func dropItemOf(it store.DropItem) dropItem {
-	out := dropItem{ID: it.ID, Kind: it.Kind, Text: it.Text, URL: it.URL, Title: it.Title, Name: it.Name, Type: it.Type, Bytes: it.Bytes, Pinned: it.Pinned, Created: rfc3339(it.Created)}
+	out := dropItem{ID: it.ID, Kind: it.Kind, Text: it.Text, URL: it.URL, Title: it.Title, Name: it.Name, Type: it.Type, Bytes: it.Bytes, Pinned: it.Pinned, Created: rfc3339(it.Created), Key: it.Key}
 	if !it.Expires.IsZero() {
 		e := rfc3339(it.Expires)
 		out.Expires = &e
@@ -170,7 +175,18 @@ func (s *server) dropLimits(ctx context.Context) (maxBytes, maxFile int64) {
 func (s *server) listDrop(c *call) {
 	ctx, user, now := c.r.Context(), c.user().ID, s.now().UTC()
 	q := s.opt.Store.Q()
-	rows, err := store.ListDropItems(ctx, q, user, c.r.URL.Query().Get("cursor"), store.DropPage+1, now)
+	var rows []store.DropItem
+	var err error
+	if query := c.r.URL.Query(); query.Has("keys") {
+		keys, ok := dropKeys(query["keys"])
+		if !ok || query.Has("cursor") {
+			writeError(c.w, http.StatusBadRequest, "invalid", `"keys" is 1 to 25 keys, separated by commas, and comes without "cursor".`)
+			return
+		}
+		rows, err = store.ListDropByKeys(ctx, q, user, keys, now)
+	} else {
+		rows, err = store.ListDropItems(ctx, q, user, query.Get("cursor"), store.DropPage+1, now)
+	}
 	if errors.Is(err, store.ErrInvalidCursor) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "That cursor is not one this list gave.")
 		return
@@ -208,7 +224,41 @@ type dropReq struct {
 	Text  *string `json:"text"`
 	URL   *string `json:"url"`
 	Title *string `json:"title"`
+	Key   *string `json:"key"`
 }
+
+// validDropKey says whether k is a key a client may give: 1 to 80 of a-z, 0-9 and "-".
+func validDropKey(k string) bool {
+	return k != "" && len(k) <= maxDropKey && !strings.ContainsFunc(k, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' })
+}
+
+// dropKeys reads the "keys" parameter, given once.
+func dropKeys(values []string) ([]string, bool) {
+	if len(values) != 1 {
+		return nil, false
+	}
+	keys := strings.SplitN(values[0], ",", maxDropKeys+1)
+	if len(keys) > maxDropKeys || slices.ContainsFunc(keys, func(k string) bool { return !validDropKey(k) }) {
+		return nil, false
+	}
+	return keys, true
+}
+
+const badDropKey = "A key is 1 to 80 of a-z, 0-9 and \"-\"."
+
+// dropByKey is the caller's item with the key, if they have one that has not expired.
+func (s *server) dropByKey(ctx context.Context, user, key string) (store.DropItem, bool, error) {
+	items, err := store.ListDropByKeys(ctx, s.opt.Store.Q(), user, []string{key}, s.now().UTC())
+	if err != nil || len(items) == 0 {
+		return store.DropItem{}, false, err
+	}
+	return items[0], true, nil
+}
+
+// dropRepeat is the answer to what was sent before: the key's item is there, and nothing is added.
+type dropRepeat struct{ item store.DropItem }
+
+func (*dropRepeat) Error() string { return "the drop area has an item with that key" }
 
 // addDrop is POST /api/drop: a text or a link.
 func (s *server) addDrop(c *call) {
@@ -219,6 +269,23 @@ func (s *server) addDrop(c *call) {
 	bad := func(msg string) { writeError(c.w, http.StatusBadRequest, "invalid", msg) }
 	now := s.now().UTC()
 	it := store.DropItem{ID: store.NewDropID(now), UserID: c.user().ID, Kind: req.Kind, Created: now}
+	if req.Key != nil {
+		if !validDropKey(*req.Key) {
+			bad(badDropKey)
+			return
+		}
+		it.Key = *req.Key
+		// Looked up before the rest is judged: a repeat answers the item whatever else it says.
+		there, ok, err := s.dropByKey(c.r.Context(), it.UserID, it.Key)
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		if ok {
+			writeJSON(c.w, http.StatusOK, dropItemOf(there))
+			return
+		}
+	}
 	switch req.Kind {
 	case "text":
 		if req.URL != nil || req.Title != nil || req.Text == nil {
@@ -271,11 +338,20 @@ func validDropURL(u string) bool {
 	return (strings.EqualFold(p.Scheme, "http") || strings.EqualFold(p.Scheme, "https")) && p.Hostname() != ""
 }
 
-// insertDrop adds the item for the caller and answers: the expiry is the person's, the check of the room and the insert
-// are one step under the person's lock, a full drop area first loses the person's expired items (they are gone from the
-// API already, and their room is theirs to use), and the stream is told once it is committed.
+// insertDrop adds the item for the caller and answers.
 func (s *server) insertDrop(c *call, it store.DropItem) {
-	ctx := c.r.Context()
+	it, err := s.addDropMakingRoom(c.r.Context(), it)
+	if err != nil {
+		s.dropFail(c, it, err)
+		return
+	}
+	s.drops.hub.publish(it.UserID, "added", it.ID, it.Kind)
+	writeJSON(c.w, http.StatusCreated, dropItemOf(it))
+}
+
+// addDropMakingRoom adds the item: a full drop area first loses the person's expired items (they are gone from the API already,
+// and their room is theirs to use). It returns the item as written; a *dropRepeat when its key has an item already.
+func (s *server) addDropMakingRoom(ctx context.Context, it store.DropItem) (store.DropItem, error) {
 	it, err := s.addDropRow(ctx, it)
 	if err != nil && s.dropIsFull(err) {
 		if gone, derr := store.DeleteExpiredDrop(ctx, s.opt.Store.Q(), it.UserID, s.now().UTC(), 500); derr == nil && len(gone) > 0 {
@@ -284,12 +360,7 @@ func (s *server) insertDrop(c *call, it store.DropItem) {
 			it, err = s.addDropRow(ctx, it)
 		}
 	}
-	if err != nil {
-		s.dropFail(c, it, err)
-		return
-	}
-	s.drops.hub.publish(it.UserID, "added", it.ID, it.Kind)
-	writeJSON(c.w, http.StatusCreated, dropItemOf(it))
+	return it, err
 }
 
 func (s *server) dropIsFull(err error) bool {
@@ -299,13 +370,29 @@ func (s *server) dropIsFull(err error) bool {
 
 // addDropRow gives the item the person's expiry (when an item made at it.Created expires: never for 0 days) and
 // inserts it, in one step under the person's lock: the choice it reads is the one that stands when it writes, as
-// the change of the choice takes the same lock. It returns the item as written.
+// the change of the choice takes the same lock. The key is looked up in the same step, so that of two requests with one
+// key one writes: a *dropRepeat has the item that is there, and an expired item with the key goes, its file with it. It
+// returns the item as written.
 func (s *server) addDropRow(ctx context.Context, it store.DropItem) (store.DropItem, error) {
 	maxBytes, _ := s.dropLimits(ctx)
 	mu := dropLock(it.UserID)
 	mu.Lock()
 	defer mu.Unlock()
+	var expired []store.DropItem
 	err := store.WithDropLock(ctx, s.opt.Store.Q(), it.UserID, func(q store.Q) error {
+		if it.Key != "" {
+			var err error
+			if expired, err = store.FreeDropKey(ctx, q, it.UserID, it.Key, it.Created); err != nil {
+				return err
+			}
+			there, err := store.ListDropByKeys(ctx, q, it.UserID, []string{it.Key}, it.Created)
+			if err != nil {
+				return err
+			}
+			if len(there) > 0 {
+				return &dropRepeat{there[0]}
+			}
+		}
 		days, err := store.DropExpiryDays(ctx, q, it.UserID)
 		if err != nil {
 			return err
@@ -319,13 +406,20 @@ func (s *server) addDropRow(ctx context.Context, it store.DropItem) (store.DropI
 		}
 		return store.AddDropItem(ctx, q, it, maxBytes)
 	})
+	// Only once committed: a refusal leaves the expired item's row, and so its file.
+	if err == nil && len(expired) > 0 {
+		s.spaces.RemoveDropItems(expired)
+	}
 	return it, err
 }
 
 // dropFail answers a refused or failed insert; a file the item had is the caller's to delete.
 func (s *server) dropFail(c *call, it store.DropItem, err error) {
 	var qe *store.DropQuotaError
+	var repeat *dropRepeat
 	switch {
+	case errors.As(err, &repeat):
+		writeJSON(c.w, http.StatusOK, dropItemOf(repeat.item))
 	case errors.As(err, &qe):
 		limit, used := qe.Limit, qe.Used
 		writeJSON(c.w, http.StatusRequestEntityTooLarge, errorBody{Error: "drop_quota_exceeded", Message: "The drop area has no room for that: delete something or let it expire.", Limit: &limit, Used: &used})
@@ -345,8 +439,35 @@ func (s *server) uploadDrop(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Give the file's name in the name parameter.")
 		return
 	}
+	var key string
+	if values, has := c.r.URL.Query()["key"]; has {
+		if len(values) != 1 || !validDropKey(values[0]) {
+			writeError(c.w, http.StatusBadRequest, "invalid", badDropKey)
+			return
+		}
+		key = values[0]
+	}
 	ctx := c.r.Context()
 	maxBytes, maxFile := s.dropLimits(ctx)
+	// The room is read before the key is looked up: an item of this key that arrives in between is then found, and one
+	// that arrives later is not in the sum, so a repeat is never refused for the room its own item takes.
+	used, _, usedErr := store.DropUsage(ctx, s.opt.Store.Q(), user)
+	if key != "" {
+		there, ok, err := s.dropByKey(ctx, user, key)
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		if ok {
+			s.drainDrop(c, user, max(maxFile, there.Bytes))
+			writeJSON(c.w, http.StatusOK, dropItemOf(there))
+			return
+		}
+	}
+	// A file adds bytes to the disk, which a full one refuses; asked here, so that a repeat is answered all the same.
+	if s.refuseCritical(c, "upload_attachment") {
+		return
+	}
 	tooLarge := func() {
 		limit := maxFile
 		writeJSON(c.w, http.StatusRequestEntityTooLarge, errorBody{Error: "drop_file_too_large", Message: "That file is larger than the drop area takes.", Limit: &limit})
@@ -356,7 +477,7 @@ func (s *server) uploadDrop(c *call) {
 		tooLarge()
 		return
 	} else if n > 0 {
-		if used, _, err := store.DropUsage(ctx, s.opt.Store.Q(), user); err == nil && used+n > maxBytes {
+		if usedErr == nil && used+n > maxBytes {
 			limit, u := maxBytes, used
 			writeJSON(c.w, http.StatusRequestEntityTooLarge, errorBody{Error: "drop_quota_exceeded", Message: "The drop area has no room for that: delete something or let it expire.", Limit: &limit, Used: &u})
 			return
@@ -367,10 +488,7 @@ func (s *server) uploadDrop(c *call) {
 		return
 	}
 	defer s.drops.end(user)
-	// A file over a slow link needs longer than the server's deadlines for JSON.
-	rc := http.NewResponseController(c.w)
-	_ = rc.SetReadDeadline(time.Now().Add(dropUploadTimeout))
-	_ = rc.SetWriteDeadline(time.Now().Add(dropUploadTimeout + time.Minute))
+	slowUpload(c)
 	dir := filepath.Join(s.spaces.DataDir(), spaces.DropDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		s.fail(c.w, err)
@@ -412,7 +530,7 @@ func (s *server) uploadDrop(c *call) {
 		return
 	}
 	now := s.now().UTC()
-	it := store.DropItem{ID: store.NewDropID(now), UserID: user, Kind: "file", Name: dropFileName(rawName), Type: sniffType(hd.head()), Bytes: n, Created: now}
+	it := store.DropItem{ID: store.NewDropID(now), UserID: user, Kind: "file", Name: dropFileName(rawName), Type: sniffType(hd.head()), Bytes: n, Created: now, Key: key}
 	// The file has its final name before the row exists (a crash between the two leaves a file the cleanup deletes); a
 	// refusal deletes it again.
 	final := s.spaces.DropFile(it.ID)
@@ -421,14 +539,7 @@ func (s *server) uploadDrop(c *call) {
 		return
 	}
 	committed = true
-	it, err = s.addDropRow(ctx, it)
-	if err != nil && s.dropIsFull(err) {
-		if gone, derr := store.DeleteExpiredDrop(ctx, s.opt.Store.Q(), user, s.now().UTC(), 500); derr == nil && len(gone) > 0 {
-			s.spaces.RemoveDropItems(gone)
-			s.drops.hub.publish(user, "resync", "", "")
-			it, err = s.addDropRow(ctx, it)
-		}
-	}
+	it, err = s.addDropMakingRoom(ctx, it)
 	if err != nil {
 		_ = os.Remove(final)
 		s.dropFail(c, it, err)
@@ -436,6 +547,25 @@ func (s *server) uploadDrop(c *call) {
 	}
 	s.drops.hub.publish(user, "added", it.ID, it.Kind)
 	writeJSON(c.w, http.StatusCreated, dropItemOf(it))
+}
+
+// slowUpload gives a request that brings a file longer than the server's deadlines for JSON.
+func slowUpload(c *call) {
+	rc := http.NewResponseController(c.w)
+	_ = rc.SetReadDeadline(time.Now().Add(dropUploadTimeout))
+	_ = rc.SetWriteDeadline(time.Now().Add(dropUploadTimeout + time.Minute))
+}
+
+// drainDrop reads the body of a repeated upload to its end and keeps nothing, so that the client, which is still
+// sending, gets the answer. No more than limit is read, and no more at once than a person's uploads: past either, the
+// answer goes as it is.
+func (s *server) drainDrop(c *call, user string, limit int64) {
+	if !s.drops.begin(user) {
+		return
+	}
+	defer s.drops.end(user)
+	slowUpload(c)
+	_, _ = io.Copy(io.Discard, http.MaxBytesReader(c.w, c.r.Body, limit))
 }
 
 // headTap keeps the first 512 bytes that pass through it, which is all the sniffing of a type reads.

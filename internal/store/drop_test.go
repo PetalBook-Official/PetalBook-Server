@@ -372,11 +372,14 @@ func TestDropQueriesUseTheirIndexes(t *testing.T) {
 		for u := 1; u <= 3; u++ {
 			id := fmt.Sprintf("U%d", u)
 			mkUser(t, st, id, "u"+id, "member")
-			for i := 0; i < 40; i++ {
+			for i := 0; i < 300; i++ {
 				it := dropRow(id, "text", 3, dropBase.Add(time.Duration(i)*time.Second))
 				it.Pinned = i%9 == 0
 				if i%2 == 0 {
 					it.Expires = dropBase.Add(time.Duration(i) * time.Hour)
+				}
+				if i%3 == 0 {
+					it.Key = fmt.Sprintf("k%d", i)
 				}
 				if err := store.AddDropItem(ctx, st.Q(), it, 1<<20); err != nil {
 					t.Fatal(err)
@@ -401,6 +404,59 @@ func TestDropQueriesUseTheirIndexes(t *testing.T) {
 			if !usesIndex(st, sweep, "drop_items_expires") {
 				t.Errorf("the sweep:\n%s", sweep)
 			}
+			keys := explain(t, st, q, `SELECT id FROM drop_items WHERE user_id = ? AND client_key IN (?,?) AND client_key <> '' AND (expires = 0 OR expires > ?)`, "U1", "k3", "k6", now)
+			if !usesIndex(st, keys, "drop_items_key") {
+				t.Errorf("the keys:\n%s", keys)
+			}
+			free := explain(t, st, q, `DELETE FROM drop_items WHERE user_id = ? AND client_key = ? AND client_key <> '' AND expires > 0 AND expires <= ?`, "U1", "k3", now)
+			if !usesIndex(st, free, "drop_items_key") {
+				t.Errorf("freeing a key:\n%s", free)
+			}
 		})
+	})
+}
+
+// A person has one item with a key at most, the database sees to it; items without one are as many as they like, and
+// another person's key is theirs.
+func TestDropKeysAreOnePersonsOneEach(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "U1", "u1", "member")
+		mkUser(t, st, "U2", "u2", "member")
+		add := func(user, key string, at, expires time.Time) (store.DropItem, error) {
+			it := dropRow(user, "text", 1, at)
+			it.Key, it.Expires = key, expires
+			return it, store.AddDropItem(ctx, st.Q(), it, 1<<20)
+		}
+		gone := dropBase.Add(time.Hour)
+		for i, c := range []struct{ user, key string }{{"U1", "a"}, {"U1", ""}, {"U1", ""}, {"U2", "a"}} {
+			if _, err := add(c.user, c.key, dropBase.Add(time.Duration(i)*time.Second), gone); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := add("U1", "a", dropBase.Add(time.Minute), gone); err == nil {
+			t.Fatal("a second item with a key")
+		}
+		now := dropBase.Add(time.Minute)
+		got, err := store.ListDropByKeys(ctx, st.Q(), "U1", []string{"a", "b"}, now)
+		if err != nil || len(got) != 1 || got[0].Key != "a" || got[0].UserID != "U1" {
+			t.Fatalf("%v %v", got, err)
+		}
+		if none, err := store.ListDropByKeys(ctx, st.Q(), "U1", []string{""}, now); err != nil || len(none) != 0 {
+			t.Fatalf("%v %v", none, err)
+		}
+		// Only an expired item is freed, and only the person's own.
+		if freed, err := store.FreeDropKey(ctx, st.Q(), "U1", "a", now); err != nil || len(freed) != 0 {
+			t.Fatalf("%v %v", freed, err)
+		}
+		if freed, err := store.FreeDropKey(ctx, st.Q(), "U1", "a", gone); err != nil || len(freed) != 1 || freed[0].ID != got[0].ID {
+			t.Fatalf("%v %v", freed, err)
+		}
+		if _, err := add("U1", "a", now, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if other, err := store.ListDropByKeys(ctx, st.Q(), "U2", []string{"a"}, now); err != nil || len(other) != 1 {
+			t.Fatalf("%v %v", other, err)
+		}
 	})
 }
