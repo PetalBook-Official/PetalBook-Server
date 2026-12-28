@@ -462,6 +462,10 @@ func (s *Service) ssoBegin(ctx context.Context, rt *providerRT, p BeginParams, i
 		}
 		e.state, e.stateValue = az.State, az.State.Value
 		u := withLoginHint(az.URL, p.LoginHint)
+		if p.App != nil {
+			e.stateValue += ofApp(p.App.Platform)
+			u = withParam(u, "state", e.stateValue)
+		}
 		if rt.cfg.ResponseMode == "form_post" {
 			// Apple posts its answer (it must, when the name or the address
 			// is asked for); the post is turned back into the callback here.
@@ -476,6 +480,9 @@ func (s *Service) ssoBegin(ctx context.Context, rt *providerRT, p BeginParams, i
 			return nil, unavailable(rt.secretErr)
 		}
 		e.stateValue, e.verifier = randomToken(), oauth2.GenerateVerifier()
+		if p.App != nil {
+			e.stateValue += ofApp(p.App.Platform)
+		}
 		cfg := s.githubOAuth(rt, p.Intent == "test")
 		return &BeginResult{Slug: rt.row.Slug, URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
 	case KindOAuth2:
@@ -483,6 +490,9 @@ func (s *Service) ssoBegin(ctx context.Context, rt *providerRT, p BeginParams, i
 			return nil, unavailable(errors.New("the provider's client secret or settings are unreadable"))
 		}
 		e.stateValue, e.verifier = randomToken(), oauth2.GenerateVerifier()
+		if p.App != nil {
+			e.stateValue += ofApp(p.App.Platform)
+		}
 		cfg := s.oauth2Config(rt)
 		return &BeginResult{Slug: rt.row.Slug, URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
 	case KindSAML:
@@ -491,6 +501,9 @@ func (s *Service) ssoBegin(ctx context.Context, rt *providerRT, p BeginParams, i
 			return nil, unavailable(err)
 		}
 		binding := randomToken()
+		if p.App != nil {
+			binding += ofApp(p.App.Platform)
+		}
 		// The address goes as the request's Subject only to a provider whose
 		// NameID is the address (emailAddress): an identity provider that
 		// honours a Subject authenticates that subject alone (3.6 d4).
@@ -756,6 +769,9 @@ func (s *Service) oidcComplete(ctx context.Context, slug, binding, sessionToken 
 		return s.ssoFail(kind, slug, "", "idp_error", ip)
 	}
 	*took = e
+	if e.app != nil {
+		state = strings.TrimSuffix(state, ofApp(e.app.Platform)) // as the library made it
+	}
 	if e.slug != slug || e.kind != kind {
 		return s.ssoFail(kind, slug, e.intent, "expired", ip, clear...)
 	}
@@ -876,16 +892,21 @@ func (s *Service) samlComplete(ctx context.Context, slug string, r *http.Request
 		cookieVal = ck.Value
 	}
 	lost := ""
-	if ck, err := r.Cookie(samlAppCookieName(slug)); err == nil {
-		if platform, binding, _ := strings.Cut(ck.Value, "."); ctEqual(binding, relay) {
-			cookieVal, lost = binding, platform
+	if appOf(relay) != "" {
+		cookieVal = "" // the browser's own sign-in has no part in it
+		held, binding := "", ""
+		if ck, err := r.Cookie(samlAppCookieName(slug)); err == nil {
+			held, binding, _ = strings.Cut(ck.Value, ".")
+		}
+		if lost = lostOf(relay, held); ctEqual(binding, relay) {
+			cookieVal = binding
 			clear[0] = s.samlAppCookie(slug, "", -1)
-		} else if cookieVal == "" {
-			lost = platform // of an app that asked again since: SSOAttemptOf says the same
 		}
 	}
 	if off && cookieVal == "" {
-		return s.ssoFail(KindSAML, slug, "", "provider_unavailable", ip)
+		out := s.ssoFail(KindSAML, slug, "", "provider_unavailable", ip)
+		out.Lost = lost
+		return out
 	}
 	prov, err := s.samlFor(rt)
 	if err != nil {

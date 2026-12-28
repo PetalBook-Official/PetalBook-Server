@@ -37,6 +37,9 @@ type appFlow struct {
 	a                *appAttempt
 	state, challenge string
 	redirect         string // where the answer goes
+	// tie is the value of a cookie of the browser that opened the address, where the person
+	// has to be asked: another browser that opens it is another person's, or a program's.
+	tie string
 
 	// ask is the question that is asked first, nil when there is none (any more); a.mu
 	// guards it.
@@ -62,7 +65,8 @@ func (f *appFlow) Answer(redeem auth.Redeem, failed string) string {
 	if failed != "" {
 		return f.back(url.Values{"error": {failed}})
 	}
-	f.code, f.expires, f.redeem = randomText(32), now.Add(appCodeTTL), redeem
+	// It names its attempt, for appCodeLost.
+	f.code, f.expires, f.redeem = f.a.id+"."+randomText(32), now.Add(appCodeTTL), redeem
 	return f.back(url.Values{"code": {f.code}})
 }
 
@@ -96,8 +100,17 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	f := &appFlow{s: s, a: a, state: req.State, challenge: req.Challenge, redirect: req.Redirect}
+	ask := asksFirst(a.platform, r)
 	a.mu.Lock()
 	over := a.answer != nil
+	if a.platform == apphost.Desktop && !over {
+		// The app opens its address once. A second browser there means that somebody else has
+		// it, and nobody can tell who was first: neither goes on.
+		if was := a.flow; was != nil && was.state == f.state && !s.sameBrowser(r, was) {
+			a.endFlow()
+		}
+		over = a.ended == f.state
+	}
 	if !over {
 		a.flow = f // what was asked before is void
 	}
@@ -122,6 +135,13 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 	if !ok {
 		return fail("provider_unavailable")
 	}
+	if p.App.Ask = ask; ask {
+		tie := randomText(32)
+		a.mu.Lock()
+		f.tie = tie
+		a.mu.Unlock()
+		http.SetCookie(w, s.auth.FlowCookie(appAskCookie, tie, appAskTTL))
+	}
 	p.LoginHint = q.Get("login_hint")
 	res, err := s.auth.SSOBegin(r.Context(), kind, q.Get("provider"), p, s.auth.ClientAddr(r))
 	if err != nil {
@@ -136,6 +156,50 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// asksFirst says whether the person has to be asked before the provider answers: on a desktop
+// always, as any program there can open the address (appask.go). A program may also call
+// itself the app of a phone and open the browser of the computer. On an iPhone the sheet
+// takes the way back before it is asked for, so there appCodeLost sees to it. An Android
+// browser may show the page of the way back in the app's own sign-in, so there it goes by
+// the browser, which a program that only gives it an address cannot make say otherwise. One
+// that asks for a computer's pages, as on large tablets, has the question too.
+func asksFirst(platform string, r *http.Request) bool {
+	return platform == apphost.Desktop || platform == apphost.Android && !strings.Contains(r.UserAgent(), "Android")
+}
+
+// sameBrowser says whether the request is of the browser that the flow was opened in. a.mu
+// is held.
+func (s *server) sameBrowser(r *http.Request, f *appFlow) bool {
+	ck, err := r.Cookie(s.auth.FlowCookieName(appAskCookie))
+	return err == nil && f.tie != "" && subtle.ConstantTimeCompare([]byte(ck.Value), []byte(f.tie)) == 1
+}
+
+// endFlow ends what was asked last, for good: its address begins nothing any more. a.mu is
+// held.
+func (a *appAttempt) endFlow() { a.ended, a.flow = a.flow.state, nil }
+
+// appCodeLost is GET /app/callback/ios. The sheet of an iPhone ends at this address and gives
+// it to the app, which is how the app has the code; the server is not asked. When it is, the
+// code stands in a browser that is no app's sheet, where a program that called itself the app
+// could read it, so it is void.
+func (s *server) appCodeLost(w http.ResponseWriter, r *http.Request, page http.Handler) {
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		page.ServeHTTP(w, r)
+		return
+	}
+	id, _, _ := strings.Cut(code, ".")
+	if a := s.signIns.named(id, s.now()); a != nil && a.platform == apphost.IOS {
+		a.mu.Lock()
+		if f := a.flow; f != nil && subtle.ConstantTimeCompare([]byte(f.code), []byte(code)) == 1 {
+			a.endFlow()
+		}
+		a.mu.Unlock()
+	}
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	s.oauth.WriteProblem(w, r, oauth.AppProblem())
+}
+
 func setAttemptCookies(w http.ResponseWriter, res *auth.BeginResult) {
 	http.SetCookie(w, res.Cookie)
 	if res.Binding != nil {
@@ -148,7 +212,7 @@ func setAttemptCookies(w http.ResponseWriter, res *auth.BeginResult) {
 // where the answer goes, nil where the app has it already. false when the attempt is for
 // another provider.
 func (a *appAttempt) asks(flow auth.AppFlow, provider, invite string) (auth.BeginParams, bool) {
-	begin := &auth.AppBegin{Flow: flow, Platform: a.platform, Device: a.was, Ask: a.platform == apphost.Desktop}
+	begin := &auth.AppBegin{Flow: flow, Platform: a.platform, Device: a.was}
 	p := auth.BeginParams{Intent: "login", App: begin}
 	switch {
 	case a.link != nil:
@@ -196,7 +260,8 @@ func (s *server) appSignInCode(c *call) {
 	var in struct {
 		Code     string `json:"code"`
 		Verifier string `json:"verifier"`
-		// Redirect is the redirect_uri the app asked with; compared when it is given.
+		// Redirect is the redirect_uri the app asked with. The app of a desktop has to name
+		// it, as its address is a port of its own; for a phone there is only one.
 		Redirect string `json:"redirect_uri"`
 	}
 	if !s.readJSONMax(c.w, c.r, &in, false, authBodyLimit) {
@@ -206,9 +271,11 @@ func (s *server) appSignInCode(c *call) {
 	f := a.flow
 	good := f != nil && a.answer == nil && f.code != "" && !s.now().After(f.expires) &&
 		subtle.ConstantTimeCompare([]byte(f.code), []byte(in.Code)) == 1 && oauth.AppVerifies(f.challenge, in.Verifier) &&
-		(in.Redirect == "" || in.Redirect == f.redirect)
-	if f != nil && f.code != "" {
-		a.flow = nil // one try, good or not
+		(in.Redirect == f.redirect || in.Redirect == "" && a.platform != apphost.Desktop)
+	if f != nil && (f.code != "" || a.platform == apphost.Desktop) {
+		// One try, good or not. The app of a desktop ends what it asked for in the browser
+		// with a code that is none.
+		a.endFlow()
 	}
 	a.mu.Unlock()
 	if !good {

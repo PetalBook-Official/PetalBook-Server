@@ -5,8 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/store"
 )
 
@@ -42,6 +44,32 @@ type AppBegin struct {
 	Ask bool
 
 	redeemed bool
+}
+
+// ofApp marks the state that a provider is given for an attempt of an app, so that its answer
+// says whose it is also when the attempt, or its cookie, is gone: a sign-in that is under way
+// in the browser itself is another. The mark decides which page says that it is over, and
+// nothing else.
+func ofApp(platform string) string { return "." + platform }
+
+// appOf is the platform of the app whose attempt had the state; "" for a browser's.
+func appOf(state string) string {
+	switch _, platform, _ := strings.Cut(state, "."); platform {
+	case apphost.Desktop, apphost.IOS, apphost.Android:
+		return platform
+	}
+	return ""
+}
+
+// lostOf is the platform of the app that an answer with the state is for, when it is for no
+// attempt that is known; "" when it is the browser's. held is the platform of the cookie that
+// an attempt of an app left here. An answer for a phone counts as that only where one did:
+// its address opens the app, which may be waiting for another.
+func lostOf(state, held string) string {
+	if of := appOf(state); of == apphost.Desktop || held != "" {
+		return of
+	}
+	return ""
 }
 
 // appCookie ties an attempt of an app to the sheet, whose cookies may be those of the
@@ -88,6 +116,9 @@ func (s *Service) SSOAttemptOf(r *http.Request, state string) SSOAttempt {
 			return SSOAttempt{Binding: binding, Clear: s.ClearFlowCookie(appCookie)}
 		}
 	}
+	if of := lostOf(state, platform); of != "" {
+		return SSOAttempt{Clear: s.ClearFlowCookie(appCookie), Lost: of}
+	}
 	if ck, err := r.Cookie(s.SSOCookieName()); err == nil || platform == "" {
 		a := SSOAttempt{Clear: s.ClearSSOCookie()}
 		if err == nil {
@@ -105,11 +136,14 @@ func (p *pendingStore) has(id, state string) bool {
 	return e != nil && p.now().Before(e.expires) && ctEqual(e.stateValue, state)
 }
 
+var microsoftAuthorize = regexp.MustCompile(`^/[A-Za-z0-9][A-Za-z0-9.-]*/oauth2/v2\.0/authorize$`)
+
 // asking is the authorization address of a provider that asks the person which account to
 // use, also when there is a session with it, and true. For any other address, unchanged,
 // it is false. It goes by the address itself and not by how the provider was set up:
 //   - Google, OpenID Connect: "prompts the user to select a user account".
-//   - Microsoft, v2.0: "interrupts single sign-on". Not together with login_hint.
+//   - Microsoft, v2.0, /{tenant}/oauth2/v2.0/authorize: "interrupts single sign-on". Not
+//     together with login_hint. Azure AD B2C has a policy in its path, and does as that says.
 //   - GitHub: "Forces the account picker to appear". Only on github.com.
 //   - Apple has no such parameter, and always asks.
 //
@@ -117,15 +151,15 @@ func (p *pendingStore) has(id, state string) bool {
 // prompt=login (askAgain) asks for more, and stays.
 func asking(authURL string) (string, bool) {
 	u, err := url.Parse(authURL)
-	if err != nil || u.Scheme != "https" {
+	if err != nil || u.Scheme != "https" || u.User != nil {
 		return authURL, false
 	}
-	switch host := strings.ToLower(u.Host); {
-	case host == "appleid.apple.com" && u.Path == "/auth/authorize":
+	switch host, path := strings.ToLower(u.Host), u.EscapedPath(); {
+	case host == "appleid.apple.com" && path == "/auth/authorize":
 		return authURL, true
-	case host == "accounts.google.com" && u.Path == "/o/oauth2/v2/auth",
-		host == "login.microsoftonline.com" && strings.HasSuffix(u.Path, "/oauth2/v2.0/authorize"),
-		host == "github.com" && u.Path == "/login/oauth/authorize":
+	case host == "accounts.google.com" && path == "/o/oauth2/v2/auth",
+		host == "login.microsoftonline.com" && microsoftAuthorize.MatchString(path),
+		host == "github.com" && path == "/login/oauth/authorize":
 	default:
 		return authURL, false
 	}

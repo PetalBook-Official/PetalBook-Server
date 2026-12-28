@@ -10,6 +10,7 @@ import (
 
 	"petalbook.app/core/engine/locale"
 
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/oauth"
 )
@@ -22,7 +23,7 @@ import (
 // does the browser learn the provider's address and get the cookies of the attempt.
 //
 // The yes has to come from that page in that browser: its form has a token, the browser a
-// cookie with another, and both are good once. A program that reads the page itself has no
+// cookie with another, and the token is good once. A program that reads the page itself has no
 // cookie in the person's browser, and a page elsewhere has neither; it cannot frame this one.
 
 // appAskTTL is how long the question waits: as long as the attempt at the provider.
@@ -31,25 +32,38 @@ const appAskTTL = 10 * time.Minute
 const appAskCookie = "petalbook_app_ask"
 
 type appQuestion struct {
-	token, tie string
-	begun      *auth.BeginResult
-	expires    time.Time
+	token   string
+	begun   *auth.BeginResult
+	expires time.Time
 }
 
 type appAskTexts struct{ lang, title, who, only, yes, no, onward string }
 
 var (
-	appAskEn = appAskTexts{lang: locale.EnUS, title: "Continue in PetalBook for desktop?",
-		who:  "PetalBook for desktop on “%s” (%s) asks to continue with %s.",
-		only: "Continue only if you have just started this in the PetalBook app on this computer. Otherwise, select Cancel.",
+	appAskEn = appAskTexts{lang: locale.EnUS, title: "Continue in %s?",
+		who:  "%s on “%s” (%s) asks to continue with %s.",
+		only: "Continue only if you have just started this in the PetalBook app on this device. Otherwise, select Cancel.",
 		yes:  "Continue", no: "Cancel", onward: "One moment…"}
-	appAskZh = appAskTexts{lang: locale.ZhCN, title: "在 PetalBook 桌面版中继续？",
-		who:  "“%s”（%s）上的 PetalBook 桌面版请求使用 %s 继续。",
-		only: "仅当你刚刚在此电脑的 PetalBook 应用中发起此操作时，才选择“继续”；否则请选择“取消”。",
+	appAskZh = appAskTexts{lang: locale.ZhCN, title: "在 %s中继续？",
+		who:  "%[1]s请求在“%[2]s”（%[3]s）上使用 %[4]s 继续。",
+		only: "仅当你刚刚在此设备的 PetalBook 应用中发起此操作时，才选择“继续”；否则请选择“取消”。",
 		yes:  "继续", no: "取消", onward: "请稍候…"}
 
-	systemNames = map[string]string{"windows": "Windows", "macos": "macOS", "linux": "Linux"}
+	systemNames = map[string]string{"windows": "Windows", "macos": "macOS", "linux": "Linux", "android": "Android"}
 )
+
+// appName is what the app of the platform is called.
+func (t appAskTexts) appName(platform string) string {
+	switch {
+	case platform == apphost.Android && t.lang == locale.ZhCN:
+		return "PetalBook Android 版"
+	case platform == apphost.Android:
+		return "PetalBook for Android"
+	case t.lang == locale.ZhCN:
+		return "PetalBook 桌面版"
+	}
+	return "PetalBook for desktop"
+}
 
 func appAskTextsOf(r *http.Request) appAskTexts {
 	for _, tag := range locale.Fallback(locale.ResolveAcceptLanguage(r.Header.Get("Accept-Language")), "") {
@@ -65,15 +79,16 @@ func appAskTextsOf(r *http.Request) appAskTexts {
 
 // appAsk shows the question for the attempt that begun is of.
 func (s *server) appAsk(w http.ResponseWriter, r *http.Request, f *appFlow, begun *auth.BeginResult) {
-	q := &appQuestion{token: randomText(32), tie: randomText(32), begun: begun, expires: s.now().Add(appAskTTL)}
+	q := &appQuestion{token: randomText(32), begun: begun, expires: s.now().Add(appAskTTL)}
 	f.a.mu.Lock()
 	f.ask = q
 	f.a.mu.Unlock()
-	http.SetCookie(w, s.auth.FlowCookie(appAskCookie, q.tie, appAskTTL))
 	t, esc := appAskTextsOf(r), html.EscapeString
+	app := t.appName(f.a.platform)
+	t.title = fmt.Sprintf(t.title, app)
 	// Not no-referrer: the browser would post the form with the origin "null".
 	w.Header().Set("Referrer-Policy", "same-origin")
-	appAskPage(w, t, t.title, "", "'self'", `<h1>`+esc(t.title)+`</h1><p>`+esc(fmt.Sprintf(t.who, f.a.name, systemNames[f.a.os], begun.Name))+`</p><p>`+esc(t.only)+`</p>
+	appAskPage(w, t, t.title, "", "'self'", `<h1>`+esc(t.title)+`</h1><p>`+esc(fmt.Sprintf(t.who, app, f.a.name, systemNames[f.a.os], begun.Name))+`</p><p>`+esc(t.only)+`</p>
 <form method="post" action="`+oauth.PathAuthorize+`"><input type="hidden" name="attempt" value="`+esc(f.a.id)+`"><input type="hidden" name="ask" value="`+esc(q.token)+`">
 <button class="p" name="answer" value="continue">`+esc(t.yes)+`</button><button name="answer" value="cancel">`+esc(t.no)+`</button></form>`)
 }
@@ -85,8 +100,7 @@ func (s *server) appAsked(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	ended := func() { s.oauth.WriteProblem(w, r, oauth.AppProblem()) }
 	r.Body = http.MaxBytesReader(w, r.Body, authBodyLimit)
-	ck, err := r.Cookie(s.auth.FlowCookieName(appAskCookie))
-	if err != nil || r.ParseForm() != nil {
+	if r.ParseForm() != nil {
 		ended()
 		return
 	}
@@ -96,14 +110,13 @@ func (s *server) appAsked(w http.ResponseWriter, r *http.Request) {
 		ended()
 		return
 	}
-	same := func(x, y string) bool { return subtle.ConstantTimeCompare([]byte(x), []byte(y)) == 1 }
 	a.mu.Lock()
 	f := a.flow
 	var q *appQuestion
-	if f != nil && a.answer == nil && f.ask != nil && same(f.ask.token, form.Get("ask")) && same(f.ask.tie, ck.Value) {
+	if f != nil && a.answer == nil && f.ask != nil && subtle.ConstantTimeCompare([]byte(f.ask.token), []byte(form.Get("ask"))) == 1 && s.sameBrowser(r, f) {
 		q, f.ask = f.ask, nil // one answer
 		if form.Get("answer") != "continue" {
-			a.flow = nil
+			a.endFlow()
 		}
 	}
 	a.mu.Unlock()
@@ -111,7 +124,6 @@ func (s *server) appAsked(w http.ResponseWriter, r *http.Request) {
 		ended()
 		return
 	}
-	http.SetCookie(w, s.auth.ClearFlowCookie(appAskCookie))
 	to := q.begun.URL
 	switch {
 	case form.Get("answer") != "continue":
