@@ -12,9 +12,10 @@ import (
 )
 
 // fakeMail is the SMTP server of a test: in this process, on a loopback
-// port. Nothing in these tests can reach any other mail server.
-// fakeMail is a mail server that keeps all but the mail about a new device: a client that signs in may cause one beside
-// the mails a test counts, at any moment after. The tests of that mail use fakeMailOfAll.
+// port. Nothing in these tests can reach any other mail server. It keeps all
+// but the mail about a new device: a client that signs in may cause one beside
+// the mails a test counts, at any moment after. The tests of that mail use
+// fakeMailOfAll.
 func fakeMail(t *testing.T) *mailtest.Server {
 	return mailtest.New(t, mailtest.Options{Leave: aboutNewDevice})
 }
