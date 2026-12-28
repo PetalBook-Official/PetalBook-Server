@@ -2,10 +2,8 @@ package auth
 
 import (
 	"context"
-	"html"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -89,13 +87,8 @@ var urlRE = regexp.MustCompile(`https?://[^\s<>"']+`)
 // that is marked durable and later is given a token link by a caller is sent from
 // memory only, as the token must never sit in the table.
 func (s *Service) keepable(kind string, m mail.Message) bool {
-	// What a source of places wants to be named with is the same in every message.
-	credit := append(urlRE.FindAllString(m.Credit, -1), urlRE.FindAllString(html.EscapeString(m.Credit), -1)...)
 	for _, text := range []string{m.Text, m.HTML} {
 		for _, raw := range urlRE.FindAllString(text, -1) {
-			if slices.Contains(credit, raw) {
-				continue
-			}
 			// Of the site or of one of its organisations' hosts.
 			u, err := url.Parse(strings.TrimRight(raw, ".,;:)"))
 			if err != nil || !keepableLink(kind, u) || !s.servesHost(u) {

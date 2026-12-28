@@ -20,9 +20,8 @@ type Device struct {
 	Place Place
 }
 
-// Place is where an address is about: an ISO 3166 code, names in the reader's language, and the line that the source
-// of it asks for.
-type Place struct{ Country, Region, City, Credit string }
+// Place is where an address is about: an ISO 3166 code and names in the reader's language.
+type Place struct{ Country, Region, City string }
 
 var systemNames = map[string]string{"windows": "Windows", "macos": "macOS", "linux": "Linux", "ios": "iOS", "android": "Android", "chromeos": "ChromeOS"}
 
@@ -61,9 +60,6 @@ func (m *composer) device() body {
 	line("address", d.IP)
 	if p := m.place(d.Place); p != "" {
 		line("place", p)
-		if d.Place.Credit != "" {
-			b.facts = []string{d.Place.Credit}
-		}
 	}
 	b.after = []string{m.t(k + ".advice")}
 	return b

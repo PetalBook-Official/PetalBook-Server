@@ -25,7 +25,7 @@ func sampleVars() Vars {
 		Quota: "bytes", Scope: "person", Limit: 1 << 30, Used: 1 << 29, Due: at, Days: 14,
 		Todo:   &TodoMail{List: "https://pb.example.test/todos", Items: []TodoItem{{Title: "Pay the bill", Space: "Home", At: at, Link: "https://pb.example.test/todos"}}},
 		Report: &ReportMail{Title: "Notes", Category: "spam", Actions: []string{"warn"}, Link: "https://pb.example.test/reports"},
-		Device: &Device{App: "web", OS: "windows", Browser: "chrome", IP: "203.0.113.24", At: at, Place: Place{Country: "JP", City: "Chiyoda", Credit: "credit"}}}
+		Device: &Device{App: "web", OS: "windows", Browser: "chrome", IP: "203.0.113.24", At: at, Place: Place{Country: "JP", City: "Chiyoda"}}}
 }
 
 // Every language has its catalogue, and every kind in it a subject, a title and, where it has a link, words for its button.

@@ -117,8 +117,6 @@ type Settings struct {
 type Message struct {
 	To, Subject, Text, HTML string
 	FromName                string
-	// Credit is the line of a source that the text shows. An address in it is the source's own and no link of the message.
-	Credit string
 	// Urgency is the lane it is delivered in.
 	Urgency Urgency
 	// ID, when set, says the message is kept elsewhere (a row in the database)

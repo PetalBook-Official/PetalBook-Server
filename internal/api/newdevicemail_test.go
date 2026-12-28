@@ -389,18 +389,21 @@ func TestTheMailOfANewDeviceSaysWhereInTheReadersLanguage(t *testing.T) {
 		f.signIn(a.newClient("203.0.113.8"), pw)
 		f.mails(1, "a new browser")
 		m := lastTo(t, f.srv, veraMail)
-		for _, want := range []string{"日本 Chiyoda", "IP Geolocation by DB-IP", "请修改密码并退出其他设备"} {
+		for _, want := range []string{"日本 Chiyoda", "请修改密码并退出其他设备"} {
 			if !strings.Contains(m.Text, want) {
 				t.Errorf("the message lacks %q:\n%s", want, m.Text)
 			}
 		}
+		if strings.Contains(m.Text, "http") || strings.Contains(m.Text, "DB-IP") {
+			t.Errorf("a link or the source of the place:\n%s", m.Text)
+		}
 		f.signIn(a.newClient("10.1.2.3"), pw)
 		f.mails(1, "a private address")
-		if m := lastTo(t, f.srv, veraMail); strings.Contains(m.Text, "地区") || strings.Contains(m.Text, "DB-IP") {
+		if m := lastTo(t, f.srv, veraMail); strings.Contains(m.Text, "地区") {
 			t.Errorf("a place for a private address:\n%s", m.Text)
 		}
 
-		// The line of the source has an address; the message is kept all the same.
+		// A message with a place is kept as any other.
 		f.srv.SetFailData("451 try later")
 		f.signIn(a.newClient("203.0.113.9"), pw)
 		a.auth.WaitAfterAnswer()
