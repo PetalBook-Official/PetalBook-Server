@@ -3,10 +3,10 @@ package spaces
 // Exports (milestone 3.5, docs/api.md "Exports"): a zip of what some spaces
 // hold, made before a deletion or any time an administrator may see a space.
 // Each space is a folder: its files at the current commit (git archive, from the
-// clone or from the recycle bin), the unsaved drafts of its people
-// (drafts.json), the addresses of its remotes without any credential
-// (REMOTE.txt), the files of its attachment repository, and with history a git
-// bundle. An export never changes the space: it reads a clone that has been
+// clone or from the recycle bin), the unsaved drafts of the person who makes the
+// export and nobody else's (drafts.json), the addresses of its remotes without
+// any credential (REMOTE.txt), the files of its attachment repository, and with
+// history a git bundle. An export never changes the space: it reads a clone that has been
 // flushed, and it is made in the background by the jobs runner (a job of kind
 // "export", class jobs.IO: one at a time per tenant and two on the server).
 
@@ -334,7 +334,7 @@ func (m *Manager) writeExport(ctx context.Context, j *store.Job, zw *zip.Writer,
 		if err := m.mayStillExport(ctx, j, src); err != nil {
 			return lacks, missing, err
 		}
-		l, n, err := m.exportSource(ctx, zw, retry, j.ID, src, params.History, used)
+		l, n, err := m.exportSource(ctx, zw, retry, j, src, params.History, used)
 		lacks, missing = append(lacks, l...), missing+n
 		if err != nil {
 			return lacks, missing, err
@@ -358,7 +358,7 @@ func folderFor(name, id string, used map[string]bool) string {
 	return dir
 }
 
-func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space.Retry, job string, src store.ExportSource, history bool, used map[string]bool) (lacks []export.Lack, missing int, err error) {
+func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space.Retry, j *store.Job, src store.ExportSource, history bool, used map[string]bool) (lacks []export.Lack, missing int, err error) {
 	q := m.opt.Store.Q()
 	var (
 		name, spaceID string
@@ -368,6 +368,8 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 		assetsURL     string
 		release       = func() {}
 	)
+	// Another person's draft is theirs until they commit it, whoever makes the export.
+	own := func(userID string) bool { return j.MadeBy != "" && userID == j.MadeBy }
 	switch {
 	case src.Item != "":
 		it, err := store.GetRecycleItem(ctx, q, store.AllTenants(), src.Item, true)
@@ -385,6 +387,9 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 		}
 		remoteURL, assetsURL = v.RemoteURL, v.AssetsURL
 		for _, d := range v.Drafts {
+			if !own(d.UserID) {
+				continue
+			}
 			drafts = append(drafts, exportedDraft{Page: d.PageID, UserID: d.UserID, Username: d.Username, BaseRev: d.BaseRev, Meta: rawJSON(d.Meta), Body: d.Body, Held: d.Held, Updated: d.Updated})
 		}
 		if !pathExists(clone) {
@@ -415,6 +420,9 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 			return nil, 0, err
 		}
 		for i, d := range ds {
+			if !own(d.UserID) {
+				continue
+			}
 			drafts = append(drafts, exportedDraft{Page: d.PageID, UserID: d.UserID, Username: names[i], BaseRev: d.BaseRev, Meta: rawJSON(d.Meta), Body: d.Body, Held: d.Held, Updated: d.Updated.UTC()})
 		}
 		if r, err := store.GetRemote(ctx, q, spaceID, store.RoleContent); err == nil {
@@ -433,7 +441,7 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 		}
 	}
 	if history {
-		tmp, err := m.bundleTemp(job)
+		tmp, err := m.bundleTemp(j.ID)
 		if err != nil {
 			return lacks, missing, fmt.Errorf("%s: the history could not be bundled: %w", name, err)
 		}
