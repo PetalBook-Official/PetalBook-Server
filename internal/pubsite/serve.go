@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/engine/filetypes"
 	"petalbook.app/core/engine/publish"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetpass"
@@ -323,13 +324,6 @@ func (s *Service) serveStatic(w http.ResponseWriter, r *http.Request, name strin
 	}
 }
 
-// inlineTypes are the files a public page shows in place; any other is sent as a download.
-var inlineTypes = map[string]string{
-	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
-	".avif": "image/avif", ".svg": "image/svg+xml", ".pdf": "application/pdf", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
-	".ogg": "audio/ogg", ".wav": "audio/wav", ".mp4": "video/mp4", ".webm": "video/webm",
-}
-
 // serveAsset serves an attachment a public page refers to: the table of the
 // store says which; any other path is 404.
 func (s *Service) serveAsset(w http.ResponseWriter, r *http.Request, site store.PublishSite, rest string) {
@@ -461,8 +455,9 @@ func assetHeaders(h http.Header, rel string) {
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 	h.Set("Content-Security-Policy", assetCSP)
 	name := path.Base(rel)
-	ct, inline := inlineTypes[strings.ToLower(path.Ext(name))]
-	if !inline {
+	// What is shown in place is what a page can show (engine/filetypes); any other is sent as a download.
+	ct := filetypes.ContentType(strings.TrimPrefix(strings.ToLower(path.Ext(name)), "."))
+	if ct == "" {
 		ct = "application/octet-stream"
 		h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(space.GivenName(rel)))
 	}

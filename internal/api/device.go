@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/engine/filetypes"
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auth"
@@ -220,6 +221,10 @@ type deviceRefusal struct {
 	Message string   `json:"message"`
 	Path    string   `json:"path,omitempty"`
 	Files   []pageAt `json:"files,omitempty"`
+	// With file_type_not_allowed: the file's name, its type ("" for none) and what the space takes.
+	Name    string   `json:"name,omitempty"`
+	Type    *string  `json:"type,omitempty"`
+	Allowed []string `json:"allowed,omitempty"`
 }
 
 type pageAt struct {
@@ -707,6 +712,12 @@ func (a *applying) prepare() bool {
 					return a.taken(at)
 				}
 			}
+			// New bytes are judged by the space's rule on types; what is there already with them is not.
+			if asset && !f.Deleted && (out.Data != nil || out.File != "") {
+				if !a.typed(at, id) {
+					return false
+				}
+			}
 			if asset && !f.Deleted {
 				a.bytes += size
 			}
@@ -768,6 +779,9 @@ func (a *applying) prepare() bool {
 		case had.ID != "":
 			return a.taken(at)
 		}
+		if !moved && !a.typed(at, nil) {
+			return false
+		}
 		if moved {
 			a.moves[len(a.put)] = f.Base.Path
 		}
@@ -779,6 +793,31 @@ func (a *applying) prepare() bool {
 		return false
 	}
 	return true
+}
+
+// typed reports whether the file with new bytes at the path may be attached, and answers when it may not. id names its
+// content, for one that may be there already; nil when the caller has seen that it is not.
+func (a *applying) typed(at string, id func() (string, error)) bool {
+	err := filetypes.Check(a.s.attachmentTypes(a.c.r.Context(), a.c.sp.Info.TenantID), at)
+	if err == nil {
+		return true
+	}
+	if id != nil {
+		had, herr := a.infoAt(at)
+		mine := ""
+		if herr == nil && had.ID != "" {
+			mine, herr = id()
+		}
+		if herr != nil {
+			a.s.deviceFail(a.c, herr)
+			return false
+		}
+		if had.ID != "" && had.ID == mine {
+			return true
+		}
+	}
+	// A change that was made already is answered as made.
+	return a.wasMade() || !refuseType(a.c.w, at, err)
 }
 
 func (a *applying) basesLost(files []pageAt) {

@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/engine/filetypes"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/settings"
@@ -738,6 +739,10 @@ func (s *server) dropInboxFailed(c *call, err error) bool {
 // then the page, the file through the attachment path of a page, and the body that links it.
 func (s *server) dropFileToPage(c *call, h *spaces.Handle, author space.Author, it store.DropItem, limit int64) (*space.Page, error) {
 	ctx := c.r.Context()
+	// The rule of the personal space; the item stays in the drop area.
+	if err := filetypes.Check(s.attachmentTypes(ctx, h.Info.TenantID), it.Name); err != nil {
+		return nil, err
+	}
 	if limit > 0 && it.Bytes > limit {
 		return nil, &space.FileTooLargeError{Limit: limit, Name: it.Name}
 	}

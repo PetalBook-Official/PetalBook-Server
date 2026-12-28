@@ -14,6 +14,7 @@ import (
 	"petalbook.app/core/client/drafts"
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/export"
+	"petalbook.app/core/engine/filetypes"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/ratelimit"
@@ -583,6 +584,14 @@ func (s *server) postSharedAsset(c *call) {
 	name := c.r.URL.Query().Get("name")
 	if strings.TrimSpace(name) == "" {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Give the file's name in the name parameter.")
+		return
+	}
+	// The type first, by the rule of the page's space, then whether the server takes attachments at all.
+	if err := filetypes.Check(s.attachmentTypes(c.r.Context(), e.g.Tenant), name); err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if s.refuseCritical(c, "upload_attachment") {
 		return
 	}
 	ctx, limit := c.r.Context(), e.by.MaxFile
