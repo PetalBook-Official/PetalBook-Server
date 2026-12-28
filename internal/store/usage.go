@@ -709,6 +709,49 @@ func SpaceIDsCountedFor(ctx context.Context, q Q, tenant, userID string) ([]stri
 	return strCol(ctx, q, `SELECT id FROM spaces WHERE usage_user = ? AND tenant_id = ?`, userID, tenant)
 }
 
+// SpaceUse is what one space adds to the usage row of the person it is counted
+// for.
+type SpaceUse struct {
+	ID, Name string
+	// Bytes and Assets are the counted ones (see RecordMeasurement): 0 for a
+	// space whose Location does not count.
+	Bytes, Assets, Pages int64
+	Location             string
+	// Measured is false until the space has been measured once.
+	Measured bool
+}
+
+// SpacesCountedFor lists the spaces of the scope that are counted for a person, with
+// what each adds to their row of its tenant, the most bytes first (then by id), at most limit of them;
+// more says that there are others. One query: the person's range of the index
+// spaces_owner, put in order.
+func SpacesCountedFor(ctx context.Context, q Q, sc Scope, userID string, limit int) (out []SpaceUse, more bool, err error) {
+	if userID == "" { // a space nobody owns is counted for ""
+		return nil, false, nil
+	}
+	in, args := sc.cond("tenant_id")
+	args = append(append([]any{userID}, args...), limit+1)
+	rows, err := q.Query(ctx, `SELECT id, name, usage_bytes, usage_assets, page_count, location, CASE WHEN size_bytes IS NULL THEN 0 ELSE 1 END
+		FROM spaces WHERE usage_user = ? AND `+in+` ORDER BY usage_bytes DESC, id LIMIT ?`, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u SpaceUse
+		var measured int
+		if err := rows.Scan(&u.ID, &u.Name, &u.Bytes, &u.Assets, &u.Pages, &u.Location, &measured); err != nil {
+			return nil, false, err
+		}
+		u.Measured = measured != 0
+		out = append(out, u)
+	}
+	if len(out) > limit {
+		out, more = out[:limit], true
+	}
+	return out, more, rows.Err()
+}
+
 // UsageEntry is one person in the administrators' list.
 type UsageEntry struct {
 	Usage
