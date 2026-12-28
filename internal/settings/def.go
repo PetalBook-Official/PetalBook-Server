@@ -157,6 +157,9 @@ type Def struct {
 	// value at least as strict as the one above (docs/api.md, "Forced,
 	// minimum, default"). "" means the key cannot be tightened.
 	Strict Strictness
+	// Expand, when set, writes out the entries of a list of StrictSubset that
+	// stand for several, before two lists are compared.
+	Expand func([]string) []string
 	// LooserDoc says whether the document v is looser than above, for a key
 	// of Strict StrictDoc (v and above are decoded JSON).
 	LooserDoc func(v, above any) bool
@@ -237,6 +240,9 @@ func (d *Def) looser(v, above any) bool {
 		}
 		if slices.Contains(b, "*") {
 			return true
+		}
+		if d.Expand != nil {
+			a, b = d.Expand(a), d.Expand(b)
 		}
 		for _, x := range b {
 			if !slices.Contains(a, x) {

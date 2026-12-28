@@ -75,6 +75,15 @@ func (h serverHost) Author(c *localapi.Call) space.Author { return h.s.author(ca
 
 func (h serverHost) FileLimit(c *localapi.Call) int64 { return h.s.fileLimit(callOf(c)) }
 
+// AttachmentTypes is what may be attached in the call's space; name "" is for many files at once.
+func (h serverHost) AttachmentTypes(c *localapi.Call, _ string) []string {
+	sc := callOf(c)
+	if sc.sp == nil {
+		return nil
+	}
+	return h.s.attachmentTypes(sc.r.Context(), sc.sp.Info.TenantID)
+}
+
 func (h serverHost) Room(c *localapi.Call, extra int64) error {
 	sc := callOf(c)
 	if sc.pageEdit != nil {

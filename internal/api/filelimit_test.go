@@ -19,6 +19,7 @@ func setFileLimit(t *testing.T, root *client, tenant string, n any) result {
 func TestFileLimitUpload(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		root := a.setup("root", pw)
 		o := newOrgFx(t, a, root, "initech")
 		member, sid := o.mem, o.sid
@@ -244,6 +245,7 @@ func TestFileLimitIsPerTenant(t *testing.T) {
 func TestFileLimitOfTheSite(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		root := a.setup("root", pw)
 		o := newOrgFx(t, a, root, "initech")
 		site := func(v any) result {
@@ -291,6 +293,7 @@ func TestFileLimitOfTheSite(t *testing.T) {
 func TestFileLimitOfAPerson(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		root := a.setup("root", pw)
 		o := newOrgFx(t, a, root, "initech")
 		uid := o.mem.do("GET", "/api/session", nil).want(t, 200, "").body["user"].(map[string]any)["id"].(string)

@@ -359,6 +359,7 @@ func (p *writer) add(page, name string, data []byte) string {
 func TestPhonesAddFilesWithoutANetwork(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		a.setup("root", pw)
 		w := newPhonesWorld(t, a)
 		one := w.create("One", "one\n")

@@ -2470,7 +2470,10 @@ CREATE TABLE drop_items (
   created BIGINT NOT NULL,
   -- When the item's days began: when it was made, or when it was last unpinned. A change of the person's expiry
   -- counts from here, so that an item unpinned lately keeps its fresh start.
-  fresh   BIGINT NOT NULL
+  fresh   BIGINT NOT NULL,
+  -- The client's own name for what it sent, so that sending it again makes no
+  -- second item; '' when it gave none.
+  client_key TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 -- The person's list: pinned first, then newest first (one range of this index).
 CREATE INDEX drop_items_list ON drop_items(user_id, pinned DESC, id DESC);
@@ -2479,6 +2482,9 @@ CREATE INDEX drop_items_list ON drop_items(user_id, pinned DESC, id DESC);
 CREATE INDEX drop_items_bytes ON drop_items(user_id, bytes);
 -- The sweep: only what can expire is in it (a pinned or never-expiring item is not).
 CREATE INDEX drop_items_expires ON drop_items(expires) WHERE expires > 0;
+-- A person has at most one item with a key. Only the items that have one are in
+-- it.
+CREATE UNIQUE INDEX drop_items_key ON drop_items(user_id, client_key) WHERE client_key <> '';
 
 -- A person's choice of how long the drop area keeps an item, in days (0 for
 -- never). No row is the default, 7 days.

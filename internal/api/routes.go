@@ -538,7 +538,7 @@ var routeTable = []route{
 	{"PUT", "/api/shared/{space}/{id}/draft", public.always(), true, true, false, (*server).putSharedDraft},
 	{"DELETE", "/api/shared/{space}/{id}/draft", public.always(), true, true, false, (*server).deleteSharedDraft},
 	{"POST", "/api/shared/{space}/{id}/commit", public.always(), true, true, false, (*server).commitSharedDraft},
-	{"POST", "/api/shared/{space}/{id}/assets", public.always(), true, true, true, unlessCritical("upload_attachment", (*server).postSharedAsset)},
+	{"POST", "/api/shared/{space}/{id}/assets", public.always(), true, true, true, (*server).postSharedAsset},
 	{"POST", "/api/shared/{space}/{id}/accept", signedIn.always(), true, false, false, (*server).acceptPageInvite},
 	{"DELETE", "/api/shared/{space}/{id}/accept", signedIn.always(), true, false, false, (*server).declinePageInvite},
 	{"DELETE", "/api/shared/{space}/{id}/me", signedIn.always(), true, false, false, (*server).leaveSharedPage},
@@ -628,7 +628,7 @@ var routeTable = []route{
 	{"POST", "/api/spaces/{space}/publishing/github-pages/publish", inSpace(perm.Manage).always(), true, false, false, (*server).postGithubPagesPublish},
 	{"PUT", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutAutoCleanup)},
 
-	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset)))},
+	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, ofType(unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset))))},
 	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, (*server).getFile},
 	// Exports (Core's docs/api.md, "Exports and downloads"): whoever reads the space, unless exports.members says otherwise
 	// (the host decides). Not viewable: a view as a person never takes a file out.

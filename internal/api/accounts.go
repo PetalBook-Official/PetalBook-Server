@@ -88,7 +88,8 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups, RoleName: s.RoleName, DirectRoleName: s.DirectRoleName,
 			Icon: localapi.SpaceIconOf(s.ID, s.Icon), Pinned: !s.PinnedAt.IsZero(), PinnedAt: pinnedAtOf(s.PinnedAt), VisitedAt: timeOrNil(s.VisitedAt),
 			ReadOnly:        readOnlyJSON(srv.spaces.ReadOnlyOf(s.ID, s.TenantID)),
-			ViaOrganization: s.ViaOrg, Added: s.Added, OpenTo: openToOf(s.OpenTo)}
+			ViaOrganization: s.ViaOrg, Added: s.Added, OpenTo: openToOf(s.OpenTo),
+			AttachmentTypes: srv.attachmentTypes(ctx, s.TenantID)}
 		if s.Cache != "" {
 			assets := s.Assets
 			if assets == "" {
