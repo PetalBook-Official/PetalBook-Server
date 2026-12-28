@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/store"
@@ -20,6 +21,10 @@ import (
 // app's own address with a code. The app gives the code with the attempt's secret and the
 // verifier (appSignInCode), and has a session of its sign-in as after a password.
 //
+// The app of a desktop shows it in the person's own browser, and the answer goes to a port
+// of that computer (RFC 8252). Any program there can do the same, with a session that the
+// browser has with the provider, so nobody is signed in without being asked (appask.go).
+//
 // So what is seen in the sheet, or by whoever else opens the address, is worth nothing: the
 // code is good once, for a minute, and with the two secrets that never leave the app.
 
@@ -31,6 +36,11 @@ type appFlow struct {
 	s                *server
 	a                *appAttempt
 	state, challenge string
+	redirect         string // where the answer goes
+
+	// ask is the question that is asked first, nil when there is none (any more); a.mu
+	// guards it.
+	ask *appQuestion
 
 	// code and what it is for, once the provider has answered; a.mu guards them.
 	code    string
@@ -45,6 +55,9 @@ func (f *appFlow) Answer(redeem auth.Redeem, failed string) string {
 	now := f.s.now()
 	if f.a.flow != f || f.a.answer != nil || f.code != "" || now.After(f.a.expires) {
 		failed = "expired" // the app asked again since, or is done
+		if f.a.platform == apphost.Desktop {
+			return "" // it does not listen there any more, and another program may
+		}
 	}
 	if failed != "" {
 		return f.back(url.Values{"error": {failed}})
@@ -53,7 +66,7 @@ func (f *appFlow) Answer(redeem auth.Redeem, failed string) string {
 	return f.back(url.Values{"code": {f.code}})
 }
 
-func (f *appFlow) back(v url.Values) string { return f.s.oauth.AppAnswer(f.a.platform, f.state, v) }
+func (f *appFlow) back(v url.Values) string { return f.s.oauth.AppAnswer(f.redirect, f.state, v) }
 
 // appAuthorize is GET /oauth/authorize for the client of an app; false for another's. It
 // comes before the switch of MCP, which it has nothing to do with, and reads no session:
@@ -82,13 +95,17 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 		http.Redirect(w, r, base+r.URL.RequestURI(), http.StatusFound)
 		return true
 	}
-	f := &appFlow{s: s, a: a, state: req.State, challenge: req.Challenge}
+	f := &appFlow{s: s, a: a, state: req.State, challenge: req.Challenge, redirect: req.Redirect}
 	a.mu.Lock()
 	over := a.answer != nil
 	if !over {
 		a.flow = f // what was asked before is void
 	}
 	a.mu.Unlock()
+	if over && a.platform == apphost.Desktop {
+		s.oauth.WriteProblem(w, r, oauth.AppProblem())
+		return true
+	}
 	fail := func(code string) bool {
 		http.Redirect(w, r, f.back(url.Values{"error": {code}}), http.StatusFound)
 		return true
@@ -110,12 +127,20 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 	if err != nil {
 		return fail(s.startFailure(err))
 	}
+	if p.App.Ask && !res.Asks {
+		s.appAsk(w, r, f, res)
+		return true
+	}
+	setAttemptCookies(w, res)
+	http.Redirect(w, r, res.URL, http.StatusFound)
+	return true
+}
+
+func setAttemptCookies(w http.ResponseWriter, res *auth.BeginResult) {
 	http.SetCookie(w, res.Cookie)
 	if res.Binding != nil {
 		http.SetCookie(w, res.Binding)
 	}
-	http.Redirect(w, r, res.URL, http.StatusFound)
-	return true
 }
 
 // asks is what the attempt asks a provider for: a sign-in, one of the person of the device,
@@ -123,7 +148,7 @@ func (s *server) appAuthorize(w http.ResponseWriter, r *http.Request) bool {
 // where the answer goes, nil where the app has it already. false when the attempt is for
 // another provider.
 func (a *appAttempt) asks(flow auth.AppFlow, provider, invite string) (auth.BeginParams, bool) {
-	begin := &auth.AppBegin{Flow: flow, Platform: a.platform, Device: a.was}
+	begin := &auth.AppBegin{Flow: flow, Platform: a.platform, Device: a.was, Ask: a.platform == apphost.Desktop}
 	p := auth.BeginParams{Intent: "login", App: begin}
 	switch {
 	case a.link != nil:
@@ -171,6 +196,8 @@ func (s *server) appSignInCode(c *call) {
 	var in struct {
 		Code     string `json:"code"`
 		Verifier string `json:"verifier"`
+		// Redirect is the redirect_uri the app asked with; compared when it is given.
+		Redirect string `json:"redirect_uri"`
 	}
 	if !s.readJSONMax(c.w, c.r, &in, false, authBodyLimit) {
 		return
@@ -178,7 +205,8 @@ func (s *server) appSignInCode(c *call) {
 	a.mu.Lock()
 	f := a.flow
 	good := f != nil && a.answer == nil && f.code != "" && !s.now().After(f.expires) &&
-		subtle.ConstantTimeCompare([]byte(f.code), []byte(in.Code)) == 1 && oauth.AppVerifies(f.challenge, in.Verifier)
+		subtle.ConstantTimeCompare([]byte(f.code), []byte(in.Code)) == 1 && oauth.AppVerifies(f.challenge, in.Verifier) &&
+		(in.Redirect == "" || in.Redirect == f.redirect)
 	if f != nil && f.code != "" {
 		a.flow = nil // one try, good or not
 	}

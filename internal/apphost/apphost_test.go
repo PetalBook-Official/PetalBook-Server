@@ -74,8 +74,58 @@ func TestWhatTheHostSaysOfItsApps(t *testing.T) {
 	if o := a.PasskeyOrigins(); len(o) != 2 || o[1] != "android:apk-key-hash:ABEiM0RVZneImaq7zN3u_wARIjNEVWZ3iJmqu8zd7v8" {
 		t.Errorf("%v", o)
 	}
-	if get(a, PathClients+"desktop").Code != 404 || get(a, PathCallback+"other").Code != 404 {
+	if get(a, PathClients+"other").Code != 404 || get(a, PathCallback+"other").Code != 404 || get(a, PathCallback+Desktop).Code != 404 {
 		t.Error("another platform has a page")
+	}
+	// The app for desktops is there with and without the others: it needs nothing of the host.
+	for _, x := range []Apps{{}, a} {
+		if r := get(x, PathClients+Desktop); r.Code != 200 || !strings.Contains(r.Body.String(), `"client_id":"https://notes.example.test/oauth/clients/desktop"`) ||
+			!strings.Contains(r.Body.String(), `"redirect_uris":["http://127.0.0.1/callback","http://[::1]/callback"]`) || !x.Has(Desktop) {
+			t.Errorf("%d %s", r.Code, r.Body)
+		}
+	}
+}
+
+func TestWhereADesktopComesBackTo(t *testing.T) {
+	for uri, want := range map[string]bool{
+		"http://127.0.0.1:49152/callback": true,
+		"http://[::1]:8080/callback":      true,
+		"http://127.0.0.1:65535/callback": true,
+
+		"http://127.0.0.1/callback":                 false,
+		"http://127.0.0.1:/callback":                false,
+		"http://127.0.0.1:0/callback":               false,
+		"http://127.0.0.1:080/callback":             false,
+		"http://127.0.0.1:65536/callback":           false,
+		"http://localhost:49152/callback":           false,
+		"http://127.0.0.2:49152/callback":           false,
+		"http://127.1:49152/callback":               false,
+		"http://0.0.0.0:49152/callback":             false,
+		"http://[::]:49152/callback":                false,
+		"http://[0:0:0:0:0:0:0:1]:49152/callback":   false,
+		"http://[::ffff:127.0.0.1]:49152/callback":  false,
+		"http://127.0.0.1.evil.example:80/callback": false,
+		"http://evil.example:49152/callback":        false,
+		"http://evil.example#127.0.0.1:1/callback":  false,
+		"http://127.0.0.1:1@evil.example/callback":  false,
+		"http://me@127.0.0.1:49152/callback":        false,
+		"https://127.0.0.1:49152/callback":          false,
+		"HTTP://127.0.0.1:49152/callback":           false,
+		"http://127.0.0.1:49152/":                   false,
+		"http://127.0.0.1:49152/callback/":          false,
+		"http://127.0.0.1:49152/Callback":           false,
+		"http://127.0.0.1:49152/%63allback":         false,
+		"http://127.0.0.1:49152/a/../callback":      false,
+		"http://127.0.0.1:49152/callback?a=b":       false,
+		"http://127.0.0.1:49152/callback?":          false,
+		"http://127.0.0.1:49152/callback#f":         false,
+		"http://127.0.0.1:49152/callback\n":         false,
+		" http://127.0.0.1:49152/callback":          false,
+		"":                                          false,
+	} {
+		if DesktopRedirect(uri) != want {
+			t.Errorf("%q: %v", uri, !want)
+		}
 	}
 }
 

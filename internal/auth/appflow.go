@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"petalbook.app/server/internal/store"
@@ -18,7 +19,7 @@ import (
 // AppFlow is where the answer of a provider goes that an app asked for.
 type AppFlow interface {
 	// Answer gives the address the sheet goes to: with a code that redeem is for, or with
-	// why it failed (redeem nil).
+	// why it failed (redeem nil). "" when nobody waits for it any more.
 	Answer(redeem Redeem, failed string) string
 }
 
@@ -36,6 +37,9 @@ type AppBegin struct {
 	Same string
 	// Device is the one that proves an organization's sign-in (the intent verify).
 	Device string
+	// Ask says that the person has to be asked before the provider answers, also one who is
+	// signed in there: BeginResult.Asks says whether the provider does that.
+	Ask bool
 
 	redeemed bool
 }
@@ -99,6 +103,39 @@ func (p *pendingStore) has(id, state string) bool {
 	defer p.mu.Unlock()
 	e := p.items[id]
 	return e != nil && p.now().Before(e.expires) && ctEqual(e.stateValue, state)
+}
+
+// asking is the authorization address of a provider that asks the person which account to
+// use, also when there is a session with it, and true. For any other address, unchanged,
+// it is false. It goes by the address itself and not by how the provider was set up:
+//   - Google, OpenID Connect: "prompts the user to select a user account".
+//   - Microsoft, v2.0: "interrupts single sign-on". Not together with login_hint.
+//   - GitHub: "Forces the account picker to appear". Only on github.com.
+//   - Apple has no such parameter, and always asks.
+//
+// Google's login_hint suppresses the account chooser, so an address has none here.
+// prompt=login (askAgain) asks for more, and stays.
+func asking(authURL string) (string, bool) {
+	u, err := url.Parse(authURL)
+	if err != nil || u.Scheme != "https" {
+		return authURL, false
+	}
+	switch host := strings.ToLower(u.Host); {
+	case host == "appleid.apple.com" && u.Path == "/auth/authorize":
+		return authURL, true
+	case host == "accounts.google.com" && u.Path == "/o/oauth2/v2/auth",
+		host == "login.microsoftonline.com" && strings.HasSuffix(u.Path, "/oauth2/v2.0/authorize"),
+		host == "github.com" && u.Path == "/login/oauth/authorize":
+	default:
+		return authURL, false
+	}
+	q := u.Query()
+	if v := q["prompt"]; len(v) != 1 || v[0] != "login" {
+		q.Set("prompt", "select_account")
+	}
+	q.Del("login_hint")
+	u.RawQuery = q.Encode()
+	return u.String(), true
 }
 
 // answered is the outcome of an attempt: that of an app goes back to the app.

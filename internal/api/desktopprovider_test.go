@@ -1,0 +1,491 @@
+package api_test
+
+import (
+	"fmt"
+	"html"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	crewjamsaml "github.com/crewjam/saml"
+)
+
+const (
+	desktopBack = "http://127.0.0.1:49152/callback"
+	askCookie   = "__Host-petalbook_app_ask"
+)
+
+func desktopApp() obj {
+	return obj{"client": "desktop", "os": "linux", "deviceName": `Study <b>"PC"</b>`}
+}
+
+// newTab is the sheet of a desktop: a tab of the person's own browser.
+func newTab(t *testing.T, a *acc, c *client, provider string, more ...string) *sheet {
+	t.Helper()
+	return newSheet(t, a, c, provider, append([]string{"client_id", testPublic + "/oauth/clients/desktop", "redirect_uri", desktopBack}, more...)...)
+}
+
+var hiddenRe = regexp.MustCompile(`<input type="hidden" name="(\w+)" value="([^"]*)">`)
+
+// question opens the address and gives the form of the page that asks the person.
+func (s *sheet) question(t *testing.T) url.Values {
+	t.Helper()
+	r := s.open()
+	h := r.resp.Header
+	if r.code != 200 || h.Get("Location") != "" || !strings.Contains(r.raw, `<form method="post" action="/oauth/authorize">`) || strings.Contains(r.raw, "<script") {
+		t.Fatalf("%d %s %s", r.code, h.Get("Location"), r.raw)
+	}
+	if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "form-action 'self'") || h.Get("X-Frame-Options") != "DENY" || h.Get("Cache-Control") != "no-store" {
+		t.Fatal(h)
+	}
+	if ck := r.resp.Cookies(); len(ck) != 1 || ck[0].Name != askCookie || !ck[0].HttpOnly || !ck[0].Secure || ck[0].SameSite != http.SameSiteLaxMode {
+		t.Fatalf("cookies before the answer: %v", ck)
+	}
+	form := url.Values{"answer": {"continue"}}
+	for _, m := range hiddenRe.FindAllStringSubmatch(r.raw, -1) {
+		form.Set(m[1], html.UnescapeString(m[2]))
+	}
+	return form
+}
+
+func (c *client) answers(form url.Values, extra ...string) result {
+	return c.do("POST", "/oauth/authorize", form.Encode(), append([]string{"Content-Type", "application/x-www-form-urlencoded", "Origin", testPublic, "Sec-Fetch-Site", "same-origin"}, extra...)...)
+}
+
+var onwardRe = regexp.MustCompile(`<meta http-equiv="refresh" content="0;url=([^"]*)">`)
+
+// onward is where the page after the question goes.
+func onward(t *testing.T, r result) string {
+	t.Helper()
+	m := onwardRe.FindStringSubmatch(r.raw)
+	if r.code != 200 || m == nil || r.resp.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("%d %s", r.code, r.raw)
+	}
+	return html.UnescapeString(m[1])
+}
+
+// allowed says yes, and gives the address of the provider.
+func (s *sheet) allowed(t *testing.T) string {
+	t.Helper()
+	return onward(t, s.answers(s.question(t)))
+}
+
+func deskBack(t *testing.T, state, loc string) url.Values {
+	t.Helper()
+	rest, ok := strings.CutPrefix(loc, desktopBack+"?")
+	q, err := url.ParseQuery(rest)
+	if !ok || err != nil || q.Get("iss") != testPublic || q.Get("state") != state {
+		t.Fatalf("the tab ended at %q", loc)
+	}
+	return q
+}
+
+// isOver wants the page that says that the sign-in has ended, and that goes nowhere.
+func isOver(t *testing.T, name string, r result) {
+	t.Helper()
+	if r.code != 400 || r.resp.Header.Get("Location") != "" || !strings.Contains(r.raw, "This sign-in has ended") || strings.Contains(r.raw, "127.0.0.1") || strings.Contains(r.raw, "http-equiv") {
+		t.Errorf("%s: %d %s %s", name, r.code, r.resp.Header.Get("Location"), r.raw)
+	}
+}
+
+func TestAProviderInTheAppForDesktops(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, oauthProviders(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.identity(t, f.own, "duo", "sub-alice")
+		a.newClient("").do("GET", "/oauth/clients/desktop", nil).want(t, 200, "")
+
+		c := a.beginApp(t, desktopApp())
+		s := newTab(t, a, c, "acme-sso")
+		browser := f.signIn(t, "adm-b")
+		s.cookies = browser.cookies
+
+		// The provider has a session and asks nothing: the server's page does, and says who asks.
+		r := s.open()
+		for _, want := range []string{"Study &lt;b&gt;&#34;PC&#34;&lt;/b&gt;", "Linux", "PetalBook for desktop", ">Continue<", ">Cancel<"} {
+			if !strings.Contains(r.raw, want) {
+				t.Errorf("the page does not say %s: %s", want, r.raw)
+			}
+		}
+		if strings.Contains(r.raw, idp.srv.URL) {
+			t.Error("the page gives the provider's address before the answer")
+		}
+		if r := s.do("GET", "/oauth/authorize?"+s.p.Encode(), nil, "Accept-Language", "zh-CN"); !strings.Contains(r.raw, "在 PetalBook 桌面版中继续？") || !strings.Contains(r.raw, `lang="zh-CN"`) {
+			t.Error(r.raw)
+		}
+
+		try := func() url.Values {
+			to := s.allowed(t)
+			if !strings.HasPrefix(to, idp.srv.URL+"/authorize?") {
+				t.Fatal(to)
+			}
+			loc, _ := finish(t, s.client, s.answer(t, idp, to, "alice"))
+			return deskBack(t, s.state, loc)
+		}
+		give := func(q url.Values, redirect string) result {
+			return c.do("POST", "/api/app/signin/code", obj{"code": q.Get("code"), "verifier": s.verifier, "redirect_uri": redirect})
+		}
+		// The code is for the address it was sent to.
+		for _, other := range []string{"http://127.0.0.1:49153/callback", "http://[::1]:49152/callback"} {
+			give(try(), other).want(t, 409, "signin_expired")
+		}
+		give(try(), desktopBack).want(t, 204, "")
+		if signedInAs(t, browser) != "adm-b" {
+			t.Error("the browser's own session changed")
+		}
+		r = c.do("POST", "/api/app/signin/finish", obj{}).want(t, 200, "")
+		if n := a.countRows(t, "SELECT COUNT(*) FROM app_devices WHERE platform = 'desktop'"); n != 1 {
+			t.Fatalf("%d devices", n)
+		}
+		isOver(t, "a finished attempt", s.open())
+
+		// An app that does not name the address again has the code all the same: the
+		// verifier and the secret are what it is bound to.
+		c = a.beginApp(t, desktopApp())
+		s = newTab(t, a, c, "acme-sso")
+		s.give(c, try()).want(t, 204, "")
+	})
+}
+
+func oauthProviders() accOpts {
+	o := providersOpts()
+	o.oauth = true
+	return o
+}
+
+func TestWhatIsNoRequestOfTheAppForDesktops(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, phoneOpts(t), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		c, phone := a.beginApp(t, desktopApp()), a.beginApp(t, phoneApp())
+		refused := func(name string, r result) {
+			t.Helper()
+			if r.code != 400 || r.resp.Header.Get("Location") != "" || len(r.resp.Cookies()) > 0 || strings.Contains(r.raw, "<form") {
+				t.Errorf("%s: %d %s", name, r.code, r.resp.Header.Get("Location"))
+			}
+		}
+		for _, more := range [][]string{
+			{"redirect_uri", "http://localhost:49152/callback"}, {"redirect_uri", "http://127.0.0.1/callback"}, {"redirect_uri", "http://127.0.0.1:49152/other"},
+			{"redirect_uri", "http://evil.example:49152/callback"}, {"redirect_uri", "http://me@127.0.0.1:49152/callback"}, {"redirect_uri", desktopBack + "?x=1"}, {"redirect_uri", desktopBack + "#x"},
+			{"redirect_uri", testPublic + "/app/callback/ios"}, {"redirect_uri", testPublic + "/app/callback/desktop"}, {"redirect_uri", ""},
+			{"code_challenge_method", "plain"}, {"code_challenge", ""}, {"state", ""}, {"state", "short"}, {"resource", testPublic + "/mcp"},
+			{"attempt", ""}, {"attempt", "unknown"}, {"attempt", phone.attempt},
+		} {
+			refused(strings.Join(more, " "), newTab(t, a, c, "acme-sso", more...).open())
+		}
+		s := newTab(t, a, c, "acme-sso")
+		s.p.Add("redirect_uri", "http://127.0.0.1:1/callback")
+		refused("two addresses", s.open())
+		for _, p := range []string{"ios", "android"} {
+			refused("the loopback for "+p, newTab(t, a, phone, "acme-sso", "client_id", testPublic+"/oauth/clients/"+p).open())
+		}
+		refused("a phone's client with the attempt of a desktop", newSheet(t, a, c, "acme-sso").open())
+
+		// The site keeps the app out: from the beginning, on the way, and while the page asks.
+		root := f.signIn(t, "root")
+		for key, v := range map[string][2]any{"apps.access": {"refuse", "allow"}, "apps.platforms": {[]string{"ios", "android"}, []string{"*"}}} {
+			asked := newTab(t, a, c, "acme-sso")
+			form := asked.question(t)
+			root.putSetting(key, v[0]).want(t, 200, "")
+			a.newClient("").do("POST", "/api/app/signin", desktopApp()).want(t, 403, "app_refused")
+			if q := deskBack(t, asked.state, onward(t, asked.answers(form))); q.Get("error") != "app_refused" || q.Has("code") {
+				t.Errorf("%s, asked: %v", key, q)
+			}
+			if q := deskBack(t, asked.state, newTab(t, a, c, "acme-sso").open().resp.Header.Get("Location")); q.Get("error") != "app_refused" {
+				t.Errorf("%s: %v", key, q)
+			}
+			root.putSetting(key, v[1]).want(t, 200, "")
+		}
+	})
+}
+
+// Only the person, on the page, in the browser it was shown in, says yes, and once.
+func TestTheQuestionBeforeAProviderCannotBeAnsweredForThePerson(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, oauthProviders(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.identity(t, f.own, "duo", "sub-alice")
+		c := a.beginApp(t, desktopApp())
+		s := newTab(t, a, c, "acme-sso")
+		form := s.question(t)
+		with := func(k, v string) url.Values {
+			out := url.Values{}
+			for n, x := range form {
+				out[n] = x
+			}
+			out.Set(k, v)
+			return out
+		}
+		for name, h := range map[string][]string{
+			"a post of another site":  {"Origin", "https://evil.example", "Sec-Fetch-Site", "cross-site"},
+			"a post of a file":        {"Origin", "null", "Sec-Fetch-Site", "cross-site"},
+			"a post of a local page":  {"Origin", "http://127.0.0.1:49152", "Sec-Fetch-Site", ""},
+			"a post of a sibling":     {"Origin", "https://www.example.test", "Sec-Fetch-Site", "same-site"},
+			"a post that is no form":  {"Content-Type", "application/json"},
+			"a post that is no form2": {"Content-Type", "text/plain"},
+		} {
+			if r := s.answers(form, h...); r.code != 403 && r.code != 415 || len(r.resp.Cookies()) > 0 {
+				t.Errorf("%s: %d %s", name, r.code, r.raw)
+			}
+		}
+		// What a program reads of the page is of no use in the person's browser.
+		isOver(t, "another browser", a.newClient("").answers(form))
+		other := newTab(t, a, a.beginApp(t, desktopApp()), "acme-sso")
+		other.question(t)
+		isOver(t, "the cookie of another question", other.answers(form))
+		isOver(t, "another token", s.answers(with("ask", "x")))
+		isOver(t, "no token", s.answers(with("ask", "")))
+		isOver(t, "another attempt", s.answers(with("attempt", other.p.Get("attempt"))))
+		isOver(t, "no attempt", s.answers(with("attempt", "")))
+		// Nor does the address skip the question.
+		isOver(t, "the token in the address", s.do("POST", "/oauth/authorize?"+form.Encode(), "", "Content-Type", "application/x-www-form-urlencoded"))
+		s.p.Set("answer", "continue")
+		s.p.Set("ask", form.Get("ask"))
+		form = s.question(t)
+
+		r := s.answers(form)
+		if to := onward(t, r); !strings.HasPrefix(to, idp.srv.URL) || s.cookies[askCookie] != nil {
+			t.Fatal(to)
+		}
+		isOver(t, "the same answer again", s.answers(form))
+		s.cookies[askCookie] = &http.Cookie{Name: askCookie, Value: "x"}
+		isOver(t, "the same answer again, with a cookie", s.answers(form))
+
+		// Asked anew, the question before is void; and it does not wait for ever.
+		form = s.question(t)
+		s.question(t)
+		isOver(t, "an older question", s.answers(form))
+		form = s.question(t)
+		a.clock.Advance(11 * time.Minute)
+		isOver(t, "too late", s.answers(form))
+
+		// No: the app hears it, the provider is not asked, and the page is used up.
+		form = s.question(t)
+		form.Set("answer", "cancel")
+		r = s.answers(form)
+		if q := deskBack(t, s.state, onward(t, r)); q.Get("error") != "access_denied" || q.Has("code") {
+			t.Error(q)
+		}
+		for _, ck := range r.resp.Cookies() {
+			if ck.Value != "" {
+				t.Errorf("a cookie after No: %s", ck.Name)
+			}
+		}
+		form.Set("answer", "continue")
+		isOver(t, "yes after no", s.answers(form))
+		// Anything but a yes is a no.
+		form = s.question(t)
+		form.Del("answer")
+		if q := deskBack(t, s.state, onward(t, s.answers(form))); q.Get("error") != "access_denied" {
+			t.Error(q)
+		}
+	})
+}
+
+// A provider that is known to ask is told to, and only then is the server's page left out.
+func TestWhichProvidersAskThePerson(t *testing.T) {
+	t.Parallel()
+	_, keyPEM := appleP8(t)
+	o := oauthProviders()
+	o.httpc = noNetwork()
+	eachAccounts(t, o, func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		admin.do("POST", "/api/admin/providers", obj{"template": "apple", "clientId": idpClient, "apple": obj{"teamId": "TEAM123456", "keyId": "KEY1234567", "privateKey": keyPEM}}).want(t, 201, "")
+		for _, id := range []string{"gitlab-com", "github", "microsoft", "google"} {
+			admin.do("POST", "/api/admin/providers", obj{"template": id, "clientId": "c", "clientSecret": "s"}).want(t, 201, "")
+		}
+		admin.do("POST", "/api/admin/providers", obj{"kind": "github", "slug": "ours", "name": "Ours", "clientId": "c", "clientSecret": "s", "github": obj{"baseUrl": "https://git.example.test"}}).want(t, 201, "")
+		admin.do("POST", "/api/admin/providers", obj{"template": "google", "slug": "moved", "clientId": "c", "clientSecret": "s"}).want(t, 201, "")
+		pointAt(t, a, "moved", "https://accounts.google.com", "https://accounts.google.com.evil.example")
+
+		c := a.beginApp(t, desktopApp())
+		for slug, host := range map[string]string{"google": "accounts.google.com", "microsoft": "login.microsoftonline.com", "github": "github.com", "apple": "appleid.apple.com"} {
+			r := newTab(t, a, c, slug, "login_hint", "ann@example.test").open()
+			u, err := url.Parse(r.resp.Header.Get("Location"))
+			if r.code != 302 || err != nil || u.Host != host {
+				t.Errorf("%s: %d %v %s", slug, r.code, u, r.raw)
+				continue
+			}
+			if q := u.Query(); slug != "apple" && (len(q["prompt"]) != 1 || q.Get("prompt") != "select_account" || q.Has("login_hint")) || slug == "apple" && q.Has("prompt") {
+				t.Errorf("%s: %v", slug, q)
+			}
+		}
+		for _, slug := range []string{"gitlab-com", "ours", "moved"} {
+			newTab(t, a, c, slug).question(t)
+		}
+	})
+	// A phone's sheet says itself which app it is for: there it is as it was.
+	po := phoneOpts(t)
+	po.httpc = noNetwork()
+	eachAccounts(t, po, func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw).do("POST", "/api/admin/providers", obj{"template": "google", "clientId": "c", "clientSecret": "s"}).want(t, 201, "")
+		r := newSheet(t, a, a.beginApp(t, phoneApp()), "google", "login_hint", "ann@example.test").open()
+		if u, _ := url.Parse(r.resp.Header.Get("Location")); r.code != 302 || u.Query().Has("prompt") || u.Query().Get("login_hint") != "ann@example.test" {
+			t.Errorf("a phone: %d %v", r.code, u)
+		}
+	})
+}
+
+// An answer whose attempt is over ends on a page of the server, whatever the way: the port
+// it was for may be another program's by now.
+func TestALostAnswerForADesktopGoesNowhere(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	campus, own := newFakeSAML(t, false), newFakeSAML(t, false)
+	eachAccounts(t, oauthProviders(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		root := f.signIn(t, "root")
+		o2, gh := newFakeOAuth2(t), newFakeGitHub(t)
+		o2.users["neo"] = discordUser(1, "Neo", "neo@example.test", true)
+		gh.users["neo"] = ghFake{ID: 1, Login: "neo", Email: "neo@example.test", Verified: true}
+		root.do("POST", "/api/admin/providers", o2.body("disco", nil)).want(t, 201, "")
+		root.do("POST", "/api/admin/providers", gh.body("gh", nil)).want(t, 201, "")
+		root.do("POST", "/api/admin/providers", idp.providerBody("corp", obj{"enabled": true})).want(t, 201, "")
+		root.do("POST", "/api/admin/providers", campus.body(samlSlug, nil)).want(t, 201, "")
+		campus.learn(t, root, samlSlug)
+		f.admB.do("POST", providersPath(f.tenB), own.body("acme-campus", obj{"enabled": true})).want(t, 201, "")
+		own.learn(t, f.admB, "acme-campus")
+
+		// Each gives what the provider's answer is, for the tab to bring.
+		visit := func(who string) func(*sheet, string) func() result {
+			return func(s *sheet, to string) func() result {
+				hc := anyTLSClient()
+				hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+				resp, err := hc.Get(to + "&user=" + who)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				u, err := url.Parse(resp.Header.Get("Location"))
+				if err != nil || u.Query().Get("code") == "" {
+					t.Fatalf("%v %v", u, err)
+				}
+				return func() result { return s.do("GET", u.RequestURI(), nil, "Sec-Fetch-Site", "cross-site") }
+			}
+		}
+		post := func(campus *fakeSAML, slug string) func(*sheet, string) func() result {
+			return func(s *sheet, to string) func() result {
+				campus.reset()
+				campus.setSession(func(x *crewjamsaml.Session) {
+					x.NameID, x.Index = "ann", "idx-1"
+					x.CustomAttributes = []crewjamsaml.Attribute{samlAttr("mail", "ann@example.test"), samlAttr("displayName", "Ann"), samlAttr("uid", "ann")}
+				})
+				rec := httptest.NewRecorder()
+				campus.idp.ServeSSO(rec, httptest.NewRequest("GET", to, nil))
+				response, relay := formFields(t, rec.Body.String())
+				return func() result { return s.postACS(slug, response, relay, s.cookies["__Secure-petalbook_samlapp_"+slug]) }
+			}
+		}
+		tabs := 0
+		for slug, at := range map[string]func(*sheet, string) func() result{
+			"corp": visit("alice"), "acme-sso": visit("alice"), "disco": visit("neo"), "gh": visit("neo"), samlSlug: post(campus, samlSlug), "acme-campus": post(own, "acme-campus"),
+		} {
+			begin := func() (*client, *sheet, func() result) {
+				a.clock.Advance(time.Since(a.clock.Now())) // SAML's requests are read with the real time
+				c := a.beginApp(t, desktopApp())
+				s := newTab(t, a, c, slug)
+				tabs++
+				s.ip = fmt.Sprintf("203.0.113.%d", tabs) // each address may start a few
+				return c, s, at(s, s.allowed(t))
+			}
+			_, s, bring := begin()
+			if q := deskBack(t, s.state, bring().resp.Header.Get("Location")); q.Get("code") == "" {
+				t.Errorf("%s: %v", slug, q)
+			}
+
+			_, _, bring = begin()
+			a.clock.Advance(11 * time.Minute)
+			isOver(t, slug+", too late", bring())
+
+			// The app asked again since, in the same browser: the older tab is foreign to it.
+			c, s, bring := begin()
+			again := newTab(t, a, c, slug)
+			again.cookies = s.cookies
+			again.allowed(t)
+			isOver(t, slug+", the older of two", bring())
+
+			// In another browser of the person, the attempt is known and the tab is not.
+			c, _, bring = begin()
+			newTab(t, a, c, slug).allowed(t)
+			isOver(t, slug+", asked again elsewhere", bring())
+		}
+		// The cookie does not say where to go.
+		c := a.newClient("")
+		c.cookies["__Host-petalbook_oidc_app"] = &http.Cookie{Name: "__Host-petalbook_oidc_app", Value: "evil.x"}
+		isOver(t, "a made-up cookie", c.do("GET", "/api/auth/oidc/corp/callback?code=x&state=y", nil))
+	})
+}
+
+// The single sign-on of an organization with an address of its own is asked, and asks, there.
+func TestTheQuestionOnTheAddressOfAnOrganization(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	o := oauthProviders()
+	o.hostBase = orgBase
+	eachAccounts(t, o, func(t *testing.T, a *acc) {
+		newProofFx(t, a, idp)
+		idp.idp.RedirectURIs = append(idp.idp.RedirectURIs, "https://"+acmeHost+"/api/auth/oidc/acme-sso/callback")
+		c := a.beginApp(t, desktopApp())
+		s := newTab(t, a, c, "acme-sso")
+		if r := s.open(); r.code != 302 || r.resp.Header.Get("Location") != "https://"+acmeHost+"/oauth/authorize?"+s.p.Encode() || len(r.resp.Cookies()) > 0 {
+			t.Fatalf("%d %s", r.code, r.resp.Header.Get("Location"))
+		}
+		s.host = acmeHost
+		form := s.question(t)
+		if r := s.answers(form, "Origin", "https://"+globexHost, "Sec-Fetch-Site", "same-site"); r.code != 403 {
+			t.Fatalf("another organization's page answered: %d", r.code)
+		}
+		to := onward(t, s.answers(form, "Origin", "https://"+acmeHost))
+		loc, _ := finish(t, s.client, s.answer(t, idp, to, "alice"))
+		if q := deskBack(t, s.state, loc); q.Get("code") == "" {
+			t.Fatal(q)
+		}
+	})
+}
+
+// What a device that is signed in asks a provider for is asked of the person too, and keeps
+// what it required before.
+func TestADesktopLinksAndProves(t *testing.T) {
+	t.Parallel()
+	idp := proofIDP(t)
+	eachAccounts(t, oauthProviders(), func(t *testing.T, a *acc) {
+		f := newProofFx(t, a, idp)
+		f.identity(t, f.own, "duo", "sub-alice")
+		c := a.beginApp(t, desktopApp())
+		c.do("POST", "/api/login", good("duo")).want(t, 200, "")
+		p := appOf(t, a, c.do("POST", "/api/app/signin/finish", obj{}).want(t, 200, ""))
+		asks := func(more obj) *client {
+			in := desktopApp()
+			for k, v := range more {
+				in[k] = v
+			}
+			b := p.ask("POST", "/api/app/signin", in).want(t, 200, "").body
+			c := a.newClient("")
+			c.headers[signinHeader], c.attempt = b["secret"].(string), b["attempt"].(string)
+			return c
+		}
+		run := func(c *client, slug, who string) result {
+			s := newTab(t, a, c, slug)
+			loc, _ := finish(t, s.client, s.answer(t, idp, s.allowed(t), who))
+			return s.give(c, deskBack(t, s.state, loc))
+		}
+		for _, more := range []obj{{}, {"tenant": f.tenB}} {
+			if r := run(asks(more), "acme-sso", "dana"); r.code != 409 || r.body["code"] != "different_account" {
+				t.Errorf("%v, another person: %d %s", more, r.code, r.raw)
+			}
+			run(asks(more), "acme-sso", "alice").want(t, 204, "")
+		}
+		link := p.pageOf(t).do("POST", "/api/account/links/"+f.cOwn+"/start", obj{"purpose": "signin"}).want(t, 200, "").body["link"].(string)
+		run(asks(obj{"link": link}), "beta-sso", "alice").want(t, 204, "")
+		if n := a.countRows(t, "SELECT COUNT(*) FROM linked_accounts WHERE user_id = '"+f.duoID+"'"); n != 2 {
+			t.Fatalf("%d links", n)
+		}
+	})
+}

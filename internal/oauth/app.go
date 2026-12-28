@@ -82,9 +82,11 @@ func (s *Service) platformOf(clientID string) (string, bool) {
 }
 
 // AppRequest is an authorization request of an app: the sign-in with a provider that it
-// shows in a sheet of the system.
+// shows in a sheet of the system, or in the browser of a desktop.
 type AppRequest struct {
 	Platform, State, Challenge string
+	// Redirect is where the answer goes, checked for the platform.
+	Redirect string
 }
 
 // AppRequestOf judges the parameters of GET /oauth/authorize that make a request an app's.
@@ -94,11 +96,11 @@ func (s *Service) AppRequestOf(q url.Values, has func(platform string) bool) (r 
 	if !app {
 		return r, false, nil
 	}
-	r = AppRequest{platform, q.Get("state"), q.Get("code_challenge")}
+	r = AppRequest{platform, q.Get("state"), q.Get("code_challenge"), q.Get("redirect_uri")}
 	switch {
 	case !has(platform):
 		return r, true, &Problem{Status: http.StatusBadRequest, why: reasonClient, err: errUnknownClient}
-	case len(q["redirect_uri"]) != 1 || q.Get("redirect_uri") != s.appCallback(platform):
+	case len(q["redirect_uri"]) != 1 || !s.appRedirect(platform, r.Redirect):
 		return r, true, &Problem{Status: http.StatusBadRequest, why: reasonRedirect}
 	case q.Get("response_type") != "code":
 		return r, true, badRequest(http.StatusBadRequest, "unsupported_response_type", "response_type must be code")
@@ -112,18 +114,37 @@ func (s *Service) AppRequestOf(q url.Values, has func(platform string) bool) (r 
 	return r, true, nil
 }
 
-// AppProblem is a request of an app whose attempt is not there.
+// AppProblem is a request, or an answer of a provider, for an attempt of an app that is
+// not there.
 func AppProblem() *Problem {
-	return badRequest(http.StatusBadRequest, "invalid_request", "this sign-in has ended; start again in the app")
+	return &Problem{Status: http.StatusBadRequest, why: reasonEnded}
+}
+
+// appRedirect says whether an answer for the app of the platform may go to the address.
+func (s *Service) appRedirect(platform, uri string) bool {
+	if platform == apphost.Desktop {
+		return apphost.DesktopRedirect(uri)
+	}
+	return uri == s.appCallback(platform)
 }
 
 func (s *Service) appCallback(platform string) string {
 	return s.issuer + apphost.PathCallback + platform
 }
 
-// AppAnswer is the address that ends the sheet of an app.
-func (s *Service) AppAnswer(platform, state string, params url.Values) string {
-	return s.callback(s.appCallback(platform), state, params)
+// AppAnswer is the address that ends the sheet of an app: redirect is AppRequest's.
+func (s *Service) AppAnswer(redirect, state string, params url.Values) string {
+	return s.callback(redirect, state, params)
+}
+
+// AppLost is the address that ends the sheet of a phone when its attempt is not known any
+// more. "" for every other platform: where a desktop listened went with its attempt, and
+// what a request says of it is not taken.
+func (s *Service) AppLost(platform string) string {
+	if platform != apphost.IOS && platform != apphost.Android {
+		return ""
+	}
+	return s.callback(s.appCallback(platform), "", url.Values{"error": {"expired"}})
 }
 
 // AppVerifies says whether the verifier is that of the challenge.

@@ -94,6 +94,7 @@ func (s *server) mountOAuth(mux *http.ServeMux) {
 			mcp.ServeHTTP(w, r)
 		}
 	})
+	mux.HandleFunc("POST "+oauth.PathAuthorize, s.appAsked)
 }
 
 // oauthAuthorize is GET /oauth/authorize. The person must have a session; if

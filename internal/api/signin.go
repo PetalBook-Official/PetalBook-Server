@@ -13,6 +13,7 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
+	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/store"
 )
 
@@ -26,10 +27,10 @@ const samlSLOPattern = "/api/auth/saml/{slug}/slo"
 // form_post (Apple) posts the code.
 const oidcFormPostPattern = "/api/auth/oidc/{slug}/callback"
 
-// formRoute says whether a route ("METHOD pattern") takes a form an identity
-// provider posts, not JSON.
+// formRoute says whether a route ("METHOD pattern") takes a form, which an identity
+// provider or a page of the server's own posts, not JSON.
 func formRoute(route string) bool {
-	return route == "POST "+samlACSPattern || route == "POST "+samlSLOPattern || route == "POST "+oidcFormPostPattern || route == "POST "+handoffPath
+	return route == "POST "+samlACSPattern || route == "POST "+samlSLOPattern || route == "POST "+oidcFormPostPattern || route == "POST "+handoffPath || route == "POST "+oauth.PathAuthorize
 }
 
 // heldAllowed are the routes a held session may still use, by what it waits
@@ -380,7 +381,12 @@ func (s *server) finishOutcome(c *call, out auth.Outcome) {
 		s.startSession(c, out.Session)
 	}
 	if out.Lost != "" {
-		out.Redirect = s.oauth.AppAnswer(out.Lost, "", url.Values{"error": {"expired"}})
+		out.Redirect = s.oauth.AppLost(out.Lost)
+	}
+	if out.Redirect == "" {
+		c.w.Header().Set("Referrer-Policy", "no-referrer")
+		s.oauth.WriteProblem(c.w, c.r, oauth.AppProblem())
+		return
 	}
 	http.Redirect(c.w, c.r, out.Redirect, http.StatusSeeOther)
 }

@@ -354,6 +354,10 @@ type BeginResult struct {
 	// Binding is set too for a SAML link: the host-only cookie that ties the
 	// attempt to the signed-in browser.
 	Binding *http.Cookie
+	// Name is what the provider is called. Asks says, of an attempt with AppBegin.Ask, that
+	// the provider asks the person; else the caller has to, before the browser goes to URL.
+	Name string
+	Asks bool
 }
 
 func (s *Service) ssoCookie(binding string) *http.Cookie {
@@ -414,6 +418,19 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 	if rt == nil || rt.row.Kind != kind {
 		return nil, errf(NotFound, "Single sign-on is not configured.")
 	}
+	res, err := s.ssoBegin(ctx, rt, p, ip)
+	if err != nil {
+		return nil, err
+	}
+	res.Name = rt.row.Name
+	if p.App != nil && p.App.Ask {
+		res.URL, res.Asks = asking(res.URL)
+	}
+	return res, nil
+}
+
+func (s *Service) ssoBegin(ctx context.Context, rt *providerRT, p BeginParams, ip string) (*BeginResult, error) {
+	kind := rt.row.Kind
 	e, err := s.attemptOf(ctx, rt, p, ip)
 	if err != nil {
 		return nil, err
@@ -590,8 +607,9 @@ func (s *Service) attemptOf(ctx context.Context, rt *providerRT, p BeginParams, 
 
 // --- finishing -------------------------------------------------------------------
 
-// Outcome is how a callback ends: always a redirect.
+// Outcome is how a callback ends: a redirect, but for the attempt of an app that is over.
 type Outcome struct {
+	// Redirect is "" when nobody waits for the answer (AppFlow).
 	Redirect string
 	// Code is why it failed, as Redirect says it; "" when it did not.
 	Code string
@@ -862,6 +880,8 @@ func (s *Service) samlComplete(ctx context.Context, slug string, r *http.Request
 		if platform, binding, _ := strings.Cut(ck.Value, "."); ctEqual(binding, relay) {
 			cookieVal, lost = binding, platform
 			clear[0] = s.samlAppCookie(slug, "", -1)
+		} else if cookieVal == "" {
+			lost = platform // of an app that asked again since: SSOAttemptOf says the same
 		}
 	}
 	if off && cookieVal == "" {
@@ -878,7 +898,9 @@ func (s *Service) samlComplete(ctx context.Context, slug string, r *http.Request
 	case cookieVal != "" || relay != "":
 		var res takeResult
 		if cookieVal == "" {
-			return s.ssoFail(KindSAML, slug, "", "expired", ip)
+			out := s.ssoFail(KindSAML, slug, "", "expired", ip)
+			out.Lost = lost
+			return out
 		}
 		e, res = s.pending.take(cookieVal, relay)
 		switch res {
