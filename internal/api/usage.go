@@ -141,6 +141,42 @@ func (s *server) accountUsage(c *call) {
 	}{usageOfResp{row.Spaces, lim.Spaces}, bytesUsageResp{row.Bytes, row.Assets, lim.Bytes}, usageOfResp{row.Pages, lim.Pages}, measuredAt(row.Measured), notices})
 }
 
+// maxUsageSpaces bounds the answer of accountUsageSpaces: the largest ones.
+const maxUsageSpaces = 1000
+
+type spaceUseResp struct {
+	Space string `json:"space"`
+	Name  string `json:"name"`
+	// Bytes is null until the space has been measured.
+	Bytes  *int64 `json:"bytes"`
+	Assets int64  `json:"assets"`
+	Pages  int64  `json:"pages"`
+	// Location says where the space is stored; only "server" and "site" count,
+	// and the others have 0 bytes here.
+	Location string `json:"location"`
+}
+
+// accountUsageSpaces is GET /api/account/usage/spaces: the spaces the caller's
+// own numbers are made of, the largest first.
+func (s *server) accountUsageSpaces(c *call) {
+	rows, more, err := store.SpacesCountedFor(c.r.Context(), s.opt.Store.Q(), store.InTenant(c.tenant()), c.user().ID, maxUsageSpaces)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	items := make([]spaceUseResp, len(rows))
+	for i, r := range rows {
+		items[i] = spaceUseResp{Space: r.ID, Name: r.Name, Assets: r.Assets, Pages: r.Pages, Location: r.Location}
+		if r.Measured || !store.LocationCounts(r.Location) {
+			items[i].Bytes = &r.Bytes
+		}
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Items []spaceUseResp `json:"items"`
+		More  bool           `json:"more"`
+	}{items, more})
+}
+
 func usedOf(u store.Usage, k string) int64 {
 	switch k {
 	case quota.Spaces:

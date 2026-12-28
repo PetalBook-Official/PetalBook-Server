@@ -70,6 +70,54 @@ func TestAccountUsageIsTheCallersOwnNumbers(t *testing.T) {
 	})
 }
 
+// The spaces behind those numbers: the caller's own, in the tenant they act in, and
+// nobody else's, however they reach them.
+func TestAccountUsageSpacesAreTheCallersOwn(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		list := func(c *client) []any {
+			t.Helper()
+			r := c.do("GET", "/api/account/usage/spaces", nil).want(t, 200, "")
+			if r.body["more"] != false {
+				t.Fatalf("%s", r.raw)
+			}
+			return r.body["items"].([]any)
+		}
+		// An editor of A's space: it counts for its owner, not for them.
+		if l := list(f.memA); len(l) != 0 {
+			t.Fatalf("%v", l)
+		}
+		small := f.memA.do("POST", "/api/spaces", map[string]any{"name": "Small"}).want(t, 201, "").body["id"].(string)
+		large := f.memA.do("POST", "/api/spaces", map[string]any{"name": "Large"}).want(t, 201, "").body["id"].(string)
+		if l := list(f.memA); len(l) != 2 || l[0].(map[string]any)["bytes"] != nil {
+			t.Fatalf("not measured yet: %v", l)
+		}
+		addPages(t, f.memA, large, 5)
+		f.measure(t, f.admA, small)
+		f.measure(t, f.admA, large)
+		l := list(f.memA)
+		first, second := l[0].(map[string]any), l[1].(map[string]any)
+		if first["space"] != large || first["name"] != "Large" || first["pages"] != float64(5) || first["assets"] != float64(0) || first["location"] != "server" || second["space"] != small {
+			t.Fatalf("%v", l)
+		}
+		if sum := first["bytes"].(float64) + second["bytes"].(float64); sum != usedOf(t, usageOf(t, f.memA), "bytes") {
+			t.Fatalf("%v is not the person's own number", sum)
+		}
+		// The administrator of the same tenant, and the person of both: their own.
+		for _, it := range list(f.admA) {
+			if id := it.(map[string]any)["space"]; id == small || id == large {
+				t.Fatalf("a member's space in the administrator's list: %v", it)
+			}
+		}
+		if l := list(f.dualB); len(l) != 0 {
+			t.Fatalf("%v", l)
+		}
+		f.tokA.do("GET", "/api/account/usage/spaces", nil).want(t, 403, "token_scope")
+		a.newClient("").do("GET", "/api/account/usage/spaces", nil).want(t, 401, "")
+	})
+}
+
 // The limit on spaces is a layered setting: the site's, a tenant's own, and a
 // person's own on top; it is the one quota that is refused, with what ran out.
 func TestTheSpaceLimitIsLayeredAndRefused(t *testing.T) {
