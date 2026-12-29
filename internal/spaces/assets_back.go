@@ -122,7 +122,10 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 	if m.moveActive(ctx, row) {
 		return nil, false, assetsConflict("The attachments are being moved already.")
 	}
-	m.settleMove(ctx, h, row)
+	// The job of this move takes the place of the one that tells.
+	if err := m.settleMove(ctx, h.Space, row); err != nil {
+		return nil, false, err
+	}
 	if row.MovedBack() {
 		return m.assetsView(ctx, h, row), false, nil
 	}

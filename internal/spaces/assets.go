@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -715,7 +716,7 @@ func (m *Manager) AssetsRemote(ctx context.Context, h *Handle) (*AssetsView, err
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), h.Info.ID, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
 		if sb, berr := m.bucketPlacement(ctx, h.Info.ID); berr == nil && sb != nil {
-			m.settleBucketMove(ctx, h, sb)
+			_ = m.settleBucketMove(ctx, h.Space, sb)
 			return m.bucketView2(ctx, sb), nil // in the bucket (or moved back from it): the last move is shown
 		}
 		return nil, ErrNoAssets
@@ -723,7 +724,7 @@ func (m *Manager) AssetsRemote(ctx context.Context, h *Handle) (*AssetsView, err
 	if err != nil {
 		return nil, err
 	}
-	m.settleMove(ctx, h, row)
+	_ = m.settleMove(ctx, h.Space, row)
 	return m.assetsView(ctx, h, row), nil
 }
 
@@ -1249,22 +1250,26 @@ func (m *Manager) closeAssetRepos() {
 //
 //   - A move is not under way (until it ends, the space's own assets/ is the
 //     only complete copy in one place).
-//   - After a move, assets/ of the clone holds no file: what is in it is
-//     ignored by Git, so no check of the clone would see it, and it would go.
+//   - assets/ of the clone holds no file that the space's history lacks. After a
+//     move out what is in it is ignored by Git, so no check of the clone would
+//     see it, and it would go. The disk is asked, not the record of the move,
+//     which may not know yet that its switch landed.
 //   - Nothing is being pushed to the attachment repository, no upload of an
 //     earlier run is left, and its remote can be reached.
 func (m *Manager) verifyAssets(ctx context.Context, id, root string) error {
 	if m.single != nil {
 		return nil
 	}
+	if only, err := assetsOnlyHere(ctx, gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe}), root); err != nil {
+		return busyf("assets/ of the clone could not be looked at: %v.", gitstore.Scrub(err.Error()))
+	} else if only {
+		return busyf("assets/ of the clone still has files that are not in the repository's history.")
+	}
 	if sb := m.bucketActive(ctx, id); sb != nil {
 		// The bucket takes writes before it answers them: nothing is pending. A move
-		// under way, or a clone whose assets/ the bucket was to replace, is not let go.
+		// under way is not let go.
 		if m.moveActive(ctx, bucketRow(sb)) {
 			return busyf("Its attachments are being moved into the bucket.")
-		}
-		if sb.Used == store.AssetsMoved && localAssetFiles(root, 1) > 0 {
-			return busyf("assets/ of the clone still has files that are not in the repository's history.")
 		}
 		return nil
 	}
@@ -1280,11 +1285,6 @@ func (m *Manager) verifyAssets(ctx context.Context, id, root string) error {
 	}
 	if row.State != store.RemoteOK {
 		return busyf("Its attachment repository is %s, so what it holds cannot be checked against it.", row.State)
-	}
-	if row.Moved() {
-		if n := localAssetFiles(root, 1); n > 0 {
-			return busyf("assets/ of the clone still has files that are not in the repository's history.")
-		}
 	}
 	repo, _, err := m.assetRepo(ctx, id)
 	if err != nil {
@@ -1303,19 +1303,36 @@ func (m *Manager) verifyAssets(ctx context.Context, id, root string) error {
 	return nil
 }
 
-// localAssetFiles counts the files below assets/ of a clone, up to limit.
-func localAssetFiles(root string, limit int) int {
-	n := 0
-	filepath.WalkDir(filepath.Join(root, space.AssetsDir), func(p string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			n++
-			if n >= limit {
-				return filepath.SkipAll
-			}
+// assetsOnlyHere reports whether assets/ of a clone has a file that its HEAD
+// lacks, ignored by Git or not. What cannot be read is an error: it may be one.
+func assetsOnlyHere(ctx context.Context, repo *gitstore.Repo, root string) (bool, error) {
+	var files []string
+	err := filepath.WalkDir(filepath.Join(root, space.AssetsDir), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
 		}
-		return nil
+		if n := d.Name(); d.Type().IsRegular() && strings.HasPrefix(n, ".") && strings.Contains(n, gitstore.TempMark) {
+			return nil // half of a write a stop cut short: never content (see KeepTree)
+		}
+		rel, err := filepath.Rel(root, p)
+		files = append(files, filepath.ToSlash(rel))
+		return err
 	})
-	return n
+	if errors.Is(err, fs.ErrNotExist) && len(files) == 0 {
+		return false, nil
+	}
+	if err != nil || len(files) == 0 {
+		return false, err
+	}
+	es, err := repo.ListTreeUnder(ctx, repo.Head(ctx), space.AssetsDir)
+	if err != nil {
+		return false, err
+	}
+	has := make(map[string]bool, len(es))
+	for _, e := range es {
+		has[e.Path] = true
+	}
+	return slices.ContainsFunc(files, func(rel string) bool { return !has[rel] }), nil
 }
 
 // ConnectAssetsSync connects the attachment repository to a repository on a

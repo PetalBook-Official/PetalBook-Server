@@ -122,7 +122,7 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 		if m.moveActive(ctx, bucketRow(cur)) {
 			return nil, false, assetsConflict("The attachments are being moved already.")
 		}
-		m.settleBucketMove(ctx, h, cur)
+		_ = m.settleBucketMove(ctx, h.Space, cur)
 		if cur.Used == store.AssetsMoved {
 			return m.bucketView2(ctx, cur), false, nil
 		}
@@ -201,10 +201,11 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 }
 
 // settleBucketMove is settleMove for a space in the bucket.
-func (m *Manager) settleBucketMove(ctx context.Context, h *Handle, sb *store.SpaceBucket) {
+func (m *Manager) settleBucketMove(ctx context.Context, sp *space.Space, sb *store.SpaceBucket) error {
 	row := bucketRow(sb)
-	m.settleMove(ctx, h, row)
+	err := m.settleMove(ctx, sp, row)
 	sb.Used = row.Used
+	return err
 }
 
 // bucketView2 is how the space's attachments in the bucket are shown in the
@@ -245,7 +246,9 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	if m.moveActive(ctx, bucketRow(sb)) {
 		return nil, false, assetsConflict("The attachments are being moved already.")
 	}
-	m.settleBucketMove(ctx, h, sb)
+	if err := m.settleBucketMove(ctx, h.Space, sb); err != nil {
+		return nil, false, err
+	}
 	if !sb.Active() {
 		return m.bucketView2(ctx, sb), false, nil
 	}
