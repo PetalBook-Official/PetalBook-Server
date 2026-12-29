@@ -300,6 +300,13 @@ func near(used int64, limit *int64) bool {
 	return limit != nil && *limit > 0 && used <= *limit && used*10 >= *limit*8
 }
 
+// full says a row has all the spaces its limit allows and none over it. Spaces
+// are few and made one at a time, so a share of the limit says nothing: at a
+// limit of 3 it would be told at the third, and that is what is told.
+func full(used int64, limit *int64) bool {
+	return limit != nil && *limit > 0 && used == *limit
+}
+
 // OverPerson lists the quotas a person's row is over.
 func OverPerson(u store.Usage, l Person) []string {
 	var out []string
@@ -315,10 +322,10 @@ func OverPerson(u store.Usage, l Person) []string {
 	return out
 }
 
-// NearPerson lists the quotas a person's row is near (see near).
+// NearPerson lists the quotas a person's row is near (see near; full for spaces).
 func NearPerson(u store.Usage, l Person) []string {
 	var out []string
-	if near(u.Spaces, l.Spaces) {
+	if full(u.Spaces, l.Spaces) {
 		out = append(out, Spaces)
 	}
 	if near(u.Bytes, l.Bytes) {
@@ -330,13 +337,13 @@ func NearPerson(u store.Usage, l Person) []string {
 	return out
 }
 
-// NearTenant lists the quotas a tenant's row is near.
+// NearTenant lists the quotas a tenant's row is near (see near; full for spaces).
 func NearTenant(u store.Usage, l Tenant) []string {
 	var out []string
 	if near(u.People, l.People) {
 		out = append(out, People)
 	}
-	if near(u.Spaces, l.Spaces) {
+	if full(u.Spaces, l.Spaces) {
 		out = append(out, Spaces)
 	}
 	if near(u.Bytes, l.Bytes) {

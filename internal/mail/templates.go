@@ -77,7 +77,7 @@ const (
 	// of opens that needed a restore, Vars.Seconds the p95 of the waits).
 	KindStorageWaitsAlert = "storage_waits_alert"
 	// KindQuotaNear tells a person, or an organisation's administrators, that
-	// usage first came to 80 % of a limit; KindQuotaOver that it first went over
+	// usage first came to 80 % of a limit (for spaces: all of them); KindQuotaOver that it first went over
 	// one (Vars.Quota, Scope, Limit, Used, Org). Notices without a link.
 	KindQuotaNear = "quota_near"
 	KindQuotaOver = "quota_over"

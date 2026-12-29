@@ -312,6 +312,9 @@ func TestTheNoticesOfALimitSayWhatAndHaveNoLink(t *testing.T) {
 				if m.Subject == "" || strings.Contains(m.Text, "https://") || strings.Contains(m.Text, "%!") {
 					t.Fatalf("%s %s %+v: %q %q", kind, lang, v, m.Subject, m.Text)
 				}
+				if strings.Contains(m.Text, "%") || strings.Contains(m.Text, "spaces of") {
+					t.Fatalf("%s %s: %q", kind, lang, m.Text)
+				}
 				if v.Quota == "bytes" && !strings.Contains(m.Text, "5.0 MiB") {
 					t.Fatalf("%s %s: the limit is not in %q", kind, lang, m.Text)
 				}
