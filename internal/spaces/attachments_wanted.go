@@ -95,8 +95,8 @@ func (m *Manager) zipWanted(ctx context.Context, zw *zip.Writer, retry *space.Re
 
 // recycledAssets says which attachments the archive of a recycled space lacks:
 // those kept outside the space's files are not fetched for it. missing is how many,
-// 0 when that is not known (a repository's).
-func (m *Manager) recycledAssets(ctx context.Context, spaceID, assetsURL string) (lacks []export.Lack, missing int) {
+// 0 when that is not known (a repository's). Those in out are not told of.
+func (m *Manager) recycledAssets(ctx context.Context, spaceID, assetsURL string, out withheld) (lacks []export.Lack, missing int) {
 	if assetsURL != "" {
 		return []export.Lack{{Code: export.LackRecycledRepository}}, 0
 	}
@@ -106,7 +106,9 @@ func (m *Manager) recycledAssets(ctx context.Context, spaceID, assetsURL string)
 		return []export.Lack{{Code: export.LackBucketList}}, 0
 	}
 	for _, o := range objs {
-		lacks = append(lacks, export.Lack{Code: export.LackRecycledBucket, Path: "assets/" + o.Path})
+		if rel := path.Join(space.AssetsDir, o.Path); !out.has(rel) {
+			lacks = append(lacks, export.Lack{Code: export.LackRecycledBucket, Path: rel})
+		}
 	}
 	return lacks, len(lacks)
 }
