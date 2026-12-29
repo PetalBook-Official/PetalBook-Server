@@ -391,21 +391,21 @@
     "bytes": {
       "subject": "Close to the limit of storage on {site}",
       "title": "Close to the limit of storage",
-      "paragraphPerson": "On {site}, you use {used} of the {limit} of storage allowed (80 % or more).",
-      "paragraphTenant": "On {site}, the organization {org} uses {used} of the {limit} of storage allowed (80 % or more)."
+      "paragraphPerson": "On {site}, you use {used} of the {limit} of storage allowed.",
+      "paragraphTenant": "On {site}, the organization {org} uses {used} of the {limit} of storage allowed."
     },
     "pages": {
       "subject": "Close to the limit of pages on {site}",
       "title": "Close to the limit of pages",
-      "paragraphPerson": "On {site}, you use {used} of the {limit} of pages allowed (80 % or more).",
-      "paragraphTenant": "On {site}, the organization {org} uses {used} of the {limit} of pages allowed (80 % or more)."
+      "paragraphPerson": "On {site}, you have {used}. The limit is {limit}.",
+      "paragraphTenant": "On {site}, the organization {org} has {used}. The limit is {limit}."
     },
     "spaces": {
-      "subject": "Close to the limit of spaces on {site}",
-      "title": "Close to the limit of spaces",
-      "paragraphPerson": "On {site}, you use {used} of the {limit} of spaces allowed (80 % or more).",
-      "paragraphTenant": "On {site}, the organization {org} uses {used} of the {limit} of spaces allowed (80 % or more).",
-      "next": "No new space can be made until some is deleted or the limit is raised."
+      "subject": "Limit of spaces reached on {site}",
+      "title": "Limit of spaces reached",
+      "paragraphPerson": "On {site}, you have {used}, which is the limit.",
+      "paragraphTenant": "On {site}, the organization {org} has {used}, which is the limit.",
+      "next": "To make a new space, delete one first or ask an administrator to raise the limit."
     },
     "person": {
       "next": "Over the limit, your spaces become read only: they can be read, and pages and attachments deleted, but nothing can be saved or added. Free some room, or ask an administrator for more."
@@ -424,15 +424,15 @@
     "pages": {
       "subject": "Over the limit of pages on {site}",
       "title": "Over the limit of pages",
-      "paragraphPerson": "On {site}, you use {used}, over the {limit} of pages allowed.",
-      "paragraphTenant": "On {site}, the organization {org} uses {used}, over the {limit} of pages allowed."
+      "paragraphPerson": "On {site}, you have {used}. The limit is {limit}.",
+      "paragraphTenant": "On {site}, the organization {org} has {used}. The limit is {limit}."
     },
     "spaces": {
       "subject": "Over the limit of spaces on {site}",
       "title": "Over the limit of spaces",
-      "paragraphPerson": "On {site}, you use {used}, over the {limit} of spaces allowed.",
-      "paragraphTenant": "On {site}, the organization {org} uses {used}, over the {limit} of spaces allowed.",
-      "next": "No new space can be made until some is deleted or the limit is raised."
+      "paragraphPerson": "On {site}, you have {used}. The limit is {limit}.",
+      "paragraphTenant": "On {site}, the organization {org} has {used}. The limit is {limit}.",
+      "next": "To make a new space, delete one first or ask an administrator to raise the limit."
     },
     "next": "Until it is under the limit again, the spaces that count toward it are read only: they can be read, and pages and attachments deleted, but nothing can be saved or added. Delete what is not needed, move a space to your own storage, or ask an administrator for more room."
   },

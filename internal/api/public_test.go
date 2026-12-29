@@ -716,8 +716,14 @@ func TestThePublishStoreIsMadeAgainFromTheSpace(t *testing.T) {
 		if err := removeAllPublished(a, tm.sid); err != nil {
 			t.Fatal(err)
 		}
-		a.wantPage(t, "/p/handbook/welcome", 404)
-		// Any change of the space brings it back.
+		// A reader's request finds it empty and has it made again (its own answer may come before or after that).
+		a.page("/p/handbook/welcome")
+		a.h.WaitPublic()
+		a.wantPage(t, "/p/handbook/welcome", 200)
+		if err := removeAllPublished(a, tm.sid); err != nil {
+			t.Fatal(err)
+		}
+		// So does any change of the space.
 		tm.owner.do("PUT", "/api/spaces/"+tm.sid+"/pages/"+id, map[string]any{"meta": map[string]any{"title": "Welcome"}, "body": "words again", "baseRev": tm.owner.do("GET", "/api/spaces/"+tm.sid+"/pages/"+id, nil).body["rev"]}).want(t, 200, "")
 		a.h.WaitPublic()
 		if !strings.Contains(a.wantPage(t, "/p/handbook/welcome", 200), "words again") {
