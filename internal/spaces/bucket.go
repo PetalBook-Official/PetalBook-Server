@@ -464,7 +464,7 @@ func (m *Manager) forgetBucketPlaced(id string) {
 // bucketRow is the space's row as the move code, written for an attachment
 // repository's row, reads it.
 func bucketRow(sb *store.SpaceBucket) *store.Remote {
-	return &store.Remote{SpaceID: sb.SpaceID, Role: store.RoleAssets, URL: "bucket", Used: sb.Used, JobID: sb.JobID}
+	return &store.Remote{SpaceID: sb.SpaceID, Role: store.RoleAssets, URL: "bucket", Provider: ViaBucket, Used: sb.Used, JobID: sb.JobID}
 }
 
 // bucketBytes is what the space's objects weigh, from the rows (0 for a space

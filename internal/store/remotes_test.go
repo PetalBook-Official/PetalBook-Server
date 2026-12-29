@@ -150,7 +150,13 @@ func TestRemotesAreKeyedBySpaceAndRole(t *testing.T) {
 		if err != nil || c.URL != link.URL || c.State != store.RemoteOK || c.Used != 0 || c.JobID != "" {
 			t.Fatalf("%+v %v", c, err)
 		}
-		if err := store.MarkAssetsMoved(ctx, q, "S1"); err != nil {
+		if err := store.MarkAssetsMoved(ctx, q, "S1", "J0"); err != nil { // a move before the last
+			t.Fatal(err)
+		}
+		if a, _ := store.GetRemote(ctx, q, "S1", store.RoleAssets); a.Moved() {
+			t.Fatal("an earlier move changed what the last one says")
+		}
+		if err := store.MarkAssetsMoved(ctx, q, "S1", "J1"); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.MarkAssetsUsed(ctx, q, "S1"); err != nil { // never undoes "moved"
@@ -194,10 +200,10 @@ func TestAnotherAttachmentRepositoryStartsUnused(t *testing.T) {
 		if err := store.PutRemote(ctx, q, a); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.MarkAssetsMoved(ctx, q, "S1"); err != nil {
+		if err := store.SetAssetsMoveJob(ctx, q, "S1", "J1"); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.SetAssetsMoveJob(ctx, q, "S1", "J1"); err != nil {
+		if err := store.MarkAssetsMoved(ctx, q, "S1", "J1"); err != nil {
 			t.Fatal(err)
 		}
 		a.URL = "https://example.test/b.git"
@@ -206,6 +212,39 @@ func TestAnotherAttachmentRepositoryStartsUnused(t *testing.T) {
 		}
 		if got, err := store.GetRemote(ctx, q, "S1", store.RoleAssets); err != nil || got.Used != store.AssetsUnused || got.JobID != "" || got.URL != a.URL {
 			t.Fatalf("%+v %v", got, err)
+		}
+	})
+}
+
+// A move that is found to have landed after another was asked for says nothing
+// about where the attachments are now.
+func TestOnlyTheLastMoveIntoTheBucketIsRecorded(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PlaceSpaceBucket(ctx, q, "S1", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetBucketMoveJob(ctx, q, "S1", "J2"); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			job        string
+			used, want int
+		}{{"J1", store.AssetsUnused, store.AssetsUnused}, {"J2", store.AssetsUnused, store.AssetsMoved}, {"J2", store.AssetsBack, store.AssetsBack}, {"", store.AssetsUsed, store.AssetsMoved}} {
+			if _, err := q.Exec(ctx, `UPDATE space_buckets SET used = ? WHERE space_id = 'S1'`, c.used); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.MarkBucketMoved(ctx, q, "S1", c.job); err != nil {
+				t.Fatal(err)
+			}
+			if sb, err := store.GetSpaceBucket(ctx, q, "S1"); err != nil || sb.Used != c.want {
+				t.Fatalf("%+v: %+v %v", c, sb, err)
+			}
 		}
 	})
 }

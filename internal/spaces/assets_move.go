@@ -322,8 +322,11 @@ func (m *Manager) moveView(ctx context.Context, row *store.Remote) *MoveView {
 // its switch was pushed (the answer was lost, and whether it landed could not
 // be checked): once the space's HEAD is past the switch there is nothing left
 // to move.
+//
+// row is the attachment repository's, or bucketRow.
 func (m *Manager) settleMove(ctx context.Context, h *Handle, row *store.Remote) {
-	if row.Moved() || m.moveRunning(h.Info.ID) {
+	// Moved back, the space has left the place whatever an earlier move says.
+	if row.Moved() || row.MovedBack() || m.moveRunning(h.Info.ID) {
 		return
 	}
 	j := m.moveJob(ctx, row)
@@ -333,15 +336,26 @@ func (m *Manager) settleMove(ctx context.Context, h *Handle, row *store.Remote) 
 	if ok, err := h.Space.AssetsSwitched(ctx); err != nil || !ok {
 		return
 	}
-	if err := store.MarkAssetsMoved(ctx, m.opt.Store.Q(), h.Info.ID); err != nil {
+	if err := markMoved(ctx, m.opt.Store.Q(), row); err != nil {
 		m.log.Warn("could not record a move of attachments whose switch landed", "space", h.Info.ID, "error", err)
 		return
 	}
-	if err := store.SetJobState(ctx, m.opt.Store.Q(), j.ID, j.State, store.JobDone, m.opt.Now()); err != nil && !errors.Is(err, store.ErrNotFound) {
+	// It ended when it did, not now that it is looked at: the time to the next
+	// move counts from there.
+	if err := store.SetJobState(ctx, m.opt.Store.Q(), j.ID, j.State, store.JobDone, j.Updated); err != nil && !errors.Is(err, store.ErrNotFound) {
 		m.log.Warn("could not record a move of attachments whose switch landed as done", "space", h.Info.ID, "job", j.ID, "error", err)
 	}
 	m.log.Info("a move of attachments that was taken for failed had landed; it is done", "space", h.Info.ID)
 	row.Used = store.AssetsMoved
+}
+
+// markMoved records that the move row names has landed, unless another was asked
+// for since the row was read.
+func markMoved(ctx context.Context, q store.Q, row *store.Remote) error {
+	if row.Provider == ViaBucket {
+		return store.MarkBucketMoved(ctx, q, row.SpaceID, row.JobID)
+	}
+	return store.MarkAssetsMoved(ctx, q, row.SpaceID, row.JobID)
 }
 
 // settleSwitch is the part of opening a space whose move is queued or running
@@ -825,7 +839,7 @@ func (m *Manager) doMove(ctx context.Context, id string, j *store.Job, prog *mov
 	// space's HEAD past the switch.
 	rctx := context.WithoutCancel(ctx)
 	for try := 0; ; try++ {
-		if err = store.MarkAssetsMoved(rctx, m.opt.Store.Q(), id); err == nil || try >= 2 {
+		if err = store.MarkAssetsMoved(rctx, m.opt.Store.Q(), id, ""); err == nil || try >= 2 {
 			break
 		}
 	}

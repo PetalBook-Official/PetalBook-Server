@@ -184,8 +184,10 @@ func MarkBucketUsed(ctx context.Context, q Q, spaceID string) error {
 }
 
 // MarkBucketMoved records that the space's own attachments were moved in.
-func MarkBucketMoved(ctx context.Context, q Q, spaceID string) error {
-	_, err := q.Exec(ctx, `UPDATE space_buckets SET used = ? WHERE space_id = ?`, AssetsMoved, spaceID)
+// With a job, only if that is still the space's last move and the space has not
+// left the bucket.
+func MarkBucketMoved(ctx context.Context, q Q, spaceID, jobID string) error {
+	_, err := q.Exec(ctx, `UPDATE space_buckets SET used = ? WHERE space_id = ? AND (? = '' OR (job_id = ? AND used <> ?))`, AssetsMoved, spaceID, jobID, jobID, AssetsBack)
 	return err
 }
 

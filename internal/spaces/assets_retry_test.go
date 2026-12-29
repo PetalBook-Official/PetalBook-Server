@@ -46,10 +46,17 @@ func (c *gateClock) options(o *jobs.Options) {
 	}
 }
 
-// pass moves the time past every wait there is.
+// pass moves the time past every wait there is. The job's row says that it waits
+// a moment before the runner does: a time that moved in between would leave the
+// runner waiting for good.
 func (c *gateClock) pass() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for end := time.Now().Add(10 * time.Second); len(c.due) == 0 && time.Now().Before(end); {
+		c.mu.Unlock()
+		time.Sleep(time.Millisecond)
+		c.mu.Lock()
+	}
 	c.ahead += 3 * time.Minute
 	for _, ch := range c.due {
 		ch <- time.Time{}
@@ -71,42 +78,50 @@ type retryMove struct {
 // eachRetryMove runs the test for both places and both databases.
 func eachRetryMove(t *testing.T, fn func(t *testing.T, f *retryMove)) {
 	t.Helper()
-	for _, to := range []string{"repository", "bucket"} {
+	for _, to := range []string{ToRepository, ToBucket} {
 		t.Run(to, func(t *testing.T) {
 			storetest.Each(t, func(t *testing.T, st *store.Store) {
-				f := &retryMove{clock: &gateClock{}}
-				var on atomic.Bool
-				f.mods = []func(*Options){bucketOptions, func(o *Options) {
-					o.AssetsHook = func(s string) error {
-						if on.Load() && f.hook != nil {
-							return f.hook(s)
-						}
-						return nil
-					}
-				}}
-				if to == "bucket" {
-					f.bucket = newBucketFixture(t, st, f.mods...)
-					f.assetFixture = f.bucket.assetFixture
-				} else {
-					f.assetFixture = newAssetFixture(t, st, f.mods...)
-				}
-				f.want = f.uploadBeforeMove()
-				if f.bucket == nil {
-					f.connectAssets()
-				}
-				f.restart()
-				t.Cleanup(func() { f.h.Release() })
-				on.Store(true)
-				fn(t, f)
+				fn(t, newRetryMove(t, st, to))
 			})
 		})
 	}
+}
+
+func newRetryMove(t *testing.T, st *store.Store, to string) *retryMove {
+	t.Helper()
+	f := &retryMove{clock: &gateClock{}}
+	var on atomic.Bool
+	f.mods = []func(*Options){bucketOptions, func(o *Options) {
+		o.AssetsHook = func(s string) error {
+			if on.Load() && f.hook != nil {
+				return f.hook(s)
+			}
+			return nil
+		}
+	}}
+	if to == ToBucket {
+		f.bucket = newBucketFixture(t, st, f.mods...)
+		f.assetFixture = f.bucket.assetFixture
+	} else {
+		f.assetFixture = newAssetFixture(t, st, f.mods...)
+	}
+	f.want = f.uploadBeforeMove()
+	if f.bucket == nil {
+		f.connectAssets()
+	}
+	f.restart()
+	t.Cleanup(func() { f.h.Release() })
+	on.Store(true)
+	return f
 }
 
 // restart stops the server and starts it again.
 func (f *retryMove) restart() {
 	f.t.Helper()
 	f.h.Release()
+	f.clock.mu.Lock()
+	f.clock.due = nil // the waits of the server that stops
+	f.clock.mu.Unlock()
 	f.rm.reopen(f.clock.options, f.mods...)
 	f.open()
 }

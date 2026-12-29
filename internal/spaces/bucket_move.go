@@ -122,6 +122,7 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 		if m.moveActive(ctx, bucketRow(cur)) {
 			return nil, false, assetsConflict("The attachments are being moved already.")
 		}
+		m.settleBucketMove(ctx, h, cur)
 		if cur.Used == store.AssetsMoved {
 			return m.bucketView2(ctx, cur), false, nil
 		}
@@ -199,6 +200,13 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 	return m.bucketView2(ctx, cur), true, nil
 }
 
+// settleBucketMove is settleMove for a space in the bucket.
+func (m *Manager) settleBucketMove(ctx context.Context, h *Handle, sb *store.SpaceBucket) {
+	row := bucketRow(sb)
+	m.settleMove(ctx, h, row)
+	sb.Used = row.Used
+}
+
 // bucketView2 is how the space's attachments in the bucket are shown in the
 // place of an attachment repository's Remote: no address, its state, and the
 // last move.
@@ -237,6 +245,7 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	if m.moveActive(ctx, bucketRow(sb)) {
 		return nil, false, assetsConflict("The attachments are being moved already.")
 	}
+	m.settleBucketMove(ctx, h, sb)
 	if !sb.Active() {
 		return m.bucketView2(ctx, sb), false, nil
 	}
@@ -443,7 +452,7 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, pro
 	_ = client
 	rctx := context.WithoutCancel(ctx)
 	for try := 0; ; try++ {
-		if err = store.MarkBucketMoved(rctx, m.opt.Store.Q(), id); err == nil || try >= 2 {
+		if err = store.MarkBucketMoved(rctx, m.opt.Store.Q(), id, ""); err == nil || try >= 2 {
 			break
 		}
 	}
