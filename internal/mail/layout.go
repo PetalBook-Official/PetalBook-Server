@@ -6,8 +6,9 @@ import (
 	"strings"
 )
 
-// The one design of the HTML part of every message: the logo and name above a card with the title, what the message
-// says, a code or a list, one button and small notes; below the card why it was sent and the site. Mail programs
+// The one design of the HTML part of every message: the logo and name, the title, what the message says,
+// a code or a list, one button and small notes; at the end why it was sent and the site. It has no ground of its own:
+// mail programs leave a margin around a message, and a coloured ground would stand in it as a square. Mail programs
 // keep little of a style sheet, so the layout is tables with inline styles and reads the same without the <style>
 // block (which only adds the dark colours and the narrow padding) and without pictures. Nothing is loaded from the
 // network: the logo is a part of the message. Every string is escaped here, and only http and https links are links.
@@ -29,8 +30,8 @@ const (
 
 	styleSheet = `:root{color-scheme:light dark;supported-color-schemes:light dark}
 a{text-decoration:none}
-@media (max-width:480px){.out{padding:20px 12px 28px!important}.card{padding:28px 24px!important}}
-@media (prefers-color-scheme:dark){.g{background:#0a0a0a!important}.card{background:#1a1a1a!important}.t{color:#f5f5f5!important}.m{color:#a3a3a3!important}.box{background:#262626!important}.b{background:#ef86a0!important}.b a{color:#1a0a10!important}.l{color:#ef86a0!important}}`
+@media (max-width:480px){.out{padding:16px 4px 24px!important}}
+@media (prefers-color-scheme:dark){.t{color:#f5f5f5!important}.m{color:#a3a3a3!important}.box{background:#2c2c2e!important}.b{background:#ef86a0!important}.b a{color:#1a0a10!important}.l{color:#ef86a0!important}}`
 
 	wrap = `overflow-wrap:anywhere;word-break:break-word;`
 )
@@ -57,7 +58,7 @@ func htmlPart(b body, set templateSet, lang, site string) string {
 		}
 		return x
 	}
-	// The last block of the card has no margin below it: the card's padding is the space there.
+	// The last block has no margin below it: the space there is the last line's.
 	below := func(more bool, px string) string {
 		if more {
 			return px
@@ -87,12 +88,12 @@ func htmlPart(b body, set templateSet, lang, site string) string {
 
 	w(`<!doctype html><html lang="`, esc(lang), `"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><title>`,
 		esc(b.title), "</title><style>", styleSheet, "</style></head>\n",
-		`<body class="g" style="margin:0;padding:0;background:#f7f5f6;font-family:`, fontFamily, `;-webkit-text-size-adjust:100%">`,
+		`<body style="margin:0;padding:0;font-family:`, fontFamily, `;-webkit-text-size-adjust:100%">`,
 		`<div style="display:none;max-height:0;overflow:hidden;mso-hide:all">`, esc(preheader(b)), "</div>\n",
-		`<table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="g" bgcolor="#f7f5f6" style="background:#f7f5f6"><tr><td class="out" align="center" style="padding:40px 16px">`, "\n",
+		`<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td class="out" align="center" style="padding:32px 16px">`, "\n",
 		`<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;margin:0 auto;text-align:left">`, "\n",
-		`<tr><td style="padding:0 4px 20px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td width="32"><img `, logoRef, ` width="32" height="32" alt="" style="display:block;border:0;border-radius:8px"></td><td class="t" style="padding-left:10px;font-size:17px;line-height:24px;font-weight:600;color:#171717">PetalBook</td></tr></table></td></tr>`, "\n",
-		`<tr><td class="card" bgcolor="#ffffff" style="padding:36px;border-radius:16px;background:#ffffff">`, "\n",
+		`<tr><td style="padding:0 0 28px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td width="32"><img `, logoRef, ` width="32" height="32" alt="" style="display:block;border:0;border-radius:8px"></td><td class="t" style="padding-left:10px;font-size:17px;line-height:24px;font-weight:600;color:#171717">PetalBook</td></tr></table></td></tr>`, "\n",
+		`<tr><td>`, "\n",
 		`<h1 class="t" style="margin:0 0 12px;font-size:22px;line-height:30px;font-weight:600;color:#171717;`, wrap, `">`, esc(b.title), "</h1>\n")
 
 	notes := b.facts
@@ -150,7 +151,7 @@ func htmlPart(b body, set templateSet, lang, site string) string {
 		small(text(n), below(i < len(notes)-1, "8px"))
 	}
 	w("</td></tr>\n",
-		`<tr><td class="m" style="padding:20px 4px 0;font-size:13px;line-height:20px;color:#737373;`, wrap, `">`)
+		`<tr><td class="m" style="padding:32px 0 0;font-size:13px;line-height:20px;color:#737373;`, wrap, `">`)
 	why := esc(b.why)
 	if webLink(b.stop) {
 		if why != "" {
