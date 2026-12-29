@@ -655,7 +655,7 @@ func (m *Manager) makeDelete(ctx context.Context, client *assetbucket.Client, d 
 // zipBucketAssets adds the files the space has in the bucket to an export,
 // fetching each that is not on the server. What cannot be had is listed, and the
 // export goes on with a note in the zip.
-func (m *Manager) zipBucketAssets(ctx context.Context, zw *zip.Writer, retry *space.Retry, spaceID, folder string) (notIncluded []export.Lack) {
+func (m *Manager) zipBucketAssets(ctx context.Context, zw *zip.Writer, retry *space.Retry, spaceID, folder string, out withheld) (notIncluded []export.Lack) {
 	bk, err := m.bucketBackendOf(ctx, spaceID)
 	if err != nil {
 		m.log.Warn("an export could not list the attachments in the bucket", "space", spaceID, "error", err)
@@ -664,7 +664,9 @@ func (m *Manager) zipBucketAssets(ctx context.Context, zw *zip.Writer, retry *sp
 	files := bk.t.snapshot()
 	rels := make([]string, 0, len(files))
 	for rel := range files {
-		rels = append(rels, rel)
+		if !out.has(space.AssetsDir + "/" + rel) {
+			rels = append(rels, rel)
+		}
 	}
 	sort.Strings(rels)
 	return m.zipWanted(ctx, zw, retry, folder, rels, bk.Open, export.LackBucket)
