@@ -136,7 +136,8 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 			return nil, false, &CooldownError{Until: until}
 		}
 	}
-	params, err := m.assetMoveParamsOf(ctx, MoveIn, ViaBucket, opts...)
+	landing := cur != nil && cur.Active() && m.endedLanding(ctx, bucketRow(cur))
+	params, err := m.assetMoveParamsOf(ctx, MoveIn, ViaBucket, landing, opts...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -148,7 +149,7 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 		return nil, false, errors.Join(err, errors.New("the space could not be placed in the bucket"))
 	}
 	// The space's uploads go to the bucket from now on, except while copying.
-	m.setMoving(id, MoveCopying)
+	m.setMoving(id, phaseOfLanding(landing))
 	bk, err := m.bucketBackendOf(ctx, id)
 	if err != nil {
 		m.clearMoving(id)
@@ -256,7 +257,7 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	for _, o := range files {
 		bytes += max(o.Bytes, 0)
 	}
-	params, err := m.assetMoveParamsOf(ctx, MoveBack, ViaBucket, opts...)
+	params, err := m.assetMoveParamsOf(ctx, MoveBack, ViaBucket, false, opts...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -313,7 +314,7 @@ func (m *Manager) finishBucketBack(ctx context.Context, sp *space.Space, id stri
 }
 
 // doMoveBucket is the job's work of a move into the bucket.
-func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *jobs.Progress) error {
+func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, prog *moveProgress) error {
 	sp, release, err := m.Acquire(ctx, id)
 	if err != nil {
 		return err
@@ -337,22 +338,10 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *
 	if err != nil {
 		return err
 	}
-	if recovered, err := sp.RecoverSwitch(ctx); err != nil {
+	switched, err := m.sinceLastRun(ctx, id, sp, j, prog)
+	if err != nil {
 		return err
-	} else if recovered {
-		m.log.Info("finished a switch of attachments a stop of the server cut short", "space", id)
 	}
-	switched := false
-	if ok, err := sp.AssetsSwitched(ctx); err == nil && ok {
-		switched = true
-		m.releaseUploads(id) // past the switch: nothing goes into assets/ any more
-	}
-	if !switched {
-		if err := m.stillMayMove(ctx, j); err != nil {
-			return err
-		}
-	}
-	prog := &moveProgress{p: p, stepped: j.Done, stepByte: j.BytesDone}
 	copyMissing := func(ctx context.Context, files []space.SpaceAsset) error {
 		have := bk.t.snapshot()
 		var todo []space.SpaceAsset
@@ -389,6 +378,7 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *
 			}
 			todo = todo[i:]
 			prog.add(int64(len(chunk)), n)
+			prog.further()
 			if err := m.assetsHook("copied"); err != nil {
 				return errCrash{err}
 			}
@@ -429,6 +419,9 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, p *
 		return nil
 	}
 	hook := func(step string) error {
+		if err := prog.switchStep(step); err != nil {
+			return err
+		}
 		if step == "pushed" {
 			m.releaseUploads(id)
 		}

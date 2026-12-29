@@ -135,7 +135,7 @@ func (b bucketBackend) Lookup(rel string) (space.AssetInfo, bool) {
 func (b bucketBackend) Direct() bool {
 	b.m.as.mu.Lock()
 	defer b.m.as.mu.Unlock()
-	return !b.m.as.moving[b.id]
+	return !b.m.as.moving[b.id] || b.m.as.landing[b.id]
 }
 
 // idle reports that no move of the space's attachments is queued or running:
@@ -177,6 +177,9 @@ func (b bucketBackend) Open(ctx context.Context, rel string) (*os.File, space.As
 		return nil, space.AssetInfo{}, space.ErrNotFound
 	}
 	info := space.AssetInfo{ID: o.BlobID, Size: o.Bytes}
+	if f := b.m.ownCopy(b.id, rel, info); f != nil {
+		return f, info, nil
+	}
 	cache := b.m.AssetCache()
 	if cache == nil {
 		return nil, info, &space.UnavailableError{Msg: "The attachment cache is not available."}

@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -59,6 +60,7 @@ type assetState struct {
 	repos     map[string]*assetrepo.Repo
 	moving    map[string]bool   // spaces whose uploads go into assets/: a move is queued, or copying
 	backing   map[string]bool   // spaces whose attachments are being moved back into assets/: queued, or running (uploads still go to the repository)
+	landing   map[string]bool   // of those in moving, the ones whose switch may have reached the remote: uploads go to the new place (assets_move.go)
 	phase     map[string]string // the phase of each move queued or running here (MoveCopying, MoveSwitching)
 	pinned    map[string]bool
 	tenants   map[string]string // the tenant of each space the cache named, remembered (AssetBytesOfTenant)
@@ -81,6 +83,7 @@ func (m *Manager) AssetCache() *assetcache.Cache {
 		m.as.repos = map[string]*assetrepo.Repo{}
 		m.as.moving = map[string]bool{}
 		m.as.backing = map[string]bool{}
+		m.as.landing = map[string]bool{}
 		m.as.phase = map[string]string{}
 		m.as.pinned = map[string]bool{}
 		m.as.looks = make(chan struct{}, 2)
@@ -446,6 +449,11 @@ func (b backend) Open(ctx context.Context, rel string) (*os.File, space.AssetInf
 	if r == nil {
 		return nil, space.AssetInfo{}, b.none()
 	}
+	if info, ok := b.Lookup(rel); ok {
+		if f := b.m.ownCopy(b.id, rel, info); f != nil {
+			return f, info, nil
+		}
+	}
 	f, info, err := r.Open(ctx, rel)
 	if errors.Is(err, space.ErrNotFound) && b.Unknown(rel) {
 		err = errAssetsUnknown()
@@ -456,13 +464,53 @@ func (b backend) Open(ctx context.Context, rel string) (*os.File, space.AssetInf
 	return f, info, err
 }
 
+// ownCopy opens the space's own file of an attachment while it is not known
+// whether the switch of its move landed: when it did not, the file is still
+// there, and is read without the network, which is what the move waits for. nil
+// when it is not there with the contents the new place has.
+func (m *Manager) ownCopy(id, rel string, info space.AssetInfo) *os.File {
+	if !m.hasOwnCopy(id, rel) {
+		return nil
+	}
+	f, err := os.Open(m.ownPath(id, rel))
+	if err != nil {
+		return nil
+	}
+	if fi, err := f.Stat(); err == nil && (info.Size < 0 || fi.Size() == info.Size) {
+		if sum, err := gitstore.BlobIDFrom(f, fi.Size()); err == nil && sum == info.ID {
+			if _, err := f.Seek(0, io.SeekStart); err == nil {
+				return f
+			}
+		}
+	}
+	f.Close()
+	return nil
+}
+
+func (m *Manager) ownPath(id, rel string) string {
+	root, _ := m.paths(id)
+	return filepath.Join(root, space.AssetsDir, filepath.FromSlash(rel))
+}
+
+// hasOwnCopy reports whether ownCopy has a file to look at.
+func (m *Manager) hasOwnCopy(id, rel string) bool {
+	m.as.mu.Lock()
+	landing := m.as.landing[id]
+	m.as.mu.Unlock()
+	if !landing {
+		return false
+	}
+	fi, err := os.Lstat(m.ownPath(id, rel))
+	return err == nil && fi.Mode().IsRegular()
+}
+
 // Direct: uploads go to the repository, except while the attachments of the
 // space are being copied (they go into assets/ of the space then, and the
 // switch takes them over).
 func (b backend) Direct() bool {
 	b.m.as.mu.Lock()
 	defer b.m.as.mu.Unlock()
-	return !b.m.as.moving[b.id]
+	return !b.m.as.moving[b.id] || b.m.as.landing[b.id]
 }
 
 func (b backend) Put(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity) error {

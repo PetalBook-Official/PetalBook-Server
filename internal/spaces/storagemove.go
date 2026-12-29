@@ -538,22 +538,25 @@ func (k storageMoveKind) Claimed(j *store.Job) {
 	k.m.tgate.creates.expect(mp.Installation, j.ID, cp.lacks(mp))
 }
 
-// cancelWaitingMove ends the space's move if it waits: the space is going away
-// from whoever asked for it. One that runs holds the space, and is waited for
-// as any request that holds it.
+// cancelWaitingMove ends the space's move if it waits, and one that takes its
+// attachments to a repository or the bucket: the space is going away from
+// whoever asked for it. One that runs holds the space, and is waited for as any
+// request that holds it.
 func (m *Manager) cancelWaitingMove(ctx context.Context, id string) {
 	if m.single != nil {
 		return
 	}
-	j, err := store.LastJobOf(ctx, m.opt.Store.Q(), StorageMoveKind, id)
-	if errors.Is(err, store.ErrNotFound) || err == nil && j.State != store.JobQueued {
-		return
-	}
-	if err == nil {
-		err = m.runner().Cancel(ctx, store.AllTenants(), j.ID)
-	}
-	if err != nil && !errors.Is(err, jobs.ErrEnded) && !errors.Is(err, store.ErrNotFound) {
-		m.log.Warn("could not cancel the move of a space", "space", id, "error", err)
+	for _, kind := range []string{StorageMoveKind, MoveKind} {
+		j, err := store.LastJobOf(ctx, m.opt.Store.Q(), kind, id)
+		if errors.Is(err, store.ErrNotFound) || err == nil && (j.State != store.JobQueued || kind == MoveKind && directionOf(j) == MoveBack) {
+			continue
+		}
+		if err == nil {
+			err = m.runner().Cancel(ctx, store.AllTenants(), j.ID)
+		}
+		if err != nil && !errors.Is(err, jobs.ErrEnded) && !errors.Is(err, store.ErrNotFound) {
+			m.log.Warn("could not cancel the move of a space", "space", id, "kind", kind, "error", err)
+		}
 	}
 }
 
@@ -623,7 +626,7 @@ func (m *Manager) runMove(ctx context.Context, r *moveRun) error {
 	}
 	// Runs that ended without saying why, as a server that stops does.
 	if r.resume != nil && r.resume.j.Stalled > maxFruitless+1 {
-		return r.ends(ctx, said(codeStalled, nil, "The move made no progress in several tries, so it was given up."))
+		return r.ends(ctx, said(codeStalled, nil, movedNowhere))
 	}
 	if err := r.stillMay(ctx); err != nil {
 		return r.ends(ctx, err)

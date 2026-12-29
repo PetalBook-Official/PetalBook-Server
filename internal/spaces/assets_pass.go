@@ -43,10 +43,10 @@ func picture(rel string) bool {
 
 // byFile reports whether a file is read from the disk, as Open does: it is
 // there, or the cache keeps it, or it is a picture that is not known to be a
-// large one.
+// large one, or the space still has it itself (ownCopy).
 func (m *Manager) byFile(id, rel, blob string, size int64) bool {
 	c := m.AssetCache()
-	if c == nil || c.Has(id, blob) {
+	if c == nil || m.hasOwnCopy(id, rel) || c.Has(id, blob) {
 		return true
 	}
 	if size < 0 {

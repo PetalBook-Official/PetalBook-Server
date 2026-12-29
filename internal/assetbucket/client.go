@@ -101,6 +101,12 @@ func KindOf(err error) Kind {
 	return KindUnavailable
 }
 
+// IsFull reports whether the bucket said that it has no room left.
+func IsFull(err error) bool {
+	var he interface{ HTTPStatusCode() int }
+	return errors.As(err, &he) && he.HTTPStatusCode() == http.StatusInsufficientStorage
+}
+
 // ValidPrefix reports whether a prefix may name a folder of the bucket: empty,
 // or segments of printable characters ending in "/", with no "..", no leading
 // "/" and no control character.

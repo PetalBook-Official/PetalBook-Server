@@ -82,7 +82,6 @@ func (r *moveRun) checkpoint() error {
 func (r *moveRun) orLater(ctx context.Context, err error) error {
 	var (
 		later jobs.Later
-		ce    *connections.Error
 		rl    *RateLimitedError
 		final finalError
 	)
@@ -95,18 +94,14 @@ func (r *moveRun) orLater(ctx context.Context, err error) error {
 		// As long as it says and no longer: moves that need one repository would
 		// pass this one meanwhile.
 		return jobs.Later{At: now.Add(max(rl.RetryAfter, time.Second)), Err: err}
-	case errors.As(err, &ce) && ce.Code == connections.CodeRateLimited:
-		return jobs.Later{At: now.Add(max(ce.RetryAfter, time.Minute)), Err: err}
-	case netKind(err) != gitstore.KindOffline && !(ce != nil && ce.Code == connections.CodeUnavailable) && !errors.Is(err, context.DeadlineExceeded):
+	case !networkAway(err) && !errors.Is(err, context.DeadlineExceeded):
 		return err
-	case !r.resume.advanced && j.Stalled >= maxFruitless:
-		return finalError{said(codeStalled, err, "The move made no progress in several tries, so it was given up. %s", MoveFailure(err).Message)}
 	}
-	wait := 30 * time.Second
-	if !r.resume.advanced && j.Stalled > 1 {
-		wait = 2 * time.Minute
+	later, ok := tryAgain(now, j, r.resume.advanced, err, err)
+	if !ok {
+		return finalError{said(codeStalled, err, movedNowhere+" %s", MoveFailure(err).Message)}
 	}
-	return jobs.Later{At: now.Add(wait), Counted: true, Err: err}
+	return later
 }
 
 // ends is orLater for what stops a run before it comes to its repositories:

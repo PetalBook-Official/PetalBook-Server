@@ -846,6 +846,16 @@ func TestASwitchWhoseAnswerWasLostEndsDone(t *testing.T) {
 		if _, _, err := a.m.StartMove(ctx, a.h, "", ""); err != nil {
 			t.Fatal(err)
 		}
+		// It would try again; cancelled, it ends without knowing that it landed.
+		var j *store.Job
+		eventuallyIn(t, 20*time.Second, "the move does not wait for another try", func() bool {
+			var err error
+			j, err = store.LastJobOf(ctx, st.Q(), MoveKind, a.in.ID)
+			return err == nil && j.State == store.JobQueued && !j.NotBefore.IsZero()
+		})
+		if err := a.m.runner().Cancel(ctx, store.AllTenants(), j.ID); err != nil {
+			t.Fatal(err)
+		}
 		a.waitMove(MoveFailed)
 		a.r.setDown(false)
 		if runGit(t, a.remote, "log", "-n1", "--format=%s", "main") != space.SwitchMessage {
