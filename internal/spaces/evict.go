@@ -34,6 +34,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -192,6 +193,9 @@ type evictState struct {
 	// gone are the spaces being deleted (recycled): no restore starts for them,
 	// and one that runs puts nothing at their live place.
 	gone map[string]bool
+	// kept are the spaces whose clone stays for the files it has, with the kind
+	// of reason that was logged (keptFor).
+	kept map[string]string
 }
 
 func (m *Manager) evictDir() string     { return filepath.Join(m.opt.DataDir, "evicting") }
@@ -1023,6 +1027,7 @@ func (m *Manager) stopRestores(ctx context.Context, id string) error {
 		m.ev.gone = map[string]bool{}
 	}
 	m.ev.gone[id] = true
+	delete(m.ev.kept, id)
 	op := m.ev.restores[id]
 	var cancel context.CancelFunc
 	if op != nil {
@@ -1190,7 +1195,7 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 	if err := m.verifyOnRemote(ctx, id, root, state, rem); err != nil {
 		return err
 	}
-	if err := m.verifyAssets(ctx, id, root); err != nil {
+	if err := m.verifyAssets(ctx, id); err != nil {
 		return err
 	}
 	if err := m.evictHook("verified"); err != nil {
@@ -1412,20 +1417,36 @@ func (m *Manager) verifyOnRemote(ctx context.Context, id, root, state string, re
 		sort.Strings(mod)
 		return busyf("The clone has changes that are not committed (%s).", strings.Join(mod[:min(3, len(mod))], ", "))
 	}
-	if files, err := repo.Untracked(ctx); err != nil {
-		return busyf("The clone could not be looked at: %v.", gitstore.Scrub(err.Error()))
-	} else if len(files) > 0 {
-		sort.Strings(files)
-		return busyf("The clone has files no commit has (%s).", strings.Join(files[:min(3, len(files))], ", "))
+	head := repo.Head(ctx)
+	if head == "" {
+		return busyf("It has no commit.")
 	}
+	files, err := onlyHere(ctx, repo, head, root)
+	var unread *fs.PathError
+	switch {
+	case errors.As(err, &unread):
+		rel, rerr := filepath.Rel(root, unread.Path)
+		if rerr != nil {
+			rel = "a folder"
+		}
+		return m.keptFor(id, "unread", fmt.Sprintf("The clone could not be looked at: %s: %v.", strconv.QuoteToGraphic(filepath.ToSlash(rel)), unread.Err))
+	case err != nil:
+		return busyf("The clone could not be looked at: %v.", gitstore.Scrub(err.Error()))
+	case len(files) > 0:
+		sort.Strings(files)
+		names := files[:min(3, len(files))]
+		for i := range names {
+			names[i] = strconv.QuoteToGraphic(names[i])
+		}
+		return m.keptFor(id, "files", fmt.Sprintf("The clone has %d file(s) no commit has (%s).", len(files), strings.Join(names, ", ")))
+	}
+	m.ev.mu.Lock()
+	delete(m.ev.kept, id)
+	m.ev.mu.Unlock()
 	if refs, err := repo.UnpushedRefs(ctx); err != nil {
 		return busyf("The clone could not be looked at: %v.", gitstore.Scrub(err.Error()))
 	} else if len(refs) > 0 {
 		return busyf("It holds commits that were set aside because they never reached the remote (%s).", refs[0])
-	}
-	head := repo.Head(ctx)
-	if head == "" {
-		return busyf("It has no commit.")
 	}
 	// Ask the remote now, not the last time someone did.
 	fetchCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -1460,6 +1481,67 @@ func (m *Manager) verifyOnRemote(ctx context.Context, id, root, state string, re
 		return busyf("%d commit(s) of the space are not on the remote.", n)
 	}
 	return nil
+}
+
+// onlyHere lists the files of a clone that its commit lacks, whether a rule of
+// a .gitignore hides them or not: what would be lost with the clone. The disk
+// is asked, not Git, which passes over a folder it cannot read and, once the
+// attachments of a space were moved out, over all of assets/.
+//
+// The server keeps the index, the journal and all else it can make again out
+// of the work tree, but for the file it writes next to another before it moves
+// it into place: one that a stop left is not listed.
+func onlyHere(ctx context.Context, repo *gitstore.Repo, commit, root string) ([]string, error) {
+	es, err := repo.ListTree(ctx, commit)
+	if err != nil {
+		// As text: a git that cannot be started is a path error too, and only one
+		// of the walk says that something in the clone cannot be read.
+		return nil, errors.New(err.Error())
+	}
+	has := make(map[string]bool, len(es))
+	for _, e := range es {
+		has[e.Path] = e.Type == "blob" // of a repository inside this one the commit has the id alone
+	}
+	var files []string
+	// With the separator a root that is a link to a folder is followed.
+	err = filepath.WalkDir(root+string(filepath.Separator), func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		if rel == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if n := d.Name(); d.IsDir() || has[filepath.ToSlash(rel)] || d.Type().IsRegular() && strings.HasPrefix(n, ".") && strings.Contains(n, gitstore.TempMark) {
+			return nil
+		}
+		files = append(files, filepath.ToSlash(rel))
+		return ctx.Err()
+	})
+	return files, err
+}
+
+// keptFor is the busy error of a clone that is kept for what is in it, until
+// somebody has seen to that. Each kind of reason is logged once, not with every
+// round that finds it again; anew after a check that found nothing.
+func (m *Manager) keptFor(id, kind, why string) error {
+	m.ev.mu.Lock()
+	told := m.ev.kept[id]
+	if m.ev.kept == nil {
+		m.ev.kept = map[string]string{}
+	}
+	m.ev.kept[id] = kind
+	m.ev.mu.Unlock()
+	if told != kind {
+		m.log.Warn("a clone is kept until somebody has seen to its files", "space", id, "why", why)
+	}
+	return busyf("%s", why)
 }
 
 // evictUnreachable maps a failed fetch to the answer of POST …/evict: the

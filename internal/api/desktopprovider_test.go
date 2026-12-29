@@ -175,7 +175,10 @@ func (s *sheet) own(t *testing.T, slug string) string {
 		kind = "oidc"
 	}
 	was := s.ip
-	s.ip = fmt.Sprintf("198.51.100.%d", tabStates.Add(1)%250) // each address may start a few
+	// An address of its own each time, and never the one that a client has when none is given:
+	// time is set back here, and a limit counts that against an address it saw before.
+	n := tabStates.Add(1)
+	s.ip = fmt.Sprintf("198.18.%d.%d", n/250%256, n%250+1)
 	s.do("POST", "/api/auth/"+kind+"/"+slug+"/start", obj{}).want(t, 200, "")
 	s.ip = was
 	if kind == "saml" {
