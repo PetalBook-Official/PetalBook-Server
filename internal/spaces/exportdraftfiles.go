@@ -271,9 +271,10 @@ func (m *Manager) withholdLater(ctx context.Context, sp *space.Space, repo *gits
 }
 
 // How many files of a commit, and how much of them, are held in memory while they are read
-// (one that is larger is read alone).
+// (one that is larger is read alone). The work rests after each lot, for two seconds more
+// while the machine is busy: small lots would make a large space wait for the rests alone.
 const (
-	pagesAtOnce     = 64
+	pagesAtOnce     = 1024
 	pageBytesAtOnce = 8 << 20
 )
 
