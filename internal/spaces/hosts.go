@@ -23,6 +23,7 @@ import (
 
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/remotehosts"
 	"petalbook.app/server/internal/store"
 )
@@ -296,8 +297,11 @@ func (m *Manager) RunHostChecks(ctx context.Context) {
 	}
 	t := time.NewTicker(hostCheckEvery)
 	defer t.Stop()
+	work := periodic.Of(m.opt.Store)
+	work.Add(periodic.RemoteHosts, hostCheckEvery, 0)
 	for {
-		m.CheckHosts(ctx)
+		// A host that cannot be asked is no failure of the work: it is asked again later.
+		_ = work.Run(ctx, periodic.RemoteHosts, func() error { m.CheckHosts(ctx); return nil })
 		select {
 		case <-ctx.Done():
 			return

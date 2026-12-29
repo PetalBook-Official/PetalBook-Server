@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"time"
 
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/store"
 )
 
@@ -294,10 +295,13 @@ func (m *Manager) runRecount(ctx context.Context) {
 	}
 	t := time.NewTicker(every)
 	defer t.Stop()
+	work := periodic.Of(m.opt.Store)
+	work.Add(periodic.Usage, every, 0)
 	dl := time.NewTicker(DeadlineEvery)
 	defer dl.Stop()
 	for {
-		if n, err := m.RecountUsage(ctx); err != nil {
+		var n int
+		if err := work.Run(ctx, periodic.Usage, func() (err error) { n, err = m.RecountUsage(ctx); return err }); err != nil {
 			if ctx.Err() != nil {
 				return
 			}

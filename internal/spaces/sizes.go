@@ -48,6 +48,7 @@ import (
 
 	"petalbook.app/core/engine/index"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/store"
 )
 
@@ -77,6 +78,8 @@ func (m *Manager) runSizer(ctx context.Context) {
 	if age == 0 {
 		age = DefaultSizeAge
 	}
+	work := periodic.Of(m.opt.Store)
+	work.Add(periodic.Sizes, every, every)
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -84,8 +87,12 @@ func (m *Manager) runSizer(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			for ctx.Err() == nil && m.measureNext(ctx, age) {
-			}
+			// A space that cannot be measured is no failure of the work: it goes to the back of the queue.
+			_ = work.Run(ctx, periodic.Sizes, func() error {
+				for ctx.Err() == nil && m.measureNext(ctx, age) {
+				}
+				return nil
+			})
 		}
 	}
 }

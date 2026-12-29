@@ -71,6 +71,7 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	"GET /api/admin/status/work":                   {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"POST /api/mail/stop":                          {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/account/usage/spaces":                {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/spaces/{space}/invited/{id}":      {"ok", "ok", "403 no_permission", "403 token_scope"},

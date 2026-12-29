@@ -25,6 +25,10 @@ const (
 	JobCancelled = "cancelled"
 )
 
+// JobTrouble, in a JobFilter, is no state of a job: it lists those that failed
+// or are done with items that failed.
+const JobTrouble = "trouble"
+
 // JobEnded reports whether a job in this state has ended.
 func JobEnded(state string) bool { return state != JobQueued && state != JobRunning }
 
@@ -348,7 +352,8 @@ func jobCond(sc Scope) (string, []any) {
 type JobFilter struct {
 	// Kinds, when set, are the kinds listed ("export", "bulk", ...).
 	Kinds []string
-	// State, when set, is the state listed.
+	// State, when set, is the state listed; JobTrouble for the jobs that failed
+	// or finished with failures.
 	State string
 	// NotCapacity, when set, leaves out the jobs made with this capacity.
 	NotCapacity string
@@ -373,7 +378,9 @@ func ListJobs(ctx context.Context, q Q, sc Scope, f JobFilter) (out []*Job, next
 			args = append(args, k)
 		}
 	}
-	if f.State != "" {
+	if f.State == JobTrouble {
+		where = append(where, `(state = 'failed' OR (state = 'done' AND failed <> '[]'))`)
+	} else if f.State != "" {
 		where, args = append(where, `state = ?`), append(args, f.State)
 	}
 	if f.NotCapacity != "" {

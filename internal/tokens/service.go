@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -439,24 +440,30 @@ func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
 }
 
 // Sweep removes tokens that ended more than KeepAfterEnd ago.
-func (s *Service) Sweep(ctx context.Context) {
+func (s *Service) Sweep(ctx context.Context) error {
+	var errs []error
 	n, err := store.DeleteOldAPITokens(ctx, s.st.Q(), s.now().Add(-KeepAfterEnd), s.now())
 	if err != nil {
 		s.log.Warn("could not delete old tokens", "error", err)
+		errs = append(errs, err)
 	} else if n > 0 {
 		s.log.Info("deleted old tokens", "count", n)
 	}
 	if err := store.SweepOffline(ctx, s.st.Q(), s.now()); err != nil {
 		s.log.Warn("could not delete old records of offline copies", "error", err)
+		errs = append(errs, err)
 	}
+	return errors.Join(errs...)
 }
 
 // Run keeps the table tidy until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
+	work := periodic.Of(s.st)
+	work.Add(periodic.Tokens, time.Hour, 0)
 	for {
-		s.Sweep(ctx)
+		_ = work.Run(ctx, periodic.Tokens, func() error { return s.Sweep(ctx) })
 		select {
 		case <-ctx.Done():
 			return

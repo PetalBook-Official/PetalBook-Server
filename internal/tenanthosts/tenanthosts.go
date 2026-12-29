@@ -27,6 +27,7 @@ import (
 	"petalbook.app/server/internal/domains"
 	"petalbook.app/server/internal/hostname"
 	"petalbook.app/server/internal/notify"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/store"
 )
 
@@ -500,12 +501,21 @@ func (s *Service) Run(ctx context.Context) {
 		fails++
 		return min(domains.BackoffBase<<min(fails-1, 20), domains.MaxBackoff)
 	}
+	work := periodic.Of(s.opt.Store)
+	work.Add(periodic.OrgHosts, 0, 0)
 	for {
 		select {
 		case <-s.wake:
 		default:
 		}
-		more, failed := s.recheckDue(ctx)
+		var more, failed bool
+		_ = work.Run(ctx, periodic.OrgHosts, func() error {
+			if more, failed = s.recheckDue(ctx); failed {
+				return errors.New("the hosts due for a check could not be read or recorded")
+			}
+			return nil
+		})
+		work.Next(periodic.OrgHosts, time.Time{})
 		if ctx.Err() != nil {
 			return
 		}
@@ -523,6 +533,7 @@ func (s *Service) Run(ctx context.Context) {
 				fire, stop = s.opt.After(backoff())
 			} else if fails = 0; ok {
 				fire, stop = s.opt.After(max(next.Sub(s.opt.Now()), 0))
+				work.Next(periodic.OrgHosts, next)
 			}
 		}
 		select {

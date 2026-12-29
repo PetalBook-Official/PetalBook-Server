@@ -219,8 +219,10 @@ func (s *Service) restoreMail(ctx context.Context, mine func(queued time.Time) b
 
 // sweepMailOutbox deletes rows that no queue can hold any more: a row is
 // deleted when its message ends, so one left over is from a delete that failed.
-func (s *Service) sweepMailOutbox(ctx context.Context) {
-	if _, err := store.DeleteMailOutboxBefore(ctx, s.st.Q(), s.now().Add(-mailKeep)); err != nil {
+func (s *Service) sweepMailOutbox(ctx context.Context) error {
+	_, err := store.DeleteMailOutboxBefore(ctx, s.st.Q(), s.now().Add(-mailKeep))
+	if err != nil {
 		s.log.Warn("could not delete old notices from the mail outbox", "error", err)
 	}
+	return err
 }

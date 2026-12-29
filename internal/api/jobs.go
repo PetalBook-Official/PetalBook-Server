@@ -51,6 +51,10 @@ type jobResp struct {
 	// who manage the space's remote.
 	Address string `json:"address,omitempty"`
 	Branch  string `json:"branch,omitempty"`
+	// SubjectName and Tenant are in the list only: the name of the space a job
+	// works on, and, across organisations, whose job it is.
+	SubjectName string      `json:"subjectName,omitempty"`
+	Tenant      *dashTenant `json:"tenant,omitempty"`
 }
 
 func jobOf(j *store.Job) jobResp {
@@ -158,8 +162,35 @@ func (s *server) adminGetJob(c *call) {
 	}{c.jobOf(j)})
 }
 
+// nameJobs adds to a page of jobs the names of the spaces they work on (one
+// query; a personal space's only for whoever may read such names) and, across
+// organisations, whose they are (from memory).
+func (s *server) nameJobs(c *call, sc store.Scope, rows []*store.Job, items []jobResp) error {
+	var ids []string
+	for _, j := range rows {
+		if j.Subject != "" && (j.Kind == store.JobStorageMove || j.Kind == store.JobRemoteConnect) {
+			ids = append(ids, j.Subject)
+		}
+	}
+	names, err := store.SpaceNames(c.r.Context(), s.opt.Store.Q(), sc, ids, c.can(authz.SiteSpacesPersonalMeta))
+	if err != nil {
+		return err
+	}
+	for i, j := range rows {
+		if j.Kind == store.JobStorageMove || j.Kind == store.JobRemoteConnect {
+			items[i].SubjectName = names[j.Subject]
+		}
+		if sc.All() {
+			if ref, ok := s.opt.Store.TenantRefOf(j.TenantID); ok {
+				items[i].Tenant = &dashTenant{j.TenantID, ref.Name}
+			}
+		}
+	}
+	return nil
+}
+
 // adminListJobs is a page of the jobs the caller may follow, newest first:
-// ?kind= and ?state= narrow it, ?cursor= continues it, ?tenant= narrows a site
+// ?kind= and ?state= narrow it (trouble: what failed, or has items that did), ?cursor= continues it, ?tenant= narrows a site
 // administrator's list to one tenant. A job that runs on this server is read
 // from memory (its progress as it is now), the others from their rows.
 func (s *server) adminListJobs(c *call) {
@@ -196,9 +227,9 @@ func (s *server) adminListJobs(c *call) {
 	}
 	state := q.Get("state")
 	switch state {
-	case "", store.JobQueued, store.JobRunning, store.JobDone, store.JobFailed, store.JobInterrupted, store.JobCancelled:
+	case "", store.JobQueued, store.JobRunning, store.JobDone, store.JobFailed, store.JobInterrupted, store.JobCancelled, store.JobTrouble:
 	default:
-		writeError(c.w, http.StatusBadRequest, "invalid", "State is queued, running, done, failed, interrupted or cancelled.")
+		writeError(c.w, http.StatusBadRequest, "invalid", "State is queued, running, done, failed, interrupted, cancelled or trouble.")
 		return
 	}
 	sc, ok := s.adminScope(c)
@@ -234,6 +265,10 @@ func (s *server) adminListJobs(c *call) {
 			}
 		}
 		items[i] = c.jobOf(j)
+	}
+	if err := s.nameJobs(c, sc, rows, items); err != nil {
+		s.fail(c.w, err)
+		return
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Items []jobResp `json:"items"`

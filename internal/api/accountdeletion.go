@@ -24,6 +24,7 @@ import (
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/mail"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -329,8 +330,10 @@ func (s *server) runAccountDeletions(ctx context.Context) {
 	}
 	t := time.NewTicker(accountDeletionEvery)
 	defer t.Stop()
+	work := periodic.Of(s.opt.Store)
+	work.Add(periodic.AccountDeletions, accountDeletionEvery, 0)
 	for {
-		if _, err := s.accountDeletionRound(ctx); err != nil && ctx.Err() == nil {
+		if err := work.Run(ctx, periodic.AccountDeletions, func() error { _, err := s.accountDeletionRound(ctx); return err }); err != nil && ctx.Err() == nil {
 			s.log.Warn("could not carry out the deletions of accounts that are due", "error", err)
 		}
 		select {

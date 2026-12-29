@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/assetcache"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/store"
 )
 
@@ -382,6 +383,8 @@ func (m *Manager) RunPressure(ctx context.Context) {
 	if every < 0 {
 		return
 	}
+	work := periodic.Of(m.opt.Store)
+	work.Add(periodic.Pressure, every, every)
 	m.StampUnused(ctx)
 	if err := m.pressureRound(ctx, false); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not measure the storage pressure", "error", err)
@@ -393,7 +396,7 @@ func (m *Manager) RunPressure(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := m.PressureRound(ctx); err != nil && ctx.Err() == nil {
+			if err := work.Run(ctx, periodic.Pressure, func() error { return m.PressureRound(ctx) }); err != nil && ctx.Err() == nil {
 				m.log.Warn("a round of the storage pressure controller failed", "error", err)
 			}
 		}

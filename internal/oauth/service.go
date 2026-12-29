@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/store"
@@ -276,8 +277,10 @@ func (s *Service) BindableTenants(ctx context.Context, userID string) ([]string,
 func (s *Service) Run(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
+	work := periodic.Of(s.st)
+	work.Add(periodic.Grants, time.Hour, 0)
 	for {
-		s.Sweep(ctx)
+		_ = work.Run(ctx, periodic.Grants, func() error { return s.Sweep(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -287,17 +290,21 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // Sweep does one round of Run.
-func (s *Service) Sweep(ctx context.Context) {
+func (s *Service) Sweep(ctx context.Context) error {
+	var errs []error
 	now := s.now()
 	if n, err := store.DeleteIdleOAuthGrants(ctx, s.st.Q(), now.Add(-IdleExpiry)); err != nil {
 		s.log.Warn("could not delete idle oauth grants", "error", err)
+		errs = append(errs, err)
 	} else if n > 0 {
 		s.log.Info("deleted idle oauth grants", "count", n)
 	}
 	if _, err := store.PruneOAuthClients(ctx, s.st.Q(), now.Add(-unusedClientTTL), now.Add(-idleClientTTL)); err != nil {
 		s.log.Warn("could not delete unused oauth clients", "error", err)
+		errs = append(errs, err)
 	}
 	s.sweepApps(ctx)
+	return errors.Join(errs...)
 }
 
 // randomToken is n random bytes in base64url.
