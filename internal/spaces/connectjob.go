@@ -12,8 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
-	"time"
 
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
@@ -356,9 +354,6 @@ func (m *Manager) settleHostKeys(ctx context.Context, id string, params connectP
 	}
 }
 
-// maxFruitless is how many runs in a row may get nowhere.
-const maxFruitless = 3
-
 func (k connectKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error {
 	m := k.m
 	r := &connectRun{m: m, j: j, p: p, id: j.Subject}
@@ -386,17 +381,8 @@ func (k connectKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) er
 	m.log.Warn("connecting a space failed", "space", r.id, "attempt", j.Attempt, "code", fail.Code, "error", gitstore.Scrub(err.Error()))
 	// The first run, with nothing sent yet, answers the person who waits.
 	if (j.Attempt > 1 || r.cp.Landed != "") && transientConnect(actx, err) {
-		// A limit says when it ends: waiting for that is not a fruitless run.
-		var limit *connections.Error
-		if errors.As(err, &limit) && limit.Code == connections.CodeRateLimited {
-			return jobs.Later{At: p.Now().Add(max(limit.RetryAfter, time.Minute)), Err: fail}
-		}
-		if r.advanced || j.Stalled < maxFruitless {
-			wait := 30 * time.Second
-			if !r.advanced && j.Stalled > 1 {
-				wait = 2 * time.Minute
-			}
-			return jobs.Later{At: p.Now().Add(wait), Counted: true, Err: fail}
+		if later, ok := tryAgain(p.Now(), j, r.advanced, err, fail); ok {
+			return later
 		}
 		fail = &ConnectError{Code: codeStalled, Message: stalledMessage, Err: err}
 	}
@@ -406,38 +392,14 @@ func (k connectKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) er
 
 const stalledMessage = "The connection made no progress in several tries, so it was given up."
 
+// transientConnect reports whether another try may get past the error: the
+// network, the deadline of the run, or something else that holds the space.
 func transientConnect(ctx context.Context, err error) bool {
 	var final finalError
-	var ce *connections.Error
-	switch {
-	case errors.As(err, &final):
+	if errors.As(err, &final) {
 		return false
-	case errors.Is(ctx.Err(), context.DeadlineExceeded), netKind(err) == gitstore.KindOffline:
-		return true
-	case errors.As(err, &ce):
-		return ce.Code == connections.CodeUnavailable || ce.Code == connections.CodeRateLimited
 	}
-	return errors.Is(err, ErrMoveBusy) || errors.Is(err, ErrBusy)
-}
-
-// netKind is gitstore.KindOf, but a push whose connection was lost is offline:
-// Git also says of it that it failed to push, as of a refusal.
-func netKind(err error) gitstore.Kind {
-	kind := gitstore.KindOf(err)
-	var ge *gitstore.GitError
-	if kind != gitstore.KindRejected || !errors.As(err, &ge) {
-		return kind
-	}
-	said := strings.ToLower(ge.Stderr)
-	if strings.Contains(said, "rejected]") {
-		return kind
-	}
-	for _, lost := range []string{"unexpected disconnect", "hung up unexpectedly", "broken pipe", "connection reset"} {
-		if strings.Contains(said, lost) {
-			return gitstore.KindOffline
-		}
-	}
-	return kind
+	return errors.Is(ctx.Err(), context.DeadlineExceeded) || networkAway(err) || errors.Is(err, ErrMoveBusy) || errors.Is(err, ErrBusy)
 }
 
 // connectFailure is what a job says of an error: nothing of what Git or a

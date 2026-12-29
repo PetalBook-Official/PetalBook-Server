@@ -145,7 +145,7 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 			bytes += info.Size
 		}
 	}
-	params, err := m.assetMoveParamsOf(ctx, MoveBack, "", opts...)
+	params, err := m.assetMoveParamsOf(ctx, MoveBack, "", false, opts...)
 	if err != nil {
 		return nil, false, err
 	}
