@@ -715,6 +715,7 @@ func (m *Manager) AssetsRemote(ctx context.Context, h *Handle) (*AssetsView, err
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), h.Info.ID, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
 		if sb, berr := m.bucketPlacement(ctx, h.Info.ID); berr == nil && sb != nil {
+			m.settleBucketMove(ctx, h, sb)
 			return m.bucketView2(ctx, sb), nil // in the bucket (or moved back from it): the last move is shown
 		}
 		return nil, ErrNoAssets

@@ -368,9 +368,10 @@ func MarkAssetsUsed(ctx context.Context, q Q, spaceID string) error {
 }
 
 // MarkAssetsMoved records that the space's own attachments were moved into its
-// attachment repository (the switch landed).
-func MarkAssetsMoved(ctx context.Context, q Q, spaceID string) error {
-	_, err := q.Exec(ctx, `UPDATE remotes SET used = ? WHERE space_id = ? AND role = 'assets' AND url <> ''`, AssetsMoved, spaceID)
+// attachment repository (the switch landed). With a job, only if that is still
+// the space's last move and the space has not left the repository.
+func MarkAssetsMoved(ctx context.Context, q Q, spaceID, jobID string) error {
+	_, err := q.Exec(ctx, `UPDATE remotes SET used = ? WHERE space_id = ? AND role = 'assets' AND url <> '' AND (? = '' OR (job_id = ? AND used <> ?))`, AssetsMoved, spaceID, jobID, jobID, AssetsBack)
 	return err
 }
 
