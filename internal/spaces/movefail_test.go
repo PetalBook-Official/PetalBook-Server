@@ -32,7 +32,7 @@ func TestAFailedMoveSaysNothingThatGitSaid(t *testing.T) {
 		})
 		e.runOn()
 		j := e.start(ModeTenant)
-		got := jobEnded(t, st, j.ID)
+		got := jobEnded(t, e.m, j.ID)
 		if got.State != store.JobFailed || len(got.Failed) != 1 || got.Failed[0].Code != "remote_refused" || got.Failed[0].Error != got.Error {
 			t.Fatalf("%s %q %+v", got.State, got.Error, got.Failed)
 		}

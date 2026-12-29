@@ -340,6 +340,7 @@ func waitExport(t *testing.T, c *client, id string) map[string]any {
 		if row := exportRow(t, c, id); row != nil {
 			switch row["state"] {
 			case "ready", "failed":
+				waitJob(t, c, id) // the runner lets go of the job a moment after its row says so
 				return row
 			}
 		}

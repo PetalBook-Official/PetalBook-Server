@@ -8,7 +8,7 @@ import (
 	"petalbook.app/server/internal/store/storetest"
 )
 
-// signin.ssoOnly has a tenant layer that only tightens (3.6 d4): a tenant
+// signin.ssoOnly has a tenant layer that only tightens: a tenant
 // may turn it on, never off under a site that has it on. A value of the
 // tenant's that is looser than the site's is refused when written, and one
 // stored before the site turned it on is kept, not in effect.

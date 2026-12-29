@@ -18,7 +18,7 @@ import (
 )
 
 // SiteBinding lets a setting's site value live somewhere else than
-// layered_settings: the daily text's switches are in its own record (2.3), and
+// layered_settings: the daily text's switches are in its own record, and
 // "the same record" is what keeps /api/admin/daily and this API one thing. Its
 // Lower still lives here.
 type SiteBinding struct {

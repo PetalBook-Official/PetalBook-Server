@@ -56,6 +56,9 @@ func (f *rm) connectJob(id string, want func(*store.Job) bool) *store.Job {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		j, err := f.m.ConnectJob(ctx, id)
+		if err == nil {
+			j, err = f.m.runner().Get(ctx, store.AllTenants(), j.ID) // see waitJob
+		}
 		if err != nil {
 			f.t.Fatal(err)
 		}
@@ -68,8 +71,6 @@ func (f *rm) connectJob(id string, want func(*store.Job) bool) *store.Job {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
-
-func ended(j *store.Job) bool { return store.JobEnded(j.State) }
 
 func failCode(j *store.Job) string {
 	if len(j.Failed) == 0 {
@@ -392,7 +393,7 @@ func waiting(t *testing.T, st *store.Store) (*rm, Info, string, string, *cutPush
 		t.Fatal(err)
 	}
 	h.Release()
-	f.connectJob(in.ID, func(j *store.Job) bool { return j.State == store.JobQueued && !j.NotBefore.IsZero() })
+	f.connectJob(in.ID, waitsAgain)
 	return f, in, old, next, c
 }
 
@@ -470,7 +471,7 @@ func TestASpaceArchivedBetweenTriesIsNotConnected(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.Release()
-		f.connectJob(in.ID, func(j *store.Job) bool { return j.State == store.JobQueued && !j.NotBefore.IsZero() })
+		f.connectJob(in.ID, waitsAgain)
 		if _, err := f.m.Archive(ctx, in.ID, ArchiveOptions{By: f.user.ID}); err != nil {
 			close(release)
 			t.Fatal(err)
@@ -534,7 +535,7 @@ func TestTheProgressOfAnUploadTakenUpDoesNotStartAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.Release()
-		first := f.connectJob(in.ID, func(j *store.Job) bool { return j.State == store.JobQueued && !j.NotBefore.IsZero() })
+		first := f.connectJob(in.ID, waitsAgain)
 		c.off.Store(false)
 		close(release)
 		res := <-done

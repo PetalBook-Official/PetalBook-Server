@@ -717,7 +717,8 @@ func (m *Manager) flushReclaimAudit(ctx context.Context) {
 
 // nextToEvict is the ten spaces the controller will probably take next. The
 // evictions come first: the spaces not used for longest (the order a round takes
-// them in) that are not protected, in one query. Archive candidates are the
+// them in, which with more than roundBatch of them takes several rounds) that
+// are not protected, in one query. Archive candidates are the
 // evicted spaces that have gone unopened for the present band's archive days
 // (what a round would archive now), at most five of the ten. Score is bytes
 // freed over the cost of fetching the space again and how likely it is to be
@@ -747,7 +748,7 @@ func (m *Manager) nextFor(ctx context.Context, tenant string) ([]NextCandidate, 
 			Score: round3(scoreOf(c, c.CloneBytes, now.Sub(m.lastUsed(c.LastUsed, c.ID))))})
 	}
 	band := m.Band()
-	acands, err := m.candidatesIn(ctx, tenant, stepArchive, band, adv, nextCandidates)
+	acands, err := m.candidatesIn(ctx, tenant, stepArchive, band, adv, nil, nextCandidates)
 	if err != nil {
 		return out, err
 	}

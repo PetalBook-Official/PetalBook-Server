@@ -113,7 +113,7 @@ func TestAPageAndItsAttachmentThatArriveDuringAMoveStayTogether(t *testing.T) {
 		})
 		e.runOn()
 		j := e.start(ModeTenant)
-		got := jobEnded(t, st, j.ID)
+		got := jobEnded(t, e.m, j.ID)
 		if got.State != store.JobDone {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}

@@ -75,7 +75,7 @@ func TestWhatIsSavedDuringAMoveToTheServerOutlivesAKill(t *testing.T) {
 		}
 		back()
 		m := e.again()
-		if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+		if got := jobEnded(t, m, j.ID); got.State != store.JobDone {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
 		e.pages++
