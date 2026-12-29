@@ -114,7 +114,12 @@ const waitLong = 30 * time.Second
 
 func eventuallyJobEnds(f *retryMove) {
 	f.t.Helper()
-	eventuallyIn(f.t, waitLong, "the move does not end", func() bool { return store.JobEnded(f.job().State) })
+	eventuallyIn(f.t, waitLong, "the move does not end", func() bool {
+		// As the runner has it, which is what the state of a move is read from:
+		// the row says that the job ended a moment earlier.
+		j, err := f.m.runner().Get(ctx, store.AllTenants(), f.job().ID)
+		return err == nil && store.JobEnded(j.State)
+	})
 }
 
 func eachLandedEnd(t *testing.T, fn func(t *testing.T, f *retryMove)) {
