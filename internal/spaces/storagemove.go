@@ -352,7 +352,7 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		var extra int64
 		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err == nil && a.URL != "" {
 			if a.Moved() {
-				return nil, moveConflict("its own attachments were moved into the attachment repository, and its repository ignores assets/; move them back into the space first (POST …/remote/assets/move-back)")
+				return nil, movedOutConflict()
 			}
 			if m.moveActive(ctx, a) {
 				return nil, fmt.Errorf("%w: its attachments are being moved into their repository", ErrMoveBusy)
@@ -714,8 +714,11 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	// changed, and their size is what the room is checked with.
 	var repo *assetrepo.Repo
 	if aRow != nil {
+		if err := m.settleMove(ctx, sp, aRow); err != nil {
+			return err
+		}
 		if aRow.Moved() {
-			return moveConflict("its own attachments were moved into the attachment repository, and its repository ignores assets/; move them back into the space first (POST …/remote/assets/move-back)")
+			return movedOutConflict()
 		}
 		if repo, _, err = m.assetRepo(ctx, id); err != nil {
 			return err
@@ -798,6 +801,15 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	if err := m.pullOld(ctx, id, sp); err != nil {
 		return err
 	}
+	if aRow != nil {
+		// The pull may have brought the switch of a move whose answer was lost.
+		if err := m.settleMove(ctx, sp, aRow); err != nil {
+			return err
+		}
+		if aRow.Moved() {
+			return movedOutConflict()
+		}
+	}
 	var files map[string]string
 	if repo != nil {
 		// Uploads go into the space's own assets/ from here on; one that is
@@ -866,6 +878,10 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	}
 	r.at("verify", moveSteps)
 	return nil
+}
+
+func movedOutConflict() error {
+	return moveConflict("its own attachments were moved into the attachment repository, and its repository ignores assets/; move them back into the space first (POST …/remote/assets/move-back)")
 }
 
 // storedName is the name an attachment must be given to PutAsset so that it is
@@ -1313,6 +1329,12 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		}
 	}
 	if hasAssets {
+		// The new row has no job to tell by that a move of the attachments landed
+		// after all: it is found out now, that the old remote was asked.
+		if err := m.settleMove(ctx, sp, oldAssets); err != nil {
+			return err
+		}
+		newAssets.Used = oldAssets.Used
 		// Uploads go into the space's own assets/ until the files are copied
 		// again and the repository is replaced: they are in the history that
 		// is pushed, never in a repository that is about to be left.

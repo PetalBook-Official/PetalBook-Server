@@ -161,7 +161,7 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	if row.MovedBack() {
 		return nil, false, assetsConflict("The attachments were moved back into the space; disconnect the attachment repository and connect it again to use it.")
 	}
-	m.settleMove(ctx, h, row)
+	_ = m.settleMove(ctx, h.Space, row)
 	files, err := h.Space.AssetsAtHead(ctx)
 	if err != nil {
 		return nil, false, err
@@ -250,8 +250,17 @@ func (m *Manager) setPhase(id, phase string) {
 // (its memory while it runs here) or its row; nil when there was none or it
 // was pruned.
 func (m *Manager) moveJob(ctx context.Context, row *store.Remote) *store.Job {
+	j, err := m.readMoveJob(ctx, row)
+	if err != nil {
+		m.log.Warn("could not read the move of attachments of a space", "space", row.SpaceID, "job", row.JobID, "error", err)
+	}
+	return j
+}
+
+// readMoveJob is the job row names, nil when it names none or it was pruned.
+func (m *Manager) readMoveJob(ctx context.Context, row *store.Remote) (*store.Job, error) {
 	if row.JobID == "" {
-		return nil
+		return nil, nil
 	}
 	var j *store.Job
 	var err error
@@ -260,13 +269,13 @@ func (m *Manager) moveJob(ctx context.Context, row *store.Remote) *store.Job {
 	} else {
 		j, err = store.GetJob(ctx, m.opt.Store.Q(), store.AllTenants(), row.JobID)
 	}
-	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			m.log.Warn("could not read the move of attachments of a space", "space", row.SpaceID, "job", row.JobID, "error", err)
-		}
-		return nil
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
 	}
-	return j
+	if err != nil {
+		return nil, err
+	}
+	return j, nil
 }
 
 // moveActive reports whether a move of the space's attachments is queued or
@@ -323,30 +332,44 @@ func (m *Manager) moveView(ctx context.Context, row *store.Remote) *MoveView {
 // be checked): once the space's HEAD is past the switch there is nothing left
 // to move.
 //
-// row is the attachment repository's, or bucketRow.
-func (m *Manager) settleMove(ctx context.Context, h *Handle, row *store.Remote) {
+// row is the attachment repository's, or bucketRow. What only shows the state
+// may go on after an error, which is logged: the next look tries again.
+func (m *Manager) settleMove(ctx context.Context, sp *space.Space, row *store.Remote) error {
 	// Moved back, the space has left the place whatever an earlier move says.
-	if row.Moved() || row.MovedBack() || m.moveRunning(h.Info.ID) {
-		return
+	if row.JobID == "" || row.Moved() || row.MovedBack() || m.moveRunning(row.SpaceID) {
+		return nil
 	}
-	j := m.moveJob(ctx, row)
-	if j == nil || !store.JobEnded(j.State) || j.State == store.JobDone || directionOf(j) != MoveIn {
-		return
+	failed := func(err error) error {
+		m.log.Warn("could not settle a move of attachments that ended without being done", "space", row.SpaceID, "job", row.JobID, "error", err)
+		return err
 	}
-	if ok, err := h.Space.AssetsSwitched(ctx); err != nil || !ok {
-		return
+	// A job that was pruned had ended; which way it went is not known any more,
+	// and whether the space is past the switch decides.
+	j, err := m.readMoveJob(ctx, row)
+	if err != nil {
+		return failed(err)
+	}
+	if j != nil && (!store.JobEnded(j.State) || j.State == store.JobDone || directionOf(j) != MoveIn) {
+		return nil
+	}
+	if ok, err := sp.AssetsSwitched(ctx); err != nil {
+		return failed(err)
+	} else if !ok {
+		return nil
 	}
 	if err := markMoved(ctx, m.opt.Store.Q(), row); err != nil {
-		m.log.Warn("could not record a move of attachments whose switch landed", "space", h.Info.ID, "error", err)
-		return
+		return failed(err)
 	}
-	// It ended when it did, not now that it is looked at: the time to the next
-	// move counts from there.
-	if err := store.SetJobState(ctx, m.opt.Store.Q(), j.ID, j.State, store.JobDone, j.Updated); err != nil && !errors.Is(err, store.ErrNotFound) {
-		m.log.Warn("could not record a move of attachments whose switch landed as done", "space", h.Info.ID, "job", j.ID, "error", err)
+	if j != nil {
+		// It ended when it did, not now that it is looked at: the time to the next
+		// move counts from there.
+		if err := store.SetJobState(ctx, m.opt.Store.Q(), j.ID, j.State, store.JobDone, j.Updated); err != nil && !errors.Is(err, store.ErrNotFound) {
+			m.log.Warn("could not record a move of attachments whose switch landed as done", "space", row.SpaceID, "job", j.ID, "error", err)
+		}
 	}
-	m.log.Info("a move of attachments that was taken for failed had landed; it is done", "space", h.Info.ID)
+	m.log.Info("a move of attachments that was taken for failed had landed; it is done", "space", row.SpaceID)
 	row.Used = store.AssetsMoved
+	return nil
 }
 
 // markMoved records that the move row names has landed, unless another was asked
