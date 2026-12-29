@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"petalbook.app/core/engine/index"
@@ -63,6 +64,9 @@ func queueOf(kind string) string {
 
 const (
 	workJobsSince = 24 * time.Hour // the failed jobs a queue counts
+	// workGrace is how long after its time the work that looks once an hour
+	// whether it is due may begin.
+	workGrace     = 2 * time.Hour
 	workAutoClean = "autoClean"
 	workAddresses = "addresses"
 )
@@ -103,6 +107,7 @@ const (
 	workFailed    = "workFailed"
 	workLate      = "workLate"
 	workJobs      = "jobsFailed"
+	workOwnJobs   = "serverJobsFailed" // of the kinds no list shows
 )
 
 type workItem struct {
@@ -134,19 +139,20 @@ func (s *server) adminStatusWork(c *call) {
 	ctx, now := c.r.Context(), s.now()
 	out := workResp{At: rfc3339(now), StartedAt: rfc3339(s.started)}
 	var err error
-	if out.Queues, err = s.workQueues(ctx, now); err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	if out.Periodic, err = s.workPeriodic(ctx); err != nil {
+	var failedOf map[string]int
+	if out.Queues, failedOf, err = s.workQueues(ctx, now); err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	out.Memory.Used, out.Memory.Budget = s.spaces.MemoryGauge()
 
 	hold, held := s.opt.Store.Held()
+	if out.Periodic, err = s.workPeriodic(ctx, held); err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	items := []workItem{}
-	checked := []string{workHeld, workStorage, workMail, workQueueSlow, workFailed, workLate}
+	checked := []string{workHeld, workStorage, workMail, workQueueSlow, workFailed, workLate, workOwnJobs}
 	if held {
 		items = append(items, workItem{Kind: workHeld, At: atText(hold.Since)})
 	}
@@ -193,18 +199,34 @@ func (s *server) adminStatusWork(c *call) {
 			items = append(items, workItem{Kind: workJobs, Count: failed.Count, More: failed.More})
 		}
 	}
+	var own []string
+	it := workItem{Kind: workOwnJobs}
+	for kind, n := range failedOf {
+		if !slices.Contains(jobKinds, kind) && kind != spaces.AutoCleanKind && kind != accountDeleteKind { // those two are periodic work
+			own, it.Count = append(own, kind), it.Count+n
+		}
+	}
+	if len(own) > 0 {
+		why, err := store.LastTroubleError(ctx, s.opt.Store.Q(), own, now.Add(-workJobsSince))
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		it.Message = periodic.Plain(why)
+		items = append(items, it)
+	}
 	out.Attention.Checked, out.Attention.Items = checked, items
 	writeJSON(c.w, http.StatusOK, out)
 }
 
-func (s *server) workQueues(ctx context.Context, now time.Time) ([]workQueue, error) {
+func (s *server) workQueues(ctx context.Context, now time.Time) ([]workQueue, map[string]int, error) {
 	active, err := store.JobQueues(ctx, s.opt.Store.Q(), now)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	failed, err := store.TroubleJobCounts(ctx, s.opt.Store.Q(), now.Add(-workJobsSince))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	since := func(at time.Time) *int64 {
 		if at.IsZero() {
@@ -216,7 +238,7 @@ func (s *server) workQueues(ctx context.Context, now time.Time) ([]workQueue, er
 	out := []workQueue{}
 	if s.auth != nil {
 		m := s.auth.MailStats()
-		out = append(out, workQueue{Key: queueMail, Running: m.Running, Waiting: m.Waiting, Later: m.Later, WaitSeconds: since(m.Ready), Failed: &m.FailedLastHour, FailedHours: 1})
+		out = append(out, workQueue{Key: queueMail, Running: m.Running, Waiting: m.SiteWaiting, Later: m.Later, WaitSeconds: since(m.Ready), Failed: &m.FailedLastHour, FailedHours: 1})
 	}
 	at := map[string]int{}
 	for _, key := range []string{queueConnect, queueChanges, queueExports, queueRecycle, queueOther} {
@@ -246,10 +268,10 @@ func (s *server) workQueues(ctx context.Context, now time.Time) ([]workQueue, er
 	restores.Running, restores.Waiting = s.spaces.RestoreCounts()
 	slots := index.BigSyncs()
 	indexes.Running, indexes.Waiting = slots.Running(), slots.Waiting()
-	return append(out, restores, indexes), nil
+	return append(out, restores, indexes), failed, nil
 }
 
-func (s *server) workPeriodic(ctx context.Context) ([]workPeriodic, error) {
+func (s *server) workPeriodic(ctx context.Context, held bool) ([]workPeriodic, error) {
 	now := time.Now() // the clock of the record
 	out := []workPeriodic{}
 	for _, w := range periodic.Of(s.opt.Store).All() {
@@ -270,7 +292,7 @@ func (s *server) workPeriodic(ctx context.Context) ([]workPeriodic, error) {
 	}
 	// The daily cleanup of attachments is a job: its last one says how it went,
 	// also across a restart.
-	j, err := store.LastJob(ctx, s.opt.Store.Q(), store.DefaultTenantID, spaces.AutoCleanKind)
+	j, err := store.LastStartedJob(ctx, s.opt.Store.Q(), store.DefaultTenantID, spaces.AutoCleanKind)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
@@ -281,9 +303,13 @@ func (s *server) workPeriodic(ctx context.Context) ([]workPeriodic, error) {
 		case store.JobQueued, store.JobRunning:
 			p.State = "running"
 		case store.JobDone:
+			if len(j.Failed) > 0 {
+				p.State, p.Error = "failed", periodic.Plain(j.Failed[0].Error)
+			}
 		default:
 			p.State, p.Error = "failed", periodic.Plain(j.Error)
 		}
+		p.Late = !held && p.State != "running" && s.now().Sub(j.Created.Add(day)) > workGrace
 		if store.JobEnded(j.State) && !j.Started.IsZero() {
 			ms := j.Updated.Sub(j.Started).Milliseconds()
 			p.TookMs = &ms
@@ -295,7 +321,7 @@ func (s *server) workPeriodic(ctx context.Context) ([]workPeriodic, error) {
 	if err != nil {
 		return nil, err
 	}
-	if places.Automatic == "on" || places.LastTry != nil {
+	if places.Automatic == "on" {
 		p := workPeriodic{Key: workAddresses, State: "never", NextAt: places.NextTry}
 		if t := places.LastTry; t != nil {
 			p.State, p.StartedAt = "ok", &t.At
@@ -305,6 +331,9 @@ func (s *server) workPeriodic(ctx context.Context) ([]workPeriodic, error) {
 		}
 		if places.Running {
 			p.State = "running"
+		} else if p.NextAt != nil && !held {
+			next, err := time.Parse(time.RFC3339, *p.NextAt)
+			p.Late = err == nil && s.now().Sub(next) > workGrace
 		}
 		out = append(out, p)
 	}

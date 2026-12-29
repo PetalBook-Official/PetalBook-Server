@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/periodic"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -103,6 +104,40 @@ func TestTheWorkOfTheServer(t *testing.T) {
 		got := workKinds(f.root.do("GET", workPath, nil).want(t, 200, "").body)
 		if !slices.Contains(got, "restoreHeld") || slices.Contains(got, "queueSlow:other") {
 			t.Fatalf("held: %v", got)
+		}
+	})
+}
+
+// What no list of jobs shows is told on the page itself, and work that is also a job says how the job went.
+func TestTheWorkOfTheServerTellsOfItsOwnJobs(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		waitPurges(t, a)
+		ctx, now := context.Background(), a.clock.Now()
+		workJob(t, a, "Jo1", f.tenB, "assets.move", "failed", now.Add(-time.Minute), time.Time{}, "")
+		workJob(t, a, "Jo2", store.DefaultTenantID, store.JobAppleRevoke, "failed", now, time.Time{}, "")
+		b := f.root.do("GET", workPath, nil).want(t, 200, "").body
+		if got := workKinds(b); !slices.Equal(got, []string{"serverJobsFailed"}) {
+			t.Fatalf("%v", got)
+		}
+		if it := asList(b["attention"].(map[string]any)["items"])[0].(map[string]any); it["count"] != 1.0 || it["message"] != "it broke" {
+			t.Fatalf("%v", it)
+		}
+
+		// A cleanup that has not begun is not the last one; one that could not clean a space failed.
+		auto := func(id, state, failed string, created time.Time, started int64) {
+			workJob(t, a, id, store.DefaultTenantID, spaces.AutoCleanKind, state, created, created.Add(time.Hour), "")
+			if _, err := a.st.Q().Exec(ctx, `UPDATE jobs SET failed = ?, started = ? WHERE id = ?`, failed, started, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		old := now.Add(-30 * time.Hour)
+		auto("Jo3", "done", `[{"id":"x","error":"cannot read"}]`, old, old.UnixMilli())
+		auto("Jo4", "queued", "[]", now, 0)
+		b = f.root.do("GET", workPath, nil).want(t, 200, "").body
+		if p := byKey(b["periodic"], "autoClean"); p["state"] != "failed" || p["error"] != "cannot read" || p["late"] != true {
+			t.Fatalf("%v", p)
 		}
 	})
 }

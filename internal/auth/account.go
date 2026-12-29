@@ -1146,13 +1146,14 @@ func (s *Service) Run(ctx context.Context) {
 			sweep()
 		case <-daily.C:
 			s.SweepSessionEnds(ctx)
-			_ = work.Run(ctx, periodic.SAMLMetadata, func() error { return s.refreshSAMLMetadata(ctx) })
+			_ = work.Run(ctx, periodic.SAMLMetadata, func() error { return s.RefreshSAMLMetadata(ctx) })
 		}
 	}
 }
 
-// refreshSAMLMetadata fetches the metadata given by address again, every 24 hours.
-func (s *Service) refreshSAMLMetadata(ctx context.Context) error {
+// RefreshSAMLMetadata fetches the metadata given by address again, every 24 hours. An address that did not answer with
+// good metadata is an error, though sign-in goes on with the last good one.
+func (s *Service) RefreshSAMLMetadata(ctx context.Context) error {
 	var errs []error
 	providerMu.Lock()
 	var ids, slugs []string
@@ -1164,7 +1165,11 @@ func (s *Service) refreshSAMLMetadata(ctx context.Context) error {
 	providerMu.Unlock()
 	// One at a time, each outside the lock that serialises changes while it is on the network.
 	for i, id := range ids {
-		if _, err := s.RefreshProvider(ctx, id); err != nil {
+		v, err := s.RefreshProvider(ctx, id)
+		if err == nil && !v.Status.OK {
+			err = errors.New(v.Status.Message) // the last good document stays in use
+		}
+		if err != nil {
 			var ae *Error
 			if errors.As(err, &ae) && ae.Kind == NotFound {
 				continue // deleted meanwhile

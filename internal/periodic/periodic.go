@@ -142,6 +142,17 @@ func (l *Log) Run(ctx context.Context, key string, f func() error) error {
 	return err
 }
 
+// Fail records that the work could not go on, outside a run of it.
+func (l *Log) Fail(key string, err error) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.of(key)
+	w.Ran, w.Error = true, Plain(err.Error())
+}
+
 // Next says when work that runs as things fall due runs again (zero: nothing
 // is due).
 func (l *Log) Next(key string, at time.Time) {
@@ -169,7 +180,7 @@ func (l *Log) All() []Work {
 }
 
 var (
-	userinfo = regexp.MustCompile(`(://)[^/\s"'@]*@`)
+	userinfo = regexp.MustCompile(`(://)[^\s"']*@`)
 	query    = regexp.MustCompile(`(://[^\s"'?]*)\?[^\s"']*`)
 )
 

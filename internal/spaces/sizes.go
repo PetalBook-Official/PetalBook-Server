@@ -89,7 +89,10 @@ func (m *Manager) runSizer(ctx context.Context) {
 		case <-t.C:
 			// A space that cannot be measured is no failure of the work: it goes to the back of the queue.
 			_ = work.Run(ctx, periodic.Sizes, func() error {
-				for ctx.Err() == nil && m.measureNext(ctx, age) {
+				for ctx.Err() == nil {
+					if more, err := m.measureNext(ctx, age); !more {
+						return err
+					}
 				}
 				return nil
 			})
@@ -100,16 +103,16 @@ func (m *Manager) runSizer(ctx context.Context) {
 // measureNext measures the stalest space if it is stale, and reports whether
 // it made progress (measured it, or put a failing one at the back of the
 // queue), so that the caller goes on to the next.
-func (m *Manager) measureNext(ctx context.Context, age time.Duration) bool {
+func (m *Manager) measureNext(ctx context.Context, age time.Duration) (more bool, failed error) {
 	id, ok, err := store.NextSpaceToMeasure(ctx, m.opt.Store.Q(), m.opt.Now().Add(-age))
 	if err != nil {
 		if ctx.Err() == nil {
 			m.log.Warn("could not choose a space to measure", "error", err)
 		}
-		return false
+		return false, err
 	}
 	if !ok {
-		return false
+		return false, nil
 	}
 	// A space in the site's organisation is measured there, at the provider.
 	handled, err := m.measureSite(ctx, id)
@@ -118,22 +121,22 @@ func (m *Manager) measureNext(ctx context.Context, age time.Duration) bool {
 	}
 	switch {
 	case err == nil:
-		return true
+		return true, nil
 	case ctx.Err() != nil:
-		return false
+		return false, nil
 	case errors.Is(err, ErrNotFound):
-		return true // deleted meanwhile; it is no longer in the queue
+		return true, nil // deleted meanwhile; it is no longer in the queue
 	}
 	m.log.Warn("could not measure a space", "space", id, "error", err)
 	// Back of the queue, so one broken space does not take every turn.
 	if err := store.SkipSpaceSize(context.WithoutCancel(ctx), m.opt.Store.Q(), id, m.opt.Now()); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return true // deleted meanwhile: nothing to queue, go on to the next
+			return true, nil // deleted meanwhile: nothing to queue, go on to the next
 		}
 		m.log.Warn("could not note a failed measurement", "space", id, "error", err)
-		return false
+		return false, err
 	}
-	return true
+	return true, nil
 }
 
 // QueueSize puts the space first in the queue of the background measurement:

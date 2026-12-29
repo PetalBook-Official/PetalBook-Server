@@ -922,9 +922,13 @@ func (m *Manager) RunRecycle(ctx context.Context) {
 	if every < 0 {
 		return
 	}
+	// It waits for what was left over, which may take long: the interval begins after it.
+	left := m.recycleStuckLogged(ctx)
 	work := periodic.Of(m.opt.Store)
 	work.Add(periodic.Recycle, every, every)
-	_ = m.recycleStuckLogged(ctx)
+	if left != nil && ctx.Err() == nil {
+		work.Fail(periodic.Recycle, left)
+	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {

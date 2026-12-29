@@ -503,6 +503,11 @@ func (s *Service) Run(ctx context.Context) {
 	}
 	work := periodic.Of(s.opt.Store)
 	work.Add(periodic.OrgHosts, 0, 0)
+	again := func() (<-chan time.Time, func()) {
+		d := backoff()
+		work.Next(periodic.OrgHosts, s.opt.Now().Add(d))
+		return s.opt.After(d)
+	}
 	for {
 		select {
 		case <-s.wake:
@@ -523,14 +528,15 @@ func (s *Service) Run(ctx context.Context) {
 		stop := func() {}
 		switch {
 		case failed:
-			fire, stop = s.opt.After(backoff())
+			fire, stop = again()
 		case more:
 			fails = 0
 			fire, stop = s.opt.After(0)
 		default:
 			if next, ok, err := store.NextHostCheck(ctx, s.opt.Store.Q()); err != nil {
 				s.log.Error("could not look for the next host to check", "error", err)
-				fire, stop = s.opt.After(backoff())
+				work.Fail(periodic.OrgHosts, err)
+				fire, stop = again()
 			} else if fails = 0; ok {
 				fire, stop = s.opt.After(max(next.Sub(s.opt.Now()), 0))
 				work.Next(periodic.OrgHosts, next)

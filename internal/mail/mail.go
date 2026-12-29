@@ -142,11 +142,12 @@ type Stats struct {
 	Waiting        int
 	SentLastHour   int
 	FailedLastHour int
-	// Running are the deliveries under way, Later those of Waiting that rest
-	// before their next try. Ready is since when the one that has been due for
-	// longest is due (zero: none is).
-	Running, Later int
-	Ready          time.Time
+	// Of the site's own sender alone: Running are the deliveries under way,
+	// SiteWaiting what waits, Later those of them that rest before their next
+	// try. Ready is since when the one that has been due for longest is due
+	// (zero: none is).
+	Running, SiteWaiting, Later int
+	Ready                       time.Time
 }
 
 // Options are for tests: nothing here reaches the settings people can make.
@@ -242,7 +243,7 @@ type Service struct {
 	busy    map[busyKey]bool // tenant routes with a delivery under way in a lane
 	tstatus map[string]Status
 	status  Status
-	// delivering counts the deliveries under way.
+	// delivering counts the deliveries under way by the site's sender.
 	delivering int
 	sent       []time.Time // times of the last hour's deliveries, oldest first
 	failed     []time.Time
@@ -538,6 +539,10 @@ func (s *Service) Stats() Stats {
 	s.sent, s.failed = trim(s.sent, cut), trim(s.failed, cut)
 	out := Stats{Waiting: len(s.queue), SentLastHour: len(s.sent), FailedLastHour: len(s.failed), Running: s.delivering}
 	for _, q := range s.queue {
+		if q.route != "" {
+			continue // an organisation's own server may be slow without the site's being so
+		}
+		out.SiteWaiting++
 		switch {
 		case q.next.After(now):
 			out.Later++
@@ -622,7 +627,9 @@ func (s *Service) loop(ctx context.Context, l *lane) {
 				s.deliver(ctx, q)
 				s.mu.Lock()
 				delete(s.busy, busyKey{l, q.route})
-				s.delivering--
+				if l.site {
+					s.delivering--
+				}
 				s.mu.Unlock()
 				<-l.slots
 				l.poke() // it may be waiting for its next attempt now
@@ -680,8 +687,9 @@ func (s *Service) pickLocked(l *lane) (*queued, time.Duration, []string) {
 			s.count(q, -1)
 			if !l.site {
 				s.busy[busyKey{l, q.route}] = true
+			} else {
+				s.delivering++
 			}
-			s.delivering++
 			return q, 0, ids
 		}
 		if d := q.next.Sub(now); wait == 0 || d < wait {

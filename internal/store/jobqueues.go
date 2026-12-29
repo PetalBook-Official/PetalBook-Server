@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 )
@@ -57,11 +58,12 @@ func JobQueues(ctx context.Context, q Q, now time.Time) ([]JobQueue, error) {
 const troubleCap = 1000
 
 // TroubleJobCounts counts, by kind, the jobs that failed or finished with
-// failures since a time: a range of jobs_trouble_all, its newest troubleCap rows.
+// failures since a time: a range of jobs_trouble_all, its newest troubleCap rows
+// (nobody follows the revoking of Apple's tokens: those are left out).
 func TroubleJobCounts(ctx context.Context, q Q, since time.Time) (map[string]int, error) {
 	rows, err := q.Query(ctx, `SELECT kind, COUNT(*) FROM (SELECT kind FROM jobs
-		WHERE (state = 'failed' OR (state = 'done' AND failed <> '[]')) AND updated >= ?
-		ORDER BY updated DESC, id LIMIT ?) t GROUP BY kind`, ms(since), troubleCap)
+		WHERE (state = 'failed' OR (state = 'done' AND failed <> '[]')) AND updated >= ? AND kind <> ?
+		ORDER BY updated DESC, id LIMIT ?) t GROUP BY kind`, ms(since), JobAppleRevoke, troubleCap)
 	if err != nil {
 		return nil, err
 	}
@@ -78,9 +80,29 @@ func TroubleJobCounts(ctx context.Context, q Q, since time.Time) (map[string]int
 	return out, rows.Err()
 }
 
-// LastJob is the latest job of a kind in a tenant (ErrNotFound: none is kept).
-func LastJob(ctx context.Context, q Q, tenant, kind string) (*Job, error) {
-	return scanJob(q.QueryRow(ctx, `SELECT `+jobCols+` FROM jobs WHERE tenant_id = ? AND kind = ? ORDER BY created DESC, id DESC LIMIT 1`, tenant, kind))
+// LastTroubleError is why the latest job of the kinds that failed did ("" when
+// none did, or it finished with only some of its items failed).
+func LastTroubleError(ctx context.Context, q Q, kinds []string, since time.Time) (string, error) {
+	if len(kinds) == 0 {
+		return "", nil
+	}
+	args := []any{ms(since)}
+	for _, k := range kinds {
+		args = append(args, k)
+	}
+	var why string
+	err := q.QueryRow(ctx, `SELECT error FROM jobs WHERE (state = 'failed' OR (state = 'done' AND failed <> '[]')) AND updated >= ?
+		AND kind IN (?`+strings.Repeat(", ?", len(kinds)-1)+`) ORDER BY updated DESC, id LIMIT 1`, args...).Scan(&why)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return why, err
+}
+
+// LastStartedJob is the latest job of a kind in a tenant that has begun
+// (ErrNotFound: none is kept).
+func LastStartedJob(ctx context.Context, q Q, tenant, kind string) (*Job, error) {
+	return scanJob(q.QueryRow(ctx, `SELECT `+jobCols+` FROM jobs WHERE tenant_id = ? AND kind = ? AND started > 0 ORDER BY created DESC, id DESC LIMIT 1`, tenant, kind))
 }
 
 // SpaceNames are the names of the spaces with these ids that are in the scope;
