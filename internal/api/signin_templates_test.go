@@ -503,15 +503,16 @@ func TestSignInWithApple(t *testing.T) {
 				t.Fatalf("%d %s", page.code, page.raw)
 			}
 			next := html.UnescapeString(m[1])
-			if !strings.HasPrefix(next, "/api/auth/oidc/apple/callback?") {
-				t.Fatal(next)
-			}
 			// What Apple posts of the person (the name, the address) stays on the
 			// server, with the attempt: the address the browser goes on to (its
-			// history, the logs) has only the code and the state.
-			if nu, _ := url.Parse(next); len(nu.Query()) != 2 || nu.Query().Get("code") == "" || nu.Query().Get("state") == "" ||
-				strings.Contains(next, "Ann") || strings.Contains(next, "Lee") || strings.Contains(next, "icloud") || strings.Contains(page.raw, "Ann") {
-				t.Fatalf("the forwarding address carries personal data: %s", next)
+			// history, the logs) has the code and the state it posted, and nothing
+			// else. (Those are random, so a name is not looked for in them: any
+			// three letters are there once in a while.)
+			if want := (url.Values{"code": form["code"], "state": form["state"]}).Encode(); form.Get("code") == "" || form.Get("state") == "" || next != "/api/auth/oidc/apple/callback?"+want {
+				t.Fatalf("goes on to %s, not with %s alone", next, want)
+			}
+			if rest := strings.ReplaceAll(page.raw, m[1], ""); strings.Contains(rest, "Ann") || strings.Contains(rest, "Lee") || strings.Contains(rest, "icloud") {
+				t.Fatalf("the page carries personal data: %s", page.raw)
 			}
 			out, _ := finish(t, c, next)
 			return out, c
