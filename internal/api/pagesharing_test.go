@@ -267,7 +267,7 @@ func TestASharedPageIsReadAndNamesNothingAroundIt(t *testing.T) {
 			for k := range r.body {
 				fields = append(fields, k)
 			}
-			if len(fields) != 10 {
+			if len(fields) != 11 {
 				t.Fatalf("fields %v", fields)
 			}
 			h := r.resp.Header

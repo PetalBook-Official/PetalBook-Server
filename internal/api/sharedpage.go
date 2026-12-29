@@ -21,6 +21,7 @@ import (
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/hostname"
+	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/pubsite"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/spaces"
@@ -382,6 +383,7 @@ type sharedPageResp struct {
 	Access    string          `json:"access"`
 	Guest     bool            `json:"guest"`
 	OpenLinks []string        `json:"openLinks"`
+	CanExport bool            `json:"canExport"`
 	// Of somebody who may edit it (sharededit.go).
 	ReadOnly   string `json:"readOnly,omitempty"`
 	EditTitle  *bool  `json:"editTitle,omitempty"`
@@ -505,7 +507,8 @@ func (s *server) sharedTextOf(c *call, g spaces.PageGrounds, sp *space.Space, p 
 		return sharedPageResp{}, err
 	}
 	out := sharedPageResp{ID: p.ID, Title: p.Meta.Title(), Body: t.body, Cover: t.cover, Updated: p.Updated.UTC().Format(time.RFC3339), Rev: p.Rev,
-		Access: access, ReadOnly: why, Guest: !g.Link && !g.Named && !(g.Org && g.Entered), OpenLinks: t.open}
+		Access: access, ReadOnly: why, Guest: !g.Link && !g.Named && !(g.Org && g.Entered), OpenLinks: t.open,
+		CanExport: s.canExportPage(c.r.Context(), g)}
 	if !g.Outside && g.Entered && !out.Guest {
 		out.Space = &sharedSpaceRef{spaceID, sp.Name()}
 	}
@@ -519,6 +522,13 @@ func (s *server) sharedTextOf(c *call, g spaces.PageGrounds, sp *space.Space, p 
 		}
 	}
 	return out, nil
+}
+
+// canExportPage is whether somebody who has the page and not its space may take a copy of it:
+// what the space says to one who reads it and does nothing else there, signed in or not, and
+// also when they edit the page.
+func (s *server) canExportPage(ctx context.Context, g spaces.PageGrounds) bool {
+	return s.canExport(ctx, spaces.Info{TenantID: g.Tenant, Perms: perm.Of(perm.Read)})
 }
 
 type sharedText struct {
@@ -649,7 +659,8 @@ func (s *server) getSharedPageState(c *call) {
 		Rev       string `json:"rev"`
 		Access    string `json:"access"`
 		PollAfter int    `json:"pollAfter"`
-	}{p.Rev, access, sharedPollSeconds})
+		CanExport bool   `json:"canExport"`
+	}{p.Rev, access, sharedPollSeconds, s.canExportPage(c.r.Context(), g)})
 }
 
 // getSharedFile sends a file the page's text or cover uses; any other path is
