@@ -280,9 +280,7 @@ func TestExportsExpireAndAreSweptAndAnEndedOneIsNotDownloadable(t *testing.T) {
 		}
 		// It is ready before its end is told, and one whose days are over by then goes at once, as one that was
 		// deleted while it ran does: the runner is waited for.
-		if err := a.mgr.WaitPurges(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		waitPurges(t, a)
 		a.setExpires(t, id, a.clock.Now().Add(-time.Hour))
 		if row := myExport(t, f.memA, id); row["state"] != "expired" {
 			t.Fatalf("%v", row)
