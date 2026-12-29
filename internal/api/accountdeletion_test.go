@@ -63,6 +63,14 @@ func (f *delFx) round(t *testing.T) int {
 	return n
 }
 
+// roundFails runs a round in which a deletion is cut short, and checks that the round tells why.
+func roundFails(t *testing.T, a *acc, why string) {
+	t.Helper()
+	if n, err := a.h.AccountDeletionRound(context.Background()); n != 1 || err == nil || !strings.Contains(err.Error(), why) {
+		t.Fatalf("%d deletions, %v; want one that failed: %s", n, err, why)
+	}
+}
+
 func (f *delFx) scheduled(t *testing.T) bool {
 	t.Helper()
 	_, err := store.GetAccountDeletion(context.Background(), f.a.st.Q(), f.noraID)
@@ -324,7 +332,7 @@ func TestADeletionCutShortIsFinishedByTheNextRound(t *testing.T) {
 		waitSubject(t, f.srv, noraMail, "Your account is scheduled for deletion")
 		a.clock.Advance(7*24*time.Hour + time.Minute)
 		fail.Store(true)
-		f.round(t)
+		roundFails(t, a, "cut short")
 		st, err := store.GetUserState(context.Background(), a.st.Q(), store.AllTenants(), f.noraID)
 		if err != nil || !st.Deleted || st.Tombstone || !f.scheduled(t) {
 			t.Fatalf("after the cut: %+v %v, row %v", st, err, f.scheduled(t))

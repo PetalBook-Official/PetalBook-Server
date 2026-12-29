@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/notify"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -734,12 +735,26 @@ func (s *Service) Run(ctx context.Context) {
 		fails++
 		return min(BackoffBase<<min(fails-1, 20), MaxBackoff)
 	}
+	work := periodic.Of(s.opt.Store)
+	work.Add(periodic.Domains, 0, 0)
+	again := func() (<-chan time.Time, func()) {
+		d := backoff()
+		work.Next(periodic.Domains, s.opt.Now().Add(d))
+		return s.opt.After(d)
+	}
 	for {
 		select {
 		case <-s.wake:
 		default:
 		}
-		more, failed := s.recheckDue(ctx)
+		var more, failed bool
+		_ = work.Run(ctx, periodic.Domains, func() error {
+			if more, failed = s.recheckDue(ctx); failed {
+				return errors.New("the domains due for a check could not be read or recorded")
+			}
+			return nil
+		})
+		work.Next(periodic.Domains, time.Time{})
 		if ctx.Err() != nil {
 			return
 		}
@@ -747,16 +762,18 @@ func (s *Service) Run(ctx context.Context) {
 		stop := func() {}
 		switch {
 		case failed:
-			fire, stop = s.opt.After(backoff())
+			fire, stop = again()
 		case more:
 			fails = 0
 			fire, stop = s.opt.After(0)
 		default:
 			if next, ok, err := store.NextDomainCheck(ctx, s.opt.Store.Q()); err != nil {
 				s.log.Error("could not look for the next domain to check", "error", err)
-				fire, stop = s.opt.After(backoff())
+				work.Fail(periodic.Domains, err)
+				fire, stop = again()
 			} else if fails = 0; ok {
 				fire, stop = s.opt.After(max(next.Sub(s.opt.Now()), 0))
+				work.Next(periodic.Domains, next)
 			}
 		}
 		select {

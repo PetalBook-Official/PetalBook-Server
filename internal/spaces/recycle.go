@@ -59,6 +59,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/jobs"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/store"
 )
 
@@ -921,7 +922,13 @@ func (m *Manager) RunRecycle(ctx context.Context) {
 	if every < 0 {
 		return
 	}
-	m.recycleStuckLogged(ctx)
+	// It waits for what was left over, which may take long: the interval begins after it.
+	left := m.recycleStuckLogged(ctx)
+	work := periodic.Of(m.opt.Store)
+	work.Add(periodic.Recycle, every, every)
+	if left != nil && ctx.Err() == nil {
+		work.Fail(periodic.Recycle, left)
+	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -929,32 +936,40 @@ func (m *Manager) RunRecycle(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			m.recycleRound(ctx)
+			_ = work.Run(ctx, periodic.Recycle, func() error { return m.recycleRound(ctx) })
 		}
 	}
 }
 
-func (m *Manager) recycleRound(ctx context.Context) {
-	m.recycleStuckLogged(ctx)
+func (m *Manager) recycleRound(ctx context.Context) error {
+	var errs []error
+	errs = append(errs, m.recycleStuckLogged(ctx))
 	if _, err := m.PurgeExpired(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not purge the recycle bin", "error", err)
+		errs = append(errs, err)
 	}
 	if _, err := m.SweepSiteRepos(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the repositories left behind in the site's organization", "error", err)
+		errs = append(errs, err)
 	}
 	if err := m.ExpireExports(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the exports that are past their days", "error", err)
+		errs = append(errs, err)
 	}
 	m.sweepTombstonesDaily(ctx)
 	if err := m.SweepClientUsage(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not write the day of the usage overview", "error", err)
+		errs = append(errs, err)
 	}
+	return errors.Join(errs...)
 }
 
-func (m *Manager) recycleStuckLogged(ctx context.Context) {
-	if err := m.recycleStuck(ctx); err != nil && ctx.Err() == nil {
+func (m *Manager) recycleStuckLogged(ctx context.Context) error {
+	err := m.recycleStuck(ctx)
+	if err != nil && ctx.Err() == nil {
 		m.log.Warn("could not finish the moves of the recycle bin", "error", err)
 	}
+	return err
 }
 
 // recycleStuck takes up what a failure or a stop left: the items held by a job

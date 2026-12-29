@@ -424,6 +424,7 @@ var routeTable = []route{
 	{"PUT", "/api/admin/daily/providers/{id}", needs(authz.SiteDailyManage).always(), true, false, false, (*server).adminPutDailyProvider},
 	{"POST", "/api/admin/daily/try", needs(authz.SiteDailyManage).always(), true, false, false, (*server).adminTryDailyAPI},
 	{"GET", "/api/admin/status", needs(authz.SiteStatusRead).always(), true, false, false, (*server).adminStatus},
+	{"GET", "/api/admin/status/work", needs(authz.SiteStatusRead).always(), true, false, false, (*server).adminStatusWork},
 	// The administration's home: one answer shaped by the keys the caller holds (dashboard.go). Any tenant key
 	// of a list it summarises admits; each block asks its own. A site key admits no one: the site's blocks are
 	// shown only in the site's scope, which is a site administrator's (who holds the tenant keys too), so a

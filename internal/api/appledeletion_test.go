@@ -620,7 +620,11 @@ func TestASignInAsTheDeletionStartsKeepsTheAccount(t *testing.T) {
 				f.event(t, "consent-revoked", "s-bob", nil).want(t, 200, "")
 				a.clock.Advance(30 * day)
 				a.h.SetAccountDeletionHook(func() { c.during(t, f, id) })
-				f.round(t)
+				if c.cut {
+					roundFails(t, a, "the server stops")
+				} else {
+					f.round(t)
+				}
 				a.h.SetAccountDeletionHook(nil)
 				if c.cut {
 					a.clock.Advance(2 * time.Hour)

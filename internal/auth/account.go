@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/notify"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/store"
 )
 
@@ -1112,9 +1114,14 @@ func (s *Service) Run(ctx context.Context) {
 	defer flush.Stop()
 	daily := time.NewTicker(24 * time.Hour)
 	defer daily.Stop()
-	s.Sweep(ctx)
+	work := periodic.Of(s.st)
+	sweep := func() {
+		_ = work.Run(ctx, periodic.Sessions, func() error { return errors.Join(s.Sweep(ctx), s.trimAudit(ctx)) })
+	}
+	work.Add(periodic.Sessions, time.Hour, 0)
+	work.Add(periodic.SAMLMetadata, 24*time.Hour, 24*time.Hour)
+	sweep()
 	s.SweepSessionEnds(ctx)
-	s.trimAudit(ctx)
 	mailDone := make(chan struct{})
 	go func() { defer close(mailDone); s.RunMail(ctx) }()
 	for {
@@ -1136,17 +1143,18 @@ func (s *Service) Run(ctx context.Context) {
 			s.FlushAudit(ctx)
 			s.sec(ctx) // notices a change made by another process within CacheTTL
 		case <-hourly.C:
-			s.Sweep(ctx)
-			s.trimAudit(ctx)
+			sweep()
 		case <-daily.C:
 			s.SweepSessionEnds(ctx)
-			s.refreshSAMLMetadata(ctx)
+			_ = work.Run(ctx, periodic.SAMLMetadata, func() error { return s.RefreshSAMLMetadata(ctx) })
 		}
 	}
 }
 
-// refreshSAMLMetadata fetches the metadata given by address again, every 24 hours.
-func (s *Service) refreshSAMLMetadata(ctx context.Context) {
+// RefreshSAMLMetadata fetches the metadata given by address again, every 24 hours. An address that did not answer with
+// good metadata is an error, though sign-in goes on with the last good one.
+func (s *Service) RefreshSAMLMetadata(ctx context.Context) error {
+	var errs []error
 	providerMu.Lock()
 	var ids, slugs []string
 	for _, rt := range s.provs.all() {
@@ -1157,14 +1165,20 @@ func (s *Service) refreshSAMLMetadata(ctx context.Context) {
 	providerMu.Unlock()
 	// One at a time, each outside the lock that serialises changes while it is on the network.
 	for i, id := range ids {
-		if _, err := s.RefreshProvider(ctx, id); err != nil {
+		v, err := s.RefreshProvider(ctx, id)
+		if err == nil && !v.Status.OK {
+			err = errors.New(v.Status.Message) // the last good document stays in use
+		}
+		if err != nil {
 			var ae *Error
 			if errors.As(err, &ae) && ae.Kind == NotFound {
 				continue // deleted meanwhile
 			}
 			s.log.Warn("the SAML metadata could not be used", "provider", slugs[i], "reason", sanitizeLog(err.Error()))
+			errs = append(errs, fmt.Errorf("%s: %s", slugs[i], sanitizeLog(err.Error())))
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // SessionEndKeep is how long the record of why a session ended is kept.
@@ -1177,34 +1191,43 @@ func (s *Service) SweepSessionEnds(ctx context.Context) {
 	}
 }
 
-// Sweep deletes expired sessions and long-expired invites once.
-func (s *Service) Sweep(ctx context.Context) {
+// Sweep deletes expired sessions and long-expired invites once. What failed is logged and returned.
+func (s *Service) Sweep(ctx context.Context) error {
+	var errs []error
 	now := s.now()
 	sec := s.sec(ctx)
 	if n, err := store.DeleteExpiredSessions(ctx, s.st.Q(), now.Add(-sec.idle), now.Add(-sec.max), now, s.homeCutoff(ctx, sec, now)); err != nil {
 		s.log.Warn("could not delete expired sessions", "error", err)
+		errs = append(errs, err)
 	} else if n > 0 {
 		s.log.Info("deleted expired sessions", "count", n)
 	}
 	if _, err := store.DeleteOldInvites(ctx, s.st.Q(), now.Add(-30*24*time.Hour)); err != nil {
 		s.log.Warn("could not delete old invites", "error", err)
+		errs = append(errs, err)
 	}
 	if _, err := store.DeleteExpiredRegistrations(ctx, s.st.Q(), now); err != nil {
 		s.log.Warn("could not delete expired registrations", "error", err)
+		errs = append(errs, err)
 	}
 	if err := store.SweepJoinRequests(ctx, s.st.Q(), now); err != nil {
 		s.log.Warn("could not sweep the requests to join", "error", err)
+		errs = append(errs, err)
 	}
 	if err := s.CancelClosedRegistrations(ctx); err != nil {
 		s.log.Warn("could not cancel pending registrations of closed tenants", "error", err)
+		errs = append(errs, err)
 	}
 	if _, err := store.DeleteOldEmailTokens(ctx, s.st.Q(), now.Add(-24*time.Hour)); err != nil {
 		s.log.Warn("could not delete old email tokens", "error", err)
+		errs = append(errs, err)
 	}
-	s.sweepMailOutbox(ctx)
+	errs = append(errs, s.sweepMailOutbox(ctx))
 	if err := store.SweepInvitedAddresses(ctx, s.st.Q(), now); err != nil {
 		s.log.Warn("could not sweep the counts of invitation mail", "error", err)
+		errs = append(errs, err)
 	}
+	return errors.Join(errs...)
 }
 
 // PasskeyRequiredOf says whether the person must use a passkey, by themselves

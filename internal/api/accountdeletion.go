@@ -24,6 +24,7 @@ import (
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/mail"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
@@ -287,7 +288,8 @@ func (s *server) queueAccountDeletion(ctx context.Context, userID string, done *
 }
 
 // accountDeletionRound carries out the deletions that are due, a batch at a time and one after the other (each a
-// job it waits for), and says how many it ran. A job that fails leaves its row: the next round tries it again.
+// job it waits for), and says how many it ran. A job that fails leaves its row: the next round tries it
+// again, and the last such failure is returned once all have run.
 func (s *server) accountDeletionRound(ctx context.Context) (int, error) {
 	if err := s.auth.HoldAppleDeletions(ctx); err != nil {
 		return 0, err
@@ -297,6 +299,7 @@ func (s *server) accountDeletionRound(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	n := 0
+	var failed error // the last job's that did not finish
 	for _, id := range ids {
 		var done <-chan jobs.Result
 		if err := s.queueAccountDeletion(ctx, id, &done); err != nil {
@@ -309,13 +312,14 @@ func (s *server) accountDeletionRound(ctx context.Context) (int, error) {
 		case r := <-done:
 			if r.Err != nil {
 				s.log.Warn("the deletion of an account did not finish; the next round tries it again", "user", id, "error", r.Err)
+				failed = r.Err
 			}
 		case <-ctx.Done():
 			return n, ctx.Err()
 		}
 		n++
 	}
-	return n, nil
+	return n, failed
 }
 
 // runAccountDeletions looks for deletions that are due at its start and then every accountDeletionEvery, until
@@ -329,8 +333,10 @@ func (s *server) runAccountDeletions(ctx context.Context) {
 	}
 	t := time.NewTicker(accountDeletionEvery)
 	defer t.Stop()
+	work := periodic.Of(s.opt.Store)
+	work.Add(periodic.AccountDeletions, accountDeletionEvery, 0)
 	for {
-		if _, err := s.accountDeletionRound(ctx); err != nil && ctx.Err() == nil {
+		if err := work.Run(ctx, periodic.AccountDeletions, func() error { _, err := s.accountDeletionRound(ctx); return err }); err != nil && ctx.Err() == nil {
 			s.log.Warn("could not carry out the deletions of accounts that are due", "error", err)
 		}
 		select {
