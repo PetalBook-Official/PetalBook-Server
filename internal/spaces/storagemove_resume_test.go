@@ -6,7 +6,6 @@ package spaces
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -182,7 +181,7 @@ func TestAMoveToTheTargetGoesOnAfterARestart(t *testing.T) {
 				j := e.start(ModeTenant)
 				reach(t, st, j.ID, s)
 				m := e.again()
-				if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+				if got := jobEnded(t, m, j.ID); got.State != store.JobDone {
 					t.Fatalf("%s %q", got.State, got.Error)
 				}
 				e.moved(m, 2)
@@ -210,7 +209,7 @@ func TestAMoveToTheServerGoesOnAfterARestart(t *testing.T) {
 				j := e.start(ModeServer)
 				reach(t, st, j.ID, s)
 				m := e.again()
-				if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+				if got := jobEnded(t, m, j.ID); got.State != store.JobDone {
 					t.Fatalf("%s %q", got.State, got.Error)
 				}
 				var rows int
@@ -254,7 +253,7 @@ func TestAForeignCommitStopsAMoveTakenUp(t *testing.T) {
 				push(t, bare, "Theirs.md", pageFile("THRS000001", "Theirs", "theirs\n"))
 				theirs := gitCmd(t, bare, "rev-parse", "main")
 				m := e.again()
-				got := jobEnded(t, st, j.ID)
+				got := jobEnded(t, m, j.ID)
 				if got.State != store.JobFailed || !strings.Contains(got.Error, "somebody else wrote") {
 					t.Fatalf("%s %q", got.State, got.Error)
 				}
@@ -280,7 +279,7 @@ func TestARepositoryMadeAnewStopsAMoveTakenUp(t *testing.T) {
 		name := e.madeRepo()
 		e.f.RepoByName(name).ID += 1000 // another repository under the name
 		m := e.again()
-		if got := jobEnded(t, st, j.ID); got.State != store.JobFailed {
+		if got := jobEnded(t, m, j.ID); got.State != store.JobFailed {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
 		if !e.f.Exists(name) {
@@ -317,7 +316,7 @@ func TestARateLimitDuringAMoveIsWaitedOut(t *testing.T) {
 		e.m.UseJobs(r)
 		r.Start()
 		j := e.start(ModeTenant)
-		waitJob(t, st, j.ID, func(j *store.Job) bool { return j.State == store.JobQueued && !j.NotBefore.IsZero() })
+		waitJob(t, e.m, j.ID, waitsAgain)
 		h, err := e.m.Open(ctx, e.user, e.in.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -338,7 +337,7 @@ func TestARateLimitDuringAMoveIsWaitedOut(t *testing.T) {
 			t.Fatalf("%+v %v", last, err)
 		}
 		close(release)
-		if got := jobEnded(t, st, j.ID); got.State != store.JobDone || time.Duration(clock.ahead.Load()) < 5*39*time.Minute {
+		if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone || time.Duration(clock.ahead.Load()) < 5*39*time.Minute {
 			t.Fatalf("%s %q after %v", got.State, got.Error, time.Duration(clock.ahead.Load()))
 		}
 		e.moved(e.m, 1)
@@ -350,25 +349,10 @@ func TestTheLastMoveIsReadFromTheJobs(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		e := newResumeEnv(t, st, false, nil)
 		j := e.start(ModeTenant)
-		jobEnded(t, st, j.ID)
+		jobEnded(t, e.m, j.ID)
 		m := e.again()
 		if last, err := m.LastStorageMove(ctx, e.in.ID); err != nil || last == nil || last.ID != j.ID {
 			t.Fatalf("%+v %v", last, err)
 		}
 	})
-}
-
-func waitJob(t *testing.T, st *store.Store, id string, want func(*store.Job) bool) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		j, err := store.GetJob(ctx, st.Q(), store.AllTenants(), id)
-		if err == nil && want(j) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(fmt.Sprintf("the job: %+v %v", j, err))
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }

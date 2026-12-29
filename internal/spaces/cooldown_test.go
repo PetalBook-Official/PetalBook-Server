@@ -23,7 +23,7 @@ func (e *resumeEnv) move(to string, exempt bool) (*store.Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	return jobEnded(e.t, e.st, j.ID), nil
+	return jobEnded(e.t, e.m, j.ID), nil
 }
 
 func (e *resumeEnv) mustMove(to string, exempt bool) {
@@ -110,9 +110,9 @@ func TestMovesThatDoNotCountForTheCooldown(t *testing.T) {
 			})
 			e.runOn()
 			j := e.start(ModeTenant)
-			waitJob(t, st, j.ID, func(j *store.Job) bool { return j.State == store.JobQueued && !j.NotBefore.IsZero() })
+			waitJob(t, e.m, j.ID, waitsAgain)
 			e.m.cancelWaitingMove(ctx, e.in.ID)
-			jobEnded(t, st, j.ID)
+			jobEnded(t, e.m, j.ID)
 			e.mustMove(ModeTenant, false)
 		})
 	})
@@ -177,7 +177,7 @@ func TestNotesAndAttachmentsCoolDownApart(t *testing.T) {
 					return
 				}
 				for _, j := range []string{MoveKind} {
-					jobEndedLast(t, st, j, e.in.ID)
+					jobEndedLast(t, e.m, j, e.in.ID)
 				}
 				_, err = e.m.StartStorageMove(ctx, MoveRequest{SpaceID: e.in.ID, To: ModeServer, By: e.user.ID})
 				if !errors.As(err, &cd) {
@@ -252,13 +252,13 @@ func TestManyStartsAtOnceDoNotStarveThePool(t *testing.T) {
 	})
 }
 
-func jobEndedLast(t *testing.T, st *store.Store, kind, space string) {
+func jobEndedLast(t *testing.T, m *Manager, kind, space string) {
 	t.Helper()
-	j, err := store.LastJobOf(ctx, st.Q(), kind, space)
+	j, err := store.LastJobOf(ctx, m.opt.Store.Q(), kind, space)
 	if err != nil {
 		t.Fatal(err)
 	}
-	jobEnded(t, st, j.ID)
+	jobEnded(t, m, j.ID)
 }
 
 // A way back that is shut too leaves the person told where the space stands.
@@ -276,7 +276,7 @@ func TestAWayBackThatFailsOnTheWayToTheServerIsSaidPlainly(t *testing.T) {
 		})
 		e.runOn()
 		j := e.start(ModeServer)
-		got := jobEnded(t, st, j.ID)
+		got := jobEnded(t, e.m, j.ID)
 		if got.State != store.JobFailed || !strings.Contains(got.Error, "until the server is started again") || len(got.Failed) != 1 || got.Failed[0].Code != "saved_here_only" {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}

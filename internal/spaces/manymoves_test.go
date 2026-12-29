@@ -152,7 +152,7 @@ func TestAPlatformsWaitHoldsEveryMoveOfTheInstallation(t *testing.T) {
 		e.runOn()
 		e.f.LimitUntil(e.clk.Now().Add(2 * time.Minute))
 		a := e.queue(ids[0], e.user.ID)
-		waitJob(t, st, a.ID, func(j *store.Job) bool { return j.State == store.JobQueued && !j.NotBefore.IsZero() })
+		waitJob(t, e.m, a.ID, waitsAgain)
 		b := e.queue(ids[1], e.user.ID)
 		time.Sleep(300 * time.Millisecond)
 		if j, _ := store.GetJob(ctx, st.Q(), store.AllTenants(), b.ID); j.State != store.JobQueued || j.Attempt != 0 {
@@ -160,7 +160,7 @@ func TestAPlatformsWaitHoldsEveryMoveOfTheInstallation(t *testing.T) {
 		}
 		e.clk.Advance(3 * time.Minute)
 		for _, j := range []*store.Job{a, b} {
-			if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+			if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
 				t.Fatalf("%s %q", got.State, got.Error)
 			}
 		}
@@ -196,7 +196,7 @@ func TestOnePersonsMoveIsNotHeldUpByAnothersMany(t *testing.T) {
 		all = append(all, e.queue(ids[4], "UOTHER"))
 		close(open)
 		for _, j := range all {
-			jobEnded(t, st, j.ID)
+			jobEnded(t, e.m, j.ID)
 		}
 		if at := slices.Index(order, ids[4]); at != 1 {
 			t.Fatalf("the other person's move was number %d: %v of %v", at+1, order, ids)
@@ -248,7 +248,7 @@ func TestAPersonalSpaceMoves(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+		if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
 		if row := mustRemote(t, st, id); row.TargetID != "TGSITE" {
@@ -267,7 +267,7 @@ func TestDeletingOrDisablingASpaceCancelsItsWaitingMove(t *testing.T) {
 				e.runOn()
 				e.f.LimitUntil(e.clk.Now().Add(time.Hour))
 				j := e.queue(e.in.ID, e.user.ID)
-				waitJob(t, st, j.ID, func(j *store.Job) bool { return j.State == store.JobQueued && !j.NotBefore.IsZero() })
+				waitJob(t, e.m, j.ID, waitsAgain)
 				var err error
 				if how == "delete" {
 					_, err = e.m.RecycleSpace(ctx, store.AllTenants(), e.in.ID, RecycleOptions{By: e.user.ID})
@@ -277,7 +277,7 @@ func TestDeletingOrDisablingASpaceCancelsItsWaitingMove(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := jobEnded(t, st, j.ID); got.State != store.JobCancelled {
+				if got := jobEnded(t, e.m, j.ID); got.State != store.JobCancelled {
 					t.Fatalf("%s %q", got.State, got.Error)
 				}
 			})
@@ -302,13 +302,13 @@ func TestAMoveThatGetsNowhereFails(t *testing.T) {
 		e.runOn()
 		j := e.queue(e.in.ID, e.user.ID)
 		eventuallyIn(t, time.Minute, "the move did not end", func() bool {
-			got, err := store.GetJob(ctx, st.Q(), store.AllTenants(), j.ID)
+			got, err := e.m.runner().Get(ctx, store.AllTenants(), j.ID)
 			if err == nil && got.State == store.JobQueued {
 				e.clk.Advance(3 * time.Minute) // not during a try: its App token would run out on the way
 			}
 			return err == nil && store.JobEnded(got.State)
 		})
-		got := jobEnded(t, st, j.ID)
+		got := jobEnded(t, e.m, j.ID)
 		if got.State != store.JobFailed || !strings.Contains(got.Error, "several tries") || got.Attempt != maxFruitless {
 			t.Fatalf("%s after %d tries: %q", got.State, got.Attempt, got.Error)
 		}
@@ -325,13 +325,13 @@ func TestAnUploadThatTakesTooLongIsNamed(t *testing.T) {
 		e.runOn()
 		j := e.queue(e.in.ID, e.user.ID)
 		eventuallyIn(t, time.Minute, "the move did not end", func() bool {
-			got, err := store.GetJob(ctx, st.Q(), store.AllTenants(), j.ID)
+			got, err := e.m.runner().Get(ctx, store.AllTenants(), j.ID)
 			if err == nil && got.State == store.JobQueued {
 				e.clk.Advance(3 * time.Minute) // not during a try: its App token would run out on the way
 			}
 			return err == nil && store.JobEnded(got.State)
 		})
-		got := jobEnded(t, st, j.ID)
+		got := jobEnded(t, e.m, j.ID)
 		if got.State != store.JobFailed || !strings.Contains(got.Error, "could not be uploaded within") {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
@@ -594,7 +594,7 @@ func TestARaisedCapLetsTheWaitingMovesGoOn(t *testing.T) {
 		e.m.UseJobs(r)
 		r.Start()
 		a := e.queue(ids[0], e.user.ID)
-		jobEnded(t, st, a.ID)
+		jobEnded(t, e.m, a.ID)
 		b := e.queue(ids[1], e.user.ID)
 		time.Sleep(300 * time.Millisecond)
 		if _, queued, claimed := moveJobs(t, st, []*store.Job{b}); queued != 1 || claimed != 0 {
@@ -659,12 +659,12 @@ func TestAnAttachmentMoveTakesItsTurnAmongStorageMoves(t *testing.T) {
 		}
 		close(open)
 		for _, j := range all {
-			jobEnded(t, st, j.ID)
+			jobEnded(t, e.m, j.ID)
 		}
-		end := jobEnded(t, st, back.ID)
+		end := jobEnded(t, e.m, back.ID)
 		before := 0
 		for _, j := range all {
-			if got := jobEnded(t, st, j.ID); got.Started.Before(end.Started) {
+			if got := jobEnded(t, e.m, j.ID); got.Started.Before(end.Started) {
 				before++
 			}
 		}

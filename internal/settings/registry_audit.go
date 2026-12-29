@@ -2,7 +2,7 @@ package settings
 
 import "petalbook.app/server/internal/auditlog"
 
-// The audit log's retention (3.6 c): one table for every tenant, so site only,
+// The audit log's retention: one table for every tenant, so site only,
 // and all of it the site's to set: there is no floor. A row is kept while it is
 // younger than AuditKeepDays (0: no age limit) OR (AuditKeepMode "or") / AND
 // ("and") among the newest AuditKeepRows rows. A row of an optional category is
@@ -16,7 +16,7 @@ const (
 	AuditOptionalKeepDays = "audit.optionalKeepDays"
 
 	// AuditRetentionDays is how many days at least the rows of views and exports
-	// are kept (5.14, part 4): site and tenant, 0 leaves them to the general rules.
+	// are kept: site and tenant, 0 leaves them to the general rules.
 	// A tenant may only lengthen the site's.
 	AuditRetentionDays = "audit.retentionDays"
 

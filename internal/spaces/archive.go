@@ -54,8 +54,9 @@ const (
 	// rateWeight is the part of a new measurement in the moving average of the
 	// fetch rate.
 	rateWeight = 0.3
-	// archiveBatch is how many candidates a round of archiving looks at.
-	archiveBatch = 500
+	// roundBatch is how many candidates a round of eviction, and one of
+	// archiving, looks at.
+	roundBatch = 500
 )
 
 // --- the fetch rate and the estimate of a restore ----------------------------------------
@@ -563,14 +564,40 @@ func (m *Manager) tenantCuts(ctx context.Context, tenant string, step reclaimSte
 	return out
 }
 
-// candidates is the one query of a step: the idle spaces cut by the site's days
-// and the tenants' own.
-func (m *Manager) candidates(ctx context.Context, step reclaimStep, band Band, adv StorageAdvanced, limit int) ([]store.Idle, error) {
-	return m.candidatesIn(ctx, "", step, band, adv, limit)
+// candidates are the spaces a round looks at: the idle ones, cut by the site's
+// days and the tenants' own, at most roundBatch. A round goes on after the last space
+// of the round before, and starts again with the coldest once it came to the end,
+// so that spaces that cannot be reclaimed do not keep the others from their turn.
+// looked is called when the round is through with them; one that was stopped is
+// repeated.
+func (m *Manager) candidates(ctx context.Context, step reclaimStep, band Band, adv StorageAdvanced) (cands []store.Idle, looked func(), err error) {
+	m.ev.mu.Lock()
+	limit, after := m.ev.batch, m.ev.after[step.archive]
+	m.ev.mu.Unlock()
+	if limit <= 0 {
+		limit = roundBatch
+	}
+	cands, err = m.candidatesIn(ctx, "", step, band, adv, after, limit)
+	if err == nil && len(cands) == 0 && after != nil {
+		cands, err = m.candidatesIn(ctx, "", step, band, adv, nil, limit)
+	}
+	return cands, func() {
+		var last *store.Idle
+		if len(cands) == limit {
+			last = &cands[limit-1]
+		}
+		m.ev.mu.Lock()
+		defer m.ev.mu.Unlock()
+		if m.ev.after == nil {
+			m.ev.after = map[bool]*store.Idle{}
+		}
+		m.ev.after[step.archive] = last
+	}, err
 }
 
-// candidatesIn is candidates for the spaces of one tenant ("": every tenant's).
-func (m *Manager) candidatesIn(ctx context.Context, tenant string, step reclaimStep, band Band, adv StorageAdvanced, limit int) ([]store.Idle, error) {
+// candidatesIn are the idle spaces of one tenant ("": every tenant's) that
+// follow after (nil: from the coldest).
+func (m *Manager) candidatesIn(ctx context.Context, tenant string, step reclaimStep, band Band, adv StorageAdvanced, after *store.Idle, limit int) ([]store.Idle, error) {
 	now := m.opt.Now()
 	protect := now.Add(-time.Duration(adv.ProtectHours) * time.Hour)
 	days := m.slowDays(step, band, step.daysFor(dayRules{adv.EvictDays, adv.EvictDaysElevated, adv.ArchiveDays, adv.ArchiveDaysHigh}, band))
@@ -583,7 +610,7 @@ func (m *Manager) candidatesIn(ctx context.Context, tenant string, step reclaimS
 	}
 	return store.IdleSpaces(ctx, m.opt.Store.Q(), store.IdleQuery{
 		Archive: step.archive, Before: before, ProtectBefore: protect,
-		TenantBefore: m.tenantCuts(ctx, tenant, step, band, adv, now, before), TenantID: tenant, Limit: limit,
+		TenantBefore: m.tenantCuts(ctx, tenant, step, band, adv, now, before), TenantID: tenant, After: after, Limit: limit,
 	})
 }
 
@@ -602,7 +629,7 @@ func (m *Manager) archiveRound(ctx context.Context) (spaces int, bytes int64, er
 	}
 	adv := m.Storage().Advanced
 	band := m.Band()
-	cands, err := m.candidates(ctx, stepArchive, band, adv, archiveBatch)
+	cands, looked, err := m.candidates(ctx, stepArchive, band, adv)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -624,5 +651,6 @@ func (m *Manager) archiveRound(ctx context.Context) (spaces int, bytes int64, er
 			}
 		}
 	}
+	looked()
 	return spaces, bytes, nil
 }

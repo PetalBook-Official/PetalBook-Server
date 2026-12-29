@@ -173,14 +173,10 @@ func (f *retryMove) job() *store.Job {
 // waits returns the job once its run number attempt has ended in a wait.
 func (f *retryMove) waits(attempt int) *store.Job {
 	f.t.Helper()
-	var j *store.Job
-	eventuallyIn(f.t, 30*time.Second, "the move does not wait for another try", func() bool {
-		j = f.job()
-		if store.JobEnded(j.State) {
-			f.t.Fatalf("the move ended %s in run %d: %q %+v", j.State, j.Attempt, j.Error, j.Failed)
-		}
-		return j.State == store.JobQueued && !j.NotBefore.IsZero() && j.Attempt == attempt
-	})
+	j := waitJob(f.t, f.m, f.job().ID, func(j *store.Job) bool { return ended(j) || waitsAgain(j) && j.Attempt == attempt })
+	if ended(j) {
+		f.t.Fatalf("the move ended %s in run %d: %q %+v", j.State, j.Attempt, j.Error, j.Failed)
+	}
 	return j
 }
 

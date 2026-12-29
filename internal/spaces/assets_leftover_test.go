@@ -92,14 +92,9 @@ func movedOut(t *testing.T, st *store.Store, hook func(context.Context, string, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+	if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
 		t.Fatalf("%s %q", got.State, got.Error)
 	}
-	// As the runner has it too, which is what the state of a move is read from.
-	eventuallyIn(t, waitLong, "the move does not end", func() bool {
-		j, err := e.m.runner().Get(ctx, store.AllTenants(), j.ID)
-		return err == nil && store.JobEnded(j.State)
-	})
 	for _, q := range []string{`UPDATE remotes SET used = 1 WHERE role = 'assets' AND space_id = ?`, `UPDATE jobs SET state = 'failed' WHERE kind = '` + MoveKind + `' AND subject = ?`} {
 		if _, err := st.Q().Exec(ctx, q, e.in.ID); err != nil {
 			t.Fatal(err)
@@ -168,7 +163,7 @@ func eachLateKnown(t *testing.T, f func(t *testing.T, e *resumeEnv)) {
 func TestAMoveToAnotherPlaceKnowsThatTheAttachmentsWereMovedOut(t *testing.T) {
 	eachLateKnown(t, func(t *testing.T, e *resumeEnv) {
 		j := e.start(ModeTenant)
-		if got := jobEnded(t, e.st, j.ID); got.State != store.JobDone {
+		if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
 		row, err := store.GetRemote(ctx, e.st.Q(), e.in.ID, store.RoleAssets)
@@ -193,7 +188,7 @@ func TestASpaceWhoseAttachmentsWereMovedOutIsNotMovedToTheServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := jobEnded(t, e.st, j.ID); got.State == store.JobDone || !strings.Contains(got.Error, "move them back into the space first") {
+		if got := jobEnded(t, e.m, j.ID); got.State == store.JobDone || !strings.Contains(got.Error, "move them back into the space first") {
 			t.Errorf("the move to the server is %s %q", got.State, got.Error)
 		}
 		e.readsAll(map[string]string{e.asset: "PNG", e.old(): "OLD"})
@@ -222,7 +217,7 @@ func TestAMoveThatCannotRecordThatTheAttachmentsWereMovedOutStops(t *testing.T) 
 		}
 		was := mustRemote(t, st, e.in.ID).URL
 		j := e.start(ModeTenant)
-		if got := jobEnded(t, st, j.ID); got.State == store.JobDone {
+		if got := jobEnded(t, e.m, j.ID); got.State == store.JobDone {
 			t.Errorf("the move is done")
 		}
 		if now := mustRemote(t, st, e.in.ID).URL; now != was {
@@ -257,7 +252,7 @@ func TestAnUploadDuringAMoveToAnotherPlaceIsNotLeftBehind(t *testing.T) {
 			return err
 		})
 		j := e.start(ModeTenant)
-		if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+		if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
 		if rel == "" {

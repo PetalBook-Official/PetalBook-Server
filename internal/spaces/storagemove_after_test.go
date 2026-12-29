@@ -88,10 +88,10 @@ func TestAWayBackThatFailsFinishesTheMove(t *testing.T) {
 		})
 		e.runOn()
 		j := e.start(ModeTenant)
-		waitJob(t, st, j.ID, func(j *store.Job) bool {
+		waitJob(t, e.m, j.ID, func(j *store.Job) bool {
 			return store.JobEnded(j.State) || j.State == store.JobQueued && !j.NotBefore.IsZero()
 		})
-		got := jobEnded(t, st, j.ID)
+		got := jobEnded(t, e.m, j.ID)
 		if got.State != store.JobDone {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
@@ -126,7 +126,7 @@ func TestWhatReachedTheOldRemoteComesAlong(t *testing.T) {
 				})
 				e.runOn()
 				j := e.start(to)
-				if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+				if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
 					t.Fatalf("%s %q", got.State, got.Error)
 				}
 				if !e.has(e.m, "Theirs") {
@@ -144,7 +144,7 @@ func TestACapThatCanNeverBeMetEndsTheMove(t *testing.T) {
 		capCreates(t, st, 0)
 		e.runAhead()
 		j := e.start(ModeTenant)
-		got := jobEnded(t, st, j.ID)
+		got := jobEnded(t, e.m, j.ID)
 		if got.State != store.JobFailed || !strings.Contains(got.Error, "too small") {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
@@ -160,13 +160,13 @@ func TestACapOfOneMakesTheRepositoriesOneAtATime(t *testing.T) {
 		e.runOn()
 		j := e.start(ModeTenant)
 		eventuallyIn(t, time.Minute, "the move did not end", func() bool {
-			got, err := store.GetJob(ctx, st.Q(), store.AllTenants(), j.ID)
+			got, err := e.m.runner().Get(ctx, store.AllTenants(), j.ID)
 			if err == nil && got.State == store.JobQueued {
 				e.clk.Advance(3 * time.Minute) // not during a try
 			}
 			return err == nil && store.JobEnded(got.State)
 		})
-		if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+		if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
 	})
@@ -195,7 +195,7 @@ func TestAMoveGivesUpOnAHostThatStaysAway(t *testing.T) {
 				})
 				e.runAhead()
 				j := e.start(ModeTenant)
-				got := jobEnded(t, st, j.ID)
+				got := jobEnded(t, e.m, j.ID)
 				if got.State != store.JobFailed || got.Attempt > maxFruitless+2 || strings.Count(got.Error, "no progress") != 1 {
 					t.Fatalf("%s after %d: %q", got.State, got.Attempt, got.Error)
 				}
@@ -216,7 +216,7 @@ func TestAHostThatComesBackLetsTheMoveFinish(t *testing.T) {
 		})
 		e.runAhead()
 		j := e.start(ModeTenant)
-		if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+		if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
 	})
@@ -259,7 +259,7 @@ func TestALaterEditInTheNewRepositoryIsNamed(t *testing.T) {
 		r := jobs.New(jobs.Options{Store: st})
 		m.UseJobs(r)
 		r.Start()
-		got := jobEnded(t, st, j.ID)
+		got := jobEnded(t, e.m, j.ID)
 		if got.State != store.JobFailed || !strings.Contains(got.Error, "kazuhahub/notes") || !strings.Contains(got.Error, "own later edits") {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
@@ -286,7 +286,7 @@ func TestAnAttachmentRemovedDuringAMoveStaysRemoved(t *testing.T) {
 		rel = strings.TrimPrefix(e.asset, space.AssetsDir+"/")
 		e.runOn()
 		j := e.start(ModeTenant)
-		if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+		if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
 		repo, _, err := e.m.assetRepo(ctx, e.in.ID)
@@ -324,14 +324,14 @@ func TestAMoveThatFindsTheSpaceMarkedWaits(t *testing.T) {
 		e.m.UseJobs(r)
 		r.Start()
 		j := e.start(ModeTenant)
-		waitJob(t, st, j.ID, func(j *store.Job) bool { return j.State == store.JobQueued && !j.NotBefore.IsZero() })
+		waitJob(t, e.m, j.ID, waitsAgain)
 		if !e.m.beginStorageMove(e.in.ID, "bulk") {
 			t.Fatal("not marked")
 		}
 		close(release)
-		waitJob(t, st, j.ID, func(j *store.Job) bool { return store.JobEnded(j.State) || j.Attempt >= 3 })
+		waitJob(t, e.m, j.ID, func(j *store.Job) bool { return store.JobEnded(j.State) || j.Attempt >= 3 })
 		e.m.endStorageMove(e.in.ID)
-		if got := jobEnded(t, st, j.ID); got.State != store.JobDone {
+		if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
 	})
@@ -348,7 +348,7 @@ func TestAWaitingMoveKeepsItsRepositoriesAndItsSpace(t *testing.T) {
 		})
 		e.runOn()
 		j := e.start(ModeTenant)
-		waitJob(t, st, j.ID, func(j *store.Job) bool { return j.State == store.JobQueued && !j.NotBefore.IsZero() })
+		waitJob(t, e.m, j.ID, waitsAgain)
 		name := e.madeRepo()
 		repo := e.f.RepoByName(name)
 		var used *RepoInUseError
@@ -377,7 +377,7 @@ func TestACommitOfSomebodyElseStopsTheSwitch(t *testing.T) {
 				})
 				e.runOn()
 				j := e.start(ModeTenant)
-				got := jobEnded(t, st, j.ID)
+				got := jobEnded(t, e.m, j.ID)
 				if got.State != store.JobFailed || !strings.Contains(got.Error, "somebody else wrote") {
 					t.Fatalf("%s %q", got.State, got.Error)
 				}
@@ -435,7 +435,7 @@ func TestWhatARestartedMoveCountsAsProgress(t *testing.T) {
 				t.Cleanup(func() { m.Close() })
 				e.m = m
 				e.runAhead()
-				end := jobEnded(t, st, j.ID)
+				end := jobEnded(t, e.m, j.ID)
 				if lost && end.State != store.JobDone || !lost && (end.State != store.JobFailed || !strings.Contains(end.Error, "no progress")) {
 					t.Fatalf("%s %q", end.State, end.Error)
 				}
@@ -459,7 +459,7 @@ func TestAForeignAttachmentInTheNewRepositoryStopsTheMove(t *testing.T) {
 		})
 		e.runOn()
 		j := e.start(ModeTenant)
-		got := jobEnded(t, st, j.ID)
+		got := jobEnded(t, e.m, j.ID)
 		if got.State != store.JobFailed || !strings.Contains(got.Error, "somebody else wrote") {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}

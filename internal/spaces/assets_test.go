@@ -847,12 +847,11 @@ func TestASwitchWhoseAnswerWasLostEndsDone(t *testing.T) {
 			t.Fatal(err)
 		}
 		// It would try again; cancelled, it ends without knowing that it landed.
-		var j *store.Job
-		eventuallyIn(t, 20*time.Second, "the move does not wait for another try", func() bool {
-			var err error
-			j, err = store.LastJobOf(ctx, st.Q(), MoveKind, a.in.ID)
-			return err == nil && j.State == store.JobQueued && !j.NotBefore.IsZero()
-		})
+		j, err := store.LastJobOf(ctx, st.Q(), MoveKind, a.in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitJob(t, a.m, j.ID, waitsAgain)
 		if err := a.m.runner().Cancel(ctx, store.AllTenants(), j.ID); err != nil {
 			t.Fatal(err)
 		}

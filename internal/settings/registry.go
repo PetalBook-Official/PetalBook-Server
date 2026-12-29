@@ -14,7 +14,7 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// Keys of the settings of 3.3.
+// Keys of the settings.
 const (
 	// RegistrationMode is who may make an account: open, invite or closed. The
 	// site's value governs the people who belong to no organisation (the default
@@ -24,15 +24,15 @@ const (
 	RegistrationPerHour = "registration.perHour"
 	// RegistrationApproval holds every new membership that someone starts themselves
 	// (a registration, a single sign-on that would join, a domain's automatic join,
-	// an account joining by domain) as a request its administrators decide (5.14).
+	// an account joining by domain) as a request its administrators decide.
 	RegistrationApproval = "registration.approval"
-	// GroupsAdminsAppoint lets a group's administrators mark and unmark the group's administrators (5.10 part 4).
+	// GroupsAdminsAppoint lets a group's administrators mark and unmark the group's administrators.
 	// Off, only the organisation's administrators do.
 	GroupsAdminsAppoint = "groups.adminsAppoint"
 	LegalTermsURL       = "legal.termsUrl"
 	LegalPrivacyURL     = "legal.privacyUrl"
 	// LegalVersion names the version of a layer's terms: when it changes, everyone
-	// the layer applies to agrees again (5.14). At most MaxLegalVersion characters.
+	// the layer applies to agrees again. At most MaxLegalVersion characters.
 	LegalVersion = "legal.version"
 	// LegalContact is where people reach whoever runs the layer: an email address
 	// or an https page, "" for none.
@@ -44,7 +44,7 @@ const (
 	// the app as them: "none", "after" (told when the view starts) or "before"
 	// (asked first). AdminViewAsApproval is whether a view as a person, and an
 	// administrator's export of a person's data, needs a second administrator's
-	// approval (5.14, part 4). Site and tenant.
+	// approval. Site and tenant.
 	AdminViewAsNotify   = "admin.viewAs.notify"
 	AdminViewAsApproval = "admin.viewAs.approval"
 	DailyOwn            = "daily.own"
@@ -65,7 +65,7 @@ const (
 
 	// PublishingSite is whether a space's public pages may be served by this
 	// server, and PublishingGithubPages whether they may be pushed to GitHub
-	// Pages (5.11, Core's docs/api.md, "Public pages"): site, tenant and space,
+	// Pages (Core's docs/api.md, "Public pages"): site, tenant and space,
 	// off by default. A layer sets the default for the ones below or locks it. The
 	// space layer is the publish section of the space's space.yml (its copy in
 	// the state database is store.GetPublish).
@@ -100,12 +100,12 @@ const (
 	SharingOrganizationRead = "organizationRead"
 	SharingOrganizationEdit = "organizationEdit"
 
-	// FilesMaxBytes is the largest file a write may create or replace (3.5):
+	// FilesMaxBytes is the largest file a write may create or replace:
 	// site and tenant. The site's value is --max-upload and its lower rule
 	// restricts a tenant to at most that (see Service.SetFileCeiling).
 	FilesMaxBytes = "files.maxBytes"
 
-	// RecycleDays is how long an item stays in the recycle bin (3.5); ExportsDays
+	// RecycleDays is how long an item stays in the recycle bin; ExportsDays
 	// and ExportsMaxBytes how long an export is kept and how much room all of them
 	// may take. Site only: they use the server's disk. ExportsDays may be forced
 	// for one tenant (an export's expiry is set for the tenant that made it);
@@ -147,12 +147,12 @@ const (
 	JobsPerTenant  = "jobs.perTenant"
 	// UsersEmailNonASCII is whether an address with characters outside ASCII
 	// (an internationalised address: a Unicode local part, an IDN domain) may
-	// be set (3.6). Site only: addresses are unique on the whole server. Off,
+	// be set. Site only: addresses are unique on the whole server. Off,
 	// such an address is refused (400 email_not_ascii); on, it is compared in
 	// store.EmailKey form. Mail to one needs a relay with SMTPUTF8.
 	UsersEmailNonASCII = "users.emailNonAscii"
 	// AccountsMultipleEmails is whether a person may have more than one address
-	// on their account (3.6): add one (it counts once its link is followed),
+	// on their account: add one (it counts once its link is followed),
 	// make a verified one primary, remove one that is not. On by default; the
 	// site allows, restricts or locks it and a tenant decides inside. Off,
 	// the extra addresses are kept but neither shown nor used to sign
@@ -211,7 +211,7 @@ const (
 	// nothing; on again, they give what they gave.
 	FeatureCustomRoles = "features.customRoles"
 	// FeatureSCIM is whether an organisation's identity provider may provision
-	// its people and groups through /scim/v2/ (5.10). Off until an
+	// its people and groups through /scim/v2/. Off until an
 	// organisation, or the site for it, turns it on.
 	FeatureSCIM = "features.scim"
 	// FeatureFeedback is whether people may send feedback from inside the app, to
@@ -285,7 +285,7 @@ const (
 	FeatureTokens = "features.tokens"
 	FeatureMCP    = "features.mcp"
 	// LimitsCredentialPerMinute is how many requests one API token or one OAuth
-	// grant may make a minute (5.9), on top of the tenant's rate.* limits: the
+	// grant may make a minute, on top of the tenant's rate.* limits: the
 	// site's value is the default, a tenant may lower it for its own credentials.
 	LimitsCredentialPerMinute = "limits.credentialPerMinute"
 	// FeatureTenancy is whether tenants besides the default one may exist.
@@ -316,12 +316,12 @@ const (
 
 	// DomainsJoinRole is the role a person gets who joins an organisation by
 	// the domain of their address, automatically or when an administrator
-	// approves the request (3.6 d5): one of store.JoinRoles, never an
+	// approves the request: one of store.JoinRoles, never an
 	// administrator's.
 	DomainsJoinRole = "domains.joinRole"
 
 	// SigninSocial is which of the site's social sign-in providers the people
-	// of a tenant may use (3.6 d3): their slugs, or ["*"] for every one. Site
+	// of a tenant may use: their slugs, or ["*"] for every one. Site
 	// and tenant: the site's value is the default, and its lower rule (or a
 	// lock in a rule for one tenant) says whether a tenant prunes it. It is
 	// read after a sign-in has found its account: an identity of a provider
@@ -346,7 +346,7 @@ const (
 	CaptchaProvider      = "captcha.provider" // image, turnstile, recaptcha or hcaptcha
 	CaptchaContexts      = "captcha.contexts" // {login, invite, setup, forgot, register: {on, when, failures}}
 
-	// The server's storage policy (3.1): the requirement of a remote, the limit
+	// The server's storage policy: the requirement of a remote, the limit
 	// on spaces that have none, the hosts a remote may be on, and the cache of
 	// clones and attachments on the server's own disk.
 	StorageRemotesRequire   = "storage.remotes.require" // "" (none), "any" or a provider's id
@@ -355,7 +355,7 @@ const (
 	StorageLocalMaxBytes    = "storage.localSpaces.maxBytes"
 	StorageHosts            = "storage.hosts"
 
-	// The storage pressure controller (3.5): the site's storage budget and its
+	// The storage pressure controller: the site's storage budget and its
 	// advanced section (the evict and archive days and prefetch also have a
 	// tenant layer, below, as keys of their own). A limit that is null is
 	// "the default": for the bands and the days, the preset's; for the others,
@@ -397,7 +397,7 @@ const (
 	StoragePrefetchEnabled    = "storage.advanced.prefetch.enabled"
 	StoragePrefetchActiveDays = "storage.advanced.prefetch.activeDays"
 
-	// The switches of what a tenant may borrow from the site (3.6): its SMTP
+	// The switches of what a tenant may borrow from the site: its SMTP
 	// when the tenant has no sender of its own (MailUseSite), the daily text's
 	// external interfaces and their allowance (DailyUseSiteAPIs), and the
 	// connections the site configured, such as its GitHub App
@@ -410,7 +410,7 @@ const (
 
 	// StoragePartialUnsupported is what happens when a space is connected to a
 	// remote that cannot sync partially: "allow" clones it in full, "refuse"
-	// answers 409 partial_unsupported (3.6). Site and tenant; refuse is the
+	// answers 409 partial_unsupported. Site and tenant; refuse is the
 	// stricter. Reserved: nothing reads it yet.
 	StoragePartialUnsupported = "storage.partial.unsupported"
 
@@ -484,12 +484,12 @@ func baseDefinitions() []*Def {
 		{Key: LegalVersion, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkLegalVersion},
 		{Key: LegalContact, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkContact},
 		{Key: LegalHelpURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
-		// The safeguards of administrators' views of people (5.14, part 4): a tenant may
+		// The safeguards of administrators' views of people: a tenant may
 		// only tighten the site's notice, and the site decides whether it may turn the
 		// approval off.
 		{Key: AdminViewAsNotify, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: ViewAsNone, Choices: []string{ViewAsNone, ViewAsAfter, ViewAsBefore}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
 		{Key: AdminViewAsApproval, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}, Strict: StrictHigher},
-		// What a space may do with the daily text (2.3's allow switches).
+		// What a space may do with the daily text.
 		{Key: DailyOwn, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: DailyAPI, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: true, Lower: Lower{Mode: Allow}},
 		// The automatic cleanup of attachments no page refers to (Core's docs/api.md,
@@ -517,7 +517,7 @@ func baseDefinitions() []*Def {
 		// the tenant's comes between the space's and the site's. Validated by
 		// the daily text's code (see Service.Bind, Check).
 		{Key: DailyDefault, Kind: Doc, Layers: []Layer{Site, Tenant}, Default: nil, Lower: Lower{Mode: Allow}},
-		// The size of one file (3.5). The server's --max-upload is the default
+		// The size of one file. The server's --max-upload is the default
 		// (SetDefault); a layer below may only be lower until the site says else.
 		{Key: FilesMaxBytes, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(10 << 20), Min: 1, Max: 256 << 20,
 			Lower: Lower{Mode: Tighten}, Strict: StrictLower},
@@ -610,8 +610,8 @@ func baseDefinitions() []*Def {
 		// allowed, restricted or locked, never tightened. It shapes the page; the
 		// site's ssoOnly is enforced whatever a tenant chooses.
 		{Key: SigninMode, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "dual", Choices: []string{"dual", "sso_first", "sso_redirect", "local_only"}, Lower: Lower{Mode: Allow}},
-		// An organisation may require its own single sign-on of its people
-		// (3.6 d4); it never lifts the site's.
+		// An organisation may require its own single sign-on of its people; it
+		// never lifts the site's.
 		{Key: SigninSSOOnly, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Tighten}, Strict: StrictHigher},
 		// Sign-in by a mailed code: off is stricter. An organisation may turn it
 		// off for its own page, never on where the site has it off.
@@ -689,7 +689,7 @@ func baseDefinitions() []*Def {
 		{Key: OutboundTenantPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(120), Min: 1, Max: 1 << 30, Lower: Lower{Mode: Allow},
 			ServerWide: "it is each tenant's share of the server's outbound cap"},
 
-		// The features of 3.1: site-wide on, off for one tenant by a rule.
+		// The features: site-wide on, off for one tenant by a rule.
 		{Key: FeatureOwnSSO, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeatureDomains, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeatureIdPAdmins, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: false, Lower: Lower{Mode: Allow}},

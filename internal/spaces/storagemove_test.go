@@ -85,18 +85,32 @@ func addTitled(t *testing.T, sp *space.Space, title string) {
 	}
 }
 
-func jobEnded(t *testing.T, st *store.Store, id string) *store.Job {
+// waitJob waits until the job is as wanted, and returns it. It asks the runner,
+// not the row: the row says that a job ended, or waits to be tried again, a
+// moment before the runner has let go of it.
+func waitJob(t *testing.T, m *Manager, id string, want func(*store.Job) bool) *store.Job {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		j, err := store.GetJob(ctx, st.Q(), store.AllTenants(), id)
-		if err == nil && store.JobEnded(j.State) {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		j, err := m.runner().Get(ctx, store.AllTenants(), id)
+		if err == nil && want(j) {
 			return j
 		}
-		time.Sleep(20 * time.Millisecond)
+		if time.Now().After(deadline) {
+			t.Fatalf("the job: %+v %v", j, err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("the job did not end")
-	return nil
+}
+
+func ended(j *store.Job) bool { return store.JobEnded(j.State) }
+
+// waitsAgain: it ran, and is to be tried again later.
+func waitsAgain(j *store.Job) bool { return j.State == store.JobQueued && !j.NotBefore.IsZero() }
+
+func jobEnded(t *testing.T, m *Manager, id string) *store.Job {
+	t.Helper()
+	return waitJob(t, m, id, ended)
 }
 
 func TestAMoveCutShortAtTheSwitchLeavesAServerSpaceWhereItWas(t *testing.T) {
@@ -159,7 +173,7 @@ func goOn(t *testing.T, m *Manager, e *ghEnv, space, job string) {
 	r := jobs.New(jobs.Options{Store: e.st})
 	m.UseJobs(r)
 	r.Start()
-	if got := jobEnded(t, e.st, job); got.State != store.JobDone {
+	if got := jobEnded(t, m, job); got.State != store.JobDone {
 		t.Fatalf("%s %q", got.State, got.Error)
 	}
 	if row := mustRemote(t, e.st, space); row.TargetID != "TG1" {

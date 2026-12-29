@@ -134,12 +134,12 @@ func TestAMoveOfAttachmentsPastItsSwitchEndsDone(t *testing.T) {
 					r.Start()
 					t.Cleanup(func() { m2.Close() })
 					// Nothing opens the space before the job runs.
-					eventuallyIn(t, 20*time.Second, "the move did not end", func() bool {
-						j, err := store.LastJobOf(ctx, st.Q(), MoveKind, a.in.ID)
-						return err == nil && store.JobEnded(j.State)
-					})
-					if j, err := store.LastJobOf(ctx, st.Q(), MoveKind, a.in.ID); err != nil || j.State != store.JobDone {
-						t.Fatalf("%+v %v", j, err)
+					j, err := store.LastJobOf(ctx, st.Q(), MoveKind, a.in.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if j = jobEnded(t, m2, j.ID); j.State != store.JobDone {
+						t.Fatalf("%+v", j)
 					}
 				})
 			})
@@ -202,13 +202,13 @@ func TestAWaitingMoveThatEndsDropsWhatItMade(t *testing.T) {
 		e.m.SetMoverCheck(func(context.Context, string, string, bool) (bool, error) { return !gone.Load(), nil })
 		j := e.start(ModeTenant)
 		eventuallyIn(t, 20*time.Second, "the move did not wait", func() bool {
-			got, err := store.GetJob(ctx, st.Q(), store.AllTenants(), j.ID)
+			got, err := e.m.runner().Get(ctx, store.AllTenants(), j.ID)
 			return err == nil && got.State == store.JobQueued && waited.Load()
 		})
 		gone.Store(true)
 		e.clk.Advance(2 * time.Hour)
 		e.m.runner().Wake()
-		if got := jobEnded(t, st, j.ID); got.State != store.JobFailed {
+		if got := jobEnded(t, e.m, j.ID); got.State != store.JobFailed {
 			t.Fatalf("%s %q", got.State, got.Error)
 		}
 		var made int

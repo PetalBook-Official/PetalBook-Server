@@ -1071,7 +1071,8 @@ func TestClosingTheHandlerInterruptsABulkJobAndWaitsForIt(t *testing.T) {
 		// A job asked for after Close is refused, and its row does not stay queued.
 		c = f.admin.do("POST", "/api/admin/confirm", map[string]any{"action": "enable_users", "users": []string{f.viewerID}}).want(t, 200, "")
 		f.admin.do("POST", "/api/admin/bulk", map[string]any{"confirm": c.body["confirm"]}).want(t, 503, "unavailable")
-		if n := a.countRows(t, `SELECT COUNT(*) FROM jobs WHERE state IN ('queued', 'running')`); n != 0 {
+		// (The first pages of a new person's space may still be to come: the next start makes them.)
+		if n := a.countRows(t, `SELECT COUNT(*) FROM jobs WHERE kind = 'bulk' AND state IN ('queued', 'running')`); n != 0 {
 			t.Fatalf("%d jobs are left queued or running", n)
 		}
 		a.h.Close() // a second Close is harmless

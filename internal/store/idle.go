@@ -26,7 +26,9 @@ type IdleQuery struct {
 	// TenantID, when set, lists the spaces of that tenant only (a tenant
 	// administrator's own next candidates).
 	TenantID string
-	Limit    int
+	// After is the last space of an earlier batch: the ones that follow it.
+	After *Idle
+	Limit int
 }
 
 // Idle is a space the controller may reclaim from, with what its score needs.
@@ -76,6 +78,15 @@ func IdleSpaces(ctx context.Context, q Q, f IdleQuery) ([]Idle, error) {
 		cut += ` OR (i.tenant_id = ? AND i.last_used < ?)`
 		args = append(args, tenant, ms(at))
 	}
+	after := ""
+	if f.After != nil {
+		used := int64(0) // never used
+		if !f.After.LastUsed.IsZero() {
+			used = ms(f.After.LastUsed)
+		}
+		after = ` AND (i.last_used, i.id) > (?, ?)`
+		args = append(args, used, f.After.ID)
+	}
 	args = append(args, f.Limit)
 	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.tenant_id, s.last_used, s.cache_state, COALESCE(s.size_bytes, 0), s.index_bytes, s.restore_bytes,
 		(SELECT COUNT(*) FROM favorites fv WHERE fv.space_id = s.id),
@@ -84,7 +95,7 @@ func IdleSpaces(ctx context.Context, q Q, f IdleQuery) ([]Idle, error) {
 			SELECT i.id FROM spaces i
 			WHERE i.remote_via <> '' AND i.remote_state = 'ok' AND i.pinned = 0 AND i.exempt = 0
 			AND `+state+only+`
-			AND i.last_used < ? AND i.restored_at < ? AND (`+cut+`)
+			AND i.last_used < ? AND i.restored_at < ? AND (`+cut+`)`+after+`
 			ORDER BY i.last_used, i.id LIMIT ?)
 		ORDER BY s.last_used, s.id`, args...)
 	if err != nil {

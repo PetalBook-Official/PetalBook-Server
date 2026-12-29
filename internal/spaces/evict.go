@@ -196,6 +196,10 @@ type evictState struct {
 	// kept are the spaces whose clone stays for the files it has, with the kind
 	// of reason that was logged (keptFor).
 	kept map[string]string
+	// batch is how many spaces a round looks at (0: roundBatch); after is the
+	// last one that the round before looked at, of each step.
+	batch int
+	after map[bool]*store.Idle
 }
 
 func (m *Manager) evictDir() string     { return filepath.Join(m.opt.DataDir, "evicting") }
@@ -1579,7 +1583,8 @@ func evictDaysOf(a StorageAdvanced, b Band) int {
 // band up). A space used within protectHours is never chosen. The candidates
 // come from one query; the checks that need a clone are made one space at a
 // time, by Evict. It returns what stopped it, not what it skipped (a space
-// that is not evictable now is looked at again next round).
+// that is not evictable now is looked at again when its turn comes, see
+// candidates).
 func (m *Manager) EvictRound(ctx context.Context) error {
 	_, _, err := m.evictRound(ctx)
 	return err
@@ -1593,7 +1598,7 @@ func (m *Manager) evictRound(ctx context.Context) (spaces int, bytes int64, err 
 	}
 	adv := m.Storage().Advanced
 	band := m.Band()
-	cands, err := m.candidates(ctx, stepEvict, band, adv, 500)
+	cands, looked, err := m.candidates(ctx, stepEvict, band, adv)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1612,13 +1617,14 @@ func (m *Manager) evictRound(ctx context.Context) (spaces int, bytes int64, err 
 		default:
 			var ue *space.UnavailableError
 			if errors.As(err, &ue) {
-				continue // its remote is down: next round
+				continue // its remote is down: when its turn comes again
 			}
 			if ctx.Err() == nil {
 				m.log.Warn("could not evict a space", "space", c.ID, "error", err)
 			}
 		}
 	}
+	looked()
 	return spaces, bytes, nil
 }
 
