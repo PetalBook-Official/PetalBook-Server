@@ -199,6 +199,8 @@ var registered = []Kind{
 	{Name: "report_held", Category: Admin},
 	{Name: "report_overturned", Category: Admin},
 	// The words of the word filter were changed: which list, how many, and the first of them.
+	// The site's links: names and hosts only, never a whole address.
+	{Name: "links_changed", Category: Admin, Visibility: Site},
 	{Name: "moderation_words_changed", Category: Admin},
 	{Name: "profile_cleared", Category: Admin, Sensitive: true},
 	{Name: "role_from_idp", Category: Admin},

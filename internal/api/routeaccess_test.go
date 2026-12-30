@@ -493,6 +493,8 @@ var routeAccessAdded = map[string][4]string{
 	// The places of addresses: the state and the fetch are the site's; the
 	// details pass the key of the log, and the handler refuses whoever does not
 	// see all of it.
+	"GET /api/admin/links":                  {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/links":                  {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"GET /api/admin/ip-places":              {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"PUT /api/admin/ip-places":              {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/ip-places/test":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},

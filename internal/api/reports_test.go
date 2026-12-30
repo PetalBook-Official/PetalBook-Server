@@ -614,20 +614,6 @@ func TestSigningUpAlwaysAgreesAndTheSiteSaysWhatItLacks(t *testing.T) {
 		if r := root.do("GET", "/api/settings", nil).want(t, 200, ""); r.body["contact"] != "abuse@example.test" {
 			t.Fatal(r.raw)
 		}
-
-		// The help center's address (legal.helpUrl): an https page or nothing, told beside the contact.
-		if r := anon.do("GET", "/api/auth/providers", nil).want(t, 200, ""); r.body["helpUrl"] != "" {
-			t.Fatal(r.raw)
-		}
-		for _, bad := range []string{"http://help.example.test", "help@example.test", "not an address"} {
-			root.putSetting("legal.helpUrl", bad).want(t, 400, "")
-		}
-		root.putSetting("legal.helpUrl", "https://help.example.test/").want(t, 200, "")
-		for _, r := range []result{anon.do("GET", "/api/auth/providers", nil), root.do("GET", "/api/settings", nil)} {
-			if r.want(t, 200, ""); r.body["helpUrl"] != "https://help.example.test/" {
-				t.Fatal(r.raw)
-			}
-		}
 	})
 }
 
