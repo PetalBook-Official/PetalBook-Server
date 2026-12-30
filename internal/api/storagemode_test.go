@@ -212,7 +212,8 @@ func TestAHostThatCannotSyncPartiallyIsRefusedOnlyWhereThePolicySaysSoAndOnlyFor
 			return member.do("POST", "/api/spaces", map[string]any{"name": name, "storage": fgSync(kind, map[string]any{"owner": "acme", "name": name, "create": true})})
 		}
 		connect := func(id string) result {
-			return member.do("PUT", "/api/spaces/"+id+"/remote", map[string]any{"url": f.URL + "/acme/wiki.git", "credential": map[string]any{"type": "connection", "provider": kind, "via": "user"}})
+			return member.do("PUT", "/api/spaces/"+id+"/remote", map[string]any{"url": f.URL + "/acme/wiki.git", "attachments": "stay",
+				"credential": map[string]any{"type": "connection", "provider": kind, "via": "user"}})
 		}
 		// The default refuses: a host nobody has asked is asked as the first space connects, and no space is made.
 		admin.putSetting("storage.partial.unsupported", "refuse").want(t, 200, "")
@@ -256,7 +257,7 @@ func TestAHostThatCannotSyncPartiallyIsRefusedOnlyWhereThePolicySaysSoAndOnlyFor
 		// Allowed at the site and refused by the organisation: the same.
 		admin.putSetting("storage.partial.unsupported", "allow").want(t, 200, "")
 		connect(local).want(t, 200, "")
-		// The address too, on the same host. (A space with an attachment repository keeps its address.)
+		// The address too, on the same host. (A space with an attachment repository keeps its address: this one has none.)
 		admin.putSetting("storage.partial.unsupported", "refuse").want(t, 200, "")
 		f.AddRepo("acme", "moved", true)
 		change(local, "moved", "main").want(t, 200, "")
