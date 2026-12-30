@@ -645,12 +645,16 @@ func (s *Service) ReverifyPasskeyFinish(ctx context.Context, p *Principal, cerem
 
 // reverifyCodes holds the live code of each session: at most one, as a keyed
 // hash (the key is the process's own and never stored), in memory, like the
-// other short-lived ceremonies. A restart forgets them and the person asks again.
+// other short-lived ceremonies. A restart forgets them and the person asks again, and
+// one that is over is forgotten within about a minute.
 type reverifyCodes struct {
 	mu  sync.Mutex
 	m   map[string]*reverifyCode
 	key []byte
 	now func() time.Time
+
+	forgets func() bool // whether what is over goes by itself (ratelimit.ForgetIdle)
+	planned bool        // a round of forgetting is due
 }
 
 type reverifyCode struct {
@@ -668,7 +672,30 @@ func newReverifyCodes(now func() time.Time) *reverifyCodes {
 	if _, err := rand.Read(key); err != nil {
 		panic("auth: no randomness: " + err.Error())
 	}
-	return &reverifyCodes{m: map[string]*reverifyCode{}, key: key, now: now}
+	return &reverifyCodes{m: map[string]*reverifyCode{}, key: key, now: now, forgets: ratelimit.Forgetting}
+}
+
+// dropOver drops the codes that are over. The caller holds the lock.
+func (c *reverifyCodes) dropOver(now time.Time) {
+	for k, v := range c.m {
+		if !v.expires.After(now) {
+			delete(c.m, k)
+		}
+	}
+}
+
+func (c *reverifyCodes) plan() { forgetSoon(c, &c.planned, c.forgets, (*reverifyCodes).forget) }
+
+func (c *reverifyCodes) forget() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.planned = false
+	c.dropOver(c.now())
+	if len(c.m) > 0 {
+		c.plan()
+		return
+	}
+	c.m = map[string]*reverifyCode{} // a map keeps the room it once took
 }
 
 func (c *reverifyCodes) mac(sid, code string) []byte {
@@ -685,11 +712,7 @@ func (c *reverifyCodes) put(sid, code, addr, purpose string) {
 	defer c.mu.Unlock()
 	now := c.now()
 	if len(c.m) >= maxReverifyCodes {
-		for k, v := range c.m {
-			if !v.expires.After(now) {
-				delete(c.m, k)
-			}
-		}
+		c.dropOver(now)
 		for k := range c.m {
 			if len(c.m) < maxReverifyCodes {
 				break
@@ -698,6 +721,7 @@ func (c *reverifyCodes) put(sid, code, addr, purpose string) {
 		}
 	}
 	c.m[sid] = &reverifyCode{mac: c.mac(sid, code), addr: addr, purpose: purpose, expires: now.Add(reverifyCodeTTL)}
+	c.plan()
 }
 
 // check compares in constant time, and gives the purpose the code was mailed for. A wrong
