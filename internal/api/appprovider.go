@@ -380,14 +380,11 @@ func (l *appAttempts) putLink(device string, k *appLink, now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.links) >= maxSignIns {
-		for d, o := range l.links {
-			if now.After(o.expires) {
-				delete(l.links, d)
-			}
-		}
+		l.dropOver(now)
 	}
 	if len(l.links) < maxSignIns || l.links[device] != nil {
 		l.links[device] = k
+		l.plan()
 	}
 }
 
