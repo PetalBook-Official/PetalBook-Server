@@ -100,4 +100,3 @@ func TestAnExportOfADiskSpaceLeavesOutWhatOnlyDraftsOfOthersName(t *testing.T) {
 		}
 	})
 }
-
