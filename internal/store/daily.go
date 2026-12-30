@@ -46,6 +46,17 @@ func CompareAndSetSiteRecord(ctx context.Context, q Q, key, old, value string, n
 	return n == 1, err
 }
 
+// InsertSiteRecord stores a server-wide setting that was never set, and says
+// whether it did.
+func InsertSiteRecord(ctx context.Context, q Q, key, value string, now time.Time) (bool, error) {
+	res, err := q.Exec(ctx, `INSERT INTO site_records(key, value, updated) VALUES (?, ?, ?) ON CONFLICT (key) DO NOTHING`, key, value, ms(now))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // DailyLine is one line of text of the daily text's own list: the text and
 // where it is from, in a language ("" for any).
 type DailyLine struct {

@@ -14,6 +14,7 @@ import (
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/oauth"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -138,6 +139,11 @@ func (s *server) getAuthProviders(c *call) {
 	// Without ?tenant the page is everyone's: the site's enabled providers.
 	// With it, what that tenant's people may use (3.6 d3): the social ones it
 	// allows, the site's SSO offered to it, and its own.
+	links, err := s.settings.PublicLinks(c.r.Context(), false)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	info := s.auth.PublicInfo(c.r.Context())
 	if c.r.URL.Query().Has("tenant") || hostTenantOf(c.r.Context()) != "" {
 		info = s.auth.PublicInfoFor(c.r.Context(), tenant)
@@ -166,11 +172,11 @@ func (s *server) getAuthProviders(c *call) {
 		EmailCode bool `json:"emailCode"`
 		// Contact is where people reach the administrators (legal.contact), "" for none.
 		Contact string `json:"contact"`
-		// HelpURL is the help center's address (legal.helpUrl), "" for none.
-		HelpURL string `json:"helpUrl"`
+		// Links are the site's links for the pages before the app, the same for every organisation.
+		Links []settings.PublicLink `json:"links"`
 	}{info.Providers, info.Mode, info.Local, info.SSO, info.Passkey, rules.PasswordOpen || s.auth.DomainJoinOpen(c.r.Context()), s.auth.MailEnabled(), s.auth.OrgCreation(c.r.Context()).Open,
 		info.IdentifierFirst, info.SSOEntry, s.auth.EmailCodeOn(c.r.Context(), tenant), s.contactFor(c.r.Context(), cmp.Or(tenant, store.DefaultTenantID)),
-		s.helpURLFor(c.r.Context(), cmp.Or(tenant, store.DefaultTenantID))})
+		links})
 }
 
 // discoverSSO is POST /api/auth/discover {"email"}: where the domain of the

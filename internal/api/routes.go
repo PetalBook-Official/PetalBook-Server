@@ -473,6 +473,8 @@ var routeTable = []route{
 	{"PUT", "/api/admin/tenants/{tenant}/settings/{key}", needs(authz.TenantSettingsWrite).always(), true, false, false, (*server).adminPutTenantSetting},
 	{"GET", "/api/admin/settings", needs(authz.SiteSettingsManage).always(), true, false, false, (*server).adminGetSettings},
 	{"PUT", "/api/admin/settings/{key}", needs(authz.SiteSettingsManage).always(), true, false, false, (*server).adminPutSetting},
+	{"GET", "/api/admin/links", needs(authz.SiteSettingsManage).always(), true, false, false, (*server).adminGetLinks},
+	{"PUT", "/api/admin/links", needs(authz.SiteSettingsManage).always(), true, false, false, (*server).adminPutLinks},
 	{"GET", "/api/admin/moderation/words", needs(authz.TenantSettingsRead).always(), true, false, false, (*server).adminGetWords},
 	{"PATCH", "/api/admin/moderation/words", needs(authz.TenantSettingsWrite).always(), true, false, false, (*server).adminPatchWords},
 	{"GET", "/api/admin/tenants/{tenant}/moderation/words", needs(authz.TenantSettingsRead).always(), true, false, false, (*server).adminGetTenantWords},
