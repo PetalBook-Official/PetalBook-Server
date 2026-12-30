@@ -43,8 +43,9 @@ type diskFixture struct {
 
 func newDiskFixture(t *testing.T, st *store.Store, mod ...func(*Options)) *diskFixture {
 	t.Helper()
-	// The engine lists what was removed by the real clock.
-	f := &diskFixture{rm: remoteManagerAt(t, st, time.Now().Truncate(time.Millisecond), append([]func(*Options){onDisk, serving}, mod...)...)}
+	// The engine lists what was removed by the real clock. No sweeper runs by itself: one
+	// that is late would take what a test has just made due.
+	f := &diskFixture{rm: remoteManagerAt(t, st, time.Now().Truncate(time.Millisecond), append([]func(*Options){onDisk}, mod...)...)}
 	f.in, f.h = f.space("Notes")
 	t.Cleanup(func() { f.h.Release() })
 	f.page = f.newPage(f.h.Space)
