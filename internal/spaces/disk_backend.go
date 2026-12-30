@@ -192,6 +192,12 @@ func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, c
 		}
 	}
 	defer b.t.end()
+	// The space may have left the disk since this was handed out. Now it does not until the end.
+	if r, err := b.repository(ctx); err != nil {
+		return err
+	} else if r != nil {
+		return r.Put(ctx, files, author, committer)
+	}
 	return b.put(ctx, files)
 }
 

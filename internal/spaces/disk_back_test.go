@@ -411,7 +411,7 @@ func TestASpaceComesToTheServerWithItsAttachments(t *testing.T) {
 func TestAStopAtEachStepOfAMoveToTheServerLosesNothing(t *testing.T) {
 	defer smallBackGroups(1)()
 	for _, db := range storetest.Backends() {
-		for _, step := range []string{"attachments-copied", "history", "switching", "attachments-back"} {
+		for _, step := range []string{"attachments-copied", "history", "switching", "attachments-back", "recorded"} {
 			t.Run(db+"/"+step, func(t *testing.T) {
 				var armed atomic.Bool
 				hit := make(chan struct{})
@@ -431,7 +431,11 @@ func TestAStopAtEachStepOfAMoveToTheServerLosesNothing(t *testing.T) {
 					t.Fatal(err)
 				}
 				<-hit
-				if p := f.place(); p != store.AttachmentsGit {
+				at := store.AttachmentsGit
+				if step == "recorded" {
+					at = store.AttachmentsDisk
+				}
+				if p := f.place(); p != at {
 					t.Fatal(p)
 				}
 				f.restart()

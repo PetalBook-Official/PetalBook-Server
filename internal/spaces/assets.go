@@ -1096,7 +1096,11 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	if err != nil {
 		return nil, err
 	}
-	if onDisk {
+	// A new credential for the repository the attachments came back from: they stay.
+	cameBack := onDisk && old != nil && old.URL == row.URL && old.MovedBack()
+	if cameBack {
+		// What it has does not matter.
+	} else if onDisk {
 		if err := m.fitsDisk(ctx, id, repo); err != nil {
 			return nil, err
 		}
@@ -1127,9 +1131,13 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	if err := store.SetAssetsFoundEmpty(ctx, m.opt.Store.Q(), id, repo.Count() == 0); err != nil {
 		m.log.Warn("could not record what an attachment repository holds", "space", id, "error", err)
 	}
+	if cameBack {
+		return m.assetsView(ctx, h, arow), nil
+	}
 	if onDisk {
 		if repo.Count() == 0 {
-			if moved, err := m.leaveEmptyDisk(ctx, h, arow.URL); err != nil {
+			// ErrAttachmentState: it has some since a moment ago, whose move is a job.
+			if moved, err := m.leaveEmptyDisk(ctx, h, arow.URL); err != nil && !errors.Is(err, store.ErrAttachmentState) {
 				return nil, err
 			} else if moved != nil {
 				return m.assetsView(ctx, h, moved), nil

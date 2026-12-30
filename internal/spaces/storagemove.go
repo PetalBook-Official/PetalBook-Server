@@ -454,7 +454,12 @@ func (m *Manager) checkRoomOnServer(ctx context.Context, id string, row store.Ad
 		}
 		// Not twice: what the tenant's count has of the space already.
 		counted := row.Storage.DiskBytes
-		if row.Counted() {
+		if row.Location == store.LocationSite {
+			// What the provider reports of its repositories, the attachments' too.
+			if counted, err = store.SpaceUsageBytes(ctx, m.opt.Store.Q(), id); err != nil {
+				return err
+			}
+		} else if row.Counted() {
 			counted = max(counted, size-extra)
 		}
 		if u.Bytes+max(size-counted, 0)+elsewhere > tl {
@@ -888,6 +893,17 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 		_, err := store.LeaveSiteReposBehind(dctx, q, id, m.opt.Now())
 		return err
 	})
+	if err == nil {
+		err = m.moveHook(ctx, id, "recorded")
+	}
+	if err != nil && !errors.Is(err, ErrMoveCrash) {
+		// It may have been made all the same.
+		if made, perr := m.leftRemote(ctx, id); perr != nil {
+			err = errors.Join(err, perr)
+		} else if made {
+			err = nil
+		}
+	}
 	if err != nil {
 		if come != nil {
 			m.doubtPlace(id)
@@ -911,6 +927,18 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	}
 	r.at("verify", moveSteps)
 	return nil
+}
+
+// leftRemote asks the database whether the space has no remote for its text any more: the
+// record of its move to the server, all of which is made or none.
+func (m *Manager) leftRemote(ctx context.Context, id string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	return err == nil && !row.Connected(), err
 }
 
 // attachmentsToDisk copies the attachments of the space's repository to the server's disk,

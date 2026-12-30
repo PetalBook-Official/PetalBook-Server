@@ -133,6 +133,12 @@ func PinnedBytes(ctx context.Context, q Q, tenantID, except string) (int64, erro
 	return n, err
 }
 
+// SpaceUsageBytes is what the space is counted with in the usage of its owner and tenant.
+func SpaceUsageBytes(ctx context.Context, q Q, id string) (n int64, err error) {
+	err = q.QueryRow(ctx, `SELECT usage_bytes FROM spaces WHERE id = ?`, id).Scan(&n)
+	return n, err
+}
+
 // SpaceDiskBytes is what pinning a space would keep on the server's disk.
 func SpaceDiskBytes(ctx context.Context, q Q, id string) (int64, error) {
 	var n int64

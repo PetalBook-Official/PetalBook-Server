@@ -13,7 +13,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -574,8 +576,26 @@ func (m *Manager) emptyRepositoryLeft(ctx context.Context, mv TenantMove) (strin
 	if err != nil || a.Files != 0 {
 		return "", err
 	}
+	// Known to be empty from an earlier look: somebody may have pushed to it since. The space
+	// keeps one that cannot be looked at.
+	r, _, err := m.assetRepo(ctx, mv.SpaceID)
+	if err != nil || r == nil {
+		return "", err
+	}
+	rctx, cancel := context.WithTimeout(ctx, lastLook)
+	defer cancel()
+	if _, _, err := r.Refresh(rctx, true); err != nil {
+		m.log.Warn("could not look at the attachment repository of a space that moves to another organization: it keeps it", "space", mv.SpaceID, "error", gitstore.Scrub(err.Error()))
+		return "", ctx.Err()
+	}
+	if r.Count() > 0 {
+		return "", nil
+	}
 	return row.URL, nil
 }
+
+// lastLook is how long a move waits for the look at a repository before it is let go.
+const lastLook = 30 * time.Second
 
 // repositoryLeft is what follows the transaction that let the empty repository go.
 func (m *Manager) repositoryLeft(ctx context.Context, id string) {

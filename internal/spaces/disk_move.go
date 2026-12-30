@@ -161,6 +161,7 @@ func (m *Manager) leaveEmptyDisk(ctx context.Context, h *Handle, url string) (*s
 		return nil, err
 	}
 	defer letGo()
+	m.at("disk-empty")
 	q, dctx := m.opt.Store.Q(), context.WithoutCancel(ctx)
 	if err := store.LeaveDisk(dctx, q, id, url, nil, m.opt.Now()); err != nil {
 		return nil, err
@@ -345,20 +346,23 @@ func (d *diskMove) run(ctx context.Context, j *store.Job, sp *space.Space) error
 	return d.leave(ctx, sp)
 }
 
-// leftDisk is what follows the transaction that took the space off the disk.
+// leftDisk is what follows the transaction that took the space off the disk. The changes that
+// waited for it go on before the network is asked for anything.
 func (m *Manager) leftDisk(ctx context.Context, id string, sp *space.Space) {
 	m.notePlace(id, store.AttachmentsGit)
 	m.noteConnected(id, true)
 	r, _, err := m.assetRepo(context.WithoutCancel(ctx), id)
 	if err != nil {
 		m.log.Error("could not open the attachment repository of a space whose attachments were moved there", "space", id, "error", err)
-	} else if r != nil && !r.Known() {
+	}
+	sp.SetAssets(backend{m, id, r})
+	m.bk.tableFor(id, false).open()
+	if r != nil && !r.Known() {
 		// A new one nothing was moved into: that it is empty is known from now on.
 		if _, _, err := r.Refresh(context.WithoutCancel(ctx), true); err != nil {
 			m.log.Warn("could not look at a new attachment repository", "space", id, "error", gitstore.Scrub(err.Error()))
 		}
 	}
-	sp.SetAssets(backend{m, id, r})
 	m.QueueSize(context.WithoutCancel(ctx), id)
 	m.kickSweeper()
 }
