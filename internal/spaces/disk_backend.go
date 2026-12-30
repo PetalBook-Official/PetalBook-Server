@@ -374,6 +374,7 @@ func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, me
 	if err != nil {
 		return "", restoreFailed(err)
 	}
+	var added int64
 	for i, r := range rs {
 		f, err := b.m.openKept(ctx, r.Attachment)
 		if errors.Is(err, ErrAttachmentLost) {
@@ -384,6 +385,13 @@ func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, me
 		}
 		f.Close()
 		undo[i].Object = r.Object
+		added += r.Bytes
 	}
+	// They count again from here: as an upload, with the others under way.
+	over, err := b.m.admitUpload(ctx, b.id, added)
+	if err != nil {
+		return "", err
+	}
+	defer over()
 	return "", b.restore(ctx, store.AttachmentsDisk, undo)
 }

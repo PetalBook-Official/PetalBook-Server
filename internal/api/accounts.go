@@ -83,6 +83,7 @@ func toNote(n *spaces.RemoteNotice) *remoteNote {
 // is read only over, from the marks in memory (null for none).
 func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 	out := make([]spaceResp, len(in))
+	removed := srv.removedBytes(ctx, in)
 	for i, s := range in {
 		out[i] = spaceResp{ID: s.ID, Name: s.Name, Role: s.Role, Permissions: s.Perms.Names(), CanExport: srv.canExport(ctx, s), Personal: s.Personal, Sync: s.Sync, Inbox: s.Inbox, Disabled: s.Disabled,
 			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups, RoleName: s.RoleName, DirectRoleName: s.DirectRoleName,
@@ -99,6 +100,9 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 			if s.SizeBytes != nil && s.Perms.Has(perm.Manage) {
 				st.Bytes = s.SizeBytes
 			}
+			if b, ok := removed[s.ID]; ok {
+				st.RemovedBytes = &b
+			}
 			if !s.ArchivedAt.IsZero() {
 				at := s.ArchivedAt.UTC().Format(time.RFC3339)
 				st.ArchivedAt = &at
@@ -108,6 +112,29 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 			}
 			out[i].Storage = st
 		}
+	}
+	return out
+}
+
+// removedBytes is what the removed attachments of the spaces the person manages still take,
+// for those that have any: one query by index, and none for somebody who manages nothing.
+func (srv *server) removedBytes(ctx context.Context, in []spaces.Info) map[string]int64 {
+	if srv.single {
+		return nil
+	}
+	var ids []string
+	for _, s := range in {
+		if (s.Assets == "disk" || s.Assets == "bucket" || s.Assets == "repository") && s.Perms.Has(perm.Manage) {
+			ids = append(ids, s.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	out, err := store.RemovedBytes(ctx, srv.opt.Store.Q(), ids)
+	if err != nil {
+		srv.log.Warn("could not read what the removed attachments of spaces take", "error", err)
+		return nil
 	}
 	return out
 }

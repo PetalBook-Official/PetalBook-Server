@@ -895,7 +895,9 @@ type RecycledDraft struct {
 // RecycledSummary is what an export reads from the records of a recycled space.
 type RecycledSummary struct {
 	RemoteURL, AssetsURL string
-	Drafts               []RecycledDraft
+	// Attachments is where the space kept its attachments (AttachmentsGit and the others).
+	Attachments string
+	Drafts      []RecycledDraft
 }
 
 // RecycledView reads the drafts and the remote addresses (never a
@@ -913,6 +915,10 @@ func RecycledView(ctx context.Context, q Q, it *RecycleItem) (RecycledSummary, e
 			}
 		}
 		return ""
+	}
+	st := rec.Tables["spaces"]
+	for _, r := range st.Rows {
+		out.Attachments = str(st, r, "attachments")
 	}
 	rt := rec.Tables["remotes"]
 	for _, r := range rt.Rows {

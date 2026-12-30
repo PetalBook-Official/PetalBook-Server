@@ -436,8 +436,10 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 // storage.localSpaces.maxBytes (507 space_full) or over what the organisation
 // may store (409 quota_exceeded). The size is the space's last measurement
 // (measured now when it has none, or is near the limit), plus what its
-// attachments hold in the cache: an estimate, never a walk of the remote. elsewhere is
-// what the organisation's other spaces are about to add.
+// attachments hold in the cache: an estimate, never a walk of the remote. What the
+// organisation is charged for already (attachments on the server's disk, and all of a space
+// in the site's storage) is not charged again. elsewhere is what the organisation's other
+// spaces are about to add.
 func (m *Manager) checkRoomOnServer(ctx context.Context, id string, row store.AdminSpace, extra, elsewhere int64) error {
 	var size int64
 	if row.SizeBytes != nil {
@@ -459,7 +461,12 @@ func (m *Manager) checkRoomOnServer(ctx context.Context, id string, row store.Ad
 		if err != nil {
 			return err
 		}
-		if u.Bytes+size+elsewhere > tl {
+		// Not twice: what the tenant's count has of the space already.
+		counted := row.Storage.DiskBytes
+		if row.Counted() {
+			counted = max(counted, size-extra)
+		}
+		if u.Bytes+max(size-counted, 0)+elsewhere > tl {
 			return &QuotaError{Quota: "bytes", Limit: tl, Used: u.Bytes, Tenant: true}
 		}
 	}

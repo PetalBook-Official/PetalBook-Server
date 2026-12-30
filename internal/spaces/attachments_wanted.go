@@ -96,22 +96,34 @@ func (m *Manager) zipWanted(ctx context.Context, zw *zip.Writer, retry *space.Re
 // zipDiskAssets adds the files the space has on the server's disk, those its rows
 // name today, one at a time. One that is missing is listed, and not asked for
 // again: it does not come back by waiting.
-func (m *Manager) zipDiskAssets(ctx context.Context, zw *zip.Writer, spaceID, folder string, out withheld) ([]export.Lack, error) {
-	rows := map[string]store.Attachment{}
-	var rels []string
-	if err := store.EachLiveAttachment(ctx, m.opt.Store.Q(), spaceID, func(a store.Attachment) {
-		if !out.has(path.Join(space.AssetsDir, a.Path)) {
-			rows[a.Path] = a
-			rels = append(rels, a.Path)
-		}
-	}); err != nil {
+func (m *Manager) zipDiskAssets(ctx context.Context, zw *zip.Writer, spaceID, folder string, out withheld, written map[string]bool) ([]export.Lack, error) {
+	l, err := m.listDisk(ctx, spaceID, out, written)
+	if err != nil {
 		return nil, err
 	}
-	open := func(ctx context.Context, rel string) (*os.File, space.AssetInfo, error) {
+	return m.zipWanted(ctx, zw, &space.Retry{}, folder, l.rels, l.open, l.code), nil
+}
+
+// listDisk lists the files the space has on the server's disk, without those in out and
+// those that are written. One that went to the space's repository since is read from there.
+func (m *Manager) listDisk(ctx context.Context, spaceID string, out withheld, written map[string]bool) (listedAssets, error) {
+	l := listedAssets{code: export.LackUnreadable}
+	rows := map[string]store.Attachment{}
+	err := store.EachLiveAttachment(ctx, m.opt.Store.Q(), spaceID, func(a store.Attachment) {
+		if at := path.Join(space.AssetsDir, a.Path); !out.has(at) && !written[at] {
+			rows[a.Path] = a
+			l.rels = append(l.rels, a.Path)
+		}
+	})
+	b := diskBackend{m: m, id: spaceID}
+	l.open = func(ctx context.Context, rel string) (*os.File, space.AssetInfo, error) {
 		f, now, err := m.openAttachment(ctx, rows[rel])
+		if errors.Is(err, space.ErrNotFound) {
+			return b.elsewhere(ctx, rel)
+		}
 		return f, space.AssetInfo{ID: now.BlobID, Size: now.Bytes}, err
 	}
-	return m.zipWanted(ctx, zw, &space.Retry{}, folder, rels, open, export.LackUnreadable), nil
+	return l, err
 }
 
 // wantedOf is wanted for the export of one space: a file of the server's disk that
