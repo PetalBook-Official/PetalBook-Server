@@ -656,7 +656,8 @@ func TestTheSenderWakesForANewNotice(t *testing.T) {
 		defer func() { cancel(); <-done }()
 		w.notify(t, tm.editorID, store.NotifyPasswordSet, "x", map[string]any{})
 		w.clock.Advance(11 * time.Second)
-		w.svc.Wake(w.clock.Now())
+		// A time before what it sleeps to: the clock here is moved by hand, so the timer does not tell it.
+		w.svc.Wake(w.clock.Now().Add(-time.Hour))
 		for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 			if got := w.fake.take(); len(got) == 1 {
 				return

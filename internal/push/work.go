@@ -298,7 +298,7 @@ func (s *Service) walk(ctx context.Context, now time.Time) error {
 	}
 	for _, p := range people {
 		for _, t := range p.readers {
-			j, err := s.announcement(p, t, item, now)
+			j, err := s.announcement(ctx, p, t, item, now)
 			if err != nil {
 				return err
 			}
@@ -310,7 +310,7 @@ func (s *Service) walk(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func (s *Service) announcement(p *person, t reader, item *announce.Item, now time.Time) (*job, error) {
+func (s *Service) announcement(ctx context.Context, p *person, t reader, item *announce.Item, now time.Time) (*job, error) {
 	if !p.choice.On(corepush.Announcements) {
 		return nil, nil
 	}
@@ -328,8 +328,8 @@ func (s *Service) announcement(p *person, t reader, item *announce.Item, now tim
 	if p.choice.Details() {
 		c.Title = item.Titles[announce.Choose(item.Titles, p.lang, item.Lang)]
 	}
-	j, err := s.seal(t, c, n, "group:"+string(corepush.Announcements), item.Published.Add(MaxAge))
-	if err != nil {
+	j, err := s.seal(ctx, t, c, n, "group:"+string(corepush.Announcements), item.Published.Add(MaxAge))
+	if j == nil || err != nil {
 		return nil, err
 	}
 	j.again = func(ctx context.Context) (bool, error) {

@@ -106,22 +106,28 @@ func (s *Service) Pass(ctx context.Context) error {
 			rows = append(rows, *r)
 		}
 	}
+	// One that cannot be done does not keep the others waiting.
+	var failed error
 	people := map[string]*person{}
 	for _, r := range rows {
 		p := people[r.UserID]
 		if p == nil {
 			targets, err := store.PushTargetsOf(ctx, q, r.UserID)
-			if err != nil {
-				return err
+			if err == nil {
+				p, err = s.personOf(ctx, r.UserID, targets)
 			}
-			if p, err = s.personOf(ctx, r.UserID, targets); err != nil {
-				return err
+			if err != nil {
+				failed = errors.Join(failed, err)
+				continue
 			}
 			people[r.UserID] = p
 		}
 		if err := s.row(ctx, p, r, now); err != nil {
-			return err
+			failed = errors.Join(failed, err)
 		}
+	}
+	if failed != nil {
+		return failed
 	}
 	if err := s.tellRead(ctx); err != nil {
 		return err
@@ -195,11 +201,13 @@ func (s *Service) row(ctx context.Context, p *person, r store.PushRow, now time.
 		if _, ok, first := s.perHour.Take(p.id, 1, PerHour); !ok {
 			if first {
 				for _, j := range jobs {
-					more, err := s.more(p, j.to, now)
+					more, err := s.more(ctx, p, j.to, now)
 					if err != nil {
 						return err
 					}
-					s.enqueue(more)
+					if more != nil {
+						s.enqueue(more)
+					}
 				}
 			}
 			return drop()
@@ -261,21 +269,23 @@ func (s *Service) message(ctx context.Context, p *person, t reader, r store.Push
 	case store.NotifySync, store.NotifyQuotaNear, store.NotifyQuotaOver, store.NotifyLinkReauth, store.NotifyPublishingFailed:
 		collapse = r.Kind + ":" + r.Ref
 	}
-	return s.seal(t, c, collapse, thread, expires)
+	return s.seal(ctx, t, c, collapse, thread, expires)
 }
 
 // more says that there is more than the hour's limit let through.
-func (s *Service) more(p *person, t reader, now time.Time) (*job, error) {
+func (s *Service) more(ctx context.Context, p *person, t reader, now time.Time) (*job, error) {
 	c := corepush.Content{Group: corepush.Results, Sentence: corepush.Sentence(p.lang, corepush.Results)}
-	return s.seal(t, c, "more", "group:"+string(corepush.Results), now.Add(MaxAge))
+	return s.seal(ctx, t, c, "more", "group:"+string(corepush.Results), now.Add(MaxAge))
 }
 
 // seal makes the message of one address: the content sealed for the device's key, and
-// what its service needs beside it.
-func (s *Service) seal(t reader, c corepush.Content, collapse, thread string, expires time.Time) (*job, error) {
+// what its service needs beside it. An address whose keys cannot be opened (the server's
+// key changed) is forgotten, and nil is returned: its device registers again.
+func (s *Service) seal(ctx context.Context, t reader, c corepush.Content, collapse, thread string, expires time.Time) (*job, error) {
 	pub, secretKey, err := s.openKeys(t.PushTarget)
 	if err != nil {
-		return nil, err
+		s.log.Warn("push: an address is forgotten, as its keys cannot be opened", "service", t.Kind)
+		return nil, store.DeletePushTarget(ctx, s.cfg.Store.Q(), t.ID)
 	}
 	m := message{id: c.N, group: string(c.Group), sentence: c.Sentence, expires: expires,
 		collapse: tag(secretKey, collapse), thread: tag(secretKey, thread)}

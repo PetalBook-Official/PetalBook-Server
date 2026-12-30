@@ -463,13 +463,20 @@ func (s *Service) Test(ctx context.Context, userID string) ([]TestResult, error)
 	}
 	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
-	out := make([]TestResult, len(p.readers))
-	done := make(chan struct{})
-	for i, t := range p.readers {
-		j, err := s.more(p, t, s.clock.Now())
+	var messages []*job
+	for _, t := range p.readers {
+		j, err := s.more(ctx, p, t, s.clock.Now())
 		if err != nil {
 			return nil, err
 		}
+		if j != nil {
+			messages = append(messages, j)
+		}
+	}
+	out := make([]TestResult, len(messages))
+	done := make(chan struct{})
+	for i, j := range messages {
+		t := j.to
 		device := ""
 		if t.DeviceID != "" {
 			if d, err := store.GetAppDevice(ctx, q, t.DeviceID); err == nil {
@@ -492,7 +499,7 @@ func (s *Service) Test(ctx context.Context, userID string) ([]TestResult, error)
 			}
 		}()
 	}
-	for range p.readers {
+	for range messages {
 		<-done
 	}
 	return out, nil
