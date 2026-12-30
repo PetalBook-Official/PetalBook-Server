@@ -146,8 +146,9 @@ func (b diskBackend) Lost(rel string) bool {
 // Put writes the files, each under a new name: first their rows, then the files, flushed,
 // then all of the rows become the space's attachments in one step. space.ErrExists when a
 // path has other contents already; ErrAttachmentsFull when the disk has no room. A file
-// that is there already is not written again, and one that is missing is replaced. What a
-// failure leaves is deleted by the sweeper.
+// that is there already is not written again, and one that is missing is replaced. The
+// same contents at another path of the space, removed ones too, are shared (a hard link):
+// they take room once. What a failure leaves is deleted by the sweeper.
 func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity) (err error) {
 	if !b.t.begin() {
 		return &space.UnavailableError{Msg: "The attachments of this space are being moved; try again in a moment."}
@@ -200,14 +201,23 @@ func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, c
 		if f.Path == "" {
 			sum := sha256.Sum256(f.Data)
 			row.SHA256 = hex.EncodeToString(sum[:])
-			bytes += size
 		} else {
 			file.Hash = f.SHA256 == ""
 		}
+		file.SHA256 = row.SHA256
 		rows, from = append(rows, row), append(from, file)
 	}
 	if len(rows) == 0 {
 		return nil
+	}
+	same, err := b.sameAs(ctx, rows, instead)
+	if err != nil {
+		return err
+	}
+	for i := range from {
+		if from[i].Same = same[from[i].Object]; from[i].Same == "" && from[i].Path == "" {
+			bytes += rows[i].Bytes
+		}
 	}
 	if err := st.Check(); err != nil {
 		return diskUnavailable(err)

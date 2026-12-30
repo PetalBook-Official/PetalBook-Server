@@ -60,7 +60,11 @@ type keptTable struct {
 	stale   bool                     // a change may or may not have been made: read again first
 	puts    int                      // the uploads under way
 	closed  bool                     // the space is leaving the place: no upload starts
-	idle    chan struct{}            // closed when the last upload ends, while closed
+	// gone are the removed files on the server's disk, by their contents, for uploads of
+	// the same; nil until the first upload asks (sameAs). It is a hint: one that was
+	// deleted since is not found, and the upload is written.
+	gone map[contents][16]byte
+	idle chan struct{} // closed when the last upload ends, while closed
 
 	// change is held from a change in the database until files has it.
 	change sync.Mutex
@@ -70,6 +74,15 @@ type keptTable struct {
 	users  int
 	unused bool
 }
+
+// contents tells files with the same contents, as far as the table knows.
+type contents struct {
+	blob  [20]byte
+	bytes int64
+}
+
+// goneCost is about what an entry of gone takes in memory.
+const goneCost = 90
 
 func (t *keptTable) lookup(rel string) (store.Attachment, bool) {
 	t.mu.RLock()
@@ -103,6 +116,9 @@ func (t *keptTable) drop(rels []string) {
 	for _, r := range rels {
 		if _, ok := t.files[r]; ok {
 			t.paths -= int64(len(r))
+			if f := t.files[r]; t.gone != nil {
+				t.gone[contents{f.blob, f.bytes}] = f.object
+			}
 			delete(t.files, r)
 		}
 	}
@@ -122,7 +138,7 @@ func (t *keptTable) snapshot() map[string]store.Attachment {
 func (t *keptTable) cost() int64 {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return int64(len(t.files))*keptFileCost + t.paths
+	return int64(len(t.files))*keptFileCost + t.paths + int64(len(t.gone))*goneCost
 }
 
 func (t *keptTable) doubt() {
@@ -245,7 +261,7 @@ func (m *Manager) readTable(ctx context.Context, id string, t *keptTable) error 
 		return errPlaceUnknown(err)
 	}
 	t.mu.Lock()
-	t.files, t.paths = files, paths
+	t.files, t.paths, t.gone = files, paths, nil
 	t.mu.Unlock()
 	return nil
 }
@@ -353,6 +369,88 @@ func (b keptFiles) fresh(ctx context.Context) error {
 		return nil // another has read it meanwhile
 	}
 	return b.m.readTable(ctx, b.id, b.t)
+}
+
+// sameAs finds, for these files, one of the space on the server's disk that has the same
+// contents, live or removed: its object by theirs. The last written is taken, since that
+// is one that was put back where an older file was damaged. except are objects whose
+// file is missing.
+func (b keptFiles) sameAs(ctx context.Context, rows []store.Attachment, except map[string]string) (map[string]string, error) {
+	if err := b.readGone(ctx); err != nil {
+		return nil, err
+	}
+	type found struct {
+		object  [16]byte
+		created int64
+	}
+	want, of := make(map[contents]*found, len(rows)), make([]contents, len(rows))
+	for i, r := range rows {
+		f, err := keep(r)
+		if err != nil {
+			return nil, err
+		}
+		of[i] = contents{f.blob, f.bytes}
+		want[of[i]] = nil
+	}
+	b.t.mu.RLock()
+	for p, f := range b.t.files {
+		c := contents{f.blob, f.bytes}
+		best, ok := want[c]
+		if !ok || best != nil && best.created >= f.created {
+			continue
+		}
+		if _, lost := except[p]; !lost {
+			want[c] = &found{f.object, f.created}
+		}
+	}
+	for c, best := range want {
+		if object, ok := b.t.gone[c]; ok && best == nil {
+			want[c] = &found{object: object}
+		}
+	}
+	b.t.mu.RUnlock()
+	out := map[string]string{}
+	first := map[contents]string{}
+	for i, r := range rows {
+		if other, ok := first[of[i]]; ok {
+			out[r.Object] = other // of the same call
+			continue
+		}
+		first[of[i]] = r.Object
+		if f := want[of[i]]; f != nil {
+			out[r.Object] = hex.EncodeToString(f.object[:])
+		}
+	}
+	return out, nil
+}
+
+// readGone reads which removed files are still there, once for a table.
+func (b keptFiles) readGone(ctx context.Context) error {
+	has := func() bool {
+		b.t.mu.RLock()
+		defer b.t.mu.RUnlock()
+		return b.t.gone != nil
+	}
+	if has() {
+		return nil
+	}
+	b.t.change.Lock()
+	defer b.t.change.Unlock()
+	if has() {
+		return nil
+	}
+	gone := map[contents][16]byte{}
+	if err := store.EachRemovedOnDisk(ctx, b.m.opt.Store.Q(), b.id, func(a store.Attachment) {
+		if f, err := keep(a); err == nil {
+			gone[contents{f.blob, f.bytes}] = f.object
+		}
+	}); err != nil {
+		return errPlaceUnknown(err)
+	}
+	b.t.mu.Lock()
+	b.t.gone = gone
+	b.t.mu.Unlock()
+	return nil
 }
 
 // changing makes a change of the space's rows with do and then has the table take

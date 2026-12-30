@@ -85,6 +85,7 @@ func TestAKilledServerLosesNoAttachment(t *testing.T) {
 	steps := []step{
 		{"first", "disk-folder"}, {"first", "disk-rows"}, {"first", "disk-files"}, {"first", "disk-live"},
 		{"put", "disk-rows"}, {"put", "disk-files"}, {"put", "disk-live"},
+		{"share", "disk-rows"}, {"share", "disk-files"}, {"share", "disk-live"},
 		{"replace", "disk-files"}, {"replace", "disk-live"},
 		{"remove", "kept-removed"}, {"restore", "kept-restored"},
 		{"sweep", "sweep-given-up"}, {"sweep", "sweep-deleted"}, {"sweep", "sweep-rows-gone"},
@@ -111,6 +112,8 @@ func TestAKilledServerLosesNoAttachment(t *testing.T) {
 				switch s.do {
 				case "first", "put":
 					k.Do, k.Rels, k.Data = "put", fresh, "NEW"
+				case "share":
+					k.Do, k.Rels, k.Data = "put", fresh, "STAYS"
 				case "replace":
 					if err := os.Remove(f.fileOf(stays)); err != nil {
 						t.Fatal(err)
@@ -172,18 +175,18 @@ func TestAKilledServerLosesNoAttachment(t *testing.T) {
 				has := func(rel string) bool { _, ok := f.h.Space.Assets().Lookup(rel); return ok }
 				live, removed := 0, 0
 				switch s.do {
-				case "first", "put":
+				case "first", "put", "share":
 					// All of a call or none of it.
 					if a, b := has(fresh[0]), has(fresh[1]); a != b || a != (s.at == "disk-live") {
 						t.Fatal(a, b)
 					}
 					for range 2 { // sent again, as a client does that had no answer
-						if err := f.h.Space.StoreAssets(ctx, space.Author{}, []space.AssetFile{{Rel: fresh[0], Data: []byte("NEW")}, {Rel: fresh[1], Data: []byte("NEW")}}); err != nil {
+						if err := f.h.Space.StoreAssets(ctx, space.Author{}, []space.AssetFile{{Rel: fresh[0], Data: []byte(k.Data)}, {Rel: fresh[1], Data: []byte(k.Data)}}); err != nil {
 							t.Fatal(err)
 						}
 					}
-					f.reads("assets/"+fresh[0], "NEW")
-					f.reads("assets/"+fresh[1], "NEW")
+					f.reads("assets/"+fresh[0], k.Data)
+					f.reads("assets/"+fresh[1], k.Data)
 					live = 2
 				case "replace":
 					_, _, err := readAsset(t, f.h.Space, stays)
@@ -221,6 +224,9 @@ func TestAKilledServerLosesNoAttachment(t *testing.T) {
 				f.m.SweepAttachments(ctx)
 				if l, r := checkDisk(t, st, f.dir, true); l != live || r != removed {
 					t.Fatalf("%d live and %d removed, not %d and %d", l, r, live, removed)
+				}
+				if s.do == "share" {
+					f.wantRoom("shared", live+removed, 2)
 				}
 			})
 		}
