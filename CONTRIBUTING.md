@@ -121,6 +121,17 @@ release runs on each platform.
 required check is `ci`, which gathers all the jobs above (a skipped job is not
 a failure).
 
+## Changing the database
+
+`internal/store/schema.sql` is what a new state database is made from. Until the first release, edit it
+and run `make schema-sample`, then commit what that writes to `internal/store/upgrade/samples`; a test
+fails until it is done. After a merge conflict in those files, run it again. From the first release on, a
+change of the schema needs a step in `internal/store/upgrade` instead, and the tests say what is missing
+([docs/design/database.md](docs/design/database.md), 5.6).
+
+A release from `v1` on needs the hash of its schema in `upgrade.Released`; the release's tests fail
+without it and print the hash.
+
 ## Dependency upgrades
 
 Use only versions that have been published for at least seven days, for Go

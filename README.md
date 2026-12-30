@@ -74,6 +74,32 @@ Until the first release the state database has one baseline schema
 records which baseline made it, and a development or demonstration database made
 from another baseline is refused at start and must be made again.
 
+**Updating.** From the first release on, a new version upgrades the state database of an
+earlier one when it starts, before it serves; an update of the server is to stop it and to
+start the new version on the same data. The upgrade happens wholly or not at all: whatever
+stops it, the database is as it was. The log says that it is upgrading, from which schema
+to which, and where the copy is.
+
+- *Before:* make a backup with the version that runs (`petalbook backup create`, below). It
+  also holds the spaces and the files; restoring it is the way back to that moment. Stop
+  the old server; with PostgreSQL, also any other that uses the database.
+- *The copy:* the server first writes the database as it was to
+  `before-upgrade/schema-N.db` in the data directory (in single-user mode, in the state
+  directory), and removes it after 30 days. It needs room for it: about twice the size
+  of the database and 64 MB (once for PostgreSQL, whose copy is a SQLite file too). Without
+  the room it does not start, says how much is needed, and has changed nothing.
+  `--upgrade-copy=false` makes no copy.
+- *Going back:* the version before refuses an upgraded database. Stop the server, put the
+  copy in the place of `petalbook.db` and remove `petalbook.db-wal` and `petalbook.db-shm`,
+  then start the version before. With PostgreSQL, copy it to `petalbook.db` in the data
+  directory and start the version before without `--database`; to return to PostgreSQL,
+  back that up and restore it into an empty database.
+  What the database took in since the upgrade (drafts, accounts, settings) is lost; pages
+  that were saved are in the repositories of their spaces.
+
+The commands that work beside a server (`user`, `token`, `draft`, `security reset`,
+`backup`) do not upgrade a database: start the server of the new version first.
+
 **Container image.** The image has `git` and `ssh`, runs as a non-root user and
 keeps its data in the volume `/data`. The default command is
 `petalbook serve --data /data --listen :8080` (multi-user mode). `--public-url`
@@ -231,8 +257,10 @@ set the same value when restoring.
 entry's SHA-256, every table's row count, that each ref points at an object the
 file holds, and that the attachments and their rows agree, both ways) and exits 1
 when it is not valid. It does not walk the history behind those refs; `create` and
-`restore` do. A backup made by a build whose database is laid out differently is
-refused, and the message says so: use the build that made it. `petalbook backup restore
+`restore` do. It also says whether this version can restore the file: the database of a
+backup of an earlier version is upgraded as it is restored, and a backup of a newer
+version is refused, as is one of a development build whose database is laid out
+differently (use the build that made it). `petalbook backup restore
 site.zip --data NEW_DIR` builds the directory beside its final place and moves it
 there when whole: the directory must not exist or be empty, and the database must
 be new, a SQLite file (by default `NEW_DIR/petalbook.db`) or an empty PostgreSQL
