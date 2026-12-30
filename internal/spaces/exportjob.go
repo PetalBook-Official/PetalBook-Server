@@ -511,6 +511,10 @@ func (m *Manager) exportEnded(ctx context.Context, j *store.Job) {
 	if j.State != store.JobDone && j.State != store.JobFailed {
 		return
 	}
+	if j.State == store.JobFailed {
+		// Whole, when only its end could not be recorded: no failed export has a file.
+		m.removeExportFiles(j)
+	}
 	m.stampExpiry(ctx, j)
 	cur, err := store.GetJob(ctx, m.opt.Store.Q(), store.AllTenants(), j.ID)
 	if err != nil {
