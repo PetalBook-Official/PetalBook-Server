@@ -452,6 +452,51 @@ func TestRefreshTokensRotate(t *testing.T) {
 	})
 }
 
+func TestAGrantIsRefreshedTenTimesAMinute(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		tm := newTeam(t, a)
+		g, other := grant(t, a, tm.owner, "write", tm.sid), grant(t, a, tm.owner, "write", tm.sid)
+		next := g.refresh
+		for range 10 {
+			next = refreshWith(t, a, g.cid, next).want(t, 200, "").body["refresh_token"].(string)
+		}
+		if r := refreshWith(t, a, g.cid, next).want(t, 429, "temporarily_unavailable"); r.resp.Header.Get("Retry-After") == "" {
+			t.Fatal("no Retry-After")
+		}
+		refreshWith(t, a, other.cid, other.refresh).want(t, 200, "")
+		// The token that was refused is still the grant's.
+		a.clock.Advance(time.Minute)
+		refreshWith(t, a, g.cid, next).want(t, 200, "")
+	})
+}
+
+// What a refresh token is refused for costs a look at its grant, which has a limit of its own.
+func TestARefreshTokenIsLookedUpSixtyTimesAMinute(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		tm := newTeam(t, a)
+		g, other := grant(t, a, tm.owner, "write", tm.sid), grant(t, a, tm.owner, "write", tm.sid)
+		for range 60 {
+			refreshWith(t, a, g.cid, g.refresh, "resource", "https://other.example/mcp").want(t, 400, "invalid_target")
+		}
+		if r := refreshWith(t, a, g.cid, g.refresh, "resource", "https://other.example/mcp").want(t, 429, "temporarily_unavailable"); r.resp.Header.Get("Retry-After") == "" {
+			t.Fatal("no Retry-After")
+		}
+		refreshWith(t, a, other.cid, other.refresh).want(t, 200, "")
+		a.clock.Advance(time.Minute)
+		refreshWith(t, a, g.cid, g.refresh).want(t, 200, "")
+		// A grant that was revoked is no failure of the address.
+		access := refreshWith(t, a, g.cid, g.refresh).want(t, 200, "").body["access_token"].(string)
+		for _, l := range tm.owner.do("GET", "/api/account/grants", nil).want(t, 200, "").body["grants"].([]any) {
+			tm.owner.do("DELETE", "/api/account/grants/"+l.(map[string]any)["id"].(string), nil).want(t, 204, "")
+		}
+		for range 12 {
+			a.bearer(access, "198.51.100.60").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 401, "token_revoked")
+		}
+	})
+}
+
 func TestRefreshRefusals(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
@@ -1010,8 +1055,13 @@ func TestAccessTokenForgeries(t *testing.T) {
 		for i := 0; i < 12; i++ {
 			a.bearer("a.b.c", "198.51.100.50").tool("folders_list", map[string]any{"space": tm.sid})
 		}
-		a.bearer(g.access, "198.51.100.50").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 429, "rate_limited")
-		a.bearer(g.access, "198.51.100.51").tool("folders_list", map[string]any{"space": tm.sid}).ok(t)
+		a.bearer("a.b.c", "198.51.100.50").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 429, "rate_limited")
+		// They turn no token of this server away, and one that has expired is no failure of its address.
+		a.bearer(g.access, "198.51.100.50").tool("folders_list", map[string]any{"space": tm.sid}).ok(t)
+		a.clock.Advance(20 * time.Minute)
+		for range 12 {
+			a.bearer(g.access, "198.51.100.51").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 401, "token_expired")
+		}
 	})
 }
 

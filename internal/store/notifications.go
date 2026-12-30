@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"petalbook.app/core/client/push"
 	"petalbook.app/core/client/userstate"
 )
 
@@ -179,14 +180,24 @@ func insertNotification(ctx context.Context, q Q, n Notification, by string) (st
 	if n.ID == "" {
 		n.ID = NewNotificationID(n.Created)
 	}
-	res, err := q.Exec(ctx, `INSERT INTO notifications(id, user_id, tenant_id, kind, ref, payload, created) SELECT ?, ?, ?, ?, ?, ?, ?
-		WHERE NOT EXISTS (SELECT 1 FROM person_blocks b WHERE b.user_id = ? AND b.blocked = ?)`,
-		n.ID, n.UserID, n.Tenant, n.Kind, n.Ref, n.Payload, ms(n.Created), n.UserID, by)
+	// A row of a kind that can be pushed, of a person who can be reached, waits for internal/push.
+	due := n.Created.Add(PushWait)
+	at, args := "NULL", []any{n.ID, n.UserID, n.Tenant, n.Kind, n.Ref, n.Payload, ms(n.Created)}
+	_, pushed := push.GroupOf(n.Kind)
+	if pushed {
+		at = "CASE WHEN EXISTS (SELECT 1 FROM push_targets t WHERE t.user_id = ?) THEN CAST(? AS BIGINT) END"
+		args = append(args, n.UserID, ms(due))
+	}
+	res, err := q.Exec(ctx, `INSERT INTO notifications(id, user_id, tenant_id, kind, ref, payload, created, push_at) SELECT ?, ?, ?, ?, ?, ?, ?, `+at+`
+		WHERE NOT EXISTS (SELECT 1 FROM person_blocks b WHERE b.user_id = ? AND b.blocked = ?)`, append(args, n.UserID, by)...)
 	if err != nil {
 		return "", err
 	}
 	if k, err := res.RowsAffected(); err != nil || k == 0 {
 		return "", err
+	}
+	if pushed {
+		pushDue(q, due)
 	}
 	// The cap per person is kept here, where a person's rows grow: one step
 	// down notifications_user finds the oldest row past it (rows are few to

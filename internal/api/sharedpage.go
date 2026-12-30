@@ -39,10 +39,10 @@ import (
 // the title and the cover, no name of a person.
 
 const (
-	linkOpensPerMinute  = 120 // for one address (an IPv6 /64), right or wrong
-	sharedPerMinute     = 600 // requests without a full session, for one address
-	sharedFilesAtOnce   = 8   // the same, files being sent
-	maxSharedLinks      = 200 // links of one page looked up for whether the reader can open them
+	linkOpensPerMinute  = 120  // for one address (an IPv6 /64), right or wrong
+	sharedPerMinute     = 3000 // requests without a full session, for one address
+	sharedFilesAtOnce   = 8    // the same, files being sent
+	maxSharedLinks      = 200  // links of one page looked up for whether the reader can open them
 	maxSharedFileLists  = 2000
 	sharedPollSeconds   = 30
 	sharedListSize      = 50
@@ -395,6 +395,8 @@ type sharedPageResp struct {
 	Committed       *localapi.CommittedResp `json:"committed,omitempty"`
 	TextRev         string                  `json:"textRev,omitempty"`
 	Merged          bool                    `json:"merged,omitempty"`
+	// NewerFormat: the page is of a format this version does not know, and read only.
+	NewerFormat bool `json:"newerFormat,omitempty"`
 }
 
 type sharedSpaceRef struct {
@@ -453,7 +455,7 @@ func (s *server) answerInvited(c *call) bool {
 // were given: "text" for a page that cannot be given whole, "quota" while it
 // takes nothing of theirs. h is nil when it is to be made here.
 func (s *server) accessNow(c *call, g spaces.PageGrounds, h *export.Hider, p *space.Page, sp *space.Space, spaceID string) (access, why string, err error) {
-	if !g.Edit {
+	if !g.Edit || p.Meta.Newer() {
 		return "read", "", nil
 	}
 	if h == nil {
@@ -508,7 +510,7 @@ func (s *server) sharedTextOf(c *call, g spaces.PageGrounds, sp *space.Space, p 
 	}
 	out := sharedPageResp{ID: p.ID, Title: p.Meta.Title(), Body: t.body, Cover: t.cover, Updated: p.Updated.UTC().Format(time.RFC3339), Rev: p.Rev,
 		Access: access, ReadOnly: why, Guest: !g.Link && !g.Named && !(g.Org && g.Entered), OpenLinks: t.open,
-		CanExport: s.canExportPage(c.r.Context(), g)}
+		CanExport: s.canExportPage(c.r.Context(), g), NewerFormat: p.Meta.Newer()}
 	if !g.Outside && g.Entered && !out.Guest {
 		out.Space = &sharedSpaceRef{spaceID, sp.Name()}
 	}

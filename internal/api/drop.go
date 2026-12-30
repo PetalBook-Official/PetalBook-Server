@@ -485,6 +485,7 @@ func (s *server) uploadDrop(c *call) {
 		}
 	}
 	if !s.drops.begin(user) {
+		c.w.Header().Set("Retry-After", "3")
 		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Too many files are on their way: wait for one to arrive.")
 		return
 	}

@@ -1140,8 +1140,8 @@ func (s *Service) ResetPassword(ctx context.Context, token, password, ip string)
 	if err != nil {
 		return nil, err
 	}
+	s.refundIP(ip) // the link is good: whatever stops it from here on is no failure of the address
 	if err := CheckPassword(password); err != nil {
-		s.refundIP(ip)
 		return nil, err
 	}
 	hash, err := s.hasher.hash(ctx, password)
@@ -1175,7 +1175,6 @@ func (s *Service) ResetPassword(ctx context.Context, token, password, ip string)
 	if err != nil {
 		return nil, err
 	}
-	s.refundIP(ip)
 	s.evictUser(u.ID, "")
 	if verifies {
 		s.dropUser(u.ID)
@@ -1322,6 +1321,8 @@ func (s *Service) forgetTyped(keys ...string) {
 	for _, key := range keys {
 		s.failTyped.Reset(key)
 		s.failUser.Reset(key)
-		s.failPair.ResetWhere(func(k string) bool { return strings.HasSuffix(k, "|"+key) })
+		ofKey := func(k string) bool { return strings.HasSuffix(k, "|"+key) }
+		s.failPair.ResetWhere(ofKey)
+		s.tryPair.ResetWhere(ofKey)
 	}
 }

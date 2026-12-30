@@ -281,6 +281,10 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is not valid")
 		return
 	}
+	if wait, ok := s.tokenReads.Take(t.reads()); !ok {
+		tooOften(w, wait)
+		return
+	}
 	gid, h := t.gid, hashToken(t.secret)
 	// One refresh at a time per grant: a second request with the same token
 	// waits, then sees the first one's answer. Other grants are not held up.
@@ -369,6 +373,10 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if wait, ok := s.grantRefreshes.Take(gid); !ok {
+		tooOften(w, wait)
+		return
+	}
 	secNew, err := randomToken(32)
 	if err != nil {
 		s.fail(w, "refresh token", err)

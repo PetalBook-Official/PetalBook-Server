@@ -598,8 +598,8 @@ var routeTable = []route{
 	{"DELETE", "/api/spaces/{space}/templates/{name}", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).DeleteTemplate)},
 	{"GET", "/api/notifications", signedIn.always(), false, false, false, shared((*localapi.Handlers).ListNotifications)},
 	{"GET", "/api/notifications/unread", signedIn.always(), false, false, false, shared((*localapi.Handlers).GetUnreadNotifications)},
-	{"POST", "/api/notifications/read", signedIn.always(), false, false, false, shared((*localapi.Handlers).MarkNotificationsRead)},
-	{"POST", "/api/notifications/read-all", signedIn.always(), false, false, false, shared((*localapi.Handlers).MarkAllNotificationsRead)},
+	{"POST", "/api/notifications/read", signedIn.always(), false, false, false, noticesRead(shared((*localapi.Handlers).MarkNotificationsRead))},
+	{"POST", "/api/notifications/read-all", signedIn.always(), false, false, false, noticesRead(shared((*localapi.Handlers).MarkAllNotificationsRead))},
 	{"GET", "/api/prefs", signedIn.always(), false, false, false, shared((*localapi.Handlers).GetPrefs)},
 	{"PATCH", "/api/prefs", signedIn.always(), false, false, false, shared((*localapi.Handlers).PatchPrefs)},
 
@@ -767,7 +767,12 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		panic("api: route " + rt.method + " " + rt.pattern + " does not say which feature it belongs to (on) or that it belongs to none (always)")
 	}
 	viewable := viewableRoutes[rt.method+" "+rt.pattern]
+	forOld := oldAppRoutes[rt.method+" "+rt.pattern]
 	return func(w http.ResponseWriter, r *http.Request) {
+		// An app that is too old is told so before anything of the request counts (appversion.go).
+		if !forOld && s.tooOld(w, r) {
+			return
+		}
 		// A view as a person reads, through the viewable routes only; every
 		// other route refuses it before anything else (viewas.go).
 		// Every WebAuthn ceremony happens on the app's host, where the passkeys were made (5.14).
@@ -981,6 +986,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 			}
 		}
 		if !s.featureGate(c, rt) {
+			return
+		}
+		if !s.costGate(c, rt) {
 			return
 		}
 		s.consoleOpened(c)

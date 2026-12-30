@@ -11,6 +11,7 @@ import (
 
 	"petalbook.app/core/engine/filetypes"
 	"petalbook.app/core/engine/locale"
+	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/store"
 )
 
@@ -228,6 +229,8 @@ const (
 	AppsPlatforms = "apps.platforms"
 	AppsIdleDays  = "apps.idleDays"
 	AppsMaxDays   = "apps.maxDays"
+	// AppsMinVersion and a platform is the lowest version of that app the server talks to ("": any).
+	AppsMinVersion = "apps.minVersion."
 	// FeedbackPublicURL is the address of the project's public discussion site,
 	// which the feedback dialog offers for ideas and votes ("" for none).
 	FeedbackPublicURL = "feedback.publicUrl"
@@ -328,21 +331,22 @@ const (
 
 	// The sign-in policy, the same for every tenant: the sign-in page comes
 	// before any tenant is known.
-	SigninMode           = "signin.mode" // dual, sso_first, sso_redirect or local_only
-	SigninSSOOnly        = "signin.ssoOnly"
-	SigninEmailCode      = "signin.emailCode"    // sign-in (and sign-up) by a code mailed to the address
-	SigninEmailFirst     = "signin.emailFirst"   // the sign-in page asks for the address first, then decides the next step
-	SigninPasskeyRoles   = "signin.passkeyRoles" // the roles that must hold a passkey: admin, member
-	SigninLockoutEnabled = "signin.lockout.enabled"
-	SigninLockoutMinutes = "signin.lockout.minutes"
-	SigninLockoutScope   = "signin.lockout.scope" // ip_account, ip or account
-	SigninPerMinute      = "signin.perMinute"
-	SigninMaxFailures    = "signin.maxFailures"
-	SigninWindowMinutes  = "signin.windowMinutes"
-	SessionsIdleDays     = "sessions.idleDays"
-	SessionsMaxDays      = "sessions.maxDays"
-	CaptchaProvider      = "captcha.provider" // image, turnstile, recaptcha or hcaptcha
-	CaptchaContexts      = "captcha.contexts" // {login, invite, setup, forgot, register: {on, when, failures}}
+	SigninMode               = "signin.mode" // dual, sso_first, sso_redirect or local_only
+	SigninSSOOnly            = "signin.ssoOnly"
+	SigninEmailCode          = "signin.emailCode"    // sign-in (and sign-up) by a code mailed to the address
+	SigninEmailFirst         = "signin.emailFirst"   // the sign-in page asks for the address first, then decides the next step
+	SigninPasskeyRoles       = "signin.passkeyRoles" // the roles that must hold a passkey: admin, member
+	SigninLockoutEnabled     = "signin.lockout.enabled"
+	SigninLockoutMinutes     = "signin.lockout.minutes"
+	SigninLockoutScope       = "signin.lockout.scope" // ip_account, ip or account
+	SigninPerMinute          = "signin.perMinute"
+	SigninMaxFailures        = "signin.maxFailures" // of what was typed, and of it with the address
+	SigninMaxAddressFailures = "signin.maxAddressFailures"
+	SigninWindowMinutes      = "signin.windowMinutes"
+	SessionsIdleDays         = "sessions.idleDays"
+	SessionsMaxDays          = "sessions.maxDays"
+	CaptchaProvider          = "captcha.provider" // image, turnstile, recaptcha or hcaptcha
+	CaptchaContexts          = "captcha.contexts" // {login, invite, setup, forgot, register: {on, when, failures}}
 
 	// The server's storage policy: the requirement of a remote, the limit
 	// on spaces that have none, the hosts a remote may be on, and the cache of
@@ -620,8 +624,10 @@ func baseDefinitions() []*Def {
 		{Key: SigninLockoutEnabled, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictHigher},
 		{Key: SigninLockoutMinutes, Kind: Limit, Layers: []Layer{Site}, Default: int64(15), Min: 1, Max: 10080, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictHigher},
 		{Key: SigninLockoutScope, Kind: Choice, Layers: []Layer{Site}, Default: "ip_account", Choices: []string{"ip_account", "ip", "account"}, Lower: Lower{Mode: Allow}, ServerWide: signinWhy},
-		{Key: SigninPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(10), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
+		{Key: SigninPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(60), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
 		{Key: SigninMaxFailures, Kind: Limit, Layers: []Layer{Site}, Default: int64(10), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
+		// Many people may share one address, so it has room for more of them than one name has.
+		{Key: SigninMaxAddressFailures, Kind: Limit, Layers: []Layer{Site}, Default: int64(50), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
 		{Key: SigninWindowMinutes, Kind: Limit, Layers: []Layer{Site}, Default: int64(15), Min: 1, Max: 10080, Lower: Lower{Mode: Allow}, ServerWide: signinWhy},
 		// The server's flags are the defaults (SetDefault). An organisation may
 		// shorten the lifetimes of its own people, never lengthen them.
@@ -631,6 +637,9 @@ func baseDefinitions() []*Def {
 		{Key: AppsPlatforms, Kind: List, Layers: []Layer{Site, Tenant}, Default: []string{"*"}, Lower: Lower{Mode: Allow}, Check: checkPlatforms, Strict: StrictSubset},
 		{Key: AppsIdleDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(90), Min: 1, Max: 90, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: AppsMaxDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: nil, Min: 1, Max: 3650, Nullable: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: AppsMinVersion + "desktop", Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkAppVersion, ServerWide: appVersionWhy},
+		{Key: AppsMinVersion + "ios", Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkAppVersion, ServerWide: appVersionWhy},
+		{Key: AppsMinVersion + "android", Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkAppVersion, ServerWide: appVersionWhy},
 		{Key: CaptchaProvider, Kind: Choice, Layers: []Layer{Site}, Default: "image", Choices: []string{"image", "turnstile", "recaptcha", "hcaptcha"}, Lower: Lower{Mode: Allow}, ServerWide: signinWhy},
 		// Validated and made whole by internal/auth (see its BindSettings).
 		// A tenant holds the forms the request is scoped to a tenant for (login,
@@ -810,6 +819,17 @@ func checkPlatforms(v any) (any, error) {
 		}
 	}
 	return out, nil
+}
+
+const appVersionWhy = "the oldest app the server still understands is the same for all its organizations"
+
+// checkAppVersion is a version an app can say it has, or "".
+func checkAppVersion(v any) (any, error) {
+	s := strings.TrimSpace(v.(string))
+	if _, ok := clientinfo.ParseVersion(s); s != "" && !ok {
+		return nil, bad("%q is not a version such as 1.2.0", s)
+	}
+	return s, nil
 }
 
 // checkTypes is the list of attachments.types.

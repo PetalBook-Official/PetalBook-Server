@@ -938,6 +938,11 @@ func (s *server) adminSendAnnouncement(c *call) {
 		refused(err)
 		return
 	}
+	if a.Kind == store.AnnouncementUrgent {
+		if err := s.push.Announce(ctx, a.ID); err != nil {
+			s.log.Warn("could not start to push an announcement", "announcement", a.ID, "error", err)
+		}
+	}
 	s.auditAnnouncement(c, auth.AuditEvent{Kind: "announcement_sent"}, a, map[string]any{"people": reach.People, "devices": reach.Devices})
 	s.answerAnnouncement(c, http.StatusOK, a.ID)
 }
