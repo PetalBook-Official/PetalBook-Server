@@ -354,6 +354,9 @@ func (m *Manager) readWelcomeGroup(ctx context.Context, sp *space.Space, sums []
 		if err != nil {
 			return nil, 0, false, err
 		}
+		if p.Meta.Newer() {
+			continue // it cannot be written anew
+		}
 		at[p.ID] = len(items)
 		from = append(from, p.Folder)
 		folder := p.Folder
