@@ -180,7 +180,8 @@ CREATE TABLE spaces (
   org_role       TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (org_role IN ('', 'viewer', 'editor')),
   attachments      TEXT COLLATE "C" NOT NULL CHECK (attachments IN ('git', 'disk', 'bucket')),
   attachments_used BIGINT NOT NULL DEFAULT 0,
-  attachments_job  TEXT COLLATE "C" NOT NULL DEFAULT ''
+  attachments_job  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  disk_bytes       BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX spaces_bucket ON spaces(id) WHERE attachments = 'bucket';
 CREATE INDEX spaces_open ON spaces(tenant_id, name_key, id) WHERE org_role <> '';
