@@ -390,6 +390,7 @@ func TestWhoMayMoveASpace(t *testing.T) {
 	eachAccounts(t, moveOpts(&moveProbe{}), func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
 		sid := mkServerSpace(t, f.memB, "Who")
+		f.memB.upload("/api/spaces/"+sid, addPage(t, f.memB, sid, "P", "x"), "a.txt", []byte("A")).want(t, 201, "")
 		editor := newMemberB(t, f, "editor-b")
 		f.memB.adds(t, sid, "editor-b", "editor")
 		stranger := newMemberB(t, f, "stranger-b")

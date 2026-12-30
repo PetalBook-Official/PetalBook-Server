@@ -1442,6 +1442,18 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	st, _ := sp.Remote()
 	newRow.State, newRow.LastGood, newRow.LastSync = st.State, st.LastGood, st.LastSync
 	dctx := context.WithoutCancel(ctx)
+	nothing := false // on the disk, with no attachments there
+	if disk && newAssets != nil {
+		letGo, err := m.holdEmptyDisk(ctx, id)
+		if err != nil {
+			_, err = revert(err)
+			return err
+		}
+		if letGo != nil {
+			nothing = true
+			defer letGo()
+		}
+	}
 	err = m.opt.Store.Tx(dctx, func(q store.Q) error {
 		cur, err := store.GetRemote(dctx, q, id, store.RoleContent)
 		if oldRow == nil {
@@ -1472,6 +1484,11 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 			}
 			if newAssets != nil {
 				if err := store.PutRemote(dctx, q, *newAssets); err != nil {
+					return err
+				}
+			}
+			if nothing {
+				if err := store.LeaveDisk(dctx, q, id, newAssets.URL, nil, m.opt.Now()); err != nil {
 					return err
 				}
 			}
@@ -1515,6 +1532,9 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	if disk {
 		if assetsRow != nil {
 			m.removeAssetsDir(id)
+		}
+		if nothing {
+			m.leftDisk(ctx, id, sp)
 		}
 		m.ignoreAssets(ctx, id, sp)
 	}

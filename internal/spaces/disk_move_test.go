@@ -916,3 +916,77 @@ func TestAConnectionMakesTheRepositoryForTheAttachments(t *testing.T) {
 		e.noLeak()
 	})
 }
+
+// A space with no attachments has none to follow it: it is at its new place when the move
+// ends, with no job after it, and the next move is not held.
+func TestASpaceWithoutAttachmentsLeavesTheDiskWithItsMove(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newMoveEnv(t, st, "")
+		onDisk(e.opt)
+		e.m = e.restart()
+		runJobs(e.m, st)
+		noCooldown(t, st)
+		in, err := e.m.Create(ctx, e.user.ID, "Bare")
+		if err != nil {
+			t.Fatal(err)
+		}
+		move := func(to string) {
+			t.Helper()
+			j, err := e.m.StartStorageMove(ctx, MoveRequest{SpaceID: in.ID, To: to, By: e.user.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if j = jobEnded(t, e.m, j.ID); j.State != store.JobDone {
+				t.Fatalf("%s %q", j.State, j.Error)
+			}
+		}
+		place := func() string {
+			t.Helper()
+			p, err := store.SpaceAttachments(ctx, st.Q(), in.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}
+		for range 2 {
+			move(ModeTenant)
+			if p := place(); p != store.AttachmentsGit {
+				t.Fatalf("the place is %s", p)
+			}
+			if r, _, err := e.m.assetRepo(ctx, in.ID); err != nil || r == nil || !r.Known() || r.Count() != 0 {
+				t.Fatalf("the repository is not known to be empty: %v", err)
+			}
+			if j, err := store.LastJobOf(ctx, st.Q(), MoveKind, in.ID); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("a move of attachments: %+v %v", j, err)
+			}
+			move(ModeServer)
+			if p := place(); p != store.AttachmentsDisk {
+				t.Fatalf("back on the server the place is %s", p)
+			}
+		}
+		// What is added afterwards goes to the repository.
+		move(ModeTenant)
+		h, err := e.m.Open(ctx, e.user, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		p, err := h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "P"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := h.Space.PutAsset(space.Author{}, p.ID, "later.png", []byte("LATER"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := store.GetRemote(ctx, st.Q(), in.ID, store.RoleAssets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hasFile(t, e.f.BareDir("kazuhahub/"+strings.TrimSuffix(filepath.Base(row.URL), ".git")), below(a.Rel)) {
+			t.Fatal("the attachment is not in the repository")
+		}
+		e.readsIn(e.m, in.ID, a.Rel, "LATER")
+	})
+}

@@ -131,6 +131,45 @@ func (m *Manager) diskWeight(ctx context.Context, id string) (files, bytes int64
 	return files, bytes, err
 }
 
+// holdEmptyDisk holds the space's changes of its attachments when it is on the disk and has
+// none there. Such a space needs no move into its new, empty repository: it changes over
+// with the record of that (store.LeaveDisk), and is not busy afterwards. nil when it has
+// some, whose move is a job. The caller lets the changes go on.
+func (m *Manager) holdEmptyDisk(ctx context.Context, id string) (letGo func(), err error) {
+	b, err := m.diskBackendOf(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.t.shut(ctx); err != nil {
+		b.t.open()
+		return nil, err
+	}
+	files, _, err := m.diskWeight(ctx, id)
+	if err != nil || files > 0 {
+		b.t.open()
+		return nil, err
+	}
+	return b.t.open, nil
+}
+
+// leaveEmptyDisk changes a space without attachments over to the empty repository at url it
+// was just given; its row then, or nil when it has attachments.
+func (m *Manager) leaveEmptyDisk(ctx context.Context, h *Handle, url string) (*store.Remote, error) {
+	id := h.Info.ID
+	letGo, err := m.holdEmptyDisk(ctx, id)
+	if err != nil || letGo == nil {
+		return nil, err
+	}
+	defer letGo()
+	q, dctx := m.opt.Store.Q(), context.WithoutCancel(ctx)
+	if err := store.LeaveDisk(dctx, q, id, url, nil, m.opt.Now()); err != nil {
+		return nil, err
+	}
+	m.leftDisk(ctx, id, h.Space)
+	m.ignoreAssets(ctx, id, h.Space)
+	return store.GetRemote(dctx, q, id, store.RoleAssets)
+}
+
 // startPendingMove starts the move of a space that is on the disk and has an attachment
 // repository, unless one was started for it already. byID is who gave it the repository.
 func (m *Manager) startPendingMove(ctx context.Context, id, byID, byName string) {
@@ -313,6 +352,11 @@ func (m *Manager) leftDisk(ctx context.Context, id string, sp *space.Space) {
 	r, _, err := m.assetRepo(context.WithoutCancel(ctx), id)
 	if err != nil {
 		m.log.Error("could not open the attachment repository of a space whose attachments were moved there", "space", id, "error", err)
+	} else if r != nil && !r.Known() {
+		// A new one nothing was moved into: that it is empty is known from now on.
+		if _, _, err := r.Refresh(context.WithoutCancel(ctx), true); err != nil {
+			m.log.Warn("could not look at a new attachment repository", "space", id, "error", gitstore.Scrub(err.Error()))
+		}
 	}
 	sp.SetAssets(backend{m, id, r})
 	m.QueueSize(context.WithoutCancel(ctx), id)

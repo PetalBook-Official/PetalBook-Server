@@ -1128,6 +1128,13 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 		m.log.Warn("could not record what an attachment repository holds", "space", id, "error", err)
 	}
 	if onDisk {
+		if repo.Count() == 0 {
+			if moved, err := m.leaveEmptyDisk(ctx, h, arow.URL); err != nil {
+				return nil, err
+			} else if moved != nil {
+				return m.assetsView(ctx, h, moved), nil
+			}
+		}
 		// The disk stays the space's place until the move that starts now has ended.
 		if err := m.startDiskMove(ctx, arow, userID, m.nameOf(ctx, userID), ExemptFromCooldown); err != nil {
 			m.log.Warn("the move of a space's attachments into the repository just connected could not be started", "space", id, "error", err)
