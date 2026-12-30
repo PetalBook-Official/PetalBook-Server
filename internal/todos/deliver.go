@@ -58,17 +58,21 @@ func (p *plan) tenantOf() string {
 	return store.DefaultTenantID
 }
 
-// at is the time the reminder is for: the to-do's, or a later one of its rule while the to-do is overdue.
+// at is the time the reminder is for: the to-do's, or a later one of its rule while the to-do is overdue. The rule says
+// it, as a hold that ends puts back what is due (store.ReleaseHold).
 func (p *plan) at() time.Time {
-	if due := dueOf(p.row, p.act == actMail); p.row.RRule != "" && due.After(p.row.RemindAt) {
-		return due
+	due := dueOf(p.row, p.act == actMail)
+	if due.After(p.row.RemindAt) {
+		if at, ok := repeat.Parse(p.row.RRule).Next(Zone(p.row.TZ), due.Add(-time.Millisecond)); ok {
+			return at
+		}
 	}
 	return p.row.RemindAt
 }
 
 // nextOf is when a row that repeats fires after now: the next time of its rule, whether or not it is finished by then.
 func nextOf(r store.Todo, now time.Time) time.Time {
-	at, _ := repeat.Parse(r.RRule).Next(Zone(r.TZ), now)
+	at, _ := repeat.Parse(r.RRule).After(Zone(r.TZ), r.RemindAt, now)
 	return at.UTC()
 }
 

@@ -124,15 +124,21 @@ its contract):
   `FREQ` is `DAILY`, `WEEKLY`, `MONTHLY` or `YEARLY`; `BYDAY` only with weeks;
   `UNTIL` a day, that day included. `DTSTART` is the first time by the clock of
   `tz`: the 31st stays the 31st after a short month, and a time that was put off
-  does not move the ones after it. The API gives and takes it as `repeat`; `rrule`
+  does not move the ones after it. `MOVED=2026-12-26T09:00`, a part of our own, is
+  there while the to-do is at another time than the rule's: the time of the rule it
+  stands for, by the same clock. The rule goes on after that one, so a time moved
+  earlier and finished does not come again. It needs no column. The API gives and takes it as `repeat`; `rrule`
   in a body is refused.
 - **Finishing moves on.** `done: true` sets `remind_at` to the first time of the
-  rule after now and after the present time, and the to-do stays open; with no
-  time left it is done. No row is made for a time.
+  rule after now, after the present time and after `MOVED`, and the to-do stays
+  open; with no time left it is done. An app sends the time it worked out at the
+  tick instead, so that a tick that arrives days later finishes one time only. No row is made for a time.
 - **Not finished, it reminds again.** A claim sets `next_fire` to the next time of
-  the rule after now, in the statement that ends the firing, so there is one
+  the rule after now and after `MOVED`, in the statement that ends the firing, so there is one
   pending time and never a list of them; `remind_at` stays at the time that is
   overdue. What passed while the server was down is one reminder.
+  The time a reminder names is the rule's, also when a restored server put the
+  firing back to an hour at which no email leaves.
 - **`updated`** changes with every change by the person, also when a to-do moves
   on, and never with a firing. With `asOf`, the server's time in the answer of the
   list, a phone and the server can tell which list the phone has.

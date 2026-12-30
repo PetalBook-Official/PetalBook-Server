@@ -493,6 +493,10 @@ func (s *server) applyTodoReq(req todoReq, cur store.Todo, now time.Time) (store
 		reopen = true
 	}
 	zone := todos.Zone(next.TZ)
+	if set && len(req.Repeat) == 0 {
+		// A time alone is for this one time of the rule.
+		next.RRule = repeat.Stored(repeat.Parse(next.RRule).Move(todos.Zone(cur.TZ), cur.RemindAt, zone, next.RemindAt))
+	}
 	if len(req.Repeat) > 0 {
 		rule, err := repeat.Read(req.Repeat, next.RemindAt, zone, req.Passed)
 		if err != nil {
@@ -501,10 +505,6 @@ func (s *server) applyTodoReq(req todoReq, cur store.Todo, now time.Time) (store
 		next.RRule = repeat.Stored(rule)
 	}
 	rule := repeat.Parse(next.RRule)
-	later := next.RemindAt // after this the rule goes on
-	if now.After(later) {
-		later = now
-	}
 	if req.Email != nil {
 		if *req.Email {
 			next.Channels |= store.TodoChannelEmail
@@ -515,8 +515,9 @@ func (s *server) applyTodoReq(req todoReq, cur store.Todo, now time.Time) (store
 	switch {
 	case req.Done != nil && *req.Done:
 		next.DoneAt, next.NextFire, next.MailAt = now, time.Time{}, time.Time{}
-		if at, ok := rule.Next(zone, later); ok && cur.DoneAt.IsZero() {
-			next.DoneAt, next.RemindAt = time.Time{}, at.UTC()
+		if onward, at, ok := rule.Finish(zone, next.RemindAt, now); ok && cur.DoneAt.IsZero() {
+			rule = onward
+			next.DoneAt, next.RemindAt, next.RRule = time.Time{}, at.UTC(), repeat.Stored(rule)
 			next.NextFire = next.RemindAt
 		}
 	case req.Done != nil && !*req.Done, reopen && !cur.DoneAt.IsZero() && req.Done == nil:
@@ -528,7 +529,7 @@ func (s *server) applyTodoReq(req todoReq, cur store.Todo, now time.Time) (store
 	}
 	if (set || req.TZ != nil || len(req.Repeat) > 0 || req.Done != nil) && !next.NextFire.Equal(next.RemindAt) {
 		// Its own time has fired, or does not: what is left is the later times of the rule.
-		at, _ := rule.Next(zone, later)
+		at, _ := rule.After(zone, next.RemindAt, now)
 		next.NextFire = at.UTC()
 	}
 	if !next.DoneAt.IsZero() {
