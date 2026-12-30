@@ -174,7 +174,7 @@ every table of the state database (a logical dump, read in one snapshot), the
 server's secret key, the Git repository of each space that has a clone on this
 machine (and of each item in the recycle bin), the index of each evicted space,
 the attachments kept on the server's disk (`attachments/`, with those a cleanup
-removed while they can still be brought back), and the plain files that belong to
+removed while they can still be brought back; those that share a file are in it once), and the plain files that belong to
 people's data: avatars, the drop area, images of reported pages, feedback
 screenshots, SSH host keys. Invitations, the word filter, blocks, reports and
 announcements are in the database, so they are in it too. It leaves out what is rebuilt or fetched again: work trees and indexes,

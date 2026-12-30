@@ -11,7 +11,10 @@
 // or finds a file missing looks at the id first.
 //
 // A file is written at its final name, which is used once and never again: a
-// hard link to a finished upload, or a new file. It is flushed, and its folder,
+// hard link to a finished upload, a new file, or, when the space has the same
+// contents already, a hard link to the file of that object (File.Same). So a file
+// is never changed, and the file system frees its room with the last object that
+// has it. It is flushed, and its folder,
 // before Put returns. A failed flush is never tried again on the same file:
 // what it left is removed, and another try makes a new one.
 //

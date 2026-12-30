@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -30,7 +31,10 @@ import (
 //
 // A space's files are one entry, attachments/<space>, stored without compression: for
 // each file the 16 bytes of its object id, its contents in chunks (a uvarint length, then
-// that many bytes) and the length 0. One entry per file would cost a few hundred bytes of
+// that many bytes) and the length 0. Objects that share a file on the disk (the same
+// contents in one space) have the contents once: in place of its own each further one has
+// the length sameAs and the 16 bytes of the id of one before it in the entry, whose
+// contents are what its row says. One entry per file would cost a few hundred bytes of
 // memory for each, in the list at the end of a ZIP and in the manifest, for whoever
 // writes or reads it. What each file has to be is in its row, so nothing is said twice.
 
@@ -39,6 +43,12 @@ const (
 	attachmentsDir = "attachments"
 	// attachmentChunk is the longest chunk.
 	attachmentChunk = copyBufSize
+	// sameAs, in place of the first chunk's length, says that the contents are another
+	// file's; no chunk is that long.
+	sameAs = attachmentChunk + 1
+	// sharedAtOnce is how many files with the same contents are remembered for those that
+	// share one: there are more when a file has all the links it may.
+	sharedAtOnce = 16
 	// maxNamed is how many files that are missing or different are named; a disk that is
 	// not mounted has all of them.
 	maxNamed = 100
@@ -297,6 +307,8 @@ func (b *builder) copyAttachments(ctx context.Context, src *attachmentSource, fi
 
 func (b *builder) copySpaceAttachments(cp *copier, w io.Writer, st *attachstore.Store, files []attachment, tell func(attachment, *int, string)) error {
 	info := &b.m.Attachments
+	twins := withTwins(files)
+	copied := map[[sha256.Size]byte][]sharedFile{} // whole, and with a twin
 	for i, f := range files {
 		if i%restFiles == restFiles-1 {
 			if err := cp.rest(); err != nil {
@@ -307,7 +319,7 @@ func (b *builder) copySpaceAttachments(cp *copier, w io.Writer, st *attachstore.
 			return err
 		}
 		b.prog.done.Add(1)
-		in, _, err := st.Open(f.space, hex.EncodeToString(f.object[:]))
+		in, fi, err := st.Open(f.space, hex.EncodeToString(f.object[:]))
 		if err != nil {
 			why := "cannot be read (" + reason(err) + ")"
 			if errors.Is(err, fs.ErrNotExist) {
@@ -319,6 +331,15 @@ func (b *builder) copySpaceAttachments(cp *copier, w io.Writer, st *attachstore.
 		if _, err := w.Write(f.object[:]); err != nil {
 			in.Close()
 			return err
+		}
+		if at := slices.IndexFunc(copied[f.sum], func(c sharedFile) bool { return os.SameFile(c.fi, fi) }); at >= 0 && fi.Size() == f.size {
+			in.Close()
+			if _, err := w.Write(slices.Concat(sameHead, copied[f.sum][at].object[:])); err != nil {
+				return err
+			}
+			info.Files++
+			info.Bytes += f.size
+			continue
 		}
 		out := &chunkWriter{w: w, h: sha256.New()}
 		_, err = cp.copy(out, in)
@@ -333,6 +354,9 @@ func (b *builder) copySpaceAttachments(cp *copier, w io.Writer, st *attachstore.
 		info.Bytes += out.n
 		switch {
 		case out.is(f): // whole, whatever the reading ended with
+			if twins[i] && len(copied[f.sum]) < sharedAtOnce {
+				copied[f.sum] = append(copied[f.sum], sharedFile{f.object, fi})
+			}
 		case err != nil:
 			tell(f, &info.Different, "could not be read to its end ("+reason(err)+")")
 		case out.n != f.size:
@@ -342,6 +366,28 @@ func (b *builder) copySpaceAttachments(cp *copier, w io.Writer, st *attachstore.
 		}
 	}
 	return nil
+}
+
+// sharedFile is a file that was copied, for those that are the same one on the disk.
+type sharedFile struct {
+	object [16]byte
+	fi     fs.FileInfo
+}
+
+// withTwins says which of the files have, by their rows, the contents of another of them.
+func withTwins(files []attachment) []bool {
+	by := make([]int32, len(files))
+	for i := range by {
+		by[i] = int32(i)
+	}
+	slices.SortFunc(by, func(a, b int32) int { return bytes.Compare(files[a].sum[:], files[b].sum[:]) })
+	twins := make([]bool, len(files))
+	for i := 1; i < len(by); i++ {
+		if files[by[i]].sum == files[by[i-1]].sum {
+			twins[by[i]], twins[by[i-1]] = true, true
+		}
+	}
+	return twins
 }
 
 // attachmentPaths are the paths of these files, asked of the database now: the rows are
@@ -452,12 +498,13 @@ func (a *archive) attachmentStoreID() (string, error) {
 }
 
 // attachments reads the files of attachments and gives each to file, which need not read
-// it to its end. It checks both ways: every file has its row, and the rows without a file,
+// it to its end; one that shares the contents of an object given before comes with that
+// object, same, and without a reader. It checks both ways: every file has its row, and the rows without a file,
 // or with another than they say, are as many as the manifest admits.
-func (a *archive) attachments(ctx context.Context, file func(space, object string, r io.Reader) error) error {
+func (a *archive) attachments(ctx context.Context, file func(space, object, same string, r io.Reader) error) error {
 	type row struct {
 		attachment
-		seen bool
+		seen, whole bool
 	}
 	rows := map[[16]byte]*row{}
 	var got AttachmentInfo
@@ -499,8 +546,28 @@ func (a *archive) attachments(ctx context.Context, file func(space, object strin
 			return invalid("the attachment %s of space %s is there twice", object, space)
 		}
 		f.seen = true
+		if head, err := br.Peek(len(sameHead)); err == nil && bytes.Equal(head, sameHead) {
+			br.Discard(len(sameHead))
+			var other [16]byte
+			if _, err := io.ReadFull(br, other[:]); err != nil {
+				return invalid("the attachments of space %s: %v", space, unexpected(err))
+			}
+			g := rows[other]
+			if g == nil || g == f || !g.whole || g.space != space {
+				return invalid("the attachment %s of space %s has the contents of %x, which is not before it as it was stored", object, space, other)
+			}
+			if err := file(space, object, hex.EncodeToString(other[:]), nil); err != nil {
+				return err
+			}
+			got.Files++
+			got.Bytes += g.size
+			if f.whole = g.size == f.size && g.sum == f.sum; !f.whole {
+				got.Different++
+			}
+			return nil
+		}
 		r := &chunkReader{br: br, h: sha256.New()}
-		if err := file(space, object, r); err != nil {
+		if err := file(space, object, "", r); err != nil {
 			return err
 		}
 		if _, err := io.Copy(io.Discard, r); err != nil {
@@ -508,7 +575,7 @@ func (a *archive) attachments(ctx context.Context, file func(space, object strin
 		}
 		got.Files++
 		got.Bytes += r.n
-		if r.n != f.size || [sha256.Size]byte(r.h.Sum(nil)) != f.sum {
+		if f.whole = r.n == f.size && [sha256.Size]byte(r.h.Sum(nil)) == f.sum; !f.whole {
 			got.Different++
 		}
 		return nil
@@ -556,6 +623,9 @@ func (a *archive) attachments(ctx context.Context, file func(space, object strin
 	}
 	return nil
 }
+
+// sameHead is sameAs as it is written.
+var sameHead = binary.AppendUvarint(nil, sameAs)
 
 // chunkReader reads one file's chunks, hashing them; io.EOF after the length 0. Its other
 // errors say that the backup is not valid.
@@ -617,7 +687,7 @@ func extractAttachments(ctx context.Context, a *archive, stage string, o *Restor
 	}
 	buf := make([]byte, 256<<10)
 	made := ""
-	return a.attachments(ctx, func(space, object string, r io.Reader) error {
+	return a.attachments(ctx, func(space, object, same string, r io.Reader) error {
 		if id == "" {
 			return invalid("it has attachments and no id of their folder")
 		}
@@ -626,6 +696,19 @@ func extractAttachments(ctx context.Context, a *archive, stage string, o *Restor
 				return err
 			}
 			made = space
+		}
+		if same != "" {
+			from := filepath.Join(dir, space, same)
+			if o.link(from, filepath.Join(dir, space, object)) == nil {
+				return nil
+			}
+			// A file system without links, or a file with all it may have.
+			f, err := os.Open(from)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			r = f
 		}
 		f, err := os.OpenFile(filepath.Join(dir, space, object), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {

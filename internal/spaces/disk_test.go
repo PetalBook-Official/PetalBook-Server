@@ -30,7 +30,7 @@ import (
 // disk"). A stop after each step is disk_kill_test.go.
 
 func onDisk(o *Options) {
-	o.NewSpacesOnDisk = true
+	o.NewSpacesOnDisk, o.noSweeper = true, true
 	o.BucketRetry = func(int) time.Duration { return time.Second }
 }
 
@@ -44,7 +44,7 @@ type diskFixture struct {
 func newDiskFixture(t *testing.T, st *store.Store, mod ...func(*Options)) *diskFixture {
 	t.Helper()
 	// The engine lists what was removed by the real clock.
-	f := &diskFixture{rm: remoteManagerAt(t, st, time.Now().Truncate(time.Millisecond), append([]func(*Options){onDisk, serving}, mod...)...)}
+	f := &diskFixture{rm: remoteManagerAt(t, st, time.Now().Truncate(time.Millisecond), append([]func(*Options){onDisk}, mod...)...)}
 	f.in, f.h = f.space("Notes")
 	t.Cleanup(func() { f.h.Release() })
 	f.page = f.newPage(f.h.Space)

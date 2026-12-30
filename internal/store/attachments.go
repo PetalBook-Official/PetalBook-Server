@@ -584,6 +584,24 @@ type RemovedAttachment struct {
 	Removal   string
 }
 
+// EachRemovedOnDisk calls fn for each of the space's removed files that are still on the
+// server's disk, the last removed last: its object, contents and size. fn uses no database.
+func EachRemovedOnDisk(ctx context.Context, q Q, spaceID string, fn func(Attachment)) error {
+	rows, err := q.Query(ctx, `SELECT object_id, bytes, blob_id FROM attachments WHERE space_id = ? AND state = 'removed' AND place = 'disk' ORDER BY removed_at`, spaceID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		a := Attachment{SpaceID: spaceID}
+		if err := rows.Scan(&a.Object, &a.Bytes, &a.BlobID); err != nil {
+			return err
+		}
+		fn(a)
+	}
+	return rows.Err()
+}
+
 // RemoveAttachments takes live files away and keeps them for the undo, all or
 // none; ErrAttachmentState when one is not live (any more).
 func RemoveAttachments(ctx context.Context, q Q, spaceID string, objects []string, by, removal string, now time.Time) error {

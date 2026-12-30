@@ -163,7 +163,8 @@ func (s *Store) RemoveSpace(space string) error {
 	return s.flushDir(s.dir)
 }
 
-// SpaceSize counts the files of a space and their bytes. A space without a
+// SpaceSize counts the files of a space and their bytes, one that several objects
+// share for each of them. A space without a
 // folder has none.
 func (s *Store) SpaceSize(ctx context.Context, space string) (files int, size int64, err error) {
 	err = s.ListSpace(ctx, space, func(e Entry) error {
