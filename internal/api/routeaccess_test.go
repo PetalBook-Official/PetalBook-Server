@@ -73,6 +73,17 @@ func init() {
 var routeAccessAdded = map[string][4]string{
 	// The attachments on the server's disk, for the site's storage administrators (storageattachments_test.go).
 	"GET /api/admin/storage/attachments":           {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"GET /api/account/notifications":               {"ok", "ok", "ok", "403 token_scope"},
+	"PATCH /api/account/notifications":             {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/notifications/{id}":                  {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/notifications/push":                  {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/notifications/push":                  {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/notifications/push":               {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/app/push":                            {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"DELETE /api/app/push":                         {"401 unauthenticated", "401 unauthenticated", "401 unauthenticated", "ok"},
+	"GET /api/admin/push":                          {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/push":                          {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/push/test":                    {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"GET /api/admin/status/work":                   {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"POST /api/mail/stop":                          {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/account/usage/spaces":                {"ok", "ok", "ok", "403 token_scope"},

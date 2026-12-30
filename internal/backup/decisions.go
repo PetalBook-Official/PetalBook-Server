@@ -21,6 +21,8 @@ var keptTables = []string{
 	"group_members", "group_mappings", "space_groups", "roles", "role_grants", "scim_tokens", "scim_users", "scim_groups",
 	"tenant_domains", "tenant_hosts", "tenant_integrations", "tenant_move_after", "join_requests", "join_declined", "access_requests",
 	"terms_acceptances", "account_deletions", "app_devices", "offline_copies",
+	// Where notices are pushed; each row belongs to a sign-in above, and its keys are sealed.
+	"push_targets",
 	"api_tokens", "api_token_spaces", "credential_ends", "oauth_keys", "oauth_clients", "oauth_grants", "oauth_grant_spaces",
 	// Invitations: those not yet answered stay open.
 	"invites", "space_invites", "share_invites", "invited_addresses",

@@ -42,6 +42,8 @@ var (
 type Store struct {
 	// observe is told of every statement, for tests (ObserveQueries).
 	observe atomic.Pointer[func(string)]
+	// pushDue is told when a row is written that is to be pushed (OnPushDue).
+	pushDue atomic.Pointer[func(at time.Time)]
 
 	db *sql.DB
 	// rdb is SQLite's pool of read-only connections (nil on PostgreSQL), which

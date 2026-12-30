@@ -139,6 +139,10 @@ func SignInAppDevice(ctx context.Context, q Q, d *AppDevice, was, from string) (
 				if err := logout(q); err != nil {
 					return err
 				}
+				// The app has new keys at each sign-in and gives its address again.
+				if err := DeleteDevicePushTarget(ctx, q, d.ID); err != nil {
+					return err
+				}
 				return endDeviceSessions(ctx, q, d.ID, EndDevice, d.SignedIn)
 			}
 			var left int64
@@ -296,6 +300,9 @@ func endAppDevices(ctx context.Context, q Q, by, reason string, now time.Time, c
 			if _, err := q.Exec(ctx, `DELETE FROM app_device_saml WHERE device_id = ?`, d.ID); err != nil {
 				return err
 			}
+			if err := DeleteDevicePushTarget(ctx, q, d.ID); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -413,6 +420,9 @@ func ExpireAppDevices(ctx context.Context, q Q, idle, old, now time.Time) ([]App
 // purgeAppDevices is what the purge of a person does here: what their devices keep is
 // to be removed, whenever their sign-ins ended, and nothing says any more what they were.
 func purgeAppDevices(ctx context.Context, q Q, user string, now time.Time) error {
+	if _, err := q.Exec(ctx, `DELETE FROM push_targets WHERE user_id = ?`, user); err != nil {
+		return err
+	}
 	_, err := q.Exec(ctx, `UPDATE app_devices SET name = '', os = '', proofs = '{}', ended = ?, ended_by = 'system', end_reason = '`+AppAccountDeleted+`', end_copies = '`+CopiesRemove+`' WHERE user_id = ?`, ms(now), user)
 	return err
 }

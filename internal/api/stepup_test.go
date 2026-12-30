@@ -26,6 +26,7 @@ var highRisk = map[string]string{
 	"POST /api/account/password":                                         "always",
 	"POST /api/admin/tenant/scim/tokens":                                 "always",
 	"PUT /api/admin/mail":                                                "always",
+	"PUT /api/admin/push":                                                "always",
 	"POST /api/admin/providers":                                          "always",
 	"PUT /api/admin/providers/{id}":                                      "always",
 	"PATCH /api/admin/providers/{id}":                                    "always",

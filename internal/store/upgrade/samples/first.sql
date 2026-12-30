@@ -45,7 +45,8 @@ CREATE TABLE users (
   welcome_tries     BIGINT NOT NULL DEFAULT 0,
   lang              TEXT COLLATE "C" NOT NULL DEFAULT '',
   news_mail         BIGINT CHECK (news_mail IN (0, 1)),
-  news_mail_at      BIGINT
+  news_mail_at      BIGINT,
+  push              BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX users_created ON users(created);
 CREATE INDEX users_site_admins ON users(id) WHERE site_admin = 1 AND deleted_at IS NULL;
@@ -617,11 +618,28 @@ CREATE TABLE notifications (
   ref       TEXT COLLATE "C" NOT NULL DEFAULT '',
   payload   TEXT COLLATE "C" NOT NULL DEFAULT '{}',
   created   BIGINT NOT NULL,
-  read_at   BIGINT
+  read_at   BIGINT,
+  push_at   BIGINT
 );
 CREATE INDEX notifications_user ON notifications(user_id, id DESC);
 CREATE INDEX notifications_unread ON notifications(user_id) WHERE read_at IS NULL;
 CREATE INDEX notifications_tenant ON notifications(tenant_id);
+CREATE INDEX notifications_push ON notifications(push_at) WHERE push_at > 0;
+CREATE TABLE push_targets (
+  id              TEXT COLLATE "C" PRIMARY KEY,
+  user_id         TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind            TEXT COLLATE "C" NOT NULL CHECK (kind IN ('apns', 'apns_sandbox', 'fcm', 'webpush')),
+  address         TEXT COLLATE "C" NOT NULL,
+  device_id       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  session_id      TEXT COLLATE "C" REFERENCES sessions(id) ON DELETE CASCADE,
+  keys            TEXT COLLATE "C" NOT NULL,
+  reminders_as_of BIGINT NOT NULL DEFAULT 0,
+  reminders_until BIGINT NOT NULL DEFAULT 0,
+  created         BIGINT NOT NULL
+);
+CREATE INDEX push_targets_user ON push_targets(user_id);
+CREATE INDEX push_targets_device ON push_targets(device_id) WHERE device_id <> '';
+CREATE INDEX push_targets_session ON push_targets(session_id) WHERE session_id IS NOT NULL;
 CREATE TABLE notification_seen (
   user_id TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   key     TEXT COLLATE "C" NOT NULL,
@@ -1647,7 +1665,8 @@ CREATE TABLE announcements (
   made_by    TEXT COLLATE "C" NOT NULL,
   sent_by    TEXT COLLATE "C" NOT NULL DEFAULT '',
   created    BIGINT NOT NULL,
-  updated    BIGINT NOT NULL
+  updated    BIGINT NOT NULL,
+  push_after TEXT COLLATE "C"
 );
 CREATE INDEX announcements_list ON announcements(tenant_id, state, updated DESC, id);
 CREATE INDEX announcements_live ON announcements(published) WHERE state = 'live';
