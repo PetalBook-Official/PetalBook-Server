@@ -32,7 +32,7 @@ func TestReservedKeysAreRegisteredWithTheirDefaults(t *testing.T) {
 			}
 		}
 		d, ok := s.Def(settings.StoragePartialUnsupported)
-		if !ok || d.Kind != settings.Choice || d.Default != "allow" || !d.Has(settings.Tenant) || len(d.Choices) != 2 || d.Choices[1] != "refuse" {
+		if !ok || d.Kind != settings.Choice || d.Default != "refuse" || !d.Has(settings.Tenant) || len(d.Choices) != 2 || d.Choices[1] != "refuse" {
 			t.Fatalf("%+v", d)
 		}
 		if err := s.SetTenant(ctx, ten, settings.StoragePartialUnsupported, settings.Change{HasValue: true, Value: "sometimes"}); err == nil {

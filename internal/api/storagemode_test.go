@@ -214,7 +214,16 @@ func TestAHostThatCannotSyncPartiallyIsRefusedOnlyWhereThePolicySaysSoAndOnlyFor
 		connect := func(id string) result {
 			return member.do("PUT", "/api/spaces/"+id+"/remote", map[string]any{"url": f.URL + "/acme/wiki.git", "credential": map[string]any{"type": "connection", "provider": kind, "via": "user"}})
 		}
-		// Allowed (the default): the host is found unable to filter by the first space, and the space is cloned in full.
+		// The default refuses: a host nobody has asked is asked as the first space connects, and no space is made.
+		admin.putSetting("storage.partial.unsupported", "refuse").want(t, 200, "")
+		if r := mkSync("none").want(t, 409, "partial_unsupported"); r.body["host"] == nil || r.body["provider"] != kind {
+			t.Fatal(r.raw)
+		}
+		if l := member.do("GET", "/api/spaces", nil).want(t, 200, "").body["spaces"].([]any); len(l) != 0 {
+			t.Fatal(l)
+		}
+		// Allowed: the space is cloned in full.
+		admin.putSetting("storage.partial.unsupported", "allow").want(t, 200, "")
 		one := mkSync("one").want(t, 201, "").body["id"].(string)
 		local := member.do("POST", "/api/spaces", map[string]any{"name": "Local"}).want(t, 201, "").body["id"].(string)
 		if fgProvider(t, member, kind)["capabilities"].(map[string]any)["partialSync"] != "no" {

@@ -439,7 +439,9 @@ func connectFailure(err error) *ConnectError {
 		return of(codeRemoteRefused, "The repository refused the credential or the push.")
 	case errors.As(err, &ce) && ce.Code != connections.CodeUnavailable && ce.Code != connections.CodeRateLimited && ce.Code != connections.CodeInternal:
 		return of(codeConnectionRefused, "The platform refused the connection.")
-	case errors.Is(err, ErrInvalid), errors.Is(err, ErrTargetBound), errors.As(err, &host), errors.As(err, &url), errors.As(err, &req), errors.As(err, &part):
+	case errors.As(err, &part):
+		return of(codeConnectionNotAllowed, part.Error())
+	case errors.Is(err, ErrInvalid), errors.Is(err, ErrTargetBound), errors.As(err, &host), errors.As(err, &url), errors.As(err, &req):
 		return of(codeConnectionNotAllowed, "A rule of the server refuses this connection.")
 	case kind == gitstore.KindOffline, ce != nil, errors.As(err, &ue), errors.Is(err, context.DeadlineExceeded):
 		return of(codeRemoteUnavailable, "The repository could not be reached.")
@@ -594,6 +596,10 @@ func (r *connectRun) connect(ctx context.Context) (*RemoteView, error) {
 	}
 	tip, err := m.remoteTip(ctx, id, &attempt.row, m.credentialAt(id, &attempt.row, hosts))
 	if err != nil {
+		return nil, m.plainConnectError(id, asConnectFailure(err))
+	}
+	// Before anything is pushed there or fetched from there.
+	if _, err := m.requireFilter(ctx, r.params.Tenant, &attempt.row, m.credentialAt(id, &attempt.row, hosts)); err != nil {
 		return nil, m.plainConnectError(id, asConnectFailure(err))
 	}
 	if err := r.progressed(ctx, sp, tip); err != nil {

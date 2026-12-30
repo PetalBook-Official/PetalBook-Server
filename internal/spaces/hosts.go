@@ -8,6 +8,10 @@ package spaces
 // one that cannot in full; so is every space when Git is older than 2.44, and
 // every pinned space. A filtered fetch the host refuses marks it "no" and the
 // connection goes on in full.
+//
+// Unless storage.partial.unsupported allows it, no whole copy is taken of a new
+// connection's repository because its host cannot filter: the host is asked
+// before anything is cloned, and the connection is refused (requireFilter).
 
 import (
 	"context"
@@ -76,8 +80,42 @@ func (m *Manager) wantPartial(ctx context.Context, id string, r *store.Remote) b
 // has been asked. force asks again whatever the book says.
 func (m *Manager) probeHost(ctx context.Context, id string, r *store.Remote, key string, force bool) (remotehosts.Host, error) {
 	return m.hostBook().Probe(ctx, key, m.opt.Now(), force, func(ctx context.Context) (string, error) {
-		return m.askHost(ctx, id, r)
+		return m.askHost(ctx, r, m.credential(id, r))
 	})
+}
+
+// requireFilter is asked as a repository is about to be connected. Where the
+// tenant allows whole copies it does nothing and says false. Otherwise it says
+// true once the host is known to filter, asking it with cred when it has not
+// said yes or no, and refuses with PartialUnsupportedError when it does not, or
+// answers without saying. A host that cannot be asked fails as it is.
+func (m *Manager) requireFilter(ctx context.Context, tenantID string, r *store.Remote, cred gitstore.Credential) (bool, error) {
+	if m.single != nil {
+		return false, nil
+	}
+	if refuses, err := m.refusesPartial(ctx, tenantID); err != nil || !refuses {
+		return false, err
+	}
+	key := remotehosts.Key(r.URL)
+	if key == "" {
+		return false, nil
+	}
+	if p, ok := m.opt.Connections.Get(r.Provider); ok && r.Provider != store.ProviderGit && p.Descriptor().Capabilities.PartialSync == remotehosts.Yes {
+		return true, nil
+	}
+	book := m.hostBook()
+	// An answer that said nothing is not held against the next connection.
+	h, known := book.Get(ctx, key)
+	h, err := book.Probe(ctx, key, m.opt.Now(), known && h.Partial == remotehosts.Unknown, func(ctx context.Context) (string, error) {
+		return m.askHost(ctx, r, cred)
+	})
+	if err != nil {
+		return false, err
+	}
+	if h.Partial != remotehosts.Yes {
+		return false, &PartialUnsupportedError{Host: key, Provider: r.Provider}
+	}
+	return true, nil
 }
 
 // askHost asks a host whether it can filter a fetch with git itself: the
@@ -85,7 +123,7 @@ func (m *Manager) probeHost(ctx context.Context, id string, r *store.Remote, key
 // capabilities of "fetch", and "filter" is among them or it is not. It is one
 // round trip with no objects, made in a scratch repository (the clone being made
 // is not touched), with the credential of the remote the question is for.
-func (m *Manager) askHost(ctx context.Context, id string, r *store.Remote) (string, error) {
+func (m *Manager) askHost(ctx context.Context, r *store.Remote, cred gitstore.Credential) (string, error) {
 	dir := filepath.Join(m.opt.DataDir, "probing")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -96,7 +134,7 @@ func (m *Manager) askHost(ctx context.Context, id string, r *store.Remote) (stri
 	}
 	defer os.RemoveAll(tmp)
 	adv := &advRunner{inner: m.opt.RemoteRunner}
-	repo := gitstore.New(gitstore.Options{Dir: tmp, Runner: adv, Cred: m.credential(id, r), NetTimeout: m.opt.NetTimeout, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
+	repo := gitstore.New(gitstore.Options{Dir: tmp, Runner: adv, Cred: cred, NetTimeout: m.opt.NetTimeout, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
 	branch := r.Branch
 	if branch == "" {
 		branch = "main"
@@ -198,6 +236,29 @@ func (m *Manager) RemoteHosts(ctx context.Context) []remotehosts.Host {
 	return m.hostBook().All(ctx)
 }
 
+// AllowedHost is one host of storage.hosts, as GET /api/account/links says it.
+type AllowedHost struct {
+	Host string `json:"host"`
+	// PartialSync is "no" for a host found unable to filter, else empty.
+	PartialSync string `json:"partialSync,omitempty"`
+}
+
+// AllowedHosts is where a remote may be, in the order of the setting, with what
+// is remembered of each: from memory, no host is asked. Only hosts the setting
+// names are listed, so under "*" no host that others use is told.
+func (m *Manager) AllowedHosts(ctx context.Context) []AllowedHost {
+	hosts := m.hostPolicy().Hosts
+	out := make([]AllowedHost, 0, len(hosts))
+	for _, h := range hosts {
+		a := AllowedHost{Host: h}
+		if m.single == nil && h != "*" && m.hostBook().State(ctx, remotehosts.ProviderKey("https", h)) == remotehosts.No {
+			a.PartialSync = remotehosts.No
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 // --- a filter the host refuses -------------------------------------------------------
 
 // filterWatch sits between the server and git and sees whether a filtered fetch
@@ -271,8 +332,10 @@ func (m *Manager) hostRefused(key string) {
 // host first when it has not been asked, and, when the host refuses the filter,
 // once more in full. A repository this server has just made is empty: asking its
 // host would only add requests to a connection that has nothing to fetch (ask
-// is false), and the host is asked at the next connection that does.
-func (m *Manager) connectRemote(ctx context.Context, id string, r *store.Remote, ask bool, do func(space.RemoteOptions) error) error {
+// is false), and the host is asked at the next connection that does. With
+// filtered set (requireFilter) a refused filter is not answered with a whole
+// copy but with PartialUnsupportedError.
+func (m *Manager) connectRemote(ctx context.Context, id string, r *store.Remote, ask, filtered bool, do func(space.RemoteOptions) error) error {
 	ro := m.remoteOptions(id, r)
 	if ask {
 		ro.Partial = m.wantPartial(ctx, id, r)
@@ -280,6 +343,9 @@ func (m *Manager) connectRemote(ctx context.Context, id string, r *store.Remote,
 	w, _ := ro.Runner.(*filterWatch)
 	err := do(*ro)
 	if err != nil && ro.Partial && w != nil && w.refused.Load() {
+		if filtered {
+			return &PartialUnsupportedError{Host: remotehosts.Key(r.URL), Provider: r.Provider}
+		}
 		ro.Partial = false
 		return do(*ro)
 	}

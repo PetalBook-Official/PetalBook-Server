@@ -620,7 +620,7 @@ func (m *Manager) connectPolicy(ctx context.Context, id string, req ConnectReque
 	if err != nil {
 		return none, err
 	}
-	return remote, m.CheckPartialHost(ctx, tenant, remote.Host)
+	return remote, m.CheckPartialHost(ctx, tenant, remote)
 }
 
 // connectTarget checks that the credential and the address may be used for the
@@ -872,13 +872,22 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 		}
 		return h.Space.Connect(ctx, ro)
 	}
-	if err := m.connectRemote(ctx, id, &row, uploaded == "", connect); err != nil {
+	tenant, err := m.spaceTenant(ctx, id)
+	if err != nil {
+		restoreHosts()
+		return nil, err
+	}
+	filtered, err := m.requireFilter(ctx, tenant, &row, m.credential(id, &row))
+	if err == nil {
+		err = m.connectRemote(ctx, id, &row, uploaded == "", filtered, connect)
+	}
+	if err != nil {
 		restoreHosts()
 		return nil, m.plainConnectError(id, err)
 	}
 	st, _ := h.Space.Remote()
 	row.State, row.LastGood, row.LastSync = st.State, st.LastGood, st.LastSync
-	err := m.moveHook(ctx, id, "connect:switched")
+	err = m.moveHook(ctx, id, "connect:switched")
 	if errors.Is(err, ErrMoveCrash) {
 		<-ctx.Done()
 		return nil, ctx.Err()
