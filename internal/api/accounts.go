@@ -715,6 +715,12 @@ func (s *server) listUsers(c *call) {
 	} else if present {
 		f.ActiveSince = s.now().Add(-time.Duration(days) * 24 * time.Hour)
 	}
+	wide := c.siteWide(authz.TenantUsersRead)
+	if !wide && (f.Sort == "lastActive" || !f.InactiveBefore.IsZero() || !f.ActiveSince.IsZero()) {
+		// Who is in the answer, or in which order, would say what userEx leaves out.
+		s.refuse(c.w, &accessError{status: http.StatusForbidden, code: "forbidden", key: authz.TenantUsersRead.Name(), msg: "Only a site administrator, across the whole site, sees when people were last active."})
+		return
+	}
 	rows, next, err := store.ListUserRows(c.r.Context(), s.opt.Store.Q(), sc, f)
 	if s.badList(c, err) {
 		return
@@ -724,9 +730,9 @@ func (s *server) listUsers(c *call) {
 		return
 	}
 	out := make([]userEx, len(rows))
-	marks := s.accountDeletionMarks(c.r.Context(), rows, c.siteWide(authz.TenantUsersRead))
+	marks := s.accountDeletionMarks(c.r.Context(), rows, wide)
 	for i, e := range rows {
-		out[i] = s.userEx(e, c.siteWide(authz.TenantUsersRead))
+		out[i] = s.userEx(e, wide)
 		if m, ok := marks[e.ID]; ok {
 			out[i].DeletionDue, out[i].DeletionCause = rfc3339(m.Due), m.Cause
 		}

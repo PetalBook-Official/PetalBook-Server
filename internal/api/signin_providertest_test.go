@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"errors"
+	"regexp"
 	"testing"
 
 	crewjamsaml "github.com/crewjam/saml"
@@ -31,7 +32,12 @@ func TestAdministratorsCanTestAProviderBeforeTurningItOn(t *testing.T) {
 		}
 		// ... but the administrator can try it.
 		member := a.addUser("tang", pw, "member")
-		usersBefore := admin.do("GET", "/api/users", nil).want(t, 200, "").raw
+		// (Without when each was active last: what they do here moves that on.)
+		active := regexp.MustCompile(`,"lastActive":"[^"]*"`)
+		users := func() string {
+			return active.ReplaceAllString(admin.do("GET", "/api/users", nil).want(t, 200, "").raw, "")
+		}
+		usersBefore := users()
 		member.do("POST", "/api/admin/providers/one/test", nil).want(t, 403, "forbidden")
 		a.newClient("").do("POST", "/api/admin/providers/one/test", nil).want(t, 401, "unauthenticated")
 		admin.do("POST", "/api/admin/providers/nope/test", nil).want(t, 404, "not_found")
@@ -51,7 +57,7 @@ func TestAdministratorsCanTestAProviderBeforeTurningItOn(t *testing.T) {
 			t.Fatal("the result was read twice")
 		}
 		// Nothing was made or linked, and the administrator is still the same person.
-		if got := admin.do("GET", "/api/users", nil).want(t, 200, "").raw; got != usersBefore {
+		if got := users(); got != usersBefore {
 			t.Fatal("a test sign-in changed the users")
 		}
 		if _, err := store.FindLink(ctx, a.st.Q(), "one", "sub-alice"); !errors.Is(err, store.ErrNotFound) {
