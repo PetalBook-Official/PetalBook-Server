@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
@@ -24,6 +25,9 @@ type moveResp struct {
 	BytesDone int64  `json:"bytesDone"`
 	Error     string `json:"error"`
 	Code      string `json:"code,omitempty"`
+	// Waiting: it could not go on, and is tried again at NotBefore.
+	Waiting   bool       `json:"waiting,omitempty"`
+	NotBefore *time.Time `json:"notBefore,omitempty"`
 }
 
 // assetsRemoteResp is a Remote with the move.
@@ -35,7 +39,11 @@ type assetsRemoteResp struct {
 func toAssetsRemote(v *spaces.AssetsView) assetsRemoteResp {
 	out := assetsRemoteResp{remoteResp: toRemote(&v.RemoteView)}
 	if m := v.Move; m != nil {
-		out.Move = &moveResp{m.Direction, m.State, m.Files, m.FilesDone, m.Bytes, m.BytesDone, m.Error, m.Code}
+		out.Move = &moveResp{Direction: m.Direction, State: m.State, Files: m.Files, FilesDone: m.FilesDone, Bytes: m.Bytes, BytesDone: m.BytesDone, Error: m.Error, Code: m.Code}
+		if !m.NotBefore.IsZero() {
+			at := m.NotBefore.UTC()
+			out.Move.Waiting, out.Move.NotBefore = true, &at
+		}
 	}
 	return out
 }

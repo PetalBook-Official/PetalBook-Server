@@ -819,6 +819,13 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 	}
 }
 
+// attachmentsStayBody is the answer to a request that would leave attachments on the server.
+type attachmentsStayBody struct {
+	errorBody
+	Files int64 `json:"files"`
+	Bytes int64 `json:"bytes"`
+}
+
 // failServer answers err when it is one of the server's own error types, and
 // reports whether it did. Its cases keep the order they had in the one switch
 // fail was before localapi.Fail took the engine's errors (see there).
@@ -849,7 +856,10 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var ale *spaces.AccountExportLimitError
 	var lle *linkLimitError
 	var word *moderation.Refused
+	var stay *spaces.AttachmentsStayError
 	switch {
+	case errors.As(err, &stay):
+		writeJSON(w, http.StatusConflict, attachmentsStayBody{errorBody{Error: "attachments_stay", Message: "The space has attachments on the server, and they would stay there: send the request again with \"attachments\": \"stay\" to go on."}, stay.Files, stay.Bytes})
 	case errors.As(err, &word):
 		writeRefused(w, word)
 	case errors.As(err, &lle):
