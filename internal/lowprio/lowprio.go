@@ -56,8 +56,10 @@ func Run(fn func()) {
 }
 
 // Pacer rests between steps. After a step that took t, Wait sleeps t*(1-Duty)/Duty
-// (so the work holds at most Duty of one processor), at most MaxRest, and longer
-// while the load of the machine is above its processors.
+// (so the work holds at most Duty of one processor), three times as long while the
+// load of the machine is above its processors, and at most MaxRest. The rest is always
+// in proportion to the step: one of a fixed length would add up to hours in work of many
+// short steps, on a machine that is loaded all the time.
 type Pacer struct {
 	// Duty is the share of time spent working, in (0, 1]; 0 means DefaultDuty.
 	Duty float64
@@ -65,8 +67,6 @@ type Pacer struct {
 	MaxRest time.Duration
 	// Busy, when set, says the machine is loaded (a test's, or LoadHigh).
 	Busy func() bool
-	// BusyRest is the extra rest while it is; 0 means two seconds.
-	BusyRest time.Duration
 	// Hold, when set, is called first by every Wait and returns when the work may go
 	// on (it may wait, for room on a disk say) or with the context's error.
 	Hold func(ctx context.Context) error
@@ -80,6 +80,9 @@ type Pacer struct {
 // DefaultMaxRest caps one rest (5 s): a step shorter than that, as a page or a chunk is,
 // is rested in full proportion, so the share of the processor holds.
 const DefaultMaxRest = 5 * time.Second
+
+// busyFactor is how much longer a rest is while the machine is loaded.
+const busyFactor = 3
 
 // DefaultDuty is the share of one processor a job may use: half.
 const DefaultDuty = 0.5
@@ -108,22 +111,18 @@ func (p *Pacer) Wait(ctx context.Context) error {
 			duty = DefaultDuty
 		}
 		rest = time.Duration(float64(now.Sub(last)) * (1 - duty) / duty)
+		busy := p.Busy
+		if busy == nil {
+			busy = func() bool { return !ignoreLoad.Load() && LoadHigh() }
+		}
+		if busy() {
+			rest *= busyFactor
+		}
 		maxRest := p.MaxRest
 		if maxRest <= 0 {
 			maxRest = DefaultMaxRest
 		}
 		rest = min(rest, maxRest)
-	}
-	busy := p.Busy
-	if busy == nil {
-		busy = func() bool { return !ignoreLoad.Load() && LoadHigh() }
-	}
-	if busy() {
-		extra := p.BusyRest
-		if extra <= 0 {
-			extra = 2 * time.Second
-		}
-		rest += extra
 	}
 	if rest >= time.Millisecond {
 		sleep := p.Sleep
