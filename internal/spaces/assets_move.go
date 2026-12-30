@@ -330,7 +330,8 @@ func (m *Manager) moveView(ctx context.Context, row *store.Remote) *MoveView {
 	default:
 		v.State, v.Error = MoveFailed, j.Error
 		if n := len(j.Failed); n > 0 {
-			v.Code = j.Failed[n-1].Code
+			f := j.Failed[n-1]
+			v.Code, v.Path, v.PathBytes = f.Code, f.Path, f.Bytes
 		}
 		if v.Error == "" {
 			v.Error = "The move was " + j.State + "."

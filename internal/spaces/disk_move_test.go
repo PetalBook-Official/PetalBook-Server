@@ -642,6 +642,47 @@ func TestADeletedSpaceTakesItsMoveUpAgain(t *testing.T) {
 	})
 }
 
+// The failure names the file and its size, whether the host does or only says no.
+func TestTheFileTheHostRefusesIsNamed(t *testing.T) {
+	t.Parallel()
+	for name, script := range map[string]string{
+		"by its path": `git diff-tree -r --name-only --root "$new" | grep -q 'big-' && {
+				echo "error: File $(git diff-tree -r --name-only --root "$new" | grep 'big-') is 120.00 MB; this exceeds the file size limit of 100.00 MB" >&2; exit 1; }`,
+		"by its contents": `git diff-tree -r --root "$new" | grep -q 'big-' && {
+				echo "You are attempting to check in one or more blobs which exceed the 100MiB limit: $(git diff-tree -r --root "$new" | grep 'big-' | cut -d' ' -f4) File size limit" >&2; exit 1; }`,
+		"not at all": `git diff-tree -r --name-only --root "$new" | grep -q 'big-' && { echo "file size limit" >&2; exit 1; }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Each(t, func(t *testing.T, st *store.Store) {
+				f := newDiskMove(t, st)
+				big := f.add("big.bin", strings.Repeat("B", 1500))
+				f.add("longer.bin", strings.Repeat("L", 9000))
+				hook := "#!/bin/sh\nwhile read old new ref; do\n" + script + "\ndone\nexit 0\n"
+				if err := os.WriteFile(filepath.Join(f.aRemote, "hooks", "pre-receive"), []byte(hook), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				f.connect(f.request())
+				j := f.failed(codeAttachmentTooLarge)
+				if fl := j.Failed[0]; fl.Path != big || fl.Bytes != 1500 || !strings.Contains(fl.Error, below(big)) || !strings.Contains(fl.Error, "1.5 kB") {
+					t.Fatalf("%+v", fl)
+				}
+				v, err := f.m.AssetsRemote(ctx, f.h)
+				if err != nil || v.Move.Path != big || v.Move.PathBytes != 1500 {
+					t.Fatalf("%+v %v", v.Move, err)
+				}
+				f.stays()
+				// Without it the rest goes.
+				f.remove(big)
+				delete(f.want, big)
+				if _, started, err := f.m.StartMoveTo(ctx, f.h, ToRepository, f.user.ID, ""); err != nil || !started {
+					t.Fatal(started, err)
+				}
+				f.moved()
+			})
+		})
+	}
+}
+
 func TestADisconnectedSpaceKeepsItsAttachmentsOnTheDisk(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {

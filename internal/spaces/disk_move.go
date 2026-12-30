@@ -32,8 +32,11 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
@@ -361,12 +364,18 @@ func (d *diskMove) push(ctx context.Context, files []store.Attachment) (int, err
 	pushed := len(todo)
 	sort.Slice(todo, func(i, j int) bool { return todo[i].Path < todo[j].Path })
 	svc := m.serviceIdentity()
+	// suspects are the first files of todo among which one was refused for its size; they
+	// are sent by halves until it is alone.
+	suspects := 0
 	for len(todo) > 0 {
 		var chunk []assetrepo.File
 		var n int64
-		largest := 0
+		most := diskCommitFiles
+		if suspects > 0 {
+			most = (suspects + 1) / 2
+		}
 		i := 0
-		for ; i < len(todo) && len(chunk) < diskCommitFiles; i++ {
+		for ; i < len(todo) && len(chunk) < most; i++ {
 			a := todo[i]
 			if len(chunk) > 0 && n+a.Bytes > assetrepo.MaxCommitBytes {
 				break
@@ -376,30 +385,37 @@ func (d *diskMove) push(ctx context.Context, files []store.Attachment) (int, err
 			f, err := m.openKept(ctx, a)
 			if errors.Is(err, ErrAttachmentLost) {
 				m.noteLost(a, errors.Unwrap(err))
-				return 0, said(codeAttachmentMissing, err, "The file of the attachment %s is missing on the server. Upload it again under its name, or remove the attachment, and start the move again.", a.Path)
+				return 0, saidOf(a.Path, a.Bytes, codeAttachmentMissing, err, "The file of the attachment %s is missing on the server. Upload it again under its name, or remove the attachment, and start the move again.", a.Path)
 			} else if err != nil {
 				return 0, said(codeInternalFailure, err, "The attachments on the server's disk could not be read.")
 			}
 			chunk = append(chunk, assetrepo.File{Rel: a.Path, Path: f.Name(), ID: a.BlobID, Size: a.Bytes})
 			f.Close()
-			if a.Bytes > todo[largest].Bytes {
-				largest = i
-			}
 			n += a.Bytes
 		}
 		err := repo.Put(ctx, chunk, svc, svc, fmt.Sprintf("Add %d attachments moved from the server\n\n%s: %s", len(chunk), moveTrailer, d.id))
 		var damaged *assetrepo.ContentError
 		switch {
 		case errors.As(err, &damaged):
-			return 0, said(codeAttachmentMissing, err, "The file of the attachment %s on the server is damaged. Upload it again under its name, or remove the attachment, and start the move again.", damaged.Rel)
+			var size int64
+			if i := slices.IndexFunc(chunk, func(f assetrepo.File) bool { return f.Rel == damaged.Rel }); i >= 0 {
+				size = chunk[i].Size
+			}
+			return 0, saidOf(damaged.Rel, size, codeAttachmentMissing, err, "The file of the attachment %s on the server is damaged. Upload it again under its name, or remove the attachment, and start the move again.", damaged.Rel)
 		case errors.Is(err, assetrepo.ErrNameTaken):
 			return 0, errDiskChanged // somebody pushed: looked at again
 		case tooLarge(err) || refusedLarge(err):
-			return 0, said(codeAttachmentTooLarge, err, "The attachment repository refused a file for its size; the largest one sent was %s (%d MB). The attachments stay on the server.", todo[largest].Path, todo[largest].Bytes/1_000_000)
+			f, ok := refusedFile(err, chunk)
+			if !ok {
+				suspects = len(chunk)
+				continue
+			}
+			return 0, saidOf(f.Rel, f.Size, codeAttachmentTooLarge, err, "The attachment repository refused %s (%s) for its size. All attachments stay on the server. Remove that attachment, or put a smaller file in its place, and start the move again.", f.Rel, sizeText(f.Size))
 		case err != nil:
 			return 0, err
 		}
 		todo = todo[i:]
+		suspects = max(suspects-len(chunk), 0)
 		prog.add(int64(len(chunk)), n)
 		prog.further()
 		if err := m.assetsHook("copied"); err != nil {
@@ -407,6 +423,53 @@ func (d *diskMove) push(ctx context.Context, files []store.Attachment) (int, err
 		}
 	}
 	return pushed, nil
+}
+
+// refusedFile is the file of a push that was refused for its size: the largest of those the
+// host names, by path or content id, or the only one. false when that is not told.
+func refusedFile(err error, sent []assetrepo.File) (f assetrepo.File, ok bool) {
+	var ge *gitstore.GitError
+	if errors.As(err, &ge) {
+		for _, s := range sent {
+			if (names(ge.Stderr, s.Rel) || s.ID != "" && strings.Contains(ge.Stderr, s.ID)) && (!ok || s.Size > f.Size) {
+				f, ok = s, true
+			}
+		}
+	}
+	if !ok && len(sent) == 1 {
+		return sent[0], true
+	}
+	return f, ok
+}
+
+// names reports whether text has the path, not as a part of a longer one.
+func names(text, path string) bool {
+	part := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("-_/", r)
+	}
+	for {
+		before, after, ok := strings.Cut(text, path)
+		if !ok {
+			return false
+		}
+		last, _ := utf8.DecodeLastRuneInString(before)
+		next, _ := utf8.DecodeRuneInString(after)
+		if !part(last) && !part(next) {
+			return true
+		}
+		text = after
+	}
+}
+
+// sizeText is a size as people read it.
+func sizeText(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return strconv.FormatFloat(float64(n)/1e6, 'f', 1, 64) + " MB"
+	case n >= 1000:
+		return strconv.FormatFloat(float64(n)/1e3, 'f', 1, 64) + " kB"
+	}
+	return strconv.FormatInt(n, 10) + " bytes"
 }
 
 // refusedLarge reports whether the host refused a push because a file in it is larger than

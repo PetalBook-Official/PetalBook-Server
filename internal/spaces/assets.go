@@ -772,6 +772,8 @@ type MoveView struct {
 	Bytes, BytesDone int64
 	Error            string
 	Code             string    // why it failed
+	Path             string    // the attachment it failed for, when it was one
+	PathBytes        int64     // and its size
 	NotBefore        time.Time // when it is tried again, zero while it does not wait for that
 }
 

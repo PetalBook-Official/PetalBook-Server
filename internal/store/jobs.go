@@ -37,6 +37,9 @@ type JobFailure struct {
 	ID    string `json:"id"`
 	Error string `json:"error"`
 	Code  string `json:"code,omitempty"`
+	// Path and Bytes are the file of the item it failed for, when it was one.
+	Path  string `json:"path,omitempty"`
+	Bytes int64  `json:"bytes,omitempty"`
 }
 
 // Job is a row of jobs.
