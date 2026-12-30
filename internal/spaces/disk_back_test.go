@@ -406,3 +406,44 @@ func TestASpaceComesToTheServerWithItsAttachments(t *testing.T) {
 		f.onTheDisk()
 	})
 }
+
+// The same on the way of the whole space to the server, stopped at each of its steps.
+func TestAStopAtEachStepOfAMoveToTheServerLosesNothing(t *testing.T) {
+	defer smallBackGroups(1)()
+	for _, db := range storetest.Backends() {
+		for _, step := range []string{"attachments-copied", "history", "switching", "attachments-back"} {
+			t.Run(db+"/"+step, func(t *testing.T) {
+				var armed atomic.Bool
+				hit := make(chan struct{})
+				f := newDiskBack(t, storetest.Open(t, db), func(o *Options) {
+					o.MoveHook = func(c context.Context, _, at string) error {
+						if at != step || !armed.CompareAndSwap(true, false) {
+							return nil
+						}
+						close(hit)
+						<-c.Done()
+						return ErrMoveCrash
+					}
+				})
+				armed.Store(true)
+				j, err := f.m.StartStorageMove(ctx, MoveRequest{SpaceID: f.in.ID, To: ModeServer, By: f.user.ID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-hit
+				if p := f.place(); p != store.AttachmentsGit {
+					t.Fatal(p)
+				}
+				f.restart()
+				f.readsAll()
+				if j = waitJob(t, f.m, j.ID, ended); j.State != store.JobDone {
+					t.Fatalf("%s %q %+v", j.State, j.Error, j.Failed)
+				}
+				f.onTheDisk()
+				if _, err := store.GetRemote(ctx, f.st.Q(), f.in.ID, store.RoleContent); !errors.Is(err, store.ErrNotFound) {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
