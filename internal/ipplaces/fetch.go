@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/KazuhaHub/authcore/geoip"
-	"github.com/oschwald/maxminddb-golang"
 
 	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/settings"
@@ -602,9 +601,10 @@ func (s *Service) install(source string, src io.Reader, body *network) (stateFil
 		return stateFile{}, fail(whyNotDatabase)
 	}
 	info := r.Info()
-	places := info.Type != "" && holdsPlaces(tmp.Name(), r)
+	// A database of autonomous systems is a good file and holds no places.
+	places, err := r.HasLocations()
 	_ = r.Close()
-	if !places {
+	if err != nil || !places || info.Type == "" {
 		return stateFile{}, fail(whyNotDatabase)
 	}
 	name := source + "-" + strconv.FormatUint(uint64(info.BuildEpoch), 10) + ".mmdb"
@@ -612,35 +612,6 @@ func (s *Service) install(source string, src io.Reader, body *network) (stateFil
 		return stateFile{}, err
 	}
 	return stateFile{File: name, Source: source, Granularity: info.Granularity, Built: time.Unix(int64(info.BuildEpoch), 0).UTC(), Fetched: s.now().UTC(), Bytes: n}, nil
-}
-
-// probes is how many networks of a file are looked at for one with a country.
-const probes = 2000
-
-// holdsPlaces says whether the file says where addresses are: a database of
-// autonomous systems is a good file and holds no places. The records are read by
-// r; the file is opened once more only to name some of its networks.
-func holdsPlaces(path string, r *geoip.Reader) bool {
-	db, err := maxminddb.Open(path)
-	if err != nil {
-		return false
-	}
-	defer db.Close()
-	networks := db.Networks(maxminddb.SkipAliasedNetworks)
-	for range probes {
-		if !networks.Next() {
-			break
-		}
-		var skip struct{}
-		n, err := networks.Network(&skip)
-		if err != nil {
-			return false
-		}
-		if loc, err := r.Lookup(n.IP.String()); err == nil && loc.CountryCode != "" {
-			return true
-		}
-	}
-	return false
 }
 
 var errTooLarge = errors.New("too large")
