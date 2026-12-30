@@ -33,8 +33,8 @@ func file(n int, path, blob string) store.Attachment {
 // addFiles writes files and makes them live.
 func addFiles(t *testing.T, st *store.Store, space string, files ...store.Attachment) {
 	t.Helper()
-	noErr(t, store.WriteBucketAttachments(ctx, st.Q(), space, files, attT0))
-	if _, err := store.FinishBucketAttachments(ctx, st.Q(), space, files); err != nil {
+	noErr(t, store.WriteAttachments(ctx, st.Q(), space, store.AttachmentsBucket, files, attT0))
+	if _, err := store.FinishAttachments(ctx, st.Q(), space, store.AttachmentsBucket, files, nil, attT0); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -88,12 +88,15 @@ func TestEachStepOfAnAttachmentIsMadeOnce(t *testing.T) {
 		q := st.Q()
 		bucketSpaces(t, st, "S1")
 		f := []store.Attachment{file(1, "p/a", "A")}
-		noErr(t, store.WriteBucketAttachments(ctx, q, "S1", f, attT0))
+		noErr(t, store.WriteAttachments(ctx, q, "S1", store.AttachmentsBucket, f, attT0))
 		if live, err := store.LiveAttachments(ctx, q, "S1"); err != nil || len(live) != 0 {
 			t.Fatalf("half a file is live: %+v %v", live, err)
 		}
 		// The second finds the file of the first at the path, with the same contents.
-		if n := twice(t, func() error { _, err := store.FinishBucketAttachments(ctx, q, "S1", f); return err }); n != 2 || states(t, st) != "1:live" {
+		if n := twice(t, func() error {
+			_, err := store.FinishAttachments(ctx, q, "S1", store.AttachmentsBucket, f, nil, attT0)
+			return err
+		}); n != 2 || states(t, st) != "1:live" {
 			t.Fatalf("%d %s", n, states(t, st))
 		}
 		at := attT0.Add(time.Hour)
@@ -107,7 +110,7 @@ func TestEachStepOfAnAttachmentIsMadeOnce(t *testing.T) {
 		noErr(t, store.RemoveAttachments(ctx, q, "S1", []string{object(1)}, "Bo", "R2", at))
 		// The end of its days, at the same time as the undo: one of them.
 		end := at.Add(store.AttachmentUndoFor)
-		due, err := store.DueBucketAttachments(ctx, q, end, 10)
+		due, err := store.DueAttachments(ctx, q, store.AttachmentsBucket, end, 10)
 		if err != nil || len(due) != 1 || due[0].State != store.AttachmentRemoved {
 			t.Fatalf("%+v %v", due, err)
 		}
@@ -133,14 +136,14 @@ func TestEachStepOfAnAttachmentIsMadeOnce(t *testing.T) {
 		if _, err := store.RestoreAttachments(ctx, q, "S1", []store.AttachmentUndo{{Path: "p/a"}}); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
-		if _, err := store.FinishBucketAttachments(ctx, q, "S1", f); !errors.Is(err, store.ErrAttachmentState) {
+		if _, err := store.FinishAttachments(ctx, q, "S1", store.AttachmentsBucket, f, nil, attT0); !errors.Is(err, store.ErrAttachmentState) {
 			t.Fatalf("a file that was given up became an attachment: %v", err)
 		}
 		noErr(t, store.AttachmentDeleteFailed(ctx, q, object(1), "down", end.Add(time.Minute)))
-		if due, err := store.DueBucketAttachments(ctx, q, end, 10); err != nil || len(due) != 0 {
+		if due, err := store.DueAttachments(ctx, q, store.AttachmentsBucket, end, 10); err != nil || len(due) != 0 {
 			t.Fatalf("tried again at once: %+v %v", due, err)
 		}
-		if at, ok, err := store.NextAttachmentDue(ctx, q); err != nil || !ok || !at.Equal(end.Add(time.Minute)) {
+		if at, ok, err := store.NextAttachmentDue(ctx, q, store.AttachmentsBucket); err != nil || !ok || !at.Equal(end.Add(time.Minute)) {
 			t.Fatalf("%s %v %v", at, ok, err)
 		}
 		noErr(t, store.AttachmentGone(ctx, q, object(1)))
@@ -157,7 +160,7 @@ func TestAStepLeavesARowInAnotherState(t *testing.T) {
 		q := st.Q()
 		bucketSpaces(t, st, "S1")
 		addFiles(t, st, "S1", file(1, "a", "A"))
-		noErr(t, store.WriteBucketAttachments(ctx, q, "S1", []store.Attachment{file(2, "b", "B")}, attT0))
+		noErr(t, store.WriteAttachments(ctx, q, "S1", store.AttachmentsBucket, []store.Attachment{file(2, "b", "B")}, attT0))
 		late := attT0.Add(1000 * time.Hour)
 		for _, o := range []string{object(1), object(2)} {
 			noErr(t, store.AttachmentGone(ctx, q, o))
@@ -192,15 +195,15 @@ func TestTwoUploadsAtOnePath(t *testing.T) {
 		bucketSpaces(t, st, "S1")
 		one, same, other := []store.Attachment{file(1, "a", "A")}, []store.Attachment{file(2, "a", "A"), file(3, "b", "B")}, []store.Attachment{file(4, "c", "C"), file(5, "a", "X")}
 		for _, f := range [][]store.Attachment{one, same, other} {
-			noErr(t, store.WriteBucketAttachments(ctx, q, "S1", f, attT0))
+			noErr(t, store.WriteAttachments(ctx, q, "S1", store.AttachmentsBucket, f, attT0))
 		}
-		if _, err := store.FinishBucketAttachments(ctx, q, "S1", one); err != nil {
+		if _, err := store.FinishAttachments(ctx, q, "S1", store.AttachmentsBucket, one, nil, attT0); err != nil {
 			t.Fatal(err)
 		}
-		if now, err := store.FinishBucketAttachments(ctx, q, "S1", same); err != nil || len(now) != 2 || now[0].Object != object(1) || now[1].Object != object(3) {
+		if now, err := store.FinishAttachments(ctx, q, "S1", store.AttachmentsBucket, same, nil, attT0); err != nil || len(now) != 2 || now[0].Object != object(1) || now[1].Object != object(3) {
 			t.Fatalf("%+v %v", now, err)
 		}
-		if _, err := store.FinishBucketAttachments(ctx, q, "S1", other); !errors.Is(err, store.ErrAttachmentExists) {
+		if _, err := store.FinishAttachments(ctx, q, "S1", store.AttachmentsBucket, other, nil, attT0); !errors.Is(err, store.ErrAttachmentExists) {
 			t.Fatal(err)
 		}
 		if s := states(t, st); s != "1:live 2:writing 3:live 4:writing 5:writing" {
@@ -234,7 +237,7 @@ func TestEachRemovalHasItsOwnDays(t *testing.T) {
 			t.Fatalf("%+v %v", rs, err)
 		}
 		end := attT0.Add(store.AttachmentUndoFor)
-		due, err := store.DueBucketAttachments(ctx, q, end, 10)
+		due, err := store.DueAttachments(ctx, q, store.AttachmentsBucket, end, 10)
 		if err != nil || len(due) != 1 || due[0].Object != object(1) {
 			t.Fatalf("%+v %v", due, err)
 		}
@@ -255,7 +258,7 @@ func TestASpaceLeavesTheBucketWithNothingInIt(t *testing.T) {
 		addFiles(t, st, "S1", file(1, "a", "A"), file(2, "b", "B"))
 		addFiles(t, st, "S2", file(3, "a", "A"))
 		slow := []store.Attachment{file(4, "c", "C")}
-		noErr(t, store.WriteBucketAttachments(ctx, q, "S1", slow, attT0))
+		noErr(t, store.WriteAttachments(ctx, q, "S1", store.AttachmentsBucket, slow, attT0))
 		now := attT0.Add(time.Minute)
 		if err := store.LeaveBucket(ctx, q, "S1", map[string]bool{object(1): true}, now); !errors.Is(err, store.ErrAttachmentState) {
 			t.Fatalf("%v", err)
@@ -263,7 +266,7 @@ func TestASpaceLeavesTheBucketWithNothingInIt(t *testing.T) {
 		if err := store.UnplaceSpaceBucket(ctx, q, "S1", nil); !errors.Is(err, store.ErrAttachmentState) {
 			t.Fatalf("%v", err)
 		}
-		if _, err := store.PurgeBucketAttachments(ctx, q, "S1", now); !errors.Is(err, store.ErrAttachmentState) {
+		if _, err := store.PurgeAttachments(ctx, q, "S1", now); !errors.Is(err, store.ErrAttachmentState) {
 			t.Fatalf("the files of a space that is there were purged: %v", err)
 		}
 		if s := states(t, st); s != "1:live 2:live 3:live 4:writing" {
@@ -274,14 +277,14 @@ func TestASpaceLeavesTheBucketWithNothingInIt(t *testing.T) {
 			t.Fatal(s)
 		}
 		// What may still be written is deleted when its day is over.
-		if due, err := store.DueBucketAttachments(ctx, q, now, 10); err != nil || len(due) != 2 {
+		if due, err := store.DueAttachments(ctx, q, store.AttachmentsBucket, now, 10); err != nil || len(due) != 2 {
 			t.Fatalf("%+v %v", due, err)
 		}
-		if _, err := store.FinishBucketAttachments(ctx, q, "S1", slow); !errors.Is(err, store.ErrPlaceLeft) {
+		if _, err := store.FinishAttachments(ctx, q, "S1", store.AttachmentsBucket, slow, nil, attT0); !errors.Is(err, store.ErrPlaceLeft) {
 			t.Fatalf("%v", err)
 		}
 		for _, id := range []string{"S1", "gone"} {
-			if err := store.WriteBucketAttachments(ctx, q, id, []store.Attachment{file(5, "d", "D")}, now); !errors.Is(err, store.ErrPlaceLeft) {
+			if err := store.WriteAttachments(ctx, q, id, store.AttachmentsBucket, []store.Attachment{file(5, "d", "D")}, now); !errors.Is(err, store.ErrPlaceLeft) {
 				t.Fatalf("%s: %v", id, err)
 			}
 		}
@@ -290,6 +293,130 @@ func TestASpaceLeavesTheBucketWithNothingInIt(t *testing.T) {
 		}
 		if held, err := store.BucketHeld(ctx, q); err != nil || !held {
 			t.Fatal(held, err)
+		}
+	})
+}
+
+// The same steps for files on the server's disk, and what only those have: a file that
+// is lost gives its path to the new one.
+func TestTheStepsOfAFileOnTheDisk(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		const disk = store.AttachmentsDisk
+		q := st.Q()
+		bucketSpaces(t, st, "S1")
+		noErr(t, store.InsertSpace(ctx, q, store.DefaultTenantID, "D1", "D1", "", "", disk, attT0))
+		write := func(files ...store.Attachment) {
+			t.Helper()
+			noErr(t, store.WriteAttachments(ctx, q, "D1", disk, files, attT0))
+		}
+		finish := func(instead map[string]string, files ...store.Attachment) ([]store.Attachment, error) {
+			return store.FinishAttachments(ctx, q, "D1", disk, files, instead, attT0.Add(time.Hour))
+		}
+		// A place is not another.
+		if err := store.WriteAttachments(ctx, q, "S1", disk, []store.Attachment{file(9, "x", "X")}, attT0); !errors.Is(err, store.ErrPlaceLeft) {
+			t.Fatal(err)
+		}
+		a, b := file(1, "a", "A"), file(2, "b", "B")
+		write(a, b)
+		_, err := finish(nil, a, b)
+		noErr(t, err)
+		if on, err := store.HasDiskAttachments(ctx, q, "D1"); err != nil || !on {
+			t.Fatal(on, err)
+		}
+		if on, err := store.HasDiskAttachments(ctx, q, "S1"); err != nil || on {
+			t.Fatal(on, err)
+		}
+		if got, err := store.AttachmentAt(ctx, q, "D1", "b"); err != nil || got.Object != b.Object || got.SHA256 != b.SHA256 {
+			t.Fatalf("%+v %v", got, err)
+		}
+		if _, err := store.AttachmentAt(ctx, q, "D1", "c"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+
+		// The file of a is lost: the new one takes its place, once.
+		again, late := file(3, "a", "A"), file(4, "a", "A")
+		write(again, late)
+		if now, err := finish(map[string]string{"a": a.Object}, again); err != nil || len(now) != 1 || now[0].Object != again.Object {
+			t.Fatalf("%+v %v", now, err)
+		}
+		if now, err := finish(map[string]string{"a": a.Object}, late); err != nil || now[0].Object != again.Object {
+			t.Fatalf("%+v %v", now, err) // another was quicker
+		}
+		if s := states(t, st); s != "1:deleting 2:live 3:live 4:writing" {
+			t.Fatal(s)
+		}
+		// With other contents nothing is replaced.
+		other := file(5, "a", "X")
+		write(other)
+		if _, err := finish(map[string]string{"a": again.Object}, other); !errors.Is(err, store.ErrAttachmentExists) {
+			t.Fatal(err)
+		}
+		// An upload that failed, or that nobody knows the end of: only what is still
+		// being written goes.
+		noErr(t, store.AttachmentsUnwritten(ctx, q, []string{again.Object, late.Object, other.Object}, attT0))
+		if s := states(t, st); s != "1:deleting 2:live 3:live 4:deleting 5:deleting" {
+			t.Fatal(s)
+		}
+		// Each place has its own due files.
+		addFiles(t, st, "S1", file(6, "a", "A"))
+		noErr(t, store.RemoveAttachments(ctx, q, "S1", []string{object(6)}, "", "R", attT0.Add(-60*24*time.Hour)))
+		if due, err := store.DueAttachments(ctx, q, disk, attT0.Add(time.Hour), 10); err != nil || len(due) != 3 {
+			t.Fatalf("%+v %v", due, err)
+		}
+		if n, err := store.AttachmentDeletesOwed(ctx, q, disk); err != nil || n != 3 {
+			t.Fatal(n, err)
+		}
+		if at, ok, err := store.NextAttachmentDue(ctx, q, disk); err != nil || !ok || !at.Equal(attT0) {
+			t.Fatal(at, ok, err)
+		}
+
+		// The undo of the very file that was looked at.
+		noErr(t, store.RemoveAttachments(ctx, q, "D1", []string{b.Object}, "Bo", "R1", attT0))
+		rs, err := store.FindRemoved(ctx, q, "D1", []store.AttachmentUndo{{Path: "b"}})
+		if err != nil || len(rs) != 1 || rs[0].Object != b.Object {
+			t.Fatalf("%+v %v", rs, err)
+		}
+		if _, err := store.RestoreAttachments(ctx, q, "D1", []store.AttachmentUndo{{Path: "b", Object: object(77)}}); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+
+		// A purge takes the files, and leaves what is being written to its time.
+		write(file(7, "z", "Z"))
+		if _, err := store.PurgeAttachments(ctx, q, "D1", attT0); !errors.Is(err, store.ErrAttachmentState) {
+			t.Fatalf("the files of a space that is there were purged: %v", err)
+		}
+		_, err = q.Exec(ctx, `DELETE FROM spaces WHERE id = 'D1'`)
+		noErr(t, err)
+		if n, err := store.PurgeAttachments(ctx, q, "D1", attT0); err != nil || n != 2 {
+			t.Fatal(n, err)
+		}
+		if s := states(t, st); s != "1:deleting 2:deleting 3:deleting 4:deleting 5:deleting 6:removed 7:writing" {
+			t.Fatal(s)
+		}
+		if _, err := finish(nil, file(7, "z", "Z")); !errors.Is(err, store.ErrPlaceLeft) {
+			t.Fatal(err)
+		}
+	})
+}
+
+// The folder of the files is recorded once.
+func TestTheDatabaseHasOneFolderOfAttachments(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		if _, err := store.AttachmentStoreID(ctx, q); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+		if on, err := store.AnyOnDisk(ctx, q); err != nil || on {
+			t.Fatal(on, err)
+		}
+		for range 2 {
+			for _, id := range []string{"one", "two"} {
+				if now, err := store.SetAttachmentStoreID(ctx, q, id); err != nil || now != "one" {
+					t.Fatal(now, err)
+				}
+			}
 		}
 	})
 }
@@ -305,8 +432,8 @@ func TestWhatThisVersionDoesNotServeIsNoAnswer(t *testing.T) {
 			t.Fatal("a space that leaves out where its attachments are")
 		}
 		noErr(t, store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsDisk, attT0))
-		if _, err := store.GetSpaceBucket(ctx, q, "S1"); !errors.Is(err, store.ErrPlaceUnknown) {
-			t.Fatal(err)
+		if _, err := store.GetSpaceBucket(ctx, q, "S1"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err) // it has nothing to do with the bucket
 		}
 		if err := store.PlaceSpaceBucket(ctx, q, "S1"); !errors.Is(err, store.ErrPlaceUnknown) {
 			t.Fatal(err)
@@ -419,8 +546,8 @@ func TestTheStatementsOnAttachmentsUseTheirIndexes(t *testing.T) {
 		err := st.Tx(ctx, func(q store.Q) error {
 			e.Q = q
 			f := []store.Attachment{file(1, "x", "X")}
-			noErr(t, store.WriteBucketAttachments(ctx, e, "S001", f, attT0))
-			_, err := store.FinishBucketAttachments(ctx, e, "S001", f)
+			noErr(t, store.WriteAttachments(ctx, e, "S001", store.AttachmentsBucket, f, attT0))
+			_, err := store.FinishAttachments(ctx, e, "S001", store.AttachmentsBucket, f, nil, attT0)
 			noErr(t, err)
 			noErr(t, store.RemoveAttachments(ctx, e, "S001", []string{object(1)}, "", "R", attT0))
 			_, err = store.RemovedAttachments(ctx, e, "S001", attT0)
@@ -429,17 +556,18 @@ func TestTheStatementsOnAttachmentsUseTheirIndexes(t *testing.T) {
 			noErr(t, err)
 			_, err = store.SpaceAttachmentBytes(ctx, e, "S001")
 			noErr(t, err)
-			_, err = store.DueBucketAttachments(ctx, e, attT0, 100)
+			_, err = store.DueAttachments(ctx, e, store.AttachmentsBucket, attT0, 100)
 			noErr(t, err)
-			_, _, err = store.NextAttachmentDue(ctx, e)
+			_, _, err = store.NextAttachmentDue(ctx, e, store.AttachmentsBucket)
 			noErr(t, err)
-			_, err = store.BucketDeletesOwed(ctx, e)
+			_, err = store.AttachmentDeletesOwed(ctx, e, store.AttachmentsBucket)
 			noErr(t, err)
 			_, err = store.BucketHeld(ctx, e)
 			noErr(t, err)
 			noErr(t, store.PutOffAttachment(ctx, e, object(1), attT0))
 			noErr(t, store.AttachmentDeleteFailed(ctx, e, object(1), "", attT0))
 			noErr(t, store.AttachmentGone(ctx, e, object(1)))
+			noErr(t, store.AttachmentsGone(ctx, e, []string{object(1), object(2)}))
 			live, err := store.LiveAttachments(ctx, e, "S002")
 			noErr(t, err)
 			had := map[string]bool{}
@@ -447,6 +575,22 @@ func TestTheStatementsOnAttachmentsUseTheirIndexes(t *testing.T) {
 				had[a.Object] = true
 			}
 			noErr(t, store.LeaveBucket(ctx, e, "S002", had, attT0))
+			for _, place := range []string{store.AttachmentsBucket, store.AttachmentsDisk} {
+				_, err = store.DueAttachments(ctx, e, place, attT0, 100)
+				noErr(t, err)
+				_, _, err = store.NextAttachmentDue(ctx, e, place)
+				noErr(t, err)
+				_, err = store.AttachmentDeletesOwed(ctx, e, place)
+				noErr(t, err)
+			}
+			noErr(t, store.AttachmentsUnwritten(ctx, e, []string{object(1), object(2)}, attT0))
+			_, err = store.HasDiskAttachments(ctx, e, "S001")
+			noErr(t, err)
+			if _, err = store.AttachmentAt(ctx, e, "S001", "nowhere"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatal(err)
+			}
+			_, err = store.PurgeAttachments(ctx, e, "S999", attT0)
+			noErr(t, err)
 			return nil
 		})
 		noErr(t, err)

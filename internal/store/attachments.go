@@ -15,8 +15,8 @@ package store
 // object, however late, is never done to another file. A purge, and a space that
 // left the place, take live rows to deleting too.
 //
-// The states and the places are written into the statements as words: as
-// parameters neither database uses the partial indexes.
+// The states and the places are written into the statements as words (placeWord):
+// as parameters neither database uses the partial indexes.
 
 import (
 	"context"
@@ -62,6 +62,17 @@ var (
 	// ErrAttachmentState: a file was not in the state the step starts from.
 	ErrAttachmentState = errors.New("the attachment is not in the state it was taken for")
 )
+
+// placeWord is the place as a literal for a statement.
+func placeWord(place string) string {
+	switch place {
+	case AttachmentsDisk:
+		return `'disk'`
+	case AttachmentsBucket:
+		return `'bucket'`
+	}
+	panic("store: no attachment file is kept in " + place)
+}
 
 // SpaceAttachments is where the space keeps its attachments, as the row says it;
 // ErrNotFound when there is no such space.
@@ -117,8 +128,8 @@ type SpaceBucket struct {
 func (b *SpaceBucket) Active() bool { return b.Used != AssetsBack }
 
 // GetSpaceBucket returns what the space's row says of the bucket: ErrNotFound for
-// a space that is not in it and did not leave it, ErrPlaceUnknown for a word that
-// is not one this build serves.
+// a space that is not in it and did not leave it, or that keeps its attachments on
+// the server's disk; ErrPlaceUnknown for a word that is not one this build serves.
 func GetSpaceBucket(ctx context.Context, q Q, spaceID string) (*SpaceBucket, error) {
 	b := SpaceBucket{SpaceID: spaceID}
 	var place string
@@ -139,6 +150,8 @@ func GetSpaceBucket(ctx context.Context, q Q, spaceID string) (*SpaceBucket, err
 		if b.Used == AssetsBack {
 			return &b, nil
 		}
+		return nil, ErrNotFound
+	case AttachmentsDisk:
 		return nil, ErrNotFound
 	}
 	return nil, fmt.Errorf("%w (%q)", ErrPlaceUnknown, place)
@@ -169,7 +182,7 @@ func UnplaceSpaceBucket(ctx context.Context, q Q, spaceID string, before *SpaceB
 		before = &SpaceBucket{}
 	}
 	return atomically(ctx, q, func(q Q) error {
-		if err := inBucket(ctx, q, spaceID); err != nil {
+		if err := inPlace(ctx, q, spaceID, AttachmentsBucket); err != nil {
 			return err
 		}
 		live, err := LiveAttachments(ctx, q, spaceID)
@@ -209,7 +222,7 @@ func SetBucketMoveJob(ctx context.Context, q Q, spaceID, jobID string) error {
 // there is another one, nothing is done (ErrAttachmentState).
 func LeaveBucket(ctx context.Context, q Q, spaceID string, had map[string]bool, now time.Time) error {
 	return atomically(ctx, q, func(q Q) error {
-		if err := inBucket(ctx, q, spaceID); err != nil {
+		if err := inPlace(ctx, q, spaceID, AttachmentsBucket); err != nil {
 			return err
 		}
 		live, err := LiveAttachments(ctx, q, spaceID)
@@ -228,20 +241,20 @@ func LeaveBucket(ctx context.Context, q Q, spaceID string, had map[string]bool, 
 	})
 }
 
-// inBucket takes the space's row for the rest of the transaction and checks that
-// its attachments are in the bucket; ErrPlaceLeft when they are not.
-func inBucket(ctx context.Context, q Q, spaceID string) error {
+// inPlace takes the space's row for the rest of the transaction and checks that
+// its attachments are in place; ErrPlaceLeft when they are not.
+func inPlace(ctx context.Context, q Q, spaceID, place string) error {
 	if err := LockSpace(ctx, q, spaceID); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return ErrPlaceLeft
 		}
 		return err
 	}
-	place, err := SpaceAttachments(ctx, q, spaceID)
+	at, err := SpaceAttachments(ctx, q, spaceID)
 	if err != nil {
 		return err
 	}
-	if place != AttachmentsBucket {
+	if at != place {
 		return ErrPlaceLeft
 	}
 	return nil
@@ -289,22 +302,51 @@ type Attachment struct {
 
 // LiveAttachments lists the space's attachments, by path.
 func LiveAttachments(ctx context.Context, q Q, spaceID string) ([]Attachment, error) {
+	var out []Attachment
+	err := EachLiveAttachment(ctx, q, spaceID, func(a Attachment) { out = append(out, a) })
+	return out, err
+}
+
+// EachLiveAttachment calls fn for each of the space's attachments, by path. fn uses
+// no database.
+func EachLiveAttachment(ctx context.Context, q Q, spaceID string, fn func(Attachment)) error {
 	rows, err := q.Query(ctx, `SELECT object_id, path, bytes, blob_id, sha256, created FROM attachments WHERE space_id = ? AND state = 'live' ORDER BY path`, spaceID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var out []Attachment
 	for rows.Next() {
 		a := Attachment{SpaceID: spaceID}
 		var created int64
 		if err := rows.Scan(&a.Object, &a.Path, &a.Bytes, &a.BlobID, &a.SHA256, &created); err != nil {
-			return nil, err
+			return err
 		}
 		a.Created = fromMS(created)
-		out = append(out, a)
+		fn(a)
 	}
-	return out, rows.Err()
+	return rows.Err()
+}
+
+// AttachmentAt is the space's attachment at a path, asked of the table for one file:
+// ErrNotFound when there is none.
+func AttachmentAt(ctx context.Context, q Q, spaceID, path string) (*Attachment, error) {
+	there, err := liveAt(ctx, q, spaceID, []string{path})
+	if err != nil {
+		return nil, err
+	}
+	a, ok := there[path]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &a, nil
+}
+
+// HasDiskAttachments reports whether the space has an attachment on the server's disk,
+// also one in the recycle bin, whose own row is gone.
+func HasDiskAttachments(ctx context.Context, q Q, spaceID string) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM attachments WHERE space_id = ? AND state = 'live' AND place = 'disk' LIMIT 1) a`, spaceID).Scan(&n)
+	return n > 0, err
 }
 
 // SpaceAttachmentBytes is what the space's attachments weigh, from the rows.
@@ -314,12 +356,13 @@ func SpaceAttachmentBytes(ctx context.Context, q Q, spaceID string) (int64, erro
 	return n, err
 }
 
-// WriteBucketAttachments makes the rows of files that are about to be written to
-// the bucket; ErrPlaceLeft when the space does not keep its attachments there.
-func WriteBucketAttachments(ctx context.Context, q Q, spaceID string, files []Attachment, now time.Time) error {
+// WriteAttachments makes the rows of files that are about to be written to place;
+// ErrPlaceLeft when the space does not keep its attachments there.
+func WriteAttachments(ctx context.Context, q Q, spaceID, place string, files []Attachment, now time.Time) error {
+	word := placeWord(place)
 	return atomically(ctx, q, func(q Q) error {
-		place, err := SpaceAttachments(ctx, q, spaceID)
-		if errors.Is(err, ErrNotFound) || err == nil && place != AttachmentsBucket {
+		at, err := SpaceAttachments(ctx, q, spaceID)
+		if errors.Is(err, ErrNotFound) || err == nil && at != place {
 			return ErrPlaceLeft
 		}
 		if err != nil {
@@ -334,7 +377,7 @@ func WriteBucketAttachments(ctx context.Context, q Q, spaceID string, files []At
 				if i > 0 {
 					stmt += `, `
 				}
-				stmt += `(?, ?, ?, 'bucket', 'writing', ?, ?, '', ?, ?)`
+				stmt += `(?, ?, ?, ` + word + `, 'writing', ?, ?, '', ?, ?)`
 				args = append(args, f.Object, spaceID, f.Path, f.Bytes, f.BlobID, ms(now), due)
 			}
 			if _, err := q.Exec(ctx, stmt, args...); err != nil {
@@ -346,17 +389,20 @@ func WriteBucketAttachments(ctx context.Context, q Q, spaceID string, files []At
 	})
 }
 
-// FinishBucketAttachments makes files that were written (whole, and checked) the
+// FinishAttachments makes files that were written (whole, and checked) the
 // space's attachments, all or none. Another upload may have put a file at one of
 // the paths meanwhile: with the same contents that one stays and is in there, and
 // the file written here is left to the sweeper; with others nothing is done
-// (ErrAttachmentExists). ErrPlaceLeft when the space has left the bucket,
+// (ErrAttachmentExists). ErrPlaceLeft when the space has left the place,
 // ErrAttachmentState when a row was given up. now are the live files at the paths
 // afterwards.
-func FinishBucketAttachments(ctx context.Context, q Q, spaceID string, files []Attachment) (now []Attachment, err error) {
+//
+// instead has the objects, by path, whose file is lost: one that is still at its path
+// gives it to the new file with the same contents, and is deleted (at).
+func FinishAttachments(ctx context.Context, q Q, spaceID, place string, files []Attachment, instead map[string]string, at time.Time) (now []Attachment, err error) {
 	err = atomically(ctx, q, func(q Q) error {
 		now = nil
-		if err := inBucket(ctx, q, spaceID); err != nil {
+		if err := inPlace(ctx, q, spaceID, place); err != nil {
 			return err
 		}
 		paths := make([]string, len(files))
@@ -372,8 +418,13 @@ func FinishBucketAttachments(ctx context.Context, q Q, spaceID string, files []A
 				if cur.BlobID != f.BlobID {
 					return ErrAttachmentExists
 				}
-				now = append(now, cur)
-				continue
+				if cur.Object != instead[f.Path] {
+					now = append(now, cur)
+					continue
+				}
+				if err := stepped(q.Exec(ctx, `UPDATE attachments SET state = 'deleting', due = ?, tries = 0, last_error = '' WHERE object_id = ? AND state = 'live'`, ms(at), cur.Object)); err != nil {
+					return err
+				}
 			}
 			err := stepped(q.Exec(ctx, `UPDATE attachments SET state = 'live', sha256 = ?, due = 0 WHERE object_id = ? AND space_id = ? AND state = 'writing'`, f.SHA256, f.Object, spaceID))
 			if IsUnique(err) {
@@ -384,12 +435,31 @@ func FinishBucketAttachments(ctx context.Context, q Q, spaceID string, files []A
 			}
 			now = append(now, f)
 		}
+		if place != AttachmentsBucket {
+			return nil
+		}
 		return MarkBucketUsed(ctx, q, spaceID)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return now, nil
+}
+
+// AttachmentsUnwritten gives up files whose upload failed, to be deleted now: only
+// rows that still say writing, so it is right also when it is not known whether the
+// upload was finished.
+func AttachmentsUnwritten(ctx context.Context, q Q, objects []string, now time.Time) error {
+	return atomically(ctx, q, func(q Q) error {
+		for len(objects) > 0 {
+			n := min(len(objects), attachmentBatch)
+			if _, err := q.Exec(ctx, `UPDATE attachments SET state = 'deleting', due = ?, tries = 0, last_error = '' WHERE state = 'writing' AND object_id IN (`+placeholders(n)+`)`, withStrings([]any{ms(now)}, objects[:n])...); err != nil {
+				return err
+			}
+			objects = objects[n:]
+		}
+		return nil
+	})
 }
 
 // liveAt are the live files at these paths.
@@ -490,8 +560,26 @@ func RemovedAttachments(ctx context.Context, q Q, spaceID string, since time.Tim
 }
 
 // AttachmentUndo names a removed file: the one removal took from the path, or
-// with no removal the one removed last.
-type AttachmentUndo struct{ Path, Removal string }
+// with no removal the one removed last; with an Object that one and no other.
+type AttachmentUndo struct{ Path, Removal, Object string }
+
+// FindRemoved is the removed file each of undo names, in order: ErrNotFound when one
+// is not among the removed.
+func FindRemoved(ctx context.Context, q Q, spaceID string, undo []AttachmentUndo) ([]RemovedAttachment, error) {
+	out := make([]RemovedAttachment, 0, len(undo))
+	for _, u := range undo {
+		r, err := scanRemoved(q.QueryRow(ctx, `SELECT `+removedCols+` FROM attachments WHERE space_id = ? AND state = 'removed' AND path = ? AND (? = '' OR removal = ?) AND (? = '' OR object_id = ?)
+			ORDER BY removed_at DESC, object_id LIMIT 1`, spaceID, u.Path, u.Removal, u.Removal, u.Object, u.Object), spaceID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
 
 // RestoreAttachments brings removed files back, all or none: ErrNotFound when one
 // is not among the removed, ErrAttachmentExists when there is a file at its path
@@ -500,14 +588,11 @@ func RestoreAttachments(ctx context.Context, q Q, spaceID string, undo []Attachm
 	err = atomically(ctx, q, func(q Q) error {
 		back = nil
 		for _, u := range undo {
-			r, err := scanRemoved(q.QueryRow(ctx, `SELECT `+removedCols+` FROM attachments WHERE space_id = ? AND state = 'removed' AND path = ? AND (? = '' OR removal = ?)
-				ORDER BY removed_at DESC, object_id LIMIT 1`, spaceID, u.Path, u.Removal, u.Removal), spaceID)
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
+			rs, err := FindRemoved(ctx, q, spaceID, []AttachmentUndo{u})
 			if err != nil {
 				return err
 			}
+			r := rs[0]
 			err = stepped(q.Exec(ctx, `UPDATE attachments SET state = 'live', removed_at = 0, removed_by = '', removal = '', due = 0 WHERE object_id = ? AND state = 'removed'`, r.Object))
 			switch {
 			case IsUnique(err):
@@ -529,19 +614,35 @@ func RestoreAttachments(ctx context.Context, q Q, spaceID string, undo []Attachm
 
 // --- deleting ---------------------------------------------------------------------------
 
-// PurgeBucketAttachments gives up everything a purged space has in the bucket. It
-// refuses while there is such a space (ErrAttachmentState). It reports how many
-// files that are.
-func PurgeBucketAttachments(ctx context.Context, q Q, spaceID string, now time.Time) (int, error) {
-	n := 0
+// PurgeAttachments gives up every file a purged space has, wherever it is. It refuses
+// while there is such a space (ErrAttachmentState). It reports how many files that
+// are. What was being written to the disk is left to its time: nothing makes it an
+// attachment any more, and no index leads to the rows of one space there.
+func PurgeAttachments(ctx context.Context, q Q, spaceID string, now time.Time) (int64, error) {
+	var n int64
 	err := atomically(ctx, q, func(q Q) error {
+		n = 0
 		if _, err := SpaceAttachments(ctx, q, spaceID); !errors.Is(err, ErrNotFound) {
 			return errors.Join(err, ErrAttachmentState)
 		}
 		if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE place = 'bucket' AND space_id = ?`, spaceID).Scan(&n); err != nil {
 			return err
 		}
-		return giveUpBucketObjects(ctx, q, spaceID, now)
+		if err := giveUpBucketObjects(ctx, q, spaceID, now); err != nil {
+			return err
+		}
+		for _, from := range []string{`state = 'live'`, `state = 'removed'`} {
+			res, err := q.Exec(ctx, `UPDATE attachments SET state = 'deleting', tries = 0, last_error = '', due = ? WHERE space_id = ? AND `+from+` AND place = 'disk'`, ms(now), spaceID)
+			if err != nil {
+				return err
+			}
+			k, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			n += k
+		}
+		return nil
 	})
 	return n, err
 }
@@ -561,10 +662,10 @@ type DueAttachment struct {
 	Tries                  int
 }
 
-// DueBucketAttachments returns up to limit files in the bucket whose time has
-// come, the longest due first.
-func DueBucketAttachments(ctx context.Context, q Q, now time.Time, limit int) ([]DueAttachment, error) {
-	rows, err := q.Query(ctx, `SELECT object_id, space_id, state, tries FROM attachments WHERE state <> 'live' AND due <= ? AND place = 'bucket' ORDER BY due LIMIT ?`, ms(now), limit)
+// DueAttachments returns up to limit files in place whose time has come, the longest
+// due first.
+func DueAttachments(ctx context.Context, q Q, place string, now time.Time, limit int) ([]DueAttachment, error) {
+	rows, err := q.Query(ctx, `SELECT object_id, space_id, state, tries FROM attachments WHERE state <> 'live' AND due <= ? AND place = `+placeWord(place)+` ORDER BY due LIMIT ?`, ms(now), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -608,24 +709,37 @@ func AttachmentGone(ctx context.Context, q Q, object string) error {
 	return err
 }
 
+// AttachmentsGone is AttachmentGone for many files.
+func AttachmentsGone(ctx context.Context, q Q, objects []string) error {
+	for len(objects) > 0 {
+		n := min(len(objects), attachmentBatch)
+		if _, err := q.Exec(ctx, `DELETE FROM attachments WHERE state = 'deleting' AND object_id IN (`+placeholders(n)+`)`, withStrings(nil, objects[:n])...); err != nil {
+			return err
+		}
+		objects = objects[n:]
+	}
+	return nil
+}
+
 // AttachmentDeleteFailed records a delete that failed: it is due again at next.
 func AttachmentDeleteFailed(ctx context.Context, q Q, object, reason string, next time.Time) error {
 	_, err := q.Exec(ctx, `UPDATE attachments SET tries = tries + 1, last_error = ?, due = ? WHERE object_id = ? AND state = 'deleting'`, reason, ms(next), object)
 	return err
 }
 
-// BucketDeletesOwed counts the files in the bucket that are given up and not
-// deleted yet.
-func BucketDeletesOwed(ctx context.Context, q Q) (int, error) {
+// AttachmentDeletesOwed counts the files in place that are given up and not deleted
+// yet.
+func AttachmentDeletesOwed(ctx context.Context, q Q, place string) (int, error) {
 	var n int
-	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE state <> 'live' AND state = 'deleting' AND place = 'bucket'`).Scan(&n)
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE state <> 'live' AND state = 'deleting' AND place = `+placeWord(place)).Scan(&n)
 	return n, err
 }
 
-// NextAttachmentDue is when the sweeper has something to do next (false: nothing).
-func NextAttachmentDue(ctx context.Context, q Q) (time.Time, bool, error) {
+// NextAttachmentDue is when the sweeper has something to do next in place (false:
+// nothing).
+func NextAttachmentDue(ctx context.Context, q Q, place string) (time.Time, bool, error) {
 	var at int64
-	err := q.QueryRow(ctx, `SELECT due FROM attachments WHERE state <> 'live' AND place = 'bucket' ORDER BY due LIMIT 1`).Scan(&at)
+	err := q.QueryRow(ctx, `SELECT due FROM attachments WHERE state <> 'live' AND place = `+placeWord(place)+` ORDER BY due LIMIT 1`).Scan(&at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
@@ -675,4 +789,33 @@ func SweepRound(ctx context.Context, q Q, now time.Time) (hold time.Time, jumped
 		return err
 	})
 	return hold, jumped, err
+}
+
+// --- the folder on the server's disk ------------------------------------------------------
+
+// AttachmentStoreID is the id of the folder the files on the server's disk are in;
+// ErrNotFound while there is none.
+func AttachmentStoreID(ctx context.Context, q Q) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `SELECT store_id FROM attachment_store WHERE id = 1`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
+
+// SetAttachmentStoreID records the folder that was made. The answer is the id the
+// database has now: another one when a folder was recorded before.
+func SetAttachmentStoreID(ctx context.Context, q Q, id string) (now string, err error) {
+	if _, err := q.Exec(ctx, `INSERT INTO attachment_store(id, store_id) VALUES (1, ?) ON CONFLICT (id) DO NOTHING`, id); err != nil {
+		return "", err
+	}
+	return AttachmentStoreID(ctx, q)
+}
+
+// AnyOnDisk reports whether a row says that a file is on the server's disk.
+func AnyOnDisk(ctx context.Context, q Q) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM attachments WHERE place = 'disk' LIMIT 1) a`).Scan(&n)
+	return n > 0, err
 }
