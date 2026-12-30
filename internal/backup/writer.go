@@ -20,7 +20,8 @@ import (
 	"time"
 )
 
-// FormatVersion is the version of the backup's format.
+// FormatVersion is the version of the backup's format. The database has a version of its
+// own (Header.Schema): a change of a table is none of the format.
 const FormatVersion = 1
 
 // Names of the two entries that carry the description.
@@ -36,7 +37,8 @@ type Header struct {
 	Petalbook string `json:"petalbook"` // the version of the program that wrote it
 	Created   string `json:"created"`
 	DB        string `json:"db"`       // sqlite or postgres: what the dump was read from
-	Baseline  string `json:"baseline"` // the schema baseline of the state database
+	Baseline  string `json:"baseline"` // the hash of the state database's schema
+	Schema    int    `json:"schema"`   // and its number (internal/store/upgrade)
 	Mode      string `json:"mode"`     // live or offline
 }
 

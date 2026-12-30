@@ -60,6 +60,12 @@ type serveConfig struct {
 	// profile is --profile: the site values to seed when the database is empty.
 	profile   string
 	publicURL string
+	// upgradeCopy is --upgrade-copy, whether a copy of the database is kept before it is
+	// upgraded; upgradeCopies is where (openStore).
+	upgradeCopy   bool
+	upgradeCopies string
+	// schema is that of a later build (tests).
+	schema *store.Schema
 	// web is the web app to serve in place of the one built in (tests).
 	web fs.FS
 	// publishURL is --publish-url: the address that serves public pages alone.
@@ -166,7 +172,13 @@ DATA/secret.key (made on first use) or in PETALBOOK_SECRET_KEY, and are passed t
 git through its environment, never on a command line or in a log.
 
 --database is a SQLite file path or a postgres:// URL; as it may contain a
-password, prefer PETALBOOK_DATABASE and note that the URL is never logged.`,
+password, prefer PETALBOOK_DATABASE and note that the URL is never logged.
+
+A new version upgrades the state database of an earlier one before it serves:
+wholly or not at all, whatever stops it. It first keeps a copy, for going back, in
+DIR/before-upgrade (single-user mode: in the state directory), and does not start
+when the disk has no room for that; --upgrade-copy=false makes none. A database of
+a newer version is refused and left as it is.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c.nameSet = cmd.Flags().Changed("name")
@@ -186,6 +198,7 @@ password, prefer PETALBOOK_DATABASE and note that the URL is never logged.`,
 	f.StringVar(&c.data, "data", "", "accounts mode: data directory (created if missing)")
 	f.StringVar(&c.listen, "listen", "127.0.0.1:8080", "address to listen on")
 	f.StringVar(&c.database, "database", "", "state database: a SQLite file path or a postgres:// URL (default: DATA/petalbook.db, or state.db in the state directory)")
+	f.BoolVar(&c.upgradeCopy, "upgrade-copy", true, "keep a copy of the state database, for 30 days, before a new version upgrades it; without it, have a backup of your own")
 	f.StringVar(&c.profile, "profile", "", "accounts mode: site defaults to seed on the first start, when the database is empty ("+strings.Join(settings.ProfileNames(), " or ")+"); later starts ignore the same profile and refuse a different one")
 	f.StringVar(&c.publicURL, "public-url", "", "accounts mode: the address people use, e.g. https://notes.example.com (decides whether cookies are Secure, and is accepted as the server's own origin; required for providers)")
 	f.StringVar(&c.publishURL, "publish-url", "", "accounts mode: serve public pages only on this host, e.g. https://pub.example.com (the app's host then sends /p/ there, and the app's cookies never go with a public page; needs --public-url)")
@@ -425,6 +438,37 @@ func hasPublicHost(publicURL string) bool {
 	return host != "localhost" && !strings.HasSuffix(host, ".localhost")
 }
 
+// openStore opens the state database for a server, which holds the lock of its
+// directory: this is where a database of an earlier version is upgraded. copies is where
+// a copy of it as it was is kept.
+func (c *serveConfig) openStore(ctx context.Context, target, copies string) (*store.Store, error) {
+	c.upgradeCopies = copies
+	o := store.UpgradeOptions{Free: api.DiskFree, Logger: c.logger}
+	if c.upgradeCopy {
+		o.CopyDir = copies
+	}
+	schema := c.schema
+	if schema == nil {
+		schema = store.ThisSchema()
+	}
+	return schema.Open(ctx, target, &o)
+}
+
+// removeOldCopies removes the copies of the database from before an upgrade when their
+// time is over, now and every day.
+func (c *serveConfig) removeOldCopies(ctx context.Context, st *store.Store) {
+	for {
+		if err := st.RemoveOldCopies(c.upgradeCopies, time.Now()); err != nil && c.logger != nil {
+			c.logger.Warn("an old copy of the database from before an upgrade could not be removed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(24 * time.Hour):
+		}
+	}
+}
+
 // runServe runs until ctx is cancelled, then stops accepting requests, waits
 // for those in flight, stops the draft sweeper, and flushes the committers so
 // nothing is left uncommitted. Drafts that are not yet applied stay in the
@@ -539,7 +583,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		if target == "" {
 			target = filepath.Join(c.data, "petalbook.db")
 		}
-		if st, err = store.Open(ctx, target); err != nil {
+		if st, err = c.openStore(ctx, target, filepath.Join(c.data, backup.UpgradeCopies)); err != nil {
 			return err
 		}
 		// Before anything writes a site value: the database must still be empty.
@@ -625,7 +669,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		if target == "" {
 			target = filepath.Join(sp.StateDir(), "state.db")
 		}
-		if st, err = store.Open(ctx, target); err != nil {
+		if st, err = c.openStore(ctx, target, filepath.Join(sp.StateDir(), backup.UpgradeCopies)); err != nil {
 			return err
 		}
 		if mgr, err = spaces.NewSingle(ctx, st, sp, log); err != nil {
@@ -760,6 +804,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	}
 	runReleased(drf.Run) // the drafts of a backup are all due: they would be saved, and pushed, over what came after them
 	run(tokenSvc.Run)
+	run(func(ctx context.Context) { c.removeOldCopies(ctx, st) })
 	if oauthSvc != nil {
 		run(oauthSvc.Run)
 	}

@@ -2,13 +2,11 @@ package backup
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -237,7 +235,7 @@ func (b *builder) run(ctx context.Context, sink io.Writer) (*Manifest, error) {
 	}
 	defer src.release()
 	b.m.Header = Header{Format: FormatVersion, Petalbook: b.o.Version, Created: b.started.UTC().Format(time.RFC3339),
-		DB: string(snap.Dialect()), Baseline: snap.Baseline(), Mode: b.mode}
+		DB: string(snap.Dialect()), Baseline: snap.Baseline(), Schema: snap.Version(), Mode: b.mode}
 	if err := b.z.putJSON(HeaderName, b.m.Header); err != nil {
 		snap.Close()
 		return nil, err
@@ -477,25 +475,6 @@ func (b *builder) putTree(ctx context.Context, dir string) error {
 		}
 		return b.putFile(ctx, "files/"+filepath.ToSlash(rel), p)
 	})
-}
-
-func vacuumInto(src, dst string) error {
-	q := url.Values{}
-	q.Set("mode", "ro")
-	q.Add("_pragma", "busy_timeout(10000)")
-	abs, err := filepath.Abs(src)
-	if err != nil {
-		return err
-	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`VACUUM INTO '` + strings.ReplaceAll(dst, `'`, `''`) + `'`)
-	return err
 }
 
 // reportEvery starts the progress lines and returns what stops them.
