@@ -599,7 +599,7 @@ func (r *connectRun) connect(ctx context.Context) (*RemoteView, error) {
 		return nil, m.plainConnectError(id, asConnectFailure(err))
 	}
 	// Before anything is pushed there or fetched from there.
-	if _, err := m.requireFilter(ctx, r.params.Tenant, &attempt.row, m.credentialAt(id, &attempt.row, hosts)); err != nil {
+	if _, err := m.requireFilter(ctx, r.params.Tenant, attempt.old, &attempt.row, m.credentialAt(id, &attempt.row, hosts)); err != nil {
 		return nil, m.plainConnectError(id, asConnectFailure(err))
 	}
 	if err := r.progressed(ctx, sp, tip); err != nil {

@@ -140,3 +140,36 @@ func TestASpaceConnectedAlreadyGoesOnWhenThePolicyTurns(t *testing.T) {
 		h2.Release()
 	})
 }
+
+// Refusing is for a new connection: the settings of one that is there may still
+// be changed on its host, and after a disconnect it is new again.
+func TestAConnectionThatIsThereMayBeChangedOnItsHost(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := remoteManager(t, st)
+		partialPolicy(t, st, "allow")
+		cannot := bare(t)
+		seedRemote(t, cannot, 2)
+		in, h := f.connected("Old", cannot)
+		defer h.Release()
+		partialPolicy(t, st, "refuse")
+		req := tokenReq(cannot)
+		req.Token, req.Branch = "another", "drafts"
+		if _, err := f.m.Connect(ctx, h, req); err != nil {
+			t.Fatalf("new credentials and branch: %v", err)
+		}
+		row, err := store.GetRemote(ctx, st.Q(), in.ID, store.RoleContent)
+		if err != nil || row.Branch != "drafts" || !row.Connected() {
+			t.Fatalf("%+v %v", row, err)
+		}
+		// Another host is a new connection.
+		_, err = f.m.Connect(ctx, h, tokenReq(bare(t)))
+		refusedAsPartial(t, err)
+		if err := f.m.Disconnect(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.m.Connect(ctx, h, tokenReq(cannot))
+		refusedAsPartial(t, err)
+		notConnected(t, st, in.ID)
+	})
+}

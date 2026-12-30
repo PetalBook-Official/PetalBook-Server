@@ -507,7 +507,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 			return Info{}, err
 		}
 	}
-	filtered, err := m.requireFilter(ctx, tenantID, &row, m.credential(id, &row))
+	filtered, err := m.requireFilter(ctx, tenantID, nil, &row, m.credential(id, &row))
 	if err == nil {
 		err = m.connectRemote(ctx, id, &row, !g.Create, filtered, func(ro space.RemoteOptions) error { return m.connectRetry(ctx, stg.sp, ro) })
 	}
@@ -843,7 +843,7 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		return Info{}, err
 	}
 	row := store.Remote{SpaceID: id, URL: remote.URL, Branch: branch, CredType: CredToken, Provider: store.ProviderGit, Username: user, TokenEnc: enc, State: store.RemoteOK, Updated: m.opt.Now()}
-	filtered, err := m.requireFilter(ctx, creator, &row, m.credential(id, &row))
+	filtered, err := m.requireFilter(ctx, creator, nil, &row, m.credential(id, &row))
 	if err != nil {
 		return Info{}, err
 	}

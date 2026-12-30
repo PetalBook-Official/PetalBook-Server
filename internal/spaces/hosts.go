@@ -84,13 +84,21 @@ func (m *Manager) probeHost(ctx context.Context, id string, r *store.Remote, key
 	})
 }
 
+// staysOnHost is whether url is on the host of the repository the space is
+// connected to now. storage.partial.unsupported refuses new connections; what
+// is connected may have its credentials, branch or address changed there.
+func staysOnHost(old *store.Remote, url string) bool {
+	return old != nil && old.Connected() && remotehosts.Key(url) == remotehosts.Key(old.URL)
+}
+
 // requireFilter is asked as a repository is about to be connected. Where the
 // tenant allows whole copies it does nothing and says false. Otherwise it says
 // true once the host is known to filter, asking it with cred when it has not
 // said yes or no, and refuses with PartialUnsupportedError when it does not, or
-// answers without saying. A host that cannot be asked fails as it is.
-func (m *Manager) requireFilter(ctx context.Context, tenantID string, r *store.Remote, cred gitstore.Credential) (bool, error) {
-	if m.single != nil {
+// answers without saying. A host that cannot be asked fails as it is. old is
+// the connection the space has, if any: changing it on its own host is not asked.
+func (m *Manager) requireFilter(ctx context.Context, tenantID string, old, r *store.Remote, cred gitstore.Credential) (bool, error) {
+	if m.single != nil || staysOnHost(old, r.URL) {
 		return false, nil
 	}
 	if refuses, err := m.refusesPartial(ctx, tenantID); err != nil || !refuses {

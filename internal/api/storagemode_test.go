@@ -245,13 +245,28 @@ func TestAHostThatCannotSyncPartiallyIsRefusedOnlyWhereThePolicySaysSoAndOnlyFor
 			t.Fatal(rem.raw)
 		}
 		member.do("POST", "/api/spaces/"+one+"/pages", map[string]any{"meta": map[string]any{"title": "Still here"}, "body": "x\n"}).want(t, 201, "")
+		// Its connection may be changed on the same host.
+		change := func(id, repo, branch string) result {
+			return member.do("PUT", "/api/spaces/"+id+"/remote", map[string]any{"url": f.URL + "/acme/" + repo + ".git", "branch": branch,
+				"credential": map[string]any{"type": "connection", "provider": kind, "via": "user"}})
+		}
+		change(one, "one", "drafts").want(t, 200, "")
 		// A plain address is not a provider's host: nothing is known of it, so it is not refused.
 		member.do("POST", "/api/spaces", map[string]any{"name": "Plain"}).want(t, 201, "")
 		// Allowed at the site and refused by the organisation: the same.
 		admin.putSetting("storage.partial.unsupported", "allow").want(t, 200, "")
 		connect(local).want(t, 200, "")
+		// The address too, on the same host. (A space with an attachment repository keeps its address.)
+		admin.putSetting("storage.partial.unsupported", "refuse").want(t, 200, "")
+		f.AddRepo("acme", "moved", true)
+		change(local, "moved", "main").want(t, 200, "")
+		admin.putSetting("storage.partial.unsupported", "allow").want(t, 200, "")
 		member.do("DELETE", "/api/spaces/"+local+"/remote", nil)
 		admin.do("PUT", "/api/admin/tenants/"+org+"/settings/storage.partial.unsupported", map[string]any{"value": "refuse"}).want(t, 200, "")
 		connect(local).want(t, 409, "partial_unsupported")
+		// After a disconnect the same repository is a new connection.
+		member.do("DELETE", "/api/spaces/"+one+"/remote/assets", nil).want(t, 204, "")
+		member.do("DELETE", "/api/spaces/"+one+"/remote", nil).want(t, 204, "")
+		change(one, "one", "main").want(t, 409, "partial_unsupported")
 	})
 }
