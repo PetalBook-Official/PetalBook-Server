@@ -721,6 +721,8 @@ func runServe(ctx context.Context, c serveConfig) error {
 	if svc != nil {
 		// The page's policy lets the widget of every captcha provider in force load (the site's and the organisations').
 		webOpts = append(webOpts, webui.WithCaptcha(func(r *http.Request) []string { return svc.CaptchaProviders(r.Context()) }))
+		// What the sign-in page needs is in the page: there in the first frame of a first visit.
+		webOpts = append(webOpts, webui.WithPublicData(handler.PageData))
 	}
 	web := c.web
 	if web == nil {

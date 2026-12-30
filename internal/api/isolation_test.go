@@ -293,6 +293,8 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/admin/reports/{id}/copies/{n}":           {kind: isoExempt, reason: "as the report: another organisation's is not found (reports_test.go)"},
 	"GET /api/admin/reports/{id}/copies/{n}/files/{m}": {kind: isoExempt, reason: "as the report: another organisation's is not found"},
 	// The words of the filter: the site's are the site's administrator's alone, in the site's scope.
+	"GET /api/admin/links":                      {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: sitelinks_test.go"},
+	"PUT /api/admin/links":                      {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: sitelinks_test.go"},
 	"GET /api/admin/moderation/words":           {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: words_test.go"},
 	"PATCH /api/admin/moderation/words":         {kind: isoExempt, reason: "the site's administrator alone, in no organisation's scope: words_test.go"},
 	"POST /api/feedback":                        {kind: isoExempt, reason: "writes a row for the caller and the organisation the request acts in (a member of it): feedback_test.go"},

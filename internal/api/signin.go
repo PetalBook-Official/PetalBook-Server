@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"html"
@@ -14,6 +15,7 @@ import (
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/oauth"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -124,53 +126,73 @@ func init() { routeTable = append(routeTable, signinRoutes...) }
 func (s *server) getAuthProviders(c *call) {
 	// The same providers for every tenant; ?tenant={slug} names the tenant the
 	// page is for (absent: the default tenant), and an unknown or disabled one
-	// is not found. register and forgot are what the page links to; they come
-	// with mail and registration, which are the next part of 3.3.
+	// is not found.
 	tenant, ok := s.tenantOfRequest(c, c.r.URL.Query().Get("tenant"))
 	if !ok {
 		return
 	}
-	rules, err := s.auth.Registration(c.r.Context(), tenant)
+	answer, err := s.publicAnswer(c.r.Context(), tenant, c.r.URL.Query().Has("tenant"))
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
+	writeJSON(c.w, http.StatusOK, answer)
+}
+
+// providersAnswer is what GET /api/auth/providers says, to anybody: nothing in
+// it is private or of a person, as the app's page carries it too (PageData).
+type providersAnswer struct {
+	Providers []auth.PublicProvider `json:"providers"`
+	LoginMode string                `json:"loginMode"`
+	Local     bool                  `json:"local"`
+	SSO       bool                  `json:"sso"`
+	Passkey   bool                  `json:"passkey"`
+	Register  bool                  `json:"register"`
+	Forgot    bool                  `json:"forgot"`
+	// OrgCreation: a person may register an organisation of their own.
+	OrgCreation bool `json:"orgCreation"`
+	// IdentifierFirst: the page asks for the address (or username) first,
+	// and POST /api/auth/discover says where it signs in; SSOEntry: the
+	// "Sign in with SSO" entry (/login/sso) is offered (3.6 d4).
+	IdentifierFirst bool `json:"identifierFirst"`
+	SSOEntry        bool `json:"ssoEntry"`
+	// EmailCode: the page offers signing in with a code mailed to the address
+	// (signin.emailCode on for the page's tenant, and mail enabled).
+	EmailCode bool `json:"emailCode"`
+	// Contact is where people reach the administrators (legal.contact), "" for none.
+	Contact string `json:"contact"`
+	// Links are the site's links for the pages before the app, the same for every organisation.
+	Links []settings.PublicLink `json:"links"`
+}
+
+// publicAnswer is the sign-in page's answer for a tenant; named says that the
+// address names it (?tenant=). ctx carries the organisation of the request's
+// host. Warm, it is read from memory.
+func (s *server) publicAnswer(ctx context.Context, tenant string, named bool) (providersAnswer, error) {
+	// register and forgot are what the page links to; they come with mail and
+	// registration (3.3).
+	rules, err := s.auth.Registration(ctx, tenant)
+	if err != nil {
+		return providersAnswer{}, err
+	}
 	// Without ?tenant the page is everyone's: the site's enabled providers.
 	// With it, what that tenant's people may use (3.6 d3): the social ones it
 	// allows, the site's SSO offered to it, and its own.
-	info := s.auth.PublicInfo(c.r.Context())
-	if c.r.URL.Query().Has("tenant") || hostTenantOf(c.r.Context()) != "" {
-		info = s.auth.PublicInfoFor(c.r.Context(), tenant)
+	links, err := s.settings.PublicLinks(ctx, false)
+	if err != nil {
+		return providersAnswer{}, err
 	}
-	if hostTenantOf(c.r.Context()) != "" {
+	info := s.auth.PublicInfo(ctx)
+	if named || hostTenantOf(ctx) != "" {
+		info = s.auth.PublicInfoFor(ctx, tenant)
+	}
+	if hostTenantOf(ctx) != "" {
 		// A passkey belongs to the host it was made on (its relying party is the app's host): not offered on another.
 		info.Passkey = false
 	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Providers []auth.PublicProvider `json:"providers"`
-		LoginMode string                `json:"loginMode"`
-		Local     bool                  `json:"local"`
-		SSO       bool                  `json:"sso"`
-		Passkey   bool                  `json:"passkey"`
-		Register  bool                  `json:"register"`
-		Forgot    bool                  `json:"forgot"`
-		// OrgCreation: a person may register an organisation of their own.
-		OrgCreation bool `json:"orgCreation"`
-		// IdentifierFirst: the page asks for the address (or username) first,
-		// and POST /api/auth/discover says where it signs in; SSOEntry: the
-		// "Sign in with SSO" entry (/login/sso) is offered (3.6 d4).
-		IdentifierFirst bool `json:"identifierFirst"`
-		SSOEntry        bool `json:"ssoEntry"`
-		// EmailCode: the page offers signing in with a code mailed to the address
-		// (signin.emailCode on for the page's tenant, and mail enabled).
-		EmailCode bool `json:"emailCode"`
-		// Contact is where people reach the administrators (legal.contact), "" for none.
-		Contact string `json:"contact"`
-		// HelpURL is the help center's address (legal.helpUrl), "" for none.
-		HelpURL string `json:"helpUrl"`
-	}{info.Providers, info.Mode, info.Local, info.SSO, info.Passkey, rules.PasswordOpen || s.auth.DomainJoinOpen(c.r.Context()), s.auth.MailEnabled(), s.auth.OrgCreation(c.r.Context()).Open,
-		info.IdentifierFirst, info.SSOEntry, s.auth.EmailCodeOn(c.r.Context(), tenant), s.contactFor(c.r.Context(), cmp.Or(tenant, store.DefaultTenantID)),
-		s.helpURLFor(c.r.Context(), cmp.Or(tenant, store.DefaultTenantID))})
+	return providersAnswer{info.Providers, info.Mode, info.Local, info.SSO, info.Passkey, rules.PasswordOpen || s.auth.DomainJoinOpen(ctx), s.auth.MailEnabled(), s.auth.OrgCreation(ctx).Open,
+		info.IdentifierFirst, info.SSOEntry, s.auth.EmailCodeOn(ctx, tenant), s.contactFor(ctx, cmp.Or(tenant, store.DefaultTenantID)),
+		links}, nil
 }
 
 // discoverSSO is POST /api/auth/discover {"email"}: where the domain of the
