@@ -51,6 +51,8 @@ var registered = []Kind{
 	// online source was tried. Hosts only: never an address or a value.
 	{Name: "ip_places_changed", Category: Security, Visibility: Site},
 	{Name: "ip_places_tested", Category: Security, Visibility: Site},
+	// The keys of the services that notices are pushed through changed: their names only.
+	{Name: "push_keys_changed", Category: Security, Visibility: Site},
 	{Name: "password_reset_requested", Category: Security},
 	{Name: "password_reset", Category: Security},
 	{Name: "password_set_by_admin", Sensitive: true, Category: Security},

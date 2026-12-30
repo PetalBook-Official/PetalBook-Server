@@ -32,6 +32,7 @@ import (
 	"petalbook.app/server/internal/moderation"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/pubsite"
+	"petalbook.app/server/internal/push"
 	"petalbook.app/server/internal/quota"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secret"
@@ -61,7 +62,10 @@ const authBodyLimit = 64 << 10
 // Options configures the handler.
 type Options struct {
 	// Todos is the scheduler of to-do reminders, woken when a write brings a firing forward (nil: none).
-	Todos   *todos.Scheduler
+	Todos *todos.Scheduler
+	// Push sends to closed apps and browsers (accounts mode). The caller runs its Run; one
+	// that sends nothing is made when nil.
+	Push    *push.Service
 	Version string
 	// BuildTime is when the binary was built, injected at build time
 	// (-X main.buildTime=...); empty when it was not. The admin status then
@@ -243,6 +247,8 @@ type server struct {
 	detailsGate *ratelimit.Bucket
 	// vault is the secrets of the site and of tenants.
 	vault *secrets.Service
+	// push is nil in single-user mode.
+	push *push.Service
 	// quota knows which limits apply and notices crossings (accounts mode).
 	quota *quota.Service
 	// localAccess is what the built-in user of single-user mode holds.
@@ -618,6 +624,14 @@ func New(opt Options) *Handler {
 		})
 	}
 	s.vault = secrets.Of(opt.Store, boxOf(opt))
+	if !s.single && opt.Auth != nil {
+		if s.push = opt.Push; s.push == nil {
+			s.push = push.New(push.Config{Store: opt.Store, Box: boxOf(opt), People: opt.Auth, Spaces: opt.Spaces, Log: s.log})
+		}
+		if s.announced != nil {
+			s.push.SetAnnouncements(s.announced.Items)
+		}
+	}
 	s.settings.SetDefault(settings.FilesMaxBytes, opt.MaxUpload)
 	s.bindRecycle()
 	s.bindDraftFileLimit()

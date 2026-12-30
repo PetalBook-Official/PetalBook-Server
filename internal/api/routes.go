@@ -596,8 +596,8 @@ var routeTable = []route{
 	{"DELETE", "/api/spaces/{space}/templates/{name}", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).DeleteTemplate)},
 	{"GET", "/api/notifications", signedIn.always(), false, false, false, shared((*localapi.Handlers).ListNotifications)},
 	{"GET", "/api/notifications/unread", signedIn.always(), false, false, false, shared((*localapi.Handlers).GetUnreadNotifications)},
-	{"POST", "/api/notifications/read", signedIn.always(), false, false, false, shared((*localapi.Handlers).MarkNotificationsRead)},
-	{"POST", "/api/notifications/read-all", signedIn.always(), false, false, false, shared((*localapi.Handlers).MarkAllNotificationsRead)},
+	{"POST", "/api/notifications/read", signedIn.always(), false, false, false, noticesRead(shared((*localapi.Handlers).MarkNotificationsRead))},
+	{"POST", "/api/notifications/read-all", signedIn.always(), false, false, false, noticesRead(shared((*localapi.Handlers).MarkAllNotificationsRead))},
 	{"GET", "/api/prefs", signedIn.always(), false, false, false, shared((*localapi.Handlers).GetPrefs)},
 	{"PATCH", "/api/prefs", signedIn.always(), false, false, false, shared((*localapi.Handlers).PatchPrefs)},
 
