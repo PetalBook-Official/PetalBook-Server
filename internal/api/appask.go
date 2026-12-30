@@ -37,41 +37,32 @@ type appQuestion struct {
 	expires time.Time
 }
 
-type appAskTexts struct{ lang, title, who, only, yes, no, onward string }
+// android and desktop are what the apps are called.
+type appAskTexts struct{ lang, title, who, only, yes, no, onward, android, desktop string }
 
 var (
 	appAskEn = appAskTexts{lang: locale.EnUS, title: "Continue in %s?",
 		who:  "%s on “%s” (%s) asks to continue with %s.",
 		only: "Continue only if you have just started this in the PetalBook app on this device. Otherwise, select Cancel.",
-		yes:  "Continue", no: "Cancel", onward: "One moment…"}
-	appAskZh = appAskTexts{lang: locale.ZhCN, title: "在 %s中继续？",
-		who:  "%[1]s请求在“%[2]s”（%[3]s）上使用 %[4]s 继续。",
-		only: "仅当你刚刚在此设备的 PetalBook 应用中发起此操作时，才选择“继续”；否则请选择“取消”。",
-		yes:  "继续", no: "取消", onward: "请稍候…"}
+		yes:  "Continue", no: "Cancel", onward: "One moment…", android: "PetalBook for Android", desktop: "PetalBook for desktop"}
+
+	appAskByLang = map[string]appAskTexts{locale.EnUS: appAskEn, locale.ZhCN: appAskZhCN, locale.ZhTW: appAskZhTW}
 
 	systemNames = map[string]string{"windows": "Windows", "macos": "macOS", "linux": "Linux", "android": "Android"}
 )
 
 // appName is what the app of the platform is called.
 func (t appAskTexts) appName(platform string) string {
-	switch {
-	case platform == apphost.Android && t.lang == locale.ZhCN:
-		return "PetalBook Android 版"
-	case platform == apphost.Android:
-		return "PetalBook for Android"
-	case t.lang == locale.ZhCN:
-		return "PetalBook 桌面版"
+	if platform == apphost.Android {
+		return t.android
 	}
-	return "PetalBook for desktop"
+	return t.desktop
 }
 
 func appAskTextsOf(r *http.Request) appAskTexts {
 	for _, tag := range locale.Fallback(locale.ResolveAcceptLanguage(r.Header.Get("Accept-Language")), "") {
-		switch tag {
-		case locale.ZhCN:
-			return appAskZh
-		case locale.EnUS:
-			return appAskEn
+		if t, ok := appAskByLang[tag]; ok {
+			return t
 		}
 	}
 	return appAskEn

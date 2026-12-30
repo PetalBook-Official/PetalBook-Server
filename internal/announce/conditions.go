@@ -187,7 +187,10 @@ func (c *Conditions) meetsDevice(d Device) bool {
 
 func (c *Conditions) meetsPerson(lang string, orgAdmin bool) bool {
 	return (c.Role == "" || orgAdmin) &&
-		(len(c.Langs) == 0 || lang != "" && (slices.Contains(c.Langs, lang) || slices.Contains(c.Langs, locale.ContentOf(lang))))
+		(len(c.Langs) == 0 || lang != "" && slices.ContainsFunc(c.Langs, func(l string) bool {
+			as := readAs(lang)
+			return slices.Contains(as[:], l)
+		}))
 }
 
 // Meet reports whether p, on the device p asks from, meets them.

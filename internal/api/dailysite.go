@@ -466,7 +466,7 @@ func parseLines(text, format string) ([]lineOut, error) {
 				return ""
 			}
 			// A header row, if the first row is one: text, author, source (or the Chinese names).
-			if i == 0 && slices.Contains([]string{"text", "文案", "正文", "内容"}, strings.ToLower(cell(0))) {
+			if i == 0 && slices.Contains([]string{"text", "文案", "正文", "内容", "內容", "內文", "文字"}, strings.ToLower(cell(0))) {
 				continue
 			}
 			if cell(0) == "" {

@@ -163,21 +163,15 @@ var pageEn = pageTexts{lang: locale.EnUS, title: "Authorization failed", nothing
 	clientUnknown: "This client is not registered with this server.", clientDetail: "This client cannot be used: ", detailClose: ".",
 	endedTitle: "Sign-in not completed", ended: "This sign-in has ended or was not started in the PetalBook app. Return to the app and start again."}
 
-var pageZh = pageTexts{lang: locale.ZhCN, title: "授权失败", nothing: "没有授予任何权限。可以关闭此页面。",
-	noClientID: "请求中缺少 client_id。", redirect: "redirect_uri 不是该客户端注册过的地址。",
-	request:       "客户端发来的请求不被此服务器接受。",
-	clientUnknown: "该客户端没有在此服务器注册。", clientDetail: "无法使用该客户端：", detailClose: "。",
-	endedTitle: "登录未完成", ended: "此登录已结束，或不是在 PetalBook 应用中发起的。请返回应用重新开始。"}
+var pages = map[string]pageTexts{locale.EnUS: pageEn, locale.ZhCN: pageZhCN, locale.ZhTW: pageZhTW}
 
 // WriteProblem answers an authorization request that cannot be redirected: the
 // person sees the problem in their language and nothing is sent anywhere.
 func (s *Service) WriteProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
 	t := pageEn
 	for _, tag := range locale.Fallback(locale.ResolveAcceptLanguage(r.Header.Get("Accept-Language")), "") {
-		if tag == locale.ZhCN {
-			t = pageZh
-		}
-		if tag == locale.ZhCN || tag == locale.EnUS {
+		if x, ok := pages[tag]; ok {
+			t = x
 			break
 		}
 	}

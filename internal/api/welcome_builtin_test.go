@@ -68,7 +68,7 @@ func TestBuiltinWelcomeMakesTheSpaceOnceAndSetsTheTemplate(t *testing.T) {
 		// The answer is the status after the change.
 		w := r.body["welcome"].(map[string]any)
 		tpl := w["template"].(map[string]any)
-		if w["own"] != id || tpl["id"] != id || tpl["builtin"] != true || tpl["state"] != "ok" || tpl["pages"] != float64(20) {
+		if w["own"] != id || tpl["id"] != id || tpl["builtin"] != true || tpl["state"] != "ok" || tpl["pages"] != float64(30) {
 			t.Fatalf("welcome: %s", r.raw)
 		}
 		if got := root.do("GET", wlcPath, nil).want(t, 200, "").body["template"].(map[string]any)["builtin"]; got != true {
@@ -77,19 +77,21 @@ func TestBuiltinWelcomeMakesTheSpaceOnceAndSetsTheTemplate(t *testing.T) {
 		if root.siteValue(wlcKey) != id {
 			t.Fatal("welcome.space is not set")
 		}
-		// Twenty pages, ten in each language folder, and not one broken link.
+		// Thirty pages, ten in each language folder, and not one broken link.
 		paths := spacePaths(t, a, id)
-		en, zh := 0, 0
+		en, zh, tw := 0, 0, 0
 		for _, p := range paths {
 			switch {
 			case strings.HasPrefix(p, "en-US/"):
 				en++
 			case strings.HasPrefix(p, "zh-CN/"):
 				zh++
+			case strings.HasPrefix(p, "zh-TW/"):
+				tw++
 			}
 		}
-		if len(paths) != 20 || en != 10 || zh != 10 {
-			t.Fatalf("%d pages (%d en-US, %d zh-CN): %q", len(paths), en, zh, paths)
+		if len(paths) != 30 || en != 10 || zh != 10 || tw != 10 {
+			t.Fatalf("%d pages (%d en-US, %d zh-CN, %d zh-TW): %q", len(paths), en, zh, tw, paths)
 		}
 		c := root.do("GET", "/api/spaces/"+id+"/checks", nil).want(t, 200, "")
 		if counts := c.body["counts"].(map[string]any); counts["broken_link"] != float64(0) {
@@ -198,7 +200,7 @@ func TestBuiltinWelcomeMakesANewSpaceWhenTheOldOneIsGone(t *testing.T) {
 		if root.siteValue(wlcKey) != next {
 			t.Fatal("welcome.space is not the new space")
 		}
-		if len(spacePaths(t, a, next)) != 20 {
+		if len(spacePaths(t, a, next)) != 30 {
 			t.Fatal("the new space has not got the pages")
 		}
 	})
@@ -294,7 +296,7 @@ func TestBuiltinWelcomeFailureLeavesNothingAndTheNextCallMakesTheSpace(t *testin
 		}
 		a.mgr.SetWelcomeFault(nil)
 		r := root.do("POST", wlcBuiltin, nil).want(t, 201, "")
-		if len(spacePaths(t, a, builtinSpaceID(r))) != 20 || spaceCount(t, a) != before+1 {
+		if len(spacePaths(t, a, builtinSpaceID(r))) != 30 || spaceCount(t, a) != before+1 {
 			t.Fatalf("the next call: %s", r.raw)
 		}
 	})
@@ -392,7 +394,7 @@ func coreWelcomeDir(t *testing.T) string {
 
 // The copies in the binary are the files of Core's welcome/ directory. A language folder Core has under the same
 // name is compared file by file. While Core still has the legacy en/ folder (and no en-US/), en-US is not compared:
-// that is logged, and the test fails as soon as Core has en-US but fewer than all 20 files were compared.
+// that is logged, and the test fails as soon as Core has en-US but fewer than all 30 files were compared.
 func TestBuiltinWelcomePagesAreCoresFiles(t *testing.T) {
 	t.Parallel()
 	dir := coreWelcomeDir(t)
@@ -431,8 +433,8 @@ func TestBuiltinWelcomePagesAreCoresFiles(t *testing.T) {
 		}
 		t.Fatalf("Core has no welcome/%v and no legacy en/ to explain it", missing)
 	}
-	if checked < 20 {
-		t.Fatalf("only %d of 20 files were compared with Core", checked)
+	if checked < 30 {
+		t.Fatalf("only %d of 30 files were compared with Core", checked)
 	}
 }
 
@@ -443,7 +445,7 @@ func TestBuiltinWelcomePagesAreWellFormed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 20 {
+	if len(items) != 30 {
 		t.Fatalf("%d pages", len(items))
 	}
 	seen := map[string]bool{}
