@@ -173,10 +173,11 @@ whole accounts-mode data directory into one ZIP, while the server runs. It holds
 every table of the state database (a logical dump, read in one snapshot), the
 server's secret key, the Git repository of each space that has a clone on this
 machine (and of each item in the recycle bin), the index of each evicted space,
-and the plain files that belong to people's data: avatars, the drop area, images
-of reported pages, feedback screenshots, SSH host keys. Invitations, the word
-filter, blocks, reports and announcements are in the database, so they are in it
-too. It leaves out what is rebuilt or fetched again: work trees and indexes,
+the attachments kept on the server's disk (`attachments/`, with those a cleanup
+removed while they can still be brought back), and the plain files that belong to
+people's data: avatars, the drop area, images of reported pages, feedback
+screenshots, SSH host keys. Invitations, the word filter, blocks, reports and
+announcements are in the database, so they are in it too. It leaves out what is rebuilt or fetched again: work trees and indexes,
 published pages, finished exports, caches of attachments and of daily sentences,
 attachments a device had sent ahead of a change, and `ip-places/` (keep a copy of
 an own file there yourself). The folder of `--interface-dir` is outside the data
@@ -202,6 +203,15 @@ server on the directory once and stop it). The summary names the spaces that had
 changes waiting. A space that is deleted, brought back, evicted or fetched again
 while the backup is made is looked for in its new place.
 
+The attachments on the server's disk are those the database names in the snapshot:
+one that is added later is not in the backup, though a page saved while the backup
+runs may name it. The server deletes no attachment file from before the snapshot
+until they are copied, which is done before the repositories; a second backup that
+starts meanwhile waits, so that deletes get their turn. Each file is compared with
+the size and the SHA-256 in its row: one that is missing or different is named, the
+others are backed up, and the backup is incomplete (below). A different file is
+kept and restored as it was found.
+
 **One damaged space does not stop the others.** An object that is lost, or a file a
 power cut emptied, is found when the backup is made (`git fsck` of each repository;
 `--no-fsck` leaves it out): what can be read of the space is in the file, and the
@@ -218,9 +228,11 @@ site.zip.age`. A key that comes from `PETALBOOK_SECRET_KEY` is not in the file:
 set the same value when restoring.
 
 `petalbook backup verify site.zip` checks a file without unpacking it (every
-entry's SHA-256, every table's row count, and that each ref points at an object
-the file holds) and exits 1 when it is not valid. It does not walk the history
-behind those refs; `create` and `restore` do. `petalbook backup restore
+entry's SHA-256, every table's row count, that each ref points at an object the
+file holds, and that the attachments and their rows agree, both ways) and exits 1
+when it is not valid. It does not walk the history behind those refs; `create` and
+`restore` do. A backup made by a build whose database is laid out differently is
+refused, and the message says so: use the build that made it. `petalbook backup restore
 site.zip --data NEW_DIR` builds the directory beside its final place and moves it
 there when whole: the directory must not exist or be empty, and the database must
 be new, a SQLite file (by default `NEW_DIR/petalbook.db`) or an empty PostgreSQL
@@ -238,10 +250,10 @@ administrator lets it go. People can sign in and work, and what they do is done
 as usual (codes by mail and pushes of what they save included). What waits: mail
 that was in the queue, notices of changed terms, reminders, saving drafts that
 were left alone, syncs with remotes, publishing to GitHub Pages, jobs from before
-the restore (moves of repositories among them), deletions in object storage, the
-recycle bin, deletions of accounts that are due, and the rechecks of domains.
-Scheduled announcements are not sent by any server yet. The hold outlives
-restarts, and the log names it at each start.
+the restore (moves of repositories among them), deletions of attachments on the
+server's disk and in object storage, the recycle bin, deletions of accounts that
+are due, and the rechecks of domains. Scheduled announcements are not sent by any
+server yet. The hold outlives restarts, and the log names it at each start.
 
 Connections to GitHub, GitLab and Gitea that came with the backup are used until
 their access token ends (some hours) and are not renewed meanwhile: a renewal would

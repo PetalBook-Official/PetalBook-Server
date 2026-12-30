@@ -426,8 +426,28 @@ func TestRestoreRefusesAnotherBaseline(t *testing.T) {
 		return d
 	})
 	_, err := Restore(context.Background(), p, RestoreOptions{Data: filepath.Join(t.TempDir(), "d")})
-	if !errors.Is(err, store.ErrOtherBaseline) {
+	if !errors.Is(err, store.ErrOtherBaseline) || !strings.Contains(err.Error(), "use the build that made it") || strings.Contains(err.Error(), "delete") {
 		t.Fatalf("%v", err)
+	}
+	// One from before a table was there says the same to verify, and not that it is damaged.
+	old := filepath.Join(t.TempDir(), "old.zip")
+	rewrite(t, p, old, func(n string, d []byte) []byte {
+		switch n {
+		case "db/attachments.rows":
+			return nil
+		case ManifestName:
+			var m Manifest
+			if err := jsonUnmarshal(d, &m); err != nil {
+				t.Fatal(err)
+			}
+			m.Entries = slices.DeleteFunc(m.Entries, func(e Entry) bool { return e.Name == "db/attachments.rows" })
+			m.Tables = slices.DeleteFunc(m.Tables, func(t TableInfo) bool { return t.Name == "attachments" })
+			return jsonMarshal(m)
+		}
+		return d
+	})
+	if _, err := Verify(context.Background(), old); !errors.Is(err, store.ErrOtherBaseline) || errors.Is(err, ErrInvalid) {
+		t.Fatalf("verify: %v", err)
 	}
 }
 

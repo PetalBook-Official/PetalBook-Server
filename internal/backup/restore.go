@@ -45,6 +45,8 @@ type RestoreOptions struct {
 	onStage func(stage string)
 	// flush is a test seam: what puts the restored directory on the disk.
 	flush func(dir *os.File) error
+	// wrapFile is a test seam: it wraps the file of each attachment.
+	wrapFile func(io.Writer) io.Writer
 }
 
 func (o *RestoreOptions) say(format string, a ...any) {
@@ -69,8 +71,8 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 	}
 	defer a.Close()
 	m := a.m
-	if want := store.BaselineHash(); m.Baseline != want {
-		return nil, fmt.Errorf("the backup was made from schema baseline %s, this build has %s: %w", m.Baseline, want, store.ErrOtherBaseline)
+	if m.Baseline != store.BaselineHash() {
+		return nil, &otherBaseline{m}
 	}
 	if err := checkEnvKey(m, o.IgnoreKey); err != nil {
 		return nil, err
@@ -163,6 +165,9 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 			return nil, fmt.Errorf("the secret key in the backup does not match its fingerprint (use --ignore-key to restore anyway)")
 		}
 	}
+	if err := extractAttachments(ctx, a, stage, &o); err != nil {
+		return nil, err
+	}
 	damaged, err := extractRepos(ctx, a, stage, &o)
 	if err != nil {
 		return nil, err
@@ -226,7 +231,10 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 			fmt.Fprintln(o.Warn, "damaged: "+r.problem())
 		}
 	}
-	o.say("restored %d spaces, %d from the recycle bin, %d evicted, into %s", m.Totals.Spaces, m.Totals.Recycled, m.Totals.Evicted, final)
+	o.say("restored %d spaces, %d from the recycle bin, %d evicted, and %d attachments, into %s", m.Totals.Spaces, m.Totals.Recycled, m.Totals.Evicted, m.Attachments.Files, final)
+	if n := m.Attachments.InBucket; n > 0 {
+		o.say("note: %d attachments are in the site's bucket and were not in the backup: the restored site reads them there", n)
+	}
 	if n := len(m.Uncommitted); n > 0 {
 		o.say("note: %d spaces had changes that were not yet committed when the backup was made, and come back without them: %s", n, strings.Join(m.Uncommitted, ", "))
 	}

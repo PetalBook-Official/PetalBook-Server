@@ -63,6 +63,7 @@ var keptFolders = map[string]string{
 	"avatars":       "pictures of people, organizations and spaces",
 	spaces.DropDir:  "the files of the drop area its rows name",
 	"feedback":      "the screenshots of feedback its rows name",
+	attachmentsDir:  "the attachments kept on the server's disk that are live or can be brought back; the folder's id is in the database",
 	moderation.Dir:  "the images of reported pages the copies name",
 }
 

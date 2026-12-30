@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/attachstore"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -96,6 +97,40 @@ func TestAnIncompleteBackupIsTold(t *testing.T) {
 	}
 	if fmt.Sprint(codes) != "[3 3 3]" {
 		t.Errorf("an incomplete backup: %v", codes)
+	}
+
+	// An attachment on the server's disk whose file is gone.
+	st, err = store.Open(context.Background(), filepath.Join(s.data, "petalbook.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`DELETE FROM spaces WHERE id = 'LOST'`,
+		`INSERT INTO attachments(object_id, space_id, path, place, state, bytes, blob_id, sha256, created) VALUES ('00112233445566778899aabbccddeeff', '` + s.sid + `', 'gone.png', 'disk', 'live', 3, 'b', 's', 1)`,
+	} {
+		if _, err := st.Q().Exec(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := attachstore.Open(filepath.Join(s.data, "attachments"), attachstore.Options{New: true})
+	if err == nil {
+		_, err = st.Q().Exec(context.Background(), `INSERT INTO attachment_store(id, store_id) VALUES (1, ?)`, files.ID())
+	}
+	st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	told, codes = all("attachment")
+	for i, out := range told {
+		if !strings.Contains(out, "missing: attachment gone.png of space "+s.sid) {
+			t.Errorf("step %d does not name the missing attachment: %q", i, out)
+		}
+	}
+	if fmt.Sprint(codes) != "[3 3 3]" {
+		t.Errorf("a backup without an attachment: %v", codes)
+	}
+	if _, err := attachstore.Open(filepath.Join(dir, "attachment", "attachments"), attachstore.Options{StoreID: files.ID()}); err != nil {
+		t.Errorf("the restored folder: %v", err)
 	}
 }
 

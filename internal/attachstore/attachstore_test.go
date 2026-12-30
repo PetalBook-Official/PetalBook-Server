@@ -785,3 +785,39 @@ func TestList(t *testing.T) {
 }
 
 var aFolder = strings.Repeat("a", 32)
+
+// The folder for a restored database has its id, and never replaces one.
+func TestMakeRestored(t *testing.T) {
+	t.Parallel()
+	dir, id := filepath.Join(t.TempDir(), "attachments"), NewObjectID()
+	made, err := MakeRestored(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := data("contents")
+	put(t, made, spaceA, f)
+	s, err := Open(dir, Options{StoreID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, s, spaceA, f.Object); got != "contents" {
+		t.Errorf("read %q", got)
+	}
+	for name, want := range map[string]fs.FileMode{"": 0o700, idFile: 0o600} {
+		if fi, err := os.Stat(filepath.Join(dir, name)); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%q: %v, %v", name, fi, err)
+		}
+	}
+	if _, err := MakeRestored(dir, NewObjectID()); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("over a folder: %v", err)
+	}
+	if err := s.Check(); err != nil {
+		t.Errorf("the folder that was there: %v", err)
+	}
+	if _, err := MakeRestored(dir+"2", "no id"); !errors.Is(err, ErrName) {
+		t.Errorf("an id that is none: %v", err)
+	}
+	if _, err := os.Stat(dir + "2"); err == nil {
+		t.Error("a folder without an id was left")
+	}
+}
