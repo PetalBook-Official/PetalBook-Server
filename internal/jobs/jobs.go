@@ -619,6 +619,10 @@ func (r *Runner) Get(ctx context.Context, sc store.Scope, id string) (*store.Job
 	return store.GetJob(ctx, r.opt.Store.Q(), sc, id)
 }
 
+// Stopping is closed when Close begins: a job whose context has ended learns from it whether
+// the server stops or somebody cancelled the job.
+func (r *Runner) Stopping() <-chan struct{} { return r.ctx.Done() }
+
 // Cancel stops a job in the scope: a queued one ends cancelled at once; one
 // this runner runs (or is starting) has its context ended and ends cancelled
 // once its handler returns. ErrEnded: it had ended; store.ErrNotFound: there

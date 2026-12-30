@@ -876,6 +876,9 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	r.at("switch", 3)
 	dctx := context.WithoutCancel(ctx)
 	err = m.opt.Store.Tx(dctx, func(q store.Q) error {
+		if err := store.LockSpace(dctx, q, id); err != nil { // see recordMade
+			return err
+		}
 		if come != nil {
 			if err := store.EnterDisk(dctx, q, id, aRow.URL, had, true, m.opt.Now()); err != nil {
 				return err
@@ -890,17 +893,26 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 		}
 		// A space that was in the site's organisation leaves its repositories
 		// there: recorded, deleted after recycle.days.
-		_, err := store.LeaveSiteReposBehind(dctx, q, id, m.opt.Now())
-		return err
+		if _, err := store.LeaveSiteReposBehind(dctx, q, id, m.opt.Now()); err != nil {
+			return err
+		}
+		return m.moveHook(ctx, id, "recording")
 	})
 	if err == nil {
 		err = m.moveHook(ctx, id, "recorded")
 	}
-	if err != nil && !errors.Is(err, ErrMoveCrash) {
-		// It may have been made all the same.
-		if made, perr := m.leftRemote(ctx, id); perr != nil {
-			err = errors.Join(err, perr)
-		} else if made {
+	if err != nil {
+		made, uerr := r.recordMade(ctx, err, func(ctx context.Context, q store.Q) (bool, error) {
+			row, err := store.GetRemote(ctx, q, id, store.RoleContent)
+			if errors.Is(err, store.ErrNotFound) {
+				return true, nil
+			}
+			return err == nil && !row.Connected(), err
+		})
+		if uerr != nil {
+			return uerr
+		}
+		if made {
 			err = nil
 		}
 	}
@@ -929,17 +941,68 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	return nil
 }
 
-// leftRemote asks the database whether the space has no remote for its text any more: the
-// record of its move to the server, all of which is made or none.
-func (m *Manager) leftRemote(ctx context.Context, id string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
-	if errors.Is(err, store.ErrNotFound) {
-		return true, nil
+// recordMade tells whether the record of the move was made though its transaction ended with
+// cause: the answer to a commit can be lost. made looks at the rows, all of which are the new
+// ones or none. The database is asked until it answers, however long that takes: until then
+// nobody knows which repository is the space's, so the space does not go back and nothing is
+// deleted. An error says that the server stops first. The move then ends without a word, and
+// what goes on with it after the start (movedBefore) asks again.
+func (r *moveRun) recordMade(ctx context.Context, cause error, made func(ctx context.Context, q store.Q) (bool, error)) (bool, error) {
+	m, id := r.m, r.pl.SpaceID
+	// Not the move's own context, which also ends when somebody cancels the job. The runner is
+	// closed before the manager, and waits for its jobs.
+	stop, end := context.WithCancel(m.closedCtx())
+	defer end()
+	go func() {
+		select {
+		case <-m.runner().Stopping():
+			end()
+		case <-stop.Done():
+		}
+	}()
+	ask := func() (yes bool, err error) {
+		if err := m.moveHook(ctx, id, "asking"); err != nil {
+			return false, err
+		}
+		qctx, cancel := context.WithTimeout(stop, 30*time.Second)
+		defer cancel()
+		err = m.opt.Store.Tx(qctx, func(q store.Q) error {
+			// The transaction asked about holds the row until it has ended, also on a
+			// server that has not noticed that nobody listens any more.
+			if err := store.LockSpace(qctx, q, id); err != nil {
+				return err
+			}
+			var err error
+			yes, err = made(qctx, q)
+			return err
+		})
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil // the space is gone, and its rows with it
+		}
+		return yes, err
 	}
-	return err == nil && !row.Connected(), err
+	for wait := 100 * time.Millisecond; !errors.Is(cause, ErrMoveCrash) && stop.Err() == nil; wait = min(2*wait, 10*time.Second) {
+		yes, err := ask()
+		if err == nil {
+			if yes {
+				m.log.Info("the record of a move between storage modes was made though the database said otherwise", "space", id, "error", cause)
+			}
+			return yes, nil
+		}
+		m.log.Warn("the database does not say whether the move of a space was recorded; it is asked again", "space", id, "cause", cause, "error", err)
+		select {
+		case <-stop.Done():
+		case <-time.After(wait):
+		}
+	}
+	if r.resume != nil {
+		<-ctx.Done() // it ends with the server
+	}
+	return false, fmt.Errorf("%w: %w", errRecordUnsure, context.Canceled)
 }
+
+// errRecordUnsure: the server stops, and the database has not said whether a move was recorded.
+var errRecordUnsure = errors.New("it is not known whether the move was recorded")
 
 // attachmentsToDisk copies the attachments of the space's repository to the server's disk,
 // where they are none of the space's until the move is recorded. The room and the quota
@@ -1135,7 +1198,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		}
 	}
 	var created []*connections.Repo
-	committed := false
+	committed := false // or nobody knows yet: what the move made may be the space's
 	// The repositories at the target are the space's while the move runs; while
 	// it waits, its checkpoint says so.
 	defer m.releaseRepos(id)
@@ -1483,6 +1546,9 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		}
 	}
 	err = m.opt.Store.Tx(dctx, func(q store.Q) error {
+		if err := store.LockSpace(dctx, q, id); err != nil { // see recordMade
+			return err
+		}
 		cur, err := store.GetRemote(dctx, q, id, store.RoleContent)
 		if oldRow == nil {
 			if err == nil && cur.Connected() {
@@ -1540,13 +1606,31 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		}
 		if t.Owner == store.SiteOwner {
 			// Measured in the organisation before anything else is.
-			return store.QueueSizeNow(dctx, q, id)
+			if err := store.QueueSizeNow(dctx, q, id); err != nil {
+				return err
+			}
 		}
-		return nil
+		return m.moveHook(ctx, id, "recording")
 	})
+	if err == nil {
+		err = m.moveHook(ctx, id, "recorded")
+	}
 	if err != nil {
-		_, err = revert(err)
-		return err
+		made, uerr := r.recordMade(ctx, err, func(ctx context.Context, q store.Q) (bool, error) {
+			row, err := store.GetRemote(ctx, q, id, store.RoleContent)
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			return err == nil && row.TargetID == newRow.TargetID && row.RepoID == newRow.RepoID, err
+		})
+		if uerr != nil {
+			committed = true
+			return uerr
+		}
+		if !made {
+			_, err = revert(err)
+			return err
+		}
 	}
 	committed = true
 	g.release()
