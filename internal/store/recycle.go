@@ -360,7 +360,6 @@ var recycledTables = []recycledTable{
 	{name: "space_members", user: "user_id"},
 	{name: "space_groups", grp: "group_id"},
 	{name: "remotes"},
-	{name: "space_buckets"},
 	{name: "space_daily"},
 	{name: "space_autoclean"},
 	{name: "folder_moves"},
@@ -537,7 +536,6 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 	for _, stmt := range []string{
 		`DELETE FROM drafts WHERE space_id = ?`,
 		`DELETE FROM remotes WHERE space_id = ?`,
-		`DELETE FROM space_buckets WHERE space_id = ?`,
 		`DELETE FROM favorites WHERE space_id = ?`,
 		`DELETE FROM space_prefs WHERE space_id = ?`,
 		`DELETE FROM space_daily WHERE space_id = ?`,

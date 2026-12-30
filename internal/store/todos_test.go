@@ -582,13 +582,13 @@ func TestTodoTenantFilterKeepsOnlyThatOrganisationsSpaces(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		mkUser(t, st, "U1", "u1", "member")
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "Home", "", "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "Home", "", "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.InsertTenant(ctx, st.Q(), store.Tenant{ID: "T9", Slug: "nine", Name: "Nine", Created: todoBase, Updated: todoBase}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, st.Q(), "T9", "S9", "Nine", "", "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), "T9", "S9", "Nine", "", "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		a := addTodo(t, st, todoRow("U1", "S1", "P1", todoBase))

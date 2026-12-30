@@ -131,8 +131,8 @@ func seedDump(t *testing.T, st *store.Store, raw bool) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	exec(`INSERT INTO spaces(id, name, created, size_bytes, icon) VALUES (?, ?, ?, ?, ?)`, "S1", "one", math.MaxInt64, nil, "")
-	exec(`INSERT INTO spaces(id, name, created, size_bytes, icon_small) VALUES (?, ?, ?, ?, ?)`, "S2", "二 ✓ two", math.MinInt64, math.MaxInt64, "e:🌸")
+	exec(`INSERT INTO spaces(id, name, created, size_bytes, icon, attachments) VALUES (?, ?, ?, ?, ?, 'git')`, "S1", "one", math.MaxInt64, nil, "")
+	exec(`INSERT INTO spaces(id, name, created, size_bytes, icon_small, attachments) VALUES (?, ?, ?, ?, ?, 'git')`, "S2", "二 ✓ two", math.MinInt64, math.MaxInt64, "e:🌸")
 	exec(`INSERT INTO remote_hosts(host, checked) VALUES (?, ?)`, "", 0)
 	exec(`INSERT INTO remote_hosts(host, checked) VALUES (?, ?)`, "line\nbreak\ttab", -1)
 	if raw {

@@ -131,7 +131,7 @@ func (b bucketBackend) source(ctx context.Context, rel string) (assetpass.Source
 		Open: func(ctx context.Context, from, n int64) (*connections.Contents, error) {
 			octx, cancel := context.WithCancelCause(ctx)
 			timer := time.AfterFunc(passTimes().Headers, func() { cancel(context.DeadlineExceeded) })
-			body, err := client.GetRange(octx, client.Key(b.id, o.Path), o.Bytes, from, n, passTimes().Idle)
+			body, err := client.GetRange(octx, client.Key(b.id, o.Object), o.Bytes, from, n, passTimes().Idle)
 			if !timer.Stop() && err == nil {
 				body.Close()
 				err = context.DeadlineExceeded

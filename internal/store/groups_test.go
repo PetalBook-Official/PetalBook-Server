@@ -109,7 +109,7 @@ func TestPeopleAndEffectiveListsAreOneQueryPages(t *testing.T) {
 			t.Fatal(page)
 		}
 
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "Alpha", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "Alpha", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, st.Q(), "S1", "U-cy", "owner", now); err != nil {

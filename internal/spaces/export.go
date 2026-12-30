@@ -434,6 +434,9 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 		}
 		if r, err := store.GetRemote(ctx, q, spaceID, store.RoleAssets); err == nil {
 			assetsURL = r.URL
+		} else if !errors.Is(err, store.ErrNotFound) {
+			release()
+			return nil, 0, fmt.Errorf("%s: %w", name, errPlaceUnknown(err))
 		}
 	}
 	defer release()

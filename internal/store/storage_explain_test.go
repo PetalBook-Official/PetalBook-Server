@@ -131,7 +131,7 @@ func TestListQueriesUseIndexes(t *testing.T) {
 			}
 			return []any{"user", fmt.Sprintf("U%07d", i), store.DefaultTenantID, i % 5, (i * 37) % 100000, (i * 91) % 100000, i % 2, i % 3 / 2, now.Add(time.Duration(i) * time.Minute).UnixMilli(), (i % 4) * 1000, 0, over}
 		})
-		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, size_bytes, last_used, remote_via, remote_state, location, cache_state, pinned, exempt, usage_user", n, 100, func(i int) []any {
+		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, size_bytes, last_used, remote_via, remote_state, location, cache_state, pinned, exempt, usage_user, attachments", n, 100, func(i int) []any {
 			var size any
 			if i%5 != 0 {
 				size = (i * 53) % 1000000
@@ -155,7 +155,7 @@ func TestListQueriesUseIndexes(t *testing.T) {
 				exempt = 1
 			}
 			return []any{fmt.Sprintf("S%07d", i), fmt.Sprintf("Space %d", i%977), fmt.Sprintf("space %d", i%977), now.Add(-time.Duration(i) * time.Minute).UnixMilli(), tenantOf(i), size,
-				(i % 7) * 100000, via, state, loc, cache, pinned, exempt, fmt.Sprintf("U%07d", i)}
+				(i % 7) * 100000, via, state, loc, cache, pinned, exempt, fmt.Sprintf("U%07d", i), store.AttachmentsGit}
 		})
 		// A tenth of the spaces sync through their first owner's own link at a
 		// provider (the remote says so; the link holds tokens for a quarter of

@@ -217,3 +217,43 @@ func TestAttachmentsInTheBucketThroughTheAPI(t *testing.T) {
 		}
 	})
 }
+
+// While it cannot be read whether the site has a bucket, a space that would keep its
+// attachments there is not made: one made without it would have them in its repository.
+func TestNoSpaceIsMadeWhileTheBucketCannotBeRead(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, bucketOpts(), func(t *testing.T, a *acc) {
+		fake := s3fake.New()
+		defer fake.Close()
+		root := a.setup("kazuha", pw)
+		root.do("PUT", "/api/admin/settings/storage.assets", map[string]any{"value": "bucket"}).want(t, 200, "")
+		remote := filterRemote(t)
+		pushVersions(t, remote, 1)
+		count := func() (n int) {
+			t.Helper()
+			if err := a.st.Q().QueryRow(t.Context(), `SELECT COUNT(*) FROM spaces`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		rename := func(from, to string) {
+			t.Helper()
+			if _, err := a.st.Q().Exec(t.Context(), `ALTER TABLE `+from+` RENAME TO `+to); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := count() // and nothing has asked for the bucket yet: the answer is kept
+		body := map[string]any{"name": "Films", "remote": connectBody("file://" + remote)}
+		rename("site_bucket", "site_bucket_away")
+		root.do("POST", "/api/spaces", body).want(t, 503, "unavailable")
+		rename("site_bucket_away", "site_bucket")
+		if n := count(); n != before {
+			t.Fatalf("%d spaces, %d before", n, before)
+		}
+		root.do("PUT", bucketPath, bucketBody(fake)).want(t, 200, "")
+		id := root.do("POST", "/api/spaces", body).want(t, 201, "").body["id"].(string)
+		if got := assetsOf(t, root, id); got != "bucket" {
+			t.Fatal(got)
+		}
+	})
+}

@@ -169,7 +169,7 @@ func TestRecountFillsTheTotals(t *testing.T) {
 			size       int64
 			pin        bool
 		}{{"S1", store.DefaultTenantID, 100, true}, {"S2", store.DefaultTenantID, 40, false}, {"S3", "T000000012", 7, true}, {"S4", "T000000012", 5, true}} {
-			if err := store.InsertSpace(ctx, q, s.tenant, s.id, s.id, "", "", t0); err != nil {
+			if err := store.InsertSpace(ctx, q, s.tenant, s.id, s.id, "", "", store.AttachmentsGit, t0); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := q.Exec(ctx, `UPDATE spaces SET size_bytes = ? WHERE id = ?`, s.size, s.id); err != nil {

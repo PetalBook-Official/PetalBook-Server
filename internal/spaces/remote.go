@@ -102,6 +102,8 @@ type ConnectRequest struct {
 	Provider, Via, UserID string
 	// Mode is the storage mode asked for a new space (CreateWithRemote); "" for none.
 	Mode string
+	// Bucket is SyncCreate's, for a new space (CreateWithRemote).
+	Bucket bool
 	// repoID is the provider's id the repository has to have still; 0 for any.
 	repoID int64
 }
@@ -387,15 +389,20 @@ func (m *Manager) withSync(ctx context.Context, in []Info) ([]Info, error) {
 		out[i] = x
 	}
 	m.mu.Unlock()
+	ids := make([]string, len(in))
+	for i, x := range in {
+		ids[i] = x.ID
+	}
+	modes, err := m.AssetsModes(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		out[i].Cache = m.cacheOf(out[i].ID, out[i].Sync != "local")
 		if out[i].Cache == "archived" || out[i].Cache == "restoring" {
 			out[i].ArchivedAt, out[i].Restore = m.archiveNotes(ctx, out[i].ID)
 		}
-		var err error
-		if out[i].Assets, err = m.AssetsMode(ctx, out[i].ID); err != nil {
-			return nil, err
-		}
+		out[i].Assets = modes[out[i].ID]
 		if n, err := m.Notice(ctx, out[i].ID); err == nil {
 			out[i].RemoteNotice = n
 		}
@@ -970,7 +977,9 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	}
 	// Attachments in their own repository are read through the space's remote;
 	// without one the space could not serve them.
-	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err == nil && row.URL != "" {
+	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return errPlaceUnknown(err)
+	} else if err == nil && row.URL != "" {
 		return assetsConflict("The space has an attachment repository; disconnect that first.")
 	}
 	if sb, err := m.bucketActive(ctx, id); err != nil {

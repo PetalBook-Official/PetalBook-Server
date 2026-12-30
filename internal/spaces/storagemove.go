@@ -318,7 +318,9 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 			return nil, moveConflict("it is stored at the organization's storage target already")
 		}
 		pl.Target = t
-		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err == nil && a.URL != "" && m.moveActive(ctx, a) {
+		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, errPlaceUnknown(err)
+		} else if err == nil && a.URL != "" && m.moveActive(ctx, a) {
 			return nil, fmt.Errorf("%w: its attachments are being moved into their repository", ErrMoveBusy)
 		}
 		if m.moveRunning(id) {
@@ -333,7 +335,9 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 			return nil, moveConflict("it is stored in the site's storage organization already")
 		}
 		pl.Target = t
-		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err == nil && a.URL != "" && m.moveActive(ctx, a) {
+		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, errPlaceUnknown(err)
+		} else if err == nil && a.URL != "" && m.moveActive(ctx, a) {
 			return nil, fmt.Errorf("%w: its attachments are being moved into their repository", ErrMoveBusy)
 		}
 		if m.moveRunning(id) {
@@ -352,7 +356,9 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 			return nil, moveConflict("its attachments are in the bucket, and a space on the server has no remote to read them through; move them back into the space first (POST …/remote/assets/move-back)")
 		}
 		var extra int64
-		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err == nil && a.URL != "" {
+		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, errPlaceUnknown(err)
+		} else if err == nil && a.URL != "" {
 			if a.Moved() {
 				return nil, movedOutConflict()
 			}

@@ -12,7 +12,7 @@ import (
 
 func mkSpace(t *testing.T, st *store.Store, id, name string) {
 	t.Helper()
-	if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, name, "", "", time.Now()); err != nil {
+	if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, name, "", "", store.AttachmentsGit, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }

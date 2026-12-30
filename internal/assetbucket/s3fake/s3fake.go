@@ -1,5 +1,5 @@
 // Package s3fake is a small S3-compatible server for tests: path-style PUT,
-// GET, HEAD and DELETE of objects, ListObjectsV2, the Content-MD5 check of a
+// GET, HEAD and DELETE of objects, the Content-MD5 check of a
 // PUT, and faults to inject (a bucket that is down, requests that fail, an
 // upload cut off in the middle). An object is visible only when its whole body
 // was received and checked, as in S3.
@@ -9,7 +9,6 @@ import (
 	"crypto/md5"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/xml"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -174,7 +173,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodGet && key == "":
-		s.list(w, r)
+		xmlError(w, http.StatusNotImplemented, "NotImplemented", "the server never lists a bucket")
 	case r.Method == http.MethodPut:
 		s.put(w, r, key, cut, ign, bad)
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
@@ -244,46 +243,6 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, key string, cut int
 	}
 	w.Header().Set("ETag", `"`+tag+`"`)
 	w.WriteHeader(http.StatusOK)
-}
-
-type listResult struct {
-	XMLName     xml.Name `xml:"ListBucketResult"`
-	Name        string   `xml:"Name"`
-	Prefix      string   `xml:"Prefix"`
-	KeyCount    int      `xml:"KeyCount"`
-	MaxKeys     int      `xml:"MaxKeys"`
-	IsTruncated bool     `xml:"IsTruncated"`
-	Next        string   `xml:"NextContinuationToken,omitempty"`
-	Contents    []struct {
-		Key  string `xml:"Key"`
-		Size int    `xml:"Size"`
-	} `xml:"Contents"`
-}
-
-func (s *Server) list(w http.ResponseWriter, r *http.Request) {
-	prefix, after := r.URL.Query().Get("prefix"), r.URL.Query().Get("continuation-token") // the last key of the page before
-	max := 1000
-	if n, err := strconv.Atoi(r.URL.Query().Get("max-keys")); err == nil && n > 0 && n < max {
-		max = n
-	}
-	res := listResult{Name: Bucket, Prefix: prefix, MaxKeys: max}
-	for _, k := range s.Keys() {
-		if !strings.HasPrefix(k, prefix) || k <= after {
-			continue
-		}
-		if len(res.Contents) == max {
-			res.IsTruncated, res.Next = true, res.Contents[max-1].Key
-			break
-		}
-		b, _ := s.Object(k)
-		res.Contents = append(res.Contents, struct {
-			Key  string `xml:"Key"`
-			Size int    `xml:"Size"`
-		}{k, len(b)})
-	}
-	res.KeyCount = len(res.Contents)
-	w.Header().Set("Content-Type", "application/xml")
-	xml.NewEncoder(w).Encode(res)
 }
 
 func hexMD5(b []byte) string { s := md5.Sum(b); return hex.EncodeToString(s[:]) }

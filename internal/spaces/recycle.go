@@ -270,7 +270,7 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 	m.refreshOpen(ctx, id)
 	m.setSync(id, "")
 	m.assetsGone(id)
-	m.forgetBucketPlaced(id)
+	m.forgetPlace(id)
 	m.noteConnected(id, false)
 	m.forgetCacheState(id)
 	m.forgetNotices(id)
@@ -590,7 +590,7 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 	m.refreshOpen(ctx, it.SpaceID)
 	m.setSync(it.SpaceID, out.Remote)
 	m.noteConnected(it.SpaceID, out.AssetsRemote)
-	m.forgetBucketPlaced(it.SpaceID)
+	m.forgetPlace(it.SpaceID)
 	m.restoreCacheState(it.SpaceID, out.Cache)
 	m.usageAdded(ctx, out.Counted)
 	m.wakeTodos()
@@ -813,9 +813,9 @@ func (m *Manager) finishPurge(ctx context.Context, it *store.RecycleItem) error 
 		if err := store.ReleaseTargetRepos(ctx, m.opt.Store.Q(), it.SpaceID); err != nil {
 			return err
 		}
-		// What the space kept in the bucket is deleted there (queued, and tried
-		// until the bucket has done it).
-		if err := m.bucketPurge(ctx, it.SpaceID, it.ID); err != nil {
+		// What the space kept in the bucket is given up, before the item goes: the
+		// sweeper deletes it, and tries until the bucket has done it.
+		if err := m.bucketPurge(ctx, it.SpaceID); err != nil {
 			return err
 		}
 	}

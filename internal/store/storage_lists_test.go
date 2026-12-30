@@ -332,7 +332,7 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 		day := 24 * time.Hour
 		mk := func(id string, age time.Duration, owner string) {
 			t.Helper()
-			if err := store.InsertSpace(ctx, q, tenA, id, id, "", "", now.Add(-age)); err != nil {
+			if err := store.InsertSpace(ctx, q, tenA, id, id, "", "", store.AttachmentsGit, now.Add(-age)); err != nil {
 				t.Fatal(err)
 			}
 			if owner != "" {
@@ -443,7 +443,7 @@ func insertFixture(t *testing.T, st *store.Store, f fixtureSpace) {
 	if f.tenant == "" {
 		f.tenant = tenA
 	}
-	if err := store.InsertSpace(ctx, q, f.tenant, f.id, f.name, f.personalOf, "", f.created); err != nil {
+	if err := store.InsertSpace(ctx, q, f.tenant, f.id, f.name, f.personalOf, "", store.AttachmentsGit, f.created); err != nil {
 		t.Fatal(err)
 	}
 	if f.owner != "" {
@@ -812,13 +812,13 @@ func TestListsAreScopedAndHidePersonalSpaces(t *testing.T) {
 		listFixture(t, st)
 		now := time.Now()
 		q := st.Q()
-		if err := store.InsertSpace(ctx, q, tenA, "PSa", "Personal of Ua", "Ua", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenA, "PSa", "Personal of Ua", "Ua", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, q, "PSa", "Ua", "owner", now); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, q, tenB, "PSb", "Personal of Ub", "Ub", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenB, "PSb", "Personal of Ub", "Ub", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		tenantAdmin := store.AdminScopeIn(store.User{Role: "admin"}, tenA)
@@ -887,7 +887,7 @@ func TestPeopleListSortsFiltersAndPages(t *testing.T) {
 				}
 			}
 			sid := "SP" + id
-			if err := store.InsertSpace(ctx, q, tenA, sid, sid, "", "", base); err != nil {
+			if err := store.InsertSpace(ctx, q, tenA, sid, sid, "", "", store.AttachmentsGit, base); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.AddMember(ctx, q, sid, id, "owner", base); err != nil {
@@ -1035,7 +1035,7 @@ func TestCountersStayWhereTheRecountPutsThemUnderMixedChanges(t *testing.T) {
 			case op == 0 || len(spaces) < 3:
 				id := fmt.Sprintf("Sm%03d", next)
 				next++
-				if err := store.InsertSpace(ctx, q, tenA, id, id, "", "", now); err != nil {
+				if err := store.InsertSpace(ctx, q, tenA, id, id, "", "", store.AttachmentsGit, now); err != nil {
 					t.Fatal(err)
 				}
 				if rng.Intn(4) != 0 {

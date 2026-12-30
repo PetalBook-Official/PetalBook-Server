@@ -1051,7 +1051,8 @@ func (s *server) createSpace(c *call) {
 	}
 	// Where the attachments go when the site has a bucket (storage.assets "bucket"):
 	// asked for in storage.sync.assets, or the settings' default for a request that
-	// says nothing. The space is placed in the bucket once it is made.
+	// says nothing. A space with no remote keeps its attachments itself, whatever the
+	// settings say.
 	bucket, err := s.bucketForNewSpace(c, req.Storage != nil && req.Storage.Sync != nil, func() json.RawMessage { return req.Storage.Sync.Assets })
 	if err != nil {
 		s.fail(c.w, err)
@@ -1062,7 +1063,7 @@ func (s *server) createSpace(c *call) {
 	}
 	if r := req.Remote; r != nil {
 		in, err = s.spaces.CreateWithRemote(ctx, c.user().ID, req.Name, req.Inbox,
-			spaces.ConnectRequest{URL: r.URL, Branch: r.Branch, CredType: r.Credential.Type, Username: r.Credential.Username, Token: r.Credential.Token, Mode: asked})
+			spaces.ConnectRequest{URL: r.URL, Branch: r.Branch, CredType: r.Credential.Type, Username: r.Credential.Username, Token: r.Credential.Token, Mode: asked, Bucket: bucket.use})
 	} else if sync {
 		g := req.Storage.Sync
 		if p, ok := s.registry().Get(g.Provider); !ok || p.Descriptor().Type == connections.GitID {
@@ -1088,16 +1089,6 @@ func (s *server) createSpace(c *call) {
 	if err != nil {
 		s.fail(c.w, err)
 		return
-	}
-	if bucket.use && (req.Remote != nil || sync) {
-		// A space that follows a remote: one with no remote keeps its attachments in the
-		// space, whatever the settings say.
-		if err := s.spaces.PlaceInBucket(context.WithoutCancel(c.r.Context()), in.ID); err != nil {
-			// The space is made and works; its attachments stay in the space.
-			s.log.Error("could not place a new space's attachments in the bucket", "space", in.ID, "error", err)
-		} else {
-			in.Assets = "bucket"
-		}
 	}
 	c.w.Header().Set("Location", "/api/spaces/"+url.PathEscape(in.ID))
 	s.flagSpaceName(c.tenant(), in, "")
@@ -1164,7 +1155,10 @@ func (s *server) bucketForNewSpace(c *call, sync bool, assets func() json.RawMes
 	if !out.asked && rule.Default != "bucket" {
 		return out, nil
 	}
-	has := s.spaces.HasBucket(ctx)
+	has, err := s.spaces.HasBucket(ctx)
+	if err != nil {
+		return out, err
+	}
 	switch {
 	case out.asked && rule.LockedBy != "" && !rule.Allows("bucket"):
 		return out, &settings.Error{Code: settings.CodeLocked, Msg: "Where attachments go is set by the administrators (" + rule.Default + ")."}

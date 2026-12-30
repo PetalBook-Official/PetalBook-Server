@@ -272,7 +272,7 @@ func TestStorageTargetRoundTrip(t *testing.T) {
 			t.Fatal("sharing with no tenant was accepted")
 		}
 		// A remote that names the tenant's target keeps the tenant from being deleted.
-		if err := store.InsertSpace(ctx, q, tenA, "SR", "Remote", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenA, "SR", "Remote", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutRemote(ctx, q, store.Remote{SpaceID: "SR", Branch: "main", CredType: "ssh", PubKey: "k", PrivKeyEnc: "e", State: store.RemoteLocal, TargetID: "TG1", Updated: now}); err != nil {

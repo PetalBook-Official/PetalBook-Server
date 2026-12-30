@@ -1,0 +1,471 @@
+package store_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/store/storetest"
+)
+
+var attT0 = time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+
+func object(n int) string { return fmt.Sprintf("%032x", n) }
+
+// bucketSpaces makes spaces that keep their attachments in the bucket.
+func bucketSpaces(t *testing.T, st *store.Store, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		noErr(t, store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", store.AttachmentsBucket, attT0))
+	}
+}
+
+func file(n int, path, blob string) store.Attachment {
+	return store.Attachment{Object: object(n), Path: path, Bytes: 3, BlobID: blob, SHA256: "sum-" + blob}
+}
+
+// addFiles writes files and makes them live.
+func addFiles(t *testing.T, st *store.Store, space string, files ...store.Attachment) {
+	t.Helper()
+	noErr(t, store.WriteBucketAttachments(ctx, st.Q(), space, files, attT0))
+	if _, err := store.FinishBucketAttachments(ctx, st.Q(), space, files); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// states is every row, as "object:state" in the order of the ids.
+func states(t *testing.T, st *store.Store) string {
+	t.Helper()
+	rows, err := st.Q().Query(ctx, `SELECT object_id, state FROM attachments ORDER BY object_id`)
+	noErr(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var o, s string
+		noErr(t, rows.Scan(&o, &s))
+		out = append(out, strings.TrimLeft(o, "0")+":"+s)
+	}
+	noErr(t, rows.Err())
+	return strings.Join(out, " ")
+}
+
+// twice runs a step twice at the same time and returns how many of the two did it.
+func twice(t *testing.T, step func() error, refused ...error) int {
+	t.Helper()
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Add(1)
+		go func() { defer wg.Done(); errs[i] = step() }()
+	}
+	wg.Wait()
+	done := 0
+	for _, err := range errs {
+		if err == nil {
+			done++
+			continue
+		}
+		known := false
+		for _, r := range refused {
+			known = known || errors.Is(err, r)
+		}
+		if !known {
+			t.Fatalf("%v", err)
+		}
+	}
+	return done
+}
+
+func TestEachStepOfAnAttachmentIsMadeOnce(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		bucketSpaces(t, st, "S1")
+		f := []store.Attachment{file(1, "p/a", "A")}
+		noErr(t, store.WriteBucketAttachments(ctx, q, "S1", f, attT0))
+		if live, err := store.LiveAttachments(ctx, q, "S1"); err != nil || len(live) != 0 {
+			t.Fatalf("half a file is live: %+v %v", live, err)
+		}
+		// The second finds the file of the first at the path, with the same contents.
+		if n := twice(t, func() error { _, err := store.FinishBucketAttachments(ctx, q, "S1", f); return err }); n != 2 || states(t, st) != "1:live" {
+			t.Fatalf("%d %s", n, states(t, st))
+		}
+		at := attT0.Add(time.Hour)
+		if n := twice(t, func() error { return store.RemoveAttachments(ctx, q, "S1", []string{object(1)}, "Bo", "R1", at) }, store.ErrAttachmentState); n != 1 {
+			t.Fatalf("removed %d times", n)
+		}
+		undo := []store.AttachmentUndo{{Path: "p/a", Removal: "R1"}}
+		if n := twice(t, func() error { _, err := store.RestoreAttachments(ctx, q, "S1", undo); return err }, store.ErrNotFound); n != 1 || states(t, st) != "1:live" {
+			t.Fatalf("brought back %d times, %s", n, states(t, st))
+		}
+		noErr(t, store.RemoveAttachments(ctx, q, "S1", []string{object(1)}, "Bo", "R2", at))
+		// The end of its days, at the same time as the undo: one of them.
+		end := at.Add(store.AttachmentUndoFor)
+		due, err := store.DueBucketAttachments(ctx, q, end, 10)
+		if err != nil || len(due) != 1 || due[0].State != store.AttachmentRemoved {
+			t.Fatalf("%+v %v", due, err)
+		}
+		var once sync.Once
+		first := func() bool { f := false; once.Do(func() { f = true }); return f }
+		n := twice(t, func() error {
+			if first() {
+				return store.GiveUpAttachment(ctx, q, due[0], end)
+			}
+			_, err := store.RestoreAttachments(ctx, q, "S1", []store.AttachmentUndo{{Path: "p/a"}})
+			return err
+		}, store.ErrNotFound, store.ErrAttachmentState)
+		if s := states(t, st); n != 1 || s != "1:live" && s != "1:deleting" {
+			t.Fatalf("%d %s", n, s)
+		}
+		if states(t, st) == "1:live" {
+			noErr(t, store.RemoveAttachments(ctx, q, "S1", []string{object(1)}, "Bo", "R3", at))
+			if n := twice(t, func() error { return store.GiveUpAttachment(ctx, q, due[0], end) }, store.ErrAttachmentState); n != 1 {
+				t.Fatalf("given up %d times", n)
+			}
+		}
+		// Nothing comes back from there, and nothing but it is dropped.
+		if _, err := store.RestoreAttachments(ctx, q, "S1", []store.AttachmentUndo{{Path: "p/a"}}); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("%v", err)
+		}
+		if _, err := store.FinishBucketAttachments(ctx, q, "S1", f); !errors.Is(err, store.ErrAttachmentState) {
+			t.Fatalf("a file that was given up became an attachment: %v", err)
+		}
+		noErr(t, store.AttachmentDeleteFailed(ctx, q, object(1), "down", end.Add(time.Minute)))
+		if due, err := store.DueBucketAttachments(ctx, q, end, 10); err != nil || len(due) != 0 {
+			t.Fatalf("tried again at once: %+v %v", due, err)
+		}
+		if at, ok, err := store.NextAttachmentDue(ctx, q); err != nil || !ok || !at.Equal(end.Add(time.Minute)) {
+			t.Fatalf("%s %v %v", at, ok, err)
+		}
+		noErr(t, store.AttachmentGone(ctx, q, object(1)))
+		if s := states(t, st); s != "" {
+			t.Fatal(s)
+		}
+	})
+}
+
+// A step meant for one state does nothing to a row in another.
+func TestAStepLeavesARowInAnotherState(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		bucketSpaces(t, st, "S1")
+		addFiles(t, st, "S1", file(1, "a", "A"))
+		noErr(t, store.WriteBucketAttachments(ctx, q, "S1", []store.Attachment{file(2, "b", "B")}, attT0))
+		late := attT0.Add(1000 * time.Hour)
+		for _, o := range []string{object(1), object(2)} {
+			noErr(t, store.AttachmentGone(ctx, q, o))
+			noErr(t, store.AttachmentDeleteFailed(ctx, q, o, "x", late))
+		}
+		for _, d := range []store.DueAttachment{{Object: object(1), State: store.AttachmentWriting}, {Object: object(1), State: store.AttachmentRemoved},
+			{Object: object(1), State: store.AttachmentLive}, {Object: object(2), State: store.AttachmentRemoved}} {
+			if err := store.GiveUpAttachment(ctx, q, d, late); !errors.Is(err, store.ErrAttachmentState) {
+				t.Errorf("%+v: %v", d, err)
+			}
+		}
+		// Not before its time either.
+		if err := store.GiveUpAttachment(ctx, q, store.DueAttachment{Object: object(2), State: store.AttachmentWriting}, attT0.Add(time.Hour)); !errors.Is(err, store.ErrAttachmentState) {
+			t.Error(err)
+		}
+		// All or none.
+		if err := store.RemoveAttachments(ctx, q, "S1", []string{object(1), object(2)}, "Bo", "R", attT0); !errors.Is(err, store.ErrAttachmentState) {
+			t.Error(err)
+		}
+		if s := states(t, st); s != "1:live 2:writing" {
+			t.Fatal(s)
+		}
+	})
+}
+
+// Two uploads at one path: with the same contents the first stays and the other's
+// file is left to the sweeper, with others the second is refused whole.
+func TestTwoUploadsAtOnePath(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		bucketSpaces(t, st, "S1")
+		one, same, other := []store.Attachment{file(1, "a", "A")}, []store.Attachment{file(2, "a", "A"), file(3, "b", "B")}, []store.Attachment{file(4, "c", "C"), file(5, "a", "X")}
+		for _, f := range [][]store.Attachment{one, same, other} {
+			noErr(t, store.WriteBucketAttachments(ctx, q, "S1", f, attT0))
+		}
+		if _, err := store.FinishBucketAttachments(ctx, q, "S1", one); err != nil {
+			t.Fatal(err)
+		}
+		if now, err := store.FinishBucketAttachments(ctx, q, "S1", same); err != nil || len(now) != 2 || now[0].Object != object(1) || now[1].Object != object(3) {
+			t.Fatalf("%+v %v", now, err)
+		}
+		if _, err := store.FinishBucketAttachments(ctx, q, "S1", other); !errors.Is(err, store.ErrAttachmentExists) {
+			t.Fatal(err)
+		}
+		if s := states(t, st); s != "1:live 2:writing 3:live 4:writing 5:writing" {
+			t.Fatal(s)
+		}
+		if n, err := store.SpaceAttachmentBytes(ctx, q, "S1"); err != nil || n != 6 {
+			t.Fatalf("%d %v", n, err)
+		}
+		if sb, err := store.GetSpaceBucket(ctx, q, "S1"); err != nil || sb.Used != store.AssetsUsed {
+			t.Fatalf("%+v %v", sb, err)
+		}
+	})
+}
+
+// A file removed, added again and removed again: each removal has its own days and
+// its own undo.
+func TestEachRemovalHasItsOwnDays(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		bucketSpaces(t, st, "S1")
+		addFiles(t, st, "S1", file(1, "a", "A"))
+		noErr(t, store.RemoveAttachments(ctx, q, "S1", []string{object(1)}, "Bo", "R1", attT0))
+		addFiles(t, st, "S1", file(2, "a", "B"))
+		if _, err := store.RestoreAttachments(ctx, q, "S1", []store.AttachmentUndo{{Path: "a", Removal: "R1"}}); !errors.Is(err, store.ErrAttachmentExists) {
+			t.Fatalf("%v", err)
+		}
+		later := attT0.Add(20 * 24 * time.Hour)
+		noErr(t, store.RemoveAttachments(ctx, q, "S1", []string{object(2)}, "Bo", "R2", later))
+		if rs, err := store.RemovedAttachments(ctx, q, "S1", attT0); err != nil || len(rs) != 2 || rs[0].Removal != "R2" || rs[1].Removal != "R1" || rs[0].RemovedBy != "Bo" {
+			t.Fatalf("%+v %v", rs, err)
+		}
+		end := attT0.Add(store.AttachmentUndoFor)
+		due, err := store.DueBucketAttachments(ctx, q, end, 10)
+		if err != nil || len(due) != 1 || due[0].Object != object(1) {
+			t.Fatalf("%+v %v", due, err)
+		}
+		back, err := store.RestoreAttachments(ctx, q, "S1", []store.AttachmentUndo{{Path: "a"}})
+		if err != nil || len(back) != 1 || back[0].Object != object(2) || back[0].BlobID != "B" || back[0].SHA256 != "sum-B" {
+			t.Fatalf("%+v %v", back, err)
+		}
+	})
+}
+
+// A space that left the bucket, or is gone, takes nothing there any more, and does
+// not leave while there is a file nobody knew of.
+func TestASpaceLeavesTheBucketWithNothingInIt(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		bucketSpaces(t, st, "S1", "S2")
+		addFiles(t, st, "S1", file(1, "a", "A"), file(2, "b", "B"))
+		addFiles(t, st, "S2", file(3, "a", "A"))
+		slow := []store.Attachment{file(4, "c", "C")}
+		noErr(t, store.WriteBucketAttachments(ctx, q, "S1", slow, attT0))
+		now := attT0.Add(time.Minute)
+		if err := store.LeaveBucket(ctx, q, "S1", map[string]bool{object(1): true}, now); !errors.Is(err, store.ErrAttachmentState) {
+			t.Fatalf("%v", err)
+		}
+		if err := store.UnplaceSpaceBucket(ctx, q, "S1", nil); !errors.Is(err, store.ErrAttachmentState) {
+			t.Fatalf("%v", err)
+		}
+		if _, err := store.PurgeBucketAttachments(ctx, q, "S1", now); !errors.Is(err, store.ErrAttachmentState) {
+			t.Fatalf("the files of a space that is there were purged: %v", err)
+		}
+		if s := states(t, st); s != "1:live 2:live 3:live 4:writing" {
+			t.Fatal(s)
+		}
+		noErr(t, store.LeaveBucket(ctx, q, "S1", map[string]bool{object(1): true, object(2): true}, now))
+		if s := states(t, st); s != "1:deleting 2:deleting 3:live 4:deleting" {
+			t.Fatal(s)
+		}
+		// What may still be written is deleted when its day is over.
+		if due, err := store.DueBucketAttachments(ctx, q, now, 10); err != nil || len(due) != 2 {
+			t.Fatalf("%+v %v", due, err)
+		}
+		if _, err := store.FinishBucketAttachments(ctx, q, "S1", slow); !errors.Is(err, store.ErrPlaceLeft) {
+			t.Fatalf("%v", err)
+		}
+		for _, id := range []string{"S1", "gone"} {
+			if err := store.WriteBucketAttachments(ctx, q, id, []store.Attachment{file(5, "d", "D")}, now); !errors.Is(err, store.ErrPlaceLeft) {
+				t.Fatalf("%s: %v", id, err)
+			}
+		}
+		if sb, err := store.GetSpaceBucket(ctx, q, "S1"); err != nil || sb.Active() {
+			t.Fatalf("%+v %v", sb, err)
+		}
+		if held, err := store.BucketHeld(ctx, q); err != nil || !held {
+			t.Fatal(held, err)
+		}
+	})
+}
+
+func TestWhatThisVersionDoesNotServeIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S0", "S0", "", "", "", attT0); err == nil {
+			t.Fatal("a space that does not say where its attachments are")
+		}
+		if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, created) VALUES ('S0', 'S0', 1)`); err == nil {
+			t.Fatal("a space that leaves out where its attachments are")
+		}
+		noErr(t, store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsDisk, attT0))
+		if _, err := store.GetSpaceBucket(ctx, q, "S1"); !errors.Is(err, store.ErrPlaceUnknown) {
+			t.Fatal(err)
+		}
+		if err := store.PlaceSpaceBucket(ctx, q, "S1"); !errors.Is(err, store.ErrPlaceUnknown) {
+			t.Fatal(err)
+		}
+		if err := store.PlaceSpaceBucket(ctx, q, "S2"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestTheSweeperWaitsWhenTheClockJumped(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		at := attT0
+		for _, c := range []struct {
+			on     time.Duration
+			hold   time.Duration
+			jumped bool
+		}{{0, 0, false}, {47 * time.Hour, 0, false}, {-5 * time.Minute, 0, false}, {49 * time.Hour, 24 * time.Hour, true}, {time.Hour, 23 * time.Hour, false},
+			{23 * time.Hour, 0, false}, {-11 * time.Minute, 24 * time.Hour, true}, {-100 * 24 * time.Hour, 24 * time.Hour, true}, {25 * time.Hour, 0, false}} {
+			at = at.Add(c.on)
+			hold, jumped, err := store.SweepRound(ctx, st.Q(), at)
+			if err != nil || jumped != c.jumped || hold.IsZero() != (c.hold == 0) || c.hold > 0 && !hold.Equal(at.Add(c.hold)) {
+				t.Fatalf("%+v: %s %v %v", c, hold, jumped, err)
+			}
+		}
+	})
+}
+
+// explained keeps the plan of every statement on the table.
+type explained struct {
+	store.Q
+	t     *testing.T
+	pg    bool
+	plans map[string]string
+}
+
+func (e explained) explain(q string, args []any) {
+	if !strings.Contains(q, "attachments") {
+		return
+	}
+	ex := "EXPLAIN QUERY PLAN "
+	if e.pg {
+		ex = "EXPLAIN "
+	}
+	rows, err := e.Q.Query(ctx, ex+q, args...)
+	if err != nil {
+		e.t.Fatalf("%v in %s", err, q)
+	}
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	var plan []string
+	for rows.Next() {
+		vals, ptrs := make([]any, len(cols)), make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		noErr(e.t, rows.Scan(ptrs...))
+		plan = append(plan, fmt.Sprint(vals[len(vals)-1]))
+	}
+	e.plans[q] = strings.Join(plan, "\n")
+}
+
+func (e explained) Query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	e.explain(q, args)
+	return e.Q.Query(ctx, q, args...)
+}
+
+func (e explained) QueryRow(ctx context.Context, q string, args ...any) *sql.Row {
+	e.explain(q, args)
+	return e.Q.QueryRow(ctx, q, args...)
+}
+
+func (e explained) Exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	if !strings.HasPrefix(q, "INSERT") {
+		e.explain(q, args)
+	}
+	return e.Q.Exec(ctx, q, args...)
+}
+
+// With many files no step reads the whole table.
+func TestTheStatementsOnAttachmentsUseTheirIndexes(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("makes 20,000 rows")
+	}
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		const n, spaces = 20000, 200
+		ids := make([]string, spaces)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("S%03d", i)
+		}
+		bucketSpaces(t, st, ids...)
+		// Half are on the disk, as they will be: the bucket's index picks few.
+		bulk(t, st, "attachments", "object_id, space_id, path, place, state, bytes, blob_id, sha256, created, removed_at, due", n, 500, func(i int) []any {
+			place, state, due := "disk", "live", int64(0)
+			if i%2 == 0 {
+				place = "bucket"
+			}
+			if i%100 < 4 {
+				state, due = []string{"writing", "removed", "deleting", "removed"}[i%100], attT0.Add(time.Duration(i)*time.Minute).UnixMilli()
+			}
+			return []any{object(i + 100), ids[i/2%spaces], fmt.Sprintf("p/%05d", i), place, state, 1, "B", "", 0, due, due}
+		})
+		analyze := `ANALYZE`
+		if _, err := st.Q().Exec(ctx, analyze); err != nil {
+			t.Fatal(err)
+		}
+		e := explained{t: t, pg: st.Dialect() == store.Postgres, plans: map[string]string{}}
+		err := st.Tx(ctx, func(q store.Q) error {
+			e.Q = q
+			f := []store.Attachment{file(1, "x", "X")}
+			noErr(t, store.WriteBucketAttachments(ctx, e, "S001", f, attT0))
+			_, err := store.FinishBucketAttachments(ctx, e, "S001", f)
+			noErr(t, err)
+			noErr(t, store.RemoveAttachments(ctx, e, "S001", []string{object(1)}, "", "R", attT0))
+			_, err = store.RemovedAttachments(ctx, e, "S001", attT0)
+			noErr(t, err)
+			_, err = store.RestoreAttachments(ctx, e, "S001", []store.AttachmentUndo{{Path: "x"}})
+			noErr(t, err)
+			_, err = store.SpaceAttachmentBytes(ctx, e, "S001")
+			noErr(t, err)
+			_, err = store.DueBucketAttachments(ctx, e, attT0, 100)
+			noErr(t, err)
+			_, _, err = store.NextAttachmentDue(ctx, e)
+			noErr(t, err)
+			_, err = store.BucketDeletesOwed(ctx, e)
+			noErr(t, err)
+			_, err = store.BucketHeld(ctx, e)
+			noErr(t, err)
+			noErr(t, store.PutOffAttachment(ctx, e, object(1), attT0))
+			noErr(t, store.AttachmentDeleteFailed(ctx, e, object(1), "", attT0))
+			noErr(t, store.AttachmentGone(ctx, e, object(1)))
+			live, err := store.LiveAttachments(ctx, e, "S002")
+			noErr(t, err)
+			had := map[string]bool{}
+			for _, a := range live {
+				had[a.Object] = true
+			}
+			noErr(t, store.LeaveBucket(ctx, e, "S002", had, attT0))
+			return nil
+		})
+		noErr(t, err)
+		if len(e.plans) < 15 {
+			t.Fatalf("only %d statements were looked at", len(e.plans))
+		}
+		for q, plan := range e.plans {
+			if strings.Contains(q, "LIMIT 1)") {
+				continue // whether there is any: it stops at the first
+			}
+			for _, line := range strings.Split(plan, "\n") {
+				l := strings.TrimSpace(line)
+				if strings.Contains(l, "Seq Scan on attachments") || strings.HasPrefix(l, "SCAN attachments") && !strings.Contains(l, "INDEX") {
+					t.Errorf("reads the whole table: %s\n%s", q, plan)
+				}
+			}
+			if strings.Contains(q, "state <> 'live'") && !strings.Contains(plan, "attachments_due") {
+				t.Errorf("not by what is due: %s\n%s", q, plan)
+			}
+		}
+	})
+}

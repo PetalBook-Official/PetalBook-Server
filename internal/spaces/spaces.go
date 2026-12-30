@@ -584,7 +584,7 @@ func NewAccounts(opt Options) (*Manager, error) {
 	m := newManager(opt, nil)
 	m.lock = lock
 	m.initStorage(context.Background())
-	m.startBucketSweeper() // the deletes the bucket owes from before a stop
+	m.startSweeper() // the attachments due, also from before a stop
 	if opt.Serve {
 		// The exports and the recycle actions a crash cut short are taken up by
 		// the jobs runner when it starts (each kind's Recover), and what a
@@ -1658,7 +1658,7 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 		return Info{}, err
 	}
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
-		if err := store.InsertSpace(ctx, q, tenantID, stg.ID(), stg.Name(), "", inbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, stg.ID(), stg.Name(), "", inbox, store.AttachmentsGit, now); err != nil {
 			return err
 		}
 		if err := storeNewRole(ctx, q, stg.ID(), orgRole); err != nil {

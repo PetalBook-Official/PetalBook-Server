@@ -1,9 +1,8 @@
 package spaces
 
-// The space's view of its attachments in the bucket: the table of what was
-// written (in memory, from bucket_objects), reading through the shared
-// attachment cache, writing by streamed PUTs, the cleanup, and the queue of
-// deletes the bucket owes.
+// The space's view of its attachments in the bucket: the table of what it has
+// there (in memory, from the live rows of attachments), reading through the shared
+// attachment cache, writing by streamed PUTs, and the cleanup.
 
 import (
 	"archive/zip"
@@ -26,15 +25,22 @@ import (
 	"petalbook.app/server/internal/assetbucket"
 	"petalbook.app/server/internal/assetcache"
 	"petalbook.app/server/internal/assetrepo"
+	"petalbook.app/server/internal/attachstore"
 	"petalbook.app/server/internal/store"
 )
 
 // bucketTable is what a space has in the bucket, in memory.
 type bucketTable struct {
 	mu      sync.RWMutex
-	files   map[string]store.BucketObject
+	files   map[string]store.Attachment
 	flights map[string]*bucketFlight // by content id: the reads in progress
-	used    bool                     // the row says something went to the bucket
+	stale   bool                     // a change may or may not have been made: read again first
+	puts    int                      // the uploads under way
+	closed  bool                     // the space is leaving the bucket: no upload starts
+	idle    chan struct{}            // closed when the last upload ends, while closed
+
+	// change is held from a change in the database until files has it.
+	change sync.Mutex
 }
 
 type bucketFlight struct {
@@ -42,14 +48,14 @@ type bucketFlight struct {
 	err  error
 }
 
-func (t *bucketTable) lookup(rel string) (store.BucketObject, bool) {
+func (t *bucketTable) lookup(rel string) (store.Attachment, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	o, ok := t.files[rel]
 	return o, ok
 }
 
-func (t *bucketTable) set(objs []store.BucketObject) {
+func (t *bucketTable) set(objs []store.Attachment) {
 	t.mu.Lock()
 	for _, o := range objs {
 		t.files[o.Path] = o
@@ -65,46 +71,104 @@ func (t *bucketTable) drop(rels []string) {
 	t.mu.Unlock()
 }
 
-func (t *bucketTable) snapshot() map[string]store.BucketObject {
+func (t *bucketTable) snapshot() map[string]store.Attachment {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	out := make(map[string]store.BucketObject, len(t.files))
+	out := make(map[string]store.Attachment, len(t.files))
 	for k, v := range t.files {
 		out[k] = v
 	}
 	return out
 }
 
+func (t *bucketTable) doubt() {
+	t.mu.Lock()
+	t.stale = true
+	t.mu.Unlock()
+}
+
+// begin starts an upload; false when the space is leaving the bucket.
+func (t *bucketTable) begin() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return false
+	}
+	t.puts++
+	return true
+}
+
+func (t *bucketTable) end() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.puts--
+	if t.puts == 0 && t.idle != nil {
+		close(t.idle)
+		t.idle = nil
+	}
+}
+
+// shut lets no upload start any more and waits for those under way: afterwards the
+// table has all that the space will ever have in the bucket, until open.
+func (t *bucketTable) shut(ctx context.Context) error {
+	t.mu.Lock()
+	t.closed = true
+	if t.puts > 0 && t.idle == nil {
+		t.idle = make(chan struct{})
+	}
+	idle := t.idle
+	t.mu.Unlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (t *bucketTable) open() {
+	t.mu.Lock()
+	t.closed = false
+	t.mu.Unlock()
+}
+
 // bucketTableOf is the space's table, read from the database the first time.
 func (m *Manager) bucketTableOf(ctx context.Context, id string) (*bucketTable, error) {
 	m.bk.mu.Lock()
 	t := m.bk.tables[id]
+	if t == nil {
+		if m.bk.tables == nil {
+			m.bk.tables = map[string]*bucketTable{}
+		}
+		t = &bucketTable{files: map[string]store.Attachment{}, flights: map[string]*bucketFlight{}, stale: true}
+		m.bk.tables[id] = t
+	}
 	m.bk.mu.Unlock()
-	if t != nil {
-		return t, nil
-	}
-	objs, err := store.BucketObjects(ctx, m.opt.Store.Q(), id)
+	return t, bucketBackend{m, id, t}.fresh(ctx)
+}
+
+// readTable reads the table again; t.change is held. Doubts that come while it is
+// read stay.
+func (m *Manager) readTable(ctx context.Context, id string, t *bucketTable) error {
+	t.mu.Lock()
+	t.stale = false
+	t.mu.Unlock()
+	objs, err := store.LiveAttachments(ctx, m.opt.Store.Q(), id)
 	if err != nil {
-		return nil, err
+		t.doubt()
+		return errPlaceUnknown(err)
 	}
-	sb, err := store.GetSpaceBucket(ctx, m.opt.Store.Q(), id)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, err
-	}
-	t = &bucketTable{files: make(map[string]store.BucketObject, len(objs)), flights: map[string]*bucketFlight{}, used: sb != nil && sb.Used != store.AssetsUnused}
+	files := make(map[string]store.Attachment, len(objs))
 	for _, o := range objs {
-		t.files[o.Path] = o
+		files[o.Path] = o
 	}
-	m.bk.mu.Lock()
-	defer m.bk.mu.Unlock()
-	if cur := m.bk.tables[id]; cur != nil {
-		return cur, nil
-	}
-	if m.bk.tables == nil {
-		m.bk.tables = map[string]*bucketTable{}
-	}
-	m.bk.tables[id] = t
-	return t, nil
+	t.mu.Lock()
+	t.files = files
+	t.mu.Unlock()
+	return nil
 }
 
 // bucketBackend is the space's view of its attachments in the bucket.
@@ -115,6 +179,56 @@ type bucketBackend struct {
 }
 
 var _ space.AssetCleaner = bucketBackend{}
+
+// give makes the bucket the place the open space keeps its attachments in.
+func (b bucketBackend) give(sp *space.Space) {
+	b.t.open()
+	sp.SetAssets(b)
+}
+
+// fresh reads the table again when it may not be what the database has: before
+// anything is decided by it.
+func (b bucketBackend) fresh(ctx context.Context) error {
+	b.t.mu.RLock()
+	stale := b.t.stale
+	b.t.mu.RUnlock()
+	if !stale {
+		return nil
+	}
+	b.t.change.Lock()
+	defer b.t.change.Unlock()
+	b.t.mu.RLock()
+	stale = b.t.stale
+	b.t.mu.RUnlock()
+	if !stale {
+		return nil // another has read it meanwhile
+	}
+	return b.m.readTable(ctx, b.id, b.t)
+}
+
+// changing makes a change of the space's rows with do and then has the table take
+// it. A change that failed may have been made all the same (the answer to a commit
+// can be lost): then the table is read again.
+func (b bucketBackend) changing(ctx context.Context, do func() error, take func()) error {
+	b.t.change.Lock()
+	defer b.t.change.Unlock()
+	err := do()
+	if err == nil {
+		take()
+	} else {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = b.m.readTable(rctx, b.id, b.t) // else fresh does, later
+	}
+	// The space may have been given another table since this one was handed out.
+	b.m.bk.mu.Lock()
+	cur := b.m.bk.tables[b.id]
+	b.m.bk.mu.Unlock()
+	if cur != nil && cur != b.t {
+		cur.doubt()
+	}
+	return err
+}
 
 func (m *Manager) bucketBackendOf(ctx context.Context, id string) (bucketBackend, error) {
 	t, err := m.bucketTableOf(ctx, id)
@@ -174,7 +288,12 @@ var bucketFetchSlots = make(chan struct{}, 8)
 func (b bucketBackend) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo, error) {
 	o, ok := b.t.lookup(rel)
 	if !ok {
-		return nil, space.AssetInfo{}, space.ErrNotFound
+		if err := b.fresh(ctx); err != nil {
+			return nil, space.AssetInfo{}, err
+		}
+		if o, ok = b.t.lookup(rel); !ok {
+			return nil, space.AssetInfo{}, space.ErrNotFound
+		}
 	}
 	info := space.AssetInfo{ID: o.BlobID, Size: o.Bytes}
 	if f := b.m.ownCopy(b.id, rel, info); f != nil {
@@ -201,7 +320,7 @@ func (b bucketBackend) Open(ctx context.Context, rel string) (*os.File, space.As
 
 // ensure fetches the contents and waits for them, up to space.FetchWait; later
 // readers of the same file share the fetch.
-func (b bucketBackend) ensure(ctx context.Context, o store.BucketObject) error {
+func (b bucketBackend) ensure(ctx context.Context, o store.Attachment) error {
 	t := b.t
 	t.mu.Lock()
 	f := t.flights[o.BlobID]
@@ -239,7 +358,7 @@ func (b bucketBackend) ensure(ctx context.Context, o store.BucketObject) error {
 // fetch copies the object into the cache, checking its size and its content id
 // as it streams (nothing is held whole in memory), so that what the cache keeps
 // under an id is that content.
-func (b bucketBackend) fetch(o store.BucketObject) error {
+func (b bucketBackend) fetch(o store.Attachment) error {
 	ctx, cancel := context.WithTimeout(b.m.closedCtx(), 30*time.Minute)
 	defer cancel()
 	select {
@@ -252,7 +371,7 @@ func (b bucketBackend) fetch(o store.BucketObject) error {
 	if err != nil {
 		return &space.UnavailableError{Msg: "The attachment bucket is not set up.", Err: err}
 	}
-	body, err := client.GetRange(ctx, client.Key(b.id, o.Path), o.Bytes, 0, -1, 0)
+	body, err := client.GetRange(ctx, client.Key(b.id, o.Object), o.Bytes, 0, -1, 0)
 	if err != nil {
 		if assetbucket.KindOf(err) == assetbucket.KindNotFound {
 			b.m.log.Error("an attachment the table has is not in the bucket", "space", b.id, "path", o.Path)
@@ -312,84 +431,129 @@ func (c *blobChecker) Read(p []byte) (int, error) {
 // uploadTimeout bounds the writes of one Put.
 const uploadTimeout = 30 * time.Minute
 
-// Put writes the files to the bucket, each one object, and records them once all
-// are there. *space.UnavailableError when the bucket cannot be reached (what was
-// written stays, unrecorded, and is written again by the next try);
-// space.ErrExists when a path has other contents already. Nothing is visible as
-// an attachment until its row is written, so an upload cut off in the middle
-// leaves none.
+// Put writes the files to the bucket, each one object with a new id: first their
+// rows, then the objects, then all of the rows become the space's attachments in one
+// step. *space.UnavailableError when the bucket cannot be reached; space.ErrExists
+// when a path has other contents already. A failure leaves nothing a space sees: what
+// was begun is found by its rows and deleted when their day is over (not before: the
+// bucket may still finish a write nobody waits for).
 func (b bucketBackend) Put(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity) error {
+	if !b.t.begin() {
+		return &space.UnavailableError{Msg: "The attachments of this space are being moved; try again in a moment."}
+	}
+	defer b.t.end()
 	client, err := b.m.bucketClient(ctx)
 	if err != nil {
 		return &space.UnavailableError{Msg: "The attachment bucket is not set up.", Err: err}
 	}
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
-	// Held until the rows are written: a delete the bucket owes for one of the
-	// objects is made before this, or finds its row.
-	rels := make([]string, len(files))
-	for i, f := range files {
-		rels[i] = f.Rel
-	}
-	release, err := b.m.bk.held.take(ctx, b.id, rels)
-	if err != nil {
+	if err := b.fresh(ctx); err != nil {
 		return err
 	}
-	defer release()
-	var objs []store.BucketObject
+	now := b.m.opt.Now()
+	var rows []store.Attachment
+	var from []space.AssetFile
+	ids := map[string]string{}
 	for _, f := range files {
-		id := f.ID
-		size := f.Size
+		id, size := f.ID, f.Size
 		if f.Path == "" {
 			id, size = gitstore.BlobID(f.Data), int64(len(f.Data))
 		}
-		if cur, ok := b.t.lookup(f.Rel); ok {
-			if cur.BlobID != id {
+		had, ok := ids[f.Rel]
+		if cur, there := b.t.lookup(f.Rel); there {
+			had, ok = cur.BlobID, true
+		}
+		if ok {
+			if had != id {
 				return space.ErrExists
 			}
 			continue // the same contents are there already
 		}
-		if err := b.write(ctx, client, f, size); err != nil {
-			return err
-		}
-		objs = append(objs, store.BucketObject{Path: f.Rel, Bytes: size, BlobID: id})
+		ids[f.Rel] = id
+		rows = append(rows, store.Attachment{Object: attachstore.NewObjectID(), SpaceID: b.id, Path: f.Rel, Bytes: size, BlobID: id, Created: now})
+		from = append(from, f)
 	}
-	if len(objs) == 0 {
+	if len(rows) == 0 {
 		return nil
 	}
-	now := b.m.opt.Now()
-	err = b.m.opt.Store.Tx(ctx, func(q store.Q) error {
-		if err := store.PutBucketObjects(ctx, q, b.id, objs, now); err != nil {
+	defer b.m.bk.work(rows)()
+	if err := store.WriteBucketAttachments(ctx, b.m.opt.Store.Q(), b.id, rows, now); err != nil {
+		return putFailed(err)
+	}
+	for i := range rows {
+		if rows[i].SHA256, err = b.write(ctx, client, from[i], rows[i]); err != nil {
 			return err
 		}
-		return store.MarkBucketUsed(ctx, q, b.id)
-	})
-	if err != nil {
-		return err
 	}
-	b.t.set(objs)
+	var live []store.Attachment
+	if err := b.changing(ctx, func() (err error) {
+		live, err = store.FinishBucketAttachments(ctx, b.m.opt.Store.Q(), b.id, rows)
+		return err
+	}, func() { b.t.set(live) }); err != nil {
+		return putFailed(err)
+	}
 	b.m.noteBucketState(true, nil)
 	return nil
 }
 
-func (b bucketBackend) write(ctx context.Context, client *assetbucket.Client, f space.AssetFile, size int64) error {
+// putFailed is how a refusal of the table reaches the space.
+func putFailed(err error) error {
+	switch {
+	case errors.Is(err, store.ErrAttachmentExists):
+		return space.ErrExists
+	case errors.Is(err, store.ErrPlaceLeft):
+		return &space.UnavailableError{Msg: "The attachments of this space were moved meanwhile; try again.", Err: err}
+	case errors.Is(err, store.ErrAttachmentState):
+		return &space.UnavailableError{Msg: "The upload took too long; try again.", Err: err}
+	}
+	return err
+}
+
+// work registers the objects an upload is at until the returned function is called.
+func (b *bucketState) work(rows []store.Attachment) (done func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.working == nil {
+		b.working = map[string]bool{}
+	}
+	for _, r := range rows {
+		b.working[r.Object] = true
+	}
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		for _, r := range rows {
+			delete(b.working, r.Object)
+		}
+	}
+}
+
+func (b *bucketState) worksOn(object string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.working[object]
+}
+
+// write sends one file and returns its SHA-256.
+func (b bucketBackend) write(ctx context.Context, client *assetbucket.Client, f space.AssetFile, row store.Attachment) (string, error) {
 	var src assetbucket.Source
 	if f.Path == "" {
 		src = assetbucket.MemorySource(f.Data)
 	} else {
 		file, err := os.Open(f.Path)
 		if err != nil {
-			return err
+			return "", err
 		}
 		defer file.Close()
-		if src, err = assetbucket.FileSource(file, size); err != nil {
-			return err
+		if src, err = assetbucket.FileSource(file, row.Bytes); err != nil {
+			return "", err
 		}
 	}
-	if err := client.Put(ctx, client.Key(b.id, f.Rel), src); err != nil {
-		return b.unavailable(err, "take the attachment")
+	if err := client.Put(ctx, client.Key(b.id, row.Object), src); err != nil {
+		return "", b.unavailable(err, "take the attachment")
 	}
-	return nil
+	return hex.EncodeToString(src.SHA256[:]), nil
 }
 
 // --- cleanup --------------------------------------------------------------------------
@@ -419,24 +583,21 @@ func (b bucketBackend) Added(ctx context.Context) (map[string]time.Time, error) 
 	return out, nil
 }
 
-// Remove removes the files: their rows move to the removed (bucket_removed) in
-// one transaction, so a crash leaves all of them removed or none. They stop
-// reading, listing and counting at once, and the objects stay in the bucket for
-// the 30 days of the undo; then the sweeper queues their deletes. The "commit" is
-// the id of the removal.
+// Remove removes the files: their rows say removed, in one transaction, so a crash
+// leaves all of them removed or none. They stop reading, listing and counting at
+// once, and the objects stay in the bucket for the 30 days of the undo; then the
+// sweeper deletes them. The "commit" is the id of the removal.
 func (b bucketBackend) Remove(ctx context.Context, rels []string, message string, author, committer gitstore.Identity) (string, error) {
 	if err := b.copying(); err != nil {
 		return "", err
 	}
-	client, err := b.m.bucketClient(ctx)
-	if err != nil {
-		return "", &space.UnavailableError{Msg: "The attachment bucket is not set up.", Err: err}
+	if err := b.fresh(ctx); err != nil {
+		return "", err
 	}
-	_ = client
-	var paths []string
+	var paths, objects []string
 	for _, r := range rels {
-		if _, ok := b.t.lookup(r); ok {
-			paths = append(paths, r)
+		if o, ok := b.t.lookup(r); ok {
+			paths, objects = append(paths, r), append(objects, o.Object)
 		}
 	}
 	if len(paths) == 0 {
@@ -444,18 +605,18 @@ func (b bucketBackend) Remove(ctx context.Context, rels []string, message string
 	}
 	now := b.m.opt.Now()
 	removal := page.NewID(now)
-	if err := b.m.opt.Store.Tx(ctx, func(q store.Q) error {
-		return store.RemoveBucketObjectsKept(ctx, q, b.id, paths, author.Name, removal, now)
-	}); err != nil {
+	if err := b.changing(ctx, func() error {
+		return store.RemoveAttachments(ctx, b.m.opt.Store.Q(), b.id, objects, author.Name, removal, now)
+	}, func() { b.t.drop(paths) }); err != nil {
 		return "", err
 	}
-	b.t.drop(paths)
 	return removal, nil
 }
 
-// Removals lists the files removed in the last 30 days, newest first.
+// Removals lists the files removed in the last 30 days, newest first. The space
+// leaves out those whose path has a file again.
 func (b bucketBackend) Removals(ctx context.Context) ([]space.AssetRemoval, error) {
-	rs, err := store.BucketRemovedSince(ctx, b.m.opt.Store.Q(), b.id, b.m.opt.Now().Add(-space.AttachmentRemovedFor))
+	rs, err := store.RemovedAttachments(ctx, b.m.opt.Store.Q(), b.id, b.m.opt.Now().Add(-space.AttachmentRemovedFor))
 	if err != nil {
 		return nil, err
 	}
@@ -466,316 +627,29 @@ func (b bucketBackend) Removals(ctx context.Context) ([]space.AssetRemoval, erro
 	return out, nil
 }
 
-// Restore puts removed files back: the objects are still in the bucket, so their
-// rows return to the table. space.ErrExists when one has a file again,
+// Restore puts removed files back: the objects are still in the bucket, and their
+// rows say live again. space.ErrExists when one has a file again,
 // space.ErrNotFound for one that is not among the removed.
 func (b bucketBackend) Restore(ctx context.Context, files []space.AssetRestore, message string, author, committer gitstore.Identity) (string, error) {
 	if err := b.copying(); err != nil {
 		return "", err
 	}
-	paths := make([]string, len(files))
+	undo := make([]store.AttachmentUndo, len(files))
 	for i, f := range files {
-		paths[i] = f.Rel
+		undo[i] = store.AttachmentUndo{Path: f.Rel, Removal: f.Commit}
 	}
-	release, err := b.m.bk.held.take(ctx, b.id, paths)
-	if err != nil {
-		return "", err
-	}
-	defer release()
-	for _, p := range paths {
-		if _, ok := b.t.lookup(p); ok {
-			return "", space.ErrExists
-		}
-	}
-	var objs []store.BucketObject
-	err = b.m.opt.Store.Tx(ctx, func(q store.Q) error {
-		var err error
-		objs, err = store.RestoreBucketRemoved(ctx, q, b.id, paths)
+	var back []store.Attachment
+	err := b.changing(ctx, func() (err error) {
+		back, err = store.RestoreAttachments(ctx, b.m.opt.Store.Q(), b.id, undo)
 		return err
-	})
-	if errors.Is(err, store.ErrNotFound) {
+	}, func() { b.t.set(back) })
+	switch {
+	case errors.Is(err, store.ErrAttachmentExists):
+		return "", space.ErrExists
+	case errors.Is(err, store.ErrNotFound):
 		return "", space.ErrNotFound
 	}
-	if err != nil {
-		return "", err
-	}
-	b.t.set(objs)
-	return "", nil
-}
-
-// --- the objects in use ---------------------------------------------------------------
-
-// heldObjects are the objects something is being done to: an upload from before
-// its bytes are sent until its row is written, a restore, a delete the bucket owes.
-// One at a time for an object, so that a delete never lands on what was just written.
-type heldObjects struct {
-	mu   sync.Mutex
-	objs map[[2]string]chan struct{} // by space and path; closed when it is let go
-}
-
-// tryTake takes the objects, all or none; busy is what to wait for when one is held.
-func (h *heldObjects) tryTake(space string, rels []string) (release func(), busy <-chan struct{}) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, r := range rels {
-		if c := h.objs[[2]string{space, r}]; c != nil {
-			return nil, c
-		}
-	}
-	if h.objs == nil {
-		h.objs = map[[2]string]chan struct{}{}
-	}
-	done := make(chan struct{})
-	for _, r := range rels {
-		h.objs[[2]string{space, r}] = done
-	}
-	return func() {
-		h.mu.Lock()
-		for _, r := range rels {
-			delete(h.objs, [2]string{space, r})
-		}
-		h.mu.Unlock()
-		close(done)
-	}, nil
-}
-
-// take is tryTake that waits.
-func (h *heldObjects) take(ctx context.Context, space string, rels []string) (release func(), err error) {
-	for {
-		release, busy := h.tryTake(space, rels)
-		if release != nil {
-			return release, nil
-		}
-		select {
-		case <-busy:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-}
-
-// --- the deletes owed ------------------------------------------------------------------
-
-// bucketDeleteBatch is how many deletes one pass takes from the queue, and
-// bucketPrefixBatch how many objects of a prefix it deletes before it looks at
-// the queue again.
-const (
-	bucketDeleteBatch = 200
-	bucketPrefixBatch = 5000
-)
-
-// kickBucketDeletes tells the sweeper there is something to do.
-func (m *Manager) kickBucketDeletes() {
-	select {
-	case m.bk.wakeCh() <- struct{}{}:
-	default:
-	}
-}
-
-func (b *bucketState) wakeCh() chan struct{} {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.wake == nil {
-		b.wake = make(chan struct{}, 1)
-	}
-	return b.wake
-}
-
-// retryAfter is how long a delete that failed waits for its next try: a minute
-// doubling to an hour.
-func (m *Manager) bucketRetryAfter(tries int) time.Duration {
-	if m.opt.BucketRetry != nil {
-		return m.opt.BucketRetry(tries)
-	}
-	d := time.Minute << min(tries, 6)
-	return min(d, time.Hour)
-}
-
-// startBucketSweeper starts the loop that works off the queue of deletes.
-func (m *Manager) startBucketSweeper() {
-	m.bk.mu.Lock()
-	if m.bk.started {
-		m.bk.mu.Unlock()
-		return
-	}
-	m.bk.started = true
-	m.bk.mu.Unlock()
-	wake := m.bk.wakeCh()
-	m.goBg(func() {
-		ctx := m.closedCtx()
-		// A restored site owes the bucket nothing before an administrator says so:
-		// the server the backup was made of may have written the same keys since.
-		if !m.opt.Store.WaitReleased(ctx) {
-			return
-		}
-		for {
-			m.RunBucketDeletes(ctx)
-			wait := 10 * time.Minute
-			if at, ok, err := store.NextBucketDeleteAt(ctx, m.opt.Store.Q()); err == nil && ok {
-				wait = min(max(at.Sub(m.opt.Now()), 20*time.Millisecond), wait)
-			}
-			t := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return
-			case <-wake:
-			case <-t.C:
-			}
-			t.Stop()
-		}
-	})
-}
-
-// RunBucketDeletes makes the deletes that are due, once; a delete that fails is
-// tried again later (a minute, doubling to an hour). It returns how many were
-// finished.
-func (m *Manager) RunBucketDeletes(ctx context.Context) (finished int) {
-	m.bk.sweeping.Lock() // two at once would each find the other's objects in use
-	defer m.bk.sweeping.Unlock()
-	m.expireBucketRemoved(ctx)
-	for ctx.Err() == nil {
-		due, err := store.DueBucketDeletes(ctx, m.opt.Store.Q(), m.opt.Now(), bucketDeleteBatch)
-		if err != nil {
-			if ctx.Err() == nil {
-				m.log.Warn("could not read the deletes the bucket owes", "error", err)
-			}
-			return finished
-		}
-		if len(due) == 0 {
-			return finished
-		}
-		client, cerr := m.bucketClient(ctx)
-		progress := false
-		for _, d := range due {
-			if ctx.Err() != nil {
-				return finished
-			}
-			err := cerr
-			done := false
-			if err == nil {
-				done, err = m.makeDelete(ctx, client, d)
-			}
-			switch {
-			case errors.Is(err, errObjectBusy):
-				if err := store.PutOffBucketDelete(ctx, m.opt.Store.Q(), d.Key, m.opt.Now().Add(m.bucketRetryAfter(0))); err != nil {
-					m.log.Warn("could not put off a delete in the bucket", "error", err)
-					return finished
-				}
-			case err != nil:
-				if ctx.Err() != nil {
-					return finished
-				}
-				reason := reasonOf(err)
-				switch {
-				case errors.Is(err, errObjectUnknown):
-					reason = "Whether the object is still needed could not be read."
-					m.log.Warn("could not read whether an object of the bucket is still needed; it is not deleted", "error", err)
-				case cerr != nil:
-					reason = "The bucket is not set up."
-					fallthrough
-				default:
-					m.noteBucketState(false, err)
-				}
-				if ferr := store.BucketDeleteFailed(ctx, m.opt.Store.Q(), d.Key, reason, m.opt.Now().Add(m.bucketRetryAfter(d.Tries))); ferr != nil {
-					m.log.Warn("could not record a failed delete in the bucket", "error", ferr)
-				}
-			case done:
-				if err := store.BucketDeleteDone(ctx, m.opt.Store.Q(), d.Key); err != nil {
-					m.log.Warn("could not record a delete in the bucket as done", "error", err)
-					return finished
-				}
-				finished++
-				progress = true
-			default:
-				progress = true // a prefix with more under it: asked again at once
-			}
-		}
-		if !progress {
-			return finished
-		}
-	}
-	return finished
-}
-
-// expireBucketRemoved queues the deletes of the objects whose removal is older
-// than the days of the undo, and drops their rows from the removed.
-func (m *Manager) expireBucketRemoved(ctx context.Context) {
-	now := m.opt.Now()
-	before := now.Add(-space.AttachmentRemovedFor)
-	for ctx.Err() == nil {
-		pairs, err := store.ExpiredBucketRemoved(ctx, m.opt.Store.Q(), before, 500)
-		if err != nil || len(pairs) == 0 {
-			if err != nil && ctx.Err() == nil {
-				m.log.Warn("could not read the removed attachments of the bucket", "error", err)
-			}
-			return
-		}
-		client, err := m.bucketClient(ctx)
-		if err != nil {
-			return
-		}
-		keys := make([]string, len(pairs))
-		for i, p := range pairs {
-			keys[i] = client.Key(p[0], p[1])
-		}
-		if err := m.opt.Store.Tx(ctx, func(q store.Q) error { return store.DropBucketRemoved(ctx, q, pairs, keys, before, now) }); err != nil {
-			m.log.Warn("could not queue the deletes of expired removed attachments", "error", err)
-			return
-		}
-	}
-}
-
-var (
-	errObjectBusy    = errors.New("the object is being written")
-	errObjectUnknown = errors.New("whether the object is needed is not known")
-)
-
-// makeDelete does one delete; done is false for a prefix that still has objects
-// (a batch was deleted). An object the space has by now is left, and the delete is
-// done all the same; errObjectBusy when one is being uploaded: ask again later.
-func (m *Manager) makeDelete(ctx context.Context, client *assetbucket.Client, d store.BucketDelete) (done bool, err error) {
-	dctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-	if d.Kind == "prefix" {
-		busy := false
-		done, _, err = client.DeletePrefix(dctx, d.Key, bucketPrefixBatch, func(ctx context.Context, key string) (bool, error) {
-			gone, err := m.deleteUnneeded(ctx, client, key)
-			if errors.Is(err, errObjectBusy) {
-				busy = true // the others are deleted now
-				return false, nil
-			}
-			return gone, err
-		})
-		if done && busy {
-			return false, errObjectBusy
-		}
-		return done, err
-	}
-	_, err = m.deleteUnneeded(dctx, client, d.Key)
-	return err == nil, err
-}
-
-// deleteUnneeded deletes the object at key unless the space has it (gone is false
-// then). What is owed was decided when it was queued, and the key of an object is
-// its path: the same file may have been uploaded or moved in since. The object is
-// held from the look to the end of the delete, so none can be written in between.
-func (m *Manager) deleteUnneeded(ctx context.Context, client *assetbucket.Client, key string) (gone bool, err error) {
-	if id, rel, ok := client.SplitKey(key); ok {
-		release, _ := m.bk.held.tryTake(id, []string{rel})
-		if release == nil {
-			return false, errObjectBusy
-		}
-		defer release()
-		needed, err := store.BucketObjectNeeded(ctx, m.opt.Store.Q(), id, rel)
-		if err != nil {
-			return false, fmt.Errorf("%w: %w", errObjectUnknown, err)
-		}
-		if needed {
-			return false, nil
-		}
-	}
-	return true, client.Delete(ctx, key)
+	return "", err
 }
 
 // zipBucketAssets adds the files the space has in the bucket to an export,
@@ -784,6 +658,10 @@ func (m *Manager) deleteUnneeded(ctx context.Context, client *assetbucket.Client
 func (m *Manager) zipBucketAssets(ctx context.Context, zw *zip.Writer, retry *space.Retry, spaceID, folder string, out withheld) (notIncluded []export.Lack) {
 	bk, err := m.bucketBackendOf(ctx, spaceID)
 	if err != nil {
+		m.log.Warn("an export could not list the attachments in the bucket", "space", spaceID, "error", err)
+		return []export.Lack{{Code: export.LackBucketList}}
+	}
+	if err := bk.fresh(ctx); err != nil {
 		m.log.Warn("an export could not list the attachments in the bucket", "space", spaceID, "error", err)
 		return []export.Lack{{Code: export.LackBucketList}}
 	}

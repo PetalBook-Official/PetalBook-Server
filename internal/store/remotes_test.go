@@ -14,7 +14,7 @@ func TestRemotes(t *testing.T) {
 		mkUser(t, st, "A", "a", "admin")
 		now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
 		for _, id := range []string{"S1", "S2"} {
-			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -85,7 +85,7 @@ func TestPutRemoteIsAtomic(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.Q().Exec(ctx, `DROP TABLE repo_leftovers`); err != nil {
@@ -112,7 +112,7 @@ func TestRemotesAreKeyedBySpaceAndRole(t *testing.T) {
 		now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
 		mkUser(t, st, "A", "a", "member")
 		mkProvider(t, st, "forge", store.ProviderSite, "")
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		link := store.Remote{SpaceID: "S1", URL: "https://forge.example.test/o/s1.git", Branch: "main", CredType: store.CredConnection, Provider: "forge",
@@ -193,7 +193,7 @@ func TestAnotherAttachmentRepositoryStartsUnused(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		q := st.Q()
 		now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		a := store.Remote{SpaceID: "S1", Role: store.RoleAssets, URL: "https://example.test/a.git", Branch: "main", CredType: "token", State: store.RemoteOK, Updated: now}
@@ -223,10 +223,10 @@ func TestOnlyTheLastMoveIntoTheBucketIsRecorded(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		q := st.Q()
 		now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.PlaceSpaceBucket(ctx, q, "S1", now); err != nil {
+		if err := store.PlaceSpaceBucket(ctx, q, "S1"); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.SetBucketMoveJob(ctx, q, "S1", "J2"); err != nil {
@@ -236,7 +236,7 @@ func TestOnlyTheLastMoveIntoTheBucketIsRecorded(t *testing.T) {
 			job        string
 			used, want int
 		}{{"J1", store.AssetsUnused, store.AssetsUnused}, {"J2", store.AssetsUnused, store.AssetsMoved}, {"J2", store.AssetsBack, store.AssetsBack}, {"", store.AssetsUsed, store.AssetsMoved}} {
-			if _, err := q.Exec(ctx, `UPDATE space_buckets SET used = ? WHERE space_id = 'S1'`, c.used); err != nil {
+			if _, err := q.Exec(ctx, `UPDATE spaces SET attachments_used = ?, attachments = ? WHERE id = 'S1'`, c.used, map[bool]string{true: "git", false: "bucket"}[c.used == store.AssetsBack]); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.MarkBucketMoved(ctx, q, "S1", c.job); err != nil {

@@ -135,7 +135,7 @@ func TestAdminSpaceListDeadlineFilters(t *testing.T) {
 		a.clock.Advance(3 * 24 * time.Hour)
 		// The API refuses a new space without a remote now; one made some other way (an import, a restore) is what the deadline is about.
 		fresh := "FRESH00001"
-		if err := store.InsertSpace(context.Background(), a.st.Q(), store.DefaultTenantID, fresh, "Fresh", "", "", a.clock.Now()); err != nil {
+		if err := store.InsertSpace(context.Background(), a.st.Q(), store.DefaultTenantID, fresh, "Fresh", "", "", store.AttachmentsGit, a.clock.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(context.Background(), a.st.Q(), fresh, mustUserID(t, a, "tang"), "owner", a.clock.Now()); err != nil {

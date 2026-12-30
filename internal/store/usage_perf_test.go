@@ -33,7 +33,7 @@ func TestUsageCosts(t *testing.T) {
 			}
 			for i := 0; i < spacesN; i++ {
 				sid := fmt.Sprintf("S%07d", i)
-				if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, created, tenant_id, usage_bytes, page_count) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, created, tenant_id, usage_bytes, page_count, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, 'git')`,
 					sid, sid, sid, now.UnixMilli(), store.DefaultTenantID, 1_000_000+i, 100+i%50); err != nil {
 					return err
 				}
@@ -109,7 +109,7 @@ func TestUsageCosts(t *testing.T) {
 		avg("make a space with its owner, usage kept (InsertSpace + AddMember)", 500, func(i int) {
 			sid := fmt.Sprintf("N%07d", i)
 			if err := st.Tx(ctx, func(q store.Q) error {
-				if err := store.InsertSpace(ctx, q, store.DefaultTenantID, sid, sid, "", "", now); err != nil {
+				if err := store.InsertSpace(ctx, q, store.DefaultTenantID, sid, sid, "", "", store.AttachmentsGit, now); err != nil {
 					return err
 				}
 				return store.AddMember(ctx, q, sid, fmt.Sprintf("U%07d", i), "owner", now)

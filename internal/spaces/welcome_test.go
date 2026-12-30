@@ -99,7 +99,7 @@ func (f *welcomeFx) person(id, username string) (store.User, string) {
 		f.t.Fatal(err)
 	}
 	now := time.Now()
-	if err := store.InsertSpace(ctx, f.st.Q(), store.DefaultTenantID, stg.ID(), stg.Name(), u.ID, "", now); err != nil {
+	if err := store.InsertSpace(ctx, f.st.Q(), store.DefaultTenantID, stg.ID(), stg.Name(), u.ID, "", store.AttachmentsGit, now); err != nil {
 		f.t.Fatal(err)
 	}
 	if err := store.AddMember(ctx, f.st.Q(), stg.ID(), u.ID, "owner", now); err != nil {

@@ -246,6 +246,23 @@ func (m *Manager) AssetsMode(ctx context.Context, id string) (string, error) {
 	return "space", nil
 }
 
+// AssetsModes is AssetsMode for many spaces, by id, with one query for those that
+// are not known yet.
+func (m *Manager) AssetsModes(ctx context.Context, ids []string) (map[string]string, error) {
+	if err := m.readPlaces(ctx, ids); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		mode, err := m.AssetsMode(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = mode
+	}
+	return out, nil
+}
+
 func (m *Manager) noteConnected(id string, on bool) {
 	m.AssetCache()
 	m.as.mu.Lock()
@@ -343,7 +360,7 @@ func (m *Manager) assetRepo(ctx context.Context, id string) (*assetrepo.Repo, *s
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errPlaceUnknown(err)
 	}
 	m.as.mu.Lock()
 	r := m.as.repos[id]
@@ -367,7 +384,7 @@ func (m *Manager) assetRepoLocked(ctx context.Context, id string) (*assetrepo.Re
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errPlaceUnknown(err)
 	}
 	m.as.mu.Lock()
 	r := m.as.repos[id]
@@ -615,10 +632,10 @@ func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) 
 	} else if sb != nil {
 		bk, err := m.bucketBackendOf(ctx, id)
 		if err != nil {
-			return errPlaceUnknown(err)
+			return err
 		}
 		m.settleSwitch(ctx, id, sp)
-		sp.SetAssets(bk)
+		bk.give(sp)
 		return nil
 	}
 	if _, follows := sp.Remote(); !follows {
@@ -628,8 +645,12 @@ func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) 
 	if err != nil {
 		// It has the repository all the same, so that nothing is stored in the
 		// space instead: a request starts the look that opens it, or makes a
-		// damaged clone again.
-		if row, rerr := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); rerr == nil && row.URL != "" && !row.MovedBack() {
+		// damaged clone again. Whether it has one must be known.
+		row, rerr := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
+		if rerr != nil && !errors.Is(rerr, store.ErrNotFound) {
+			return errPlaceUnknown(rerr)
+		}
+		if rerr == nil && row.URL != "" && !row.MovedBack() {
 			sp.SetAssets(backend{m, id, nil})
 		}
 		if !errors.Is(err, assetrepo.ErrDamaged) {

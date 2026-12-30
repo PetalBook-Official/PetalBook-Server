@@ -177,7 +177,7 @@ func ReadHeldWork(ctx context.Context, q Q, h Hold, now time.Time) (HeldWork, er
 		{&w.Drafts, `SELECT COUNT(*) FROM drafts WHERE held = 0 AND due <= ?`, []any{ms(now)}},
 		{&w.Jobs, `SELECT COUNT(*) FROM jobs WHERE state IN ('queued', 'running') AND created < ?`, []any{ms(h.Since)}},
 		{&w.Publishing, `SELECT COUNT(*) FROM space_publish WHERE gh_repo <> ''`, nil},
-		{&w.BucketDeletes, `SELECT COUNT(*) FROM bucket_deletes`, nil},
+		{&w.BucketDeletes, `SELECT COUNT(*) FROM attachments WHERE state <> 'live' AND state = 'deleting' AND place = 'bucket'`, nil},
 		{&w.AccountDeletions, `SELECT COUNT(*) FROM account_deletions WHERE due <= ?`, []any{ms(now)}},
 	} {
 		if err := q.QueryRow(ctx, c.query, c.args...).Scan(c.to); err != nil {

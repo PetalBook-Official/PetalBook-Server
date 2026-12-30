@@ -33,7 +33,7 @@ func newRfix(t *testing.T, st *store.Store) *rfix {
 			t.Fatal(err)
 		}
 	}
-	if err := store.InsertSpace(ctx, st.Q(), roleTenant, "S1", "Alpha", "", "", f.now); err != nil {
+	if err := store.InsertSpace(ctx, st.Q(), roleTenant, "S1", "Alpha", "", "", store.AttachmentsGit, f.now); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.AddMember(ctx, st.Q(), "S1", "boss", perm.Owner, f.now); err != nil {

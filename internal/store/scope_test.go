@@ -48,6 +48,18 @@ var scopeAllowlist = map[string]string{
 	"SendReport":     "locks the reporter's own user row, to count their day; what they report was read as they may see it",
 	"SoleSiteAdmin":  "whether the person is the site's only administrator: the administrators of the server, not of a tenant",
 	"SoleAdminOrgs":  "one person's own memberships in every organization, by their id: the blockers of deleting their own account",
+	// --- where a space keeps its attachments: spaces already opened, being made or purged, by id, or the site's bucket as a whole (attachments.go) ---
+	"SpaceAttachments":   "one space by id, already opened or being opened by the manager",
+	"SpacesAttachments":  "spaces by id, of a list the caller already has",
+	"GetSpaceBucket":     "one space by id, already opened or being opened by the manager",
+	"PlaceSpaceBucket":   "one space by id, already opened by those who manage it, or being made",
+	"UnplaceSpaceBucket": "one space by id: a move into the bucket that ended before anything was there",
+	"MarkBucketUsed":     "one space by id, in the write of its own attachment",
+	"MarkBucketMoved":    "one space by id, at the end of its own move",
+	"SetBucketMoveJob":   "one space by id, for its own move",
+	"LeaveBucket":        "one space by id, at the end of its own move back",
+	"BucketHeld":         "whether the site's bucket is in use, for the site's administrators: one row, no content",
+	"SiteBucketUse":      "how many spaces and bytes the site's bucket has, for the site's administrators: two numbers",
 	// --- to-dos: a person's own rows, bound to their user id; the organisation is only a filter on the spaces they are in ---
 	"AddTodo":    "locks the row of the person who owns the to-do and reads theirs by its id; another person's with that id is refused, and nothing of it is told",
 	"InsertTodo": "locks and counts the rows of the person who owns the to-do (the user row), and nothing of another's",

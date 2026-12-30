@@ -100,7 +100,7 @@ func (m *Manager) recycledAssets(ctx context.Context, spaceID, assetsURL string,
 	if assetsURL != "" {
 		return []export.Lack{{Code: export.LackRecycledRepository}}, 0
 	}
-	objs, err := store.BucketObjects(ctx, m.opt.Store.Q(), spaceID)
+	objs, err := store.LiveAttachments(ctx, m.opt.Store.Q(), spaceID)
 	if err != nil {
 		m.log.Warn("an export could not list the attachments in the bucket", "space", spaceID, "error", err)
 		return []export.Lack{{Code: export.LackBucketList}}, 0

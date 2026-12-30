@@ -21,7 +21,7 @@ func TestMeasurementQueue(t *testing.T) {
 		q := st.Q()
 		mkUser(t, st, "U1", "u1", "member")
 		for _, id := range []string{"S1", "S2"} {
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.AddMember(ctx, q, id, "U1", "owner", now); err != nil {
@@ -144,8 +144,8 @@ func TestMeasurementQueueUsesItsIndexes(t *testing.T) {
 			}
 			tenants = append(tenants, id)
 		}
-		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id", n, 200, func(i int) []any {
-			return []any{fmt.Sprintf("S%05d", i), "s", "s", now, tenants[i%len(tenants)]}
+		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, attachments", n, 200, func(i int) []any {
+			return []any{fmt.Sprintf("S%05d", i), "s", "s", now, tenants[i%len(tenants)], store.AttachmentsGit}
 		})
 		bulk(t, st, "space_measure", "space_id, tenant_id, size_at, measured_at", n, 200, func(i int) []any {
 			var at any = now - int64(i)*1000
@@ -180,7 +180,7 @@ func TestFailedMeasurementIsNotCounted(t *testing.T) {
 		now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 		q := st.Q()
 		mkUser(t, st, "U1", "u1", "member")
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, q, "S1", "U1", "owner", now); err != nil {

@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -245,22 +246,8 @@ func httpClient(u *url.URL, headerTimeout time.Duration) *http.Client {
 // Prefix is the prefix the objects are under.
 func (c *Client) Prefix() string { return c.cfg.Prefix }
 
-// SpacePrefix is the folder of a space: <prefix><space id>/.
-func (c *Client) SpacePrefix(space string) string { return c.cfg.Prefix + space + "/" }
-
-// Key is the key of the file rel (below assets/) of a space.
-func (c *Client) Key(space, rel string) string { return c.SpacePrefix(space) + rel }
-
-// SplitKey is the space and the path of a key made by Key; ok is false for a key
-// that is not one.
-func (c *Client) SplitKey(key string) (space, rel string, ok bool) {
-	below, ok := strings.CutPrefix(key, c.cfg.Prefix)
-	if !ok {
-		return "", "", false
-	}
-	space, rel, ok = strings.Cut(below, "/")
-	return space, rel, ok && space != "" && rel != ""
-}
+// Key is the key of an object of a space: <prefix><space>/<object id>.
+func (c *Client) Key(space, object string) string { return c.cfg.Prefix + space + "/" + object }
 
 // Source is what an upload sends: a file or memory, size bytes, read from the
 // start each time it is tried (Seek).
@@ -269,18 +256,20 @@ type Source struct {
 	Size int64
 	// MD5 is the digest of the whole body; the bucket checks it.
 	MD5 [md5.Size]byte
+	// SHA256 is the body's own, for the caller's records.
+	SHA256 [sha256.Size]byte
 }
 
 // MemorySource is the source of data held in memory.
 func MemorySource(data []byte) Source {
-	return Source{Body: bytes.NewReader(data), Size: int64(len(data)), MD5: md5.Sum(data)}
+	return Source{Body: bytes.NewReader(data), Size: int64(len(data)), MD5: md5.Sum(data), SHA256: sha256.Sum256(data)}
 }
 
-// FileSource is the source of a file: read once to take its digest, then
+// FileSource is the source of a file: read once to take its digests, then
 // streamed from the start by each try. f is not closed.
 func FileSource(f *os.File, size int64) (Source, error) {
-	h := md5.New()
-	n, err := io.Copy(h, io.NewSectionReader(f, 0, size))
+	h, sum := md5.New(), sha256.New()
+	n, err := io.Copy(io.MultiWriter(h, sum), io.NewSectionReader(f, 0, size))
 	if err != nil {
 		return Source{}, err
 	}
@@ -289,6 +278,7 @@ func FileSource(f *os.File, size int64) (Source, error) {
 	}
 	var s Source
 	copy(s.MD5[:], h.Sum(nil))
+	copy(s.SHA256[:], sum.Sum(nil))
 	s.Body, s.Size = io.NewSectionReader(f, 0, size), size
 	return s, nil
 }
@@ -347,42 +337,6 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 		}
 	}
 	return nil
-}
-
-// DeletePrefix deletes up to max objects under prefix with del, which may leave
-// one (gone is false; nil: Delete), and says whether none is left but those: a
-// whole look at the prefix deleted nothing. One LIST per 1000 objects.
-func (c *Client) DeletePrefix(ctx context.Context, prefix string, max int, del func(ctx context.Context, key string) (gone bool, err error)) (done bool, n int, err error) {
-	if del == nil {
-		del = func(ctx context.Context, key string) (bool, error) { return true, c.Delete(ctx, key) }
-	}
-	for n < max {
-		before := n
-		var next *string
-		for {
-			out, err := c.s3.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(c.cfg.Bucket), Prefix: aws.String(prefix), MaxKeys: aws.Int32(1000), ContinuationToken: next})
-			if err != nil {
-				return false, n, c.fail("list", err)
-			}
-			for _, o := range out.Contents {
-				gone, err := del(ctx, aws.ToString(o.Key))
-				if err != nil {
-					return false, n, err
-				}
-				if gone {
-					n++
-				}
-			}
-			next = out.NextContinuationToken
-			if n >= max || !aws.ToBool(out.IsTruncated) || aws.ToString(next) == "" {
-				break
-			}
-		}
-		if n == before {
-			return true, n, nil
-		}
-	}
-	return false, n, nil
 }
 
 // Check writes, reads back and deletes a probe object under the prefix: the

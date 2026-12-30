@@ -83,7 +83,7 @@ func TestAnIncompleteBackupIsTold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = st.Q().Exec(context.Background(), `INSERT INTO spaces(id, name, created) VALUES ('LOST', 'Lost', 1)`)
+	_, err = st.Q().Exec(context.Background(), `INSERT INTO spaces(id, name, created, attachments) VALUES ('LOST', 'Lost', 1, 'git')`)
 	st.Close()
 	if err != nil {
 		t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +36,7 @@ type bucketFixture struct {
 	*assetFixture
 	fake *s3fake.Server
 	req  BucketRequest
+	keys map[string]string // the key of the object each file had last
 }
 
 func fakeRequest(fake *s3fake.Server) BucketRequest {
@@ -47,32 +49,74 @@ func newBucketFixture(t *testing.T, st *store.Store, mod ...func(*Options)) *buc
 	fake := s3fake.New()
 	t.Cleanup(fake.Close)
 	a := newAssetFixture(t, st, append([]func(*Options){bucketOptions}, mod...)...)
-	f := &bucketFixture{assetFixture: a, fake: fake, req: fakeRequest(fake)}
+	f := &bucketFixture{assetFixture: a, fake: fake, req: fakeRequest(fake), keys: map[string]string{}}
 	if _, err := a.m.SetBucket(ctx, f.req, ""); err != nil {
 		t.Fatal(err)
 	}
 	return f
 }
 
-func (f *bucketFixture) key(rel string) string {
-	return "pb/" + f.in.ID + "/" + strings.TrimPrefix(rel, "assets/")
+// UseBucket places a space that follows a remote, and has no attachments yet, in the
+// bucket, as one made with it is.
+func (m *Manager) UseBucket(ctx context.Context, h *Handle) error {
+	if err := m.needBucket(ctx); err != nil {
+		return err
+	}
+	if _, err := m.needSpaceRemote(ctx, h.Info.ID); err != nil {
+		return err
+	}
+	b, err := m.bucketBackendOf(ctx, h.Info.ID)
+	if err != nil {
+		return err
+	}
+	if err := m.placeInBucket(ctx, h.Info.ID); err != nil {
+		return err
+	}
+	b.give(h.Space)
+	return nil
 }
 
-func (f *bucketFixture) objects() []store.BucketObject {
+func (f *bucketFixture) keyOf(object string) string { return "pb/" + f.in.ID + "/" + object }
+
+// key is the key of the file's object, or of the one it had last.
+func (f *bucketFixture) key(rel string) string {
 	f.t.Helper()
-	objs, err := store.BucketObjects(ctx, f.st.Q(), f.in.ID)
+	for _, o := range f.objects() {
+		f.keys["assets/"+o.Path] = f.keyOf(o.Object)
+	}
+	if f.keys[rel] == "" {
+		f.t.Fatalf("%s never had an object", rel)
+	}
+	return f.keys[rel]
+}
+
+func (f *bucketFixture) objects() []store.Attachment {
+	f.t.Helper()
+	objs, err := store.LiveAttachments(ctx, f.st.Q(), f.in.ID)
 	if err != nil {
 		f.t.Fatal(err)
+	}
+	for _, o := range objs {
+		f.keys["assets/"+o.Path] = f.keyOf(o.Object)
 	}
 	return objs
 }
 
-// waitDeleted runs the deletes the bucket owes until it has done them all,
-// moving the clock past each wait.
+// pass moves the clock on, with a server that ran all the time: it is no jump.
+func (f *bucketFixture) pass(d time.Duration) {
+	f.t.Helper()
+	f.clk.Advance(d)
+	if _, err := f.st.Q().Exec(ctx, `INSERT INTO attachment_sweep(id, seen_at) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET seen_at = excluded.seen_at, hold_until = 0`, f.clk.Now().UnixMilli()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// waitDeleted sweeps until every file that was given up is deleted, moving the
+// clock past each wait.
 func (f *bucketFixture) waitDeleted() {
 	f.t.Helper()
 	for i := 0; i < 20; i++ {
-		f.m.RunBucketDeletes(ctx)
+		f.m.SweepAttachments(ctx)
 		if n, err := store.BucketDeletesOwed(ctx, f.st.Q()); err != nil || n == 0 {
 			return
 		}
@@ -84,14 +128,21 @@ func (f *bucketFixture) waitDeleted() {
 
 func (f *bucketFixture) nothingLostInBucket(want map[string]string) {
 	f.t.Helper()
+	live := map[string]string{}
+	for _, o := range f.objects() {
+		live["assets/"+o.Path] = f.keyOf(o.Object)
+	}
 	for rel, data := range want {
 		inSpace := hasFile(f.t, f.remote, rel)
-		obj, inBucket := f.fake.Object(f.key(rel))
+		obj, inBucket := f.fake.Object(live[rel])
 		if !inSpace && !inBucket {
 			f.t.Fatalf("%s is in neither the space nor the bucket", rel)
 		}
 		if inBucket && string(obj) != data {
 			f.t.Fatalf("%s has other contents in the bucket", rel)
+		}
+		if live[rel] != "" && !inBucket {
+			f.t.Fatalf("%s has a row and no object", rel)
 		}
 	}
 }
@@ -116,8 +167,8 @@ func TestBucketAdministrationNeverAnswersAKey(t *testing.T) {
 		if v, err := a.m.Bucket(ctx); err != nil || v != nil {
 			t.Fatalf("a bucket that failed its check was stored: %+v %v", v, err)
 		}
-		if a.m.HasBucket(ctx) {
-			t.Fatal("HasBucket after a refusal")
+		if has, err := a.m.HasBucket(ctx); has || err != nil {
+			t.Fatal("HasBucket after a refusal", err)
 		}
 		for _, in := range []BucketRequest{{Endpoint: "http://s3.example.com", Bucket: "bucket-x", AccessKey: "a", SecretKey: "b"},
 			{Endpoint: fake.URL, Bucket: "X", AccessKey: "a", SecretKey: "b"},
@@ -133,8 +184,8 @@ func TestBucketAdministrationNeverAnswersAKey(t *testing.T) {
 		if err != nil || v.State != "ok" || v.Bucket != s3fake.Bucket || v.Prefix != "pb/" || !v.PathStyle || v.CheckedAt.IsZero() {
 			t.Fatalf("%+v %v", v, err)
 		}
-		if !a.m.HasBucket(ctx) {
-			t.Fatal("no bucket after it was set")
+		if has, err := a.m.HasBucket(ctx); !has || err != nil {
+			t.Fatal("no bucket after it was set", err)
 		}
 		// Kept sealed, and never in what is answered.
 		row, err := store.GetSiteBucket(ctx, st.Q())
@@ -204,14 +255,14 @@ func TestAnAttachmentGoesToTheBucketAndIsServedThroughTheCache(t *testing.T) {
 		if err != nil || !as.Created {
 			t.Fatalf("%+v %v", as, err)
 		}
-		// One object, whole, at <prefix><space>/<path>; a row for it; nothing in the space.
+		// One object, whole, at <prefix><space>/<object id>; a row for it; nothing in the space.
 		if got, ok := f.fake.Object(f.key(as.Rel)); !ok || string(got) != data {
 			t.Fatalf("the bucket has %v", f.fake.Keys())
 		}
 		if f.fake.Calls("PUT") != 2 { // the check's probe and the upload
 			t.Fatalf("%d PUTs", f.fake.Calls("PUT"))
 		}
-		if objs := f.objects(); len(objs) != 1 || objs[0].Bytes != int64(len(data)) || objs[0].BlobID != gitstore.BlobID([]byte(data)) {
+		if objs := f.objects(); len(objs) != 1 || objs[0].Bytes != int64(len(data)) || objs[0].BlobID != gitstore.BlobID([]byte(data)) || objs[0].SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(data))) {
 			t.Fatalf("%+v", objs)
 		}
 		if runGit(t, f.remote, "rev-parse", "main") != spaceTip || exists(f.root(f.in.ID)+"/assets") {
@@ -617,7 +668,7 @@ func TestACrashAtEveryStepOfMovingBackFromTheBucketLosesNone(t *testing.T) {
 
 // The attachment cleanup does not delete the objects at once: they are marked
 // removed, listed for 30 days and put back by a restore; then the objects are
-// deleted through the retried queue, and a restore is not_found.
+// deleted, with retries, and a restore is not_found.
 func TestCleanupKeepsTheObjectsFor30DaysThenDeletesThemWithRetries(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -636,11 +687,12 @@ func TestCleanupKeepsTheObjectsFor30DaysThenDeletesThemWithRetries(t *testing.T)
 		if _, err := f.h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "Uses"}}, Body: "![k](" + kept.Rel + ")\n"}); err != nil {
 			t.Fatal(err)
 		}
-		f.clk.Advance(30 * 24 * time.Hour)
+		f.pass(30 * 24 * time.Hour)
 		before, _, err := f.m.Resize(ctx, store.AllTenants(), f.in.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
+		f.objects() // their keys are known from here on
 		res, err := f.h.Space.RemoveUnreferencedAttachments(ctx, space.Author{Name: "Bo", Email: "bo@example.test"}, space.CleanupInput{All: true})
 		if err != nil || len(res.Removed) != 2 || res.Commit == "" {
 			t.Fatalf("%+v %v", res, err)
@@ -675,10 +727,10 @@ func TestCleanupKeepsTheObjectsFor30DaysThenDeletesThemWithRetries(t *testing.T)
 		if items, _ := f.h.Space.RemovedAttachments(ctx); len(items) != 1 {
 			t.Fatalf("%+v", items)
 		}
-		// After the 30 days the object is deleted, through the retried queue, and a restore is not_found.
-		f.clk.Advance(31 * 24 * time.Hour)
+		// After the 30 days the object is deleted, with retries, and a restore is not_found.
+		f.pass(31 * 24 * time.Hour)
 		f.fake.FailDeletes(100)
-		f.m.RunBucketDeletes(ctx)
+		f.m.SweepAttachments(ctx)
 		if n, _ := store.BucketDeletesOwed(ctx, st.Q()); n != 1 || !f.fake.Has(f.key(gone2.Rel)) {
 			t.Fatalf("%d owed, %v", n, f.fake.Keys())
 		}
@@ -693,7 +745,7 @@ func TestCleanupKeepsTheObjectsFor30DaysThenDeletesThemWithRetries(t *testing.T)
 	})
 }
 
-// A purge deletes everything the space kept under its folder, the recycle bin
+// A purge deletes everything the space kept in the bucket, the recycle bin
 // keeps it until then, and a restore brings the space back with its attachments.
 func TestRecycleKeepsTheObjectsUntilThePurgeDeletesThem(t *testing.T) {
 	t.Parallel()
@@ -706,23 +758,28 @@ func TestRecycleKeepsTheObjectsUntilThePurgeDeletesThem(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// An attachment a cleanup marked removed, and an object a failed upload left with no row: the purge deletes both.
+		// An attachment a cleanup marked removed, and an object a failed upload left: the purge deletes both.
 		marked, err := f.h.Space.PutAsset(space.Author{}, pageA, "marked.txt", []byte("MMM"))
 		if err != nil {
 			t.Fatal(err)
 		}
+		kept := []string{f.key(as.Rel), f.key(marked.Rel)}
 		bk, _ := f.m.bucketBackendOf(ctx, f.in.ID)
 		if _, err := bk.Remove(ctx, []string{strings.TrimPrefix(marked.Rel, "assets/")}, "", gitstore.Identity{Name: "Bo"}, gitstore.Identity{}); err != nil {
 			t.Fatal(err)
 		}
-		f.fake.Set("pb/"+f.in.ID+"/orphan", []byte("x"))
+		f.fake.WrongETag(true) // stored, and not taken for good
+		if _, err := f.h.Space.PutAsset(space.Author{}, pageA, "bad.txt", []byte("BAD")); !isUnavailable(err) {
+			t.Fatalf("%v", err)
+		}
+		f.fake.WrongETag(false)
 		f.fake.Set("pb/other-space/keep", []byte("x"))
 		f.h.Release()
 		item, err := f.m.RecycleSpace(ctx, store.AllTenants(), f.in.ID, RecycleOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !f.fake.Has(f.key(as.Rel)) || len(f.fake.Keys()) != 4 {
+		if !f.fake.Has(kept[0]) || !f.fake.Has(kept[1]) || len(f.fake.Keys()) != 4 {
 			t.Fatalf("the recycle bin did not keep the objects: %v", f.fake.Keys())
 		}
 		if f.assetsMode() == "bucket" {
@@ -740,11 +797,15 @@ func TestRecycleKeepsTheObjectsUntilThePurgeDeletesThem(t *testing.T) {
 		if owed, _ := store.BucketDeletesOwed(ctx, st.Q()); owed == 0 && len(f.fake.Keys()) > 1 {
 			t.Fatal("the deletes are neither owed nor done")
 		}
+		f.pass(25 * time.Hour) // the bucket might still have been at the failed upload
 		f.waitDeleted()
+		if f.fake.Calls("LIST") != 0 {
+			t.Fatal("the purge listed the bucket")
+		}
 		if got := strings.Join(f.fake.Keys(), ","); got != "pb/other-space/keep" {
 			t.Fatalf("the bucket has %s after the purge", got)
 		}
-		if n, _ := store.SpaceBucketBytes(ctx, st.Q(), f.in.ID); n != 0 {
+		if n, _ := store.SpaceAttachmentBytes(ctx, st.Q(), f.in.ID); n != 0 {
 			t.Fatalf("%d bytes recorded for a purged space", n)
 		}
 	})
@@ -788,17 +849,22 @@ func TestARestoredSpaceHasItsAttachmentsInTheBucketAgain(t *testing.T) {
 func TestDeletesOwedSurviveARestart(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		f := newBucketFixture(t, st, serving)
-		defer f.h.Release()
-		f.fake.Set("pb/x/one", []byte("1"))
-		if err := st.Tx(ctx, func(q store.Q) error { return store.QueueBucketDelete(ctx, q, "pb/x/one", "object", f.clk.Now()) }); err != nil {
-			t.Fatal(err)
-		}
+		f := newLiveFixture(t, st)
+		rel := f.put("a.png", "AAA")
+		key := f.key(rel)
+		f.fake.FailDeletes(1 << 20)
+		f.drop(rel)
+		f.m.SweepAttachments(ctx)
 		f.h.Release()
 		f.m.Close()
+		if !f.fake.Has(key) || f.owed() != 1 {
+			t.Fatalf("%d owed", f.owed())
+		}
+		f.fake.FailDeletes(0)
+		f.clk.Advance(time.Hour)
 		f.open(serving, bucketOptions) // the sweeper of the new manager takes it up
 		deadline := time.Now().Add(10 * time.Second)
-		for f.fake.Has("pb/x/one") {
+		for f.fake.Has(key) || f.owed() != 0 {
 			if time.Now().After(deadline) {
 				t.Fatal("the delete was not made after a restart")
 			}

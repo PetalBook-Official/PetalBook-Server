@@ -406,7 +406,7 @@ func TestAUserCannotOwnMoreSpacesThanTheLimit(t *testing.T) {
 		u := addUser(t, st, "U1", "one")
 		other := addUser(t, st, "U2", "two")
 		// A personal space counts, as any space the user owns does.
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "PERSONAL1", "My notes", u.ID, "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "PERSONAL1", "My notes", u.ID, "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		store.AddMember(ctx, st.Q(), "PERSONAL1", u.ID, "owner", time.Now())
@@ -869,7 +869,7 @@ func TestLeftoverStagedSpacesAreRemovedAtStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, recorded.ID(), "Recorded", "", "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, recorded.ID(), "Recorded", "", "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		// A directory this code did not stage, with no row: not ours to remove.
