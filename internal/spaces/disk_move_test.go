@@ -395,6 +395,36 @@ func TestWhatADiskMoveRefusesLeavesNothing(t *testing.T) {
 	})
 }
 
+// A space without attachments takes over the files of a repository, also those that
+// another space moved there before.
+func TestASpaceOnTheDiskTakesOverARepositoryOfAnother(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newDiskMove(t, st)
+		f.connect(f.request())
+		f.moved()
+		had := remoteFiles(t, f.aRemote)
+		f.h.Release()
+		it, err := f.m.RecycleSpace(ctx, store.AllTenants(), f.in.ID, RecycleOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.m.PurgeItem(ctx, store.AllTenants(), it.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.m.WaitPurges(ctx)
+		f.in, f.h = f.space("Again")
+		f.connect(f.request())
+		if j := f.job(ended); j.State != store.JobDone {
+			t.Fatalf("%s %q", j.State, j.Error)
+		}
+		if got := remoteFiles(t, f.aRemote); len(got) != 3 || strings.Join(got, " ") != strings.Join(had, " ") {
+			t.Fatalf("%q, not %q", got, had)
+		}
+		f.readsAll()
+	})
+}
+
 func TestTheNetworkFailsAroundAPushOfADiskMove(t *testing.T) {
 	defer assetrepoChunk(4)() // a commit for each file
 	for _, db := range storetest.Backends() {

@@ -387,7 +387,7 @@ func (d *diskMove) push(ctx context.Context, files []store.Attachment) (int, err
 			}
 			n += a.Bytes
 		}
-		err := repo.Put(ctx, chunk, svc, svc, fmt.Sprintf("Add %d attachments moved from the server", len(chunk)))
+		err := repo.Put(ctx, chunk, svc, svc, fmt.Sprintf("Add %d attachments moved from the server\n\n%s: %s", len(chunk), moveTrailer, d.id))
 		var damaged *assetrepo.ContentError
 		switch {
 		case errors.As(err, &damaged):
@@ -425,8 +425,8 @@ func refusedLarge(err error) bool {
 	return false
 }
 
-// takeOut removes files from the repository that the move put there and that are no
-// attachments, or other ones, by now. A file somebody else put there is never removed:
+// takeOut removes files from the repository that a move of this space put there and that
+// are no attachments, or other ones, by now. Any other file is never removed:
 // needed says that its path is, which ends the move; else it is left.
 func (d *diskMove) takeOut(ctx context.Context, rels []string, needed bool) error {
 	if len(rels) == 0 {
@@ -457,28 +457,26 @@ func (d *diskMove) takeOut(ctx context.Context, rels []string, needed bool) erro
 // madeFile is a file with its contents, by path and content id.
 type madeFile struct{ rel, id string }
 
-// byServer reads which files, with which contents, commits of the server itself put into
-// the repository (mine). A file that somebody else put there, or changed, is none of them.
+// moveTrailer names, in each commit of a move, the space whose files it adds.
+const moveTrailer = "PetalBook-Moved-From"
+
+// byServer reads which files, with which contents, the moves of this space put into the
+// repository (mine). A file that somebody else put there or changed, or that came from
+// another space, is none of them.
 func (d *diskMove) byServer(ctx context.Context) error {
 	tip := d.repo.Tip()
 	if d.mine != nil && d.tip == tip {
 		return nil
 	}
-	mail := d.m.serviceIdentity().Email
-	const mark = "\x01"
-	mine, ours, id := map[madeFile]bool{}, false, ""
+	mine, id := map[madeFile]bool{}, ""
 	clone := gitstore.New(gitstore.Options{Dir: d.repo.Dir(), Runner: d.m.gitRunner()})
 	if tip != "" {
-		args := []string{"log", "--no-renames", "--raw", "--no-abbrev", "-z", "--no-color", "--format=" + mark + "%ae %ce", tip, "--"}
+		args := []string{"log", "--no-renames", "--raw", "--no-abbrev", "-z", "--no-color", "--grep=^" + moveTrailer + ": " + d.id + "$", "--format=", tip, "--"}
 		err := d.m.eachRecord(ctx, clone, gitstore.Cmd{Args: args}, 0, func(t string) {
 			t = strings.TrimLeft(t, "\n")
 			if id != "" { // the path of the record before
-				if ours {
-					mine[madeFile{t, id}] = true
-				}
+				mine[madeFile{t, id}] = true
 				id = ""
-			} else if who, ok := strings.CutPrefix(t, mark); ok {
-				ours = who == mail+" "+mail
 			} else if f := strings.Fields(t); len(f) == 5 && strings.HasPrefix(f[0], ":") {
 				id = f[3] // zeros for a removal, the id of nothing
 			}
