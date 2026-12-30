@@ -29,7 +29,7 @@ func needGit(t *testing.T) {
 	}
 }
 
-func testManager(t *testing.T, st *store.Store) *Manager {
+func testManager(t *testing.T, st *store.Store, mod ...func(*Options)) *Manager {
 	t.Helper()
 	needGit(t)
 	dir, err := os.MkdirTemp("", "petalbook-spaces-")
@@ -37,7 +37,11 @@ func testManager(t *testing.T, st *store.Store) *Manager {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	m, err := NewAccounts(Options{Store: st, DataDir: filepath.Join(dir, "data"), Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour})
+	opt := Options{Store: st, DataDir: filepath.Join(dir, "data"), Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour}
+	for _, f := range mod {
+		f(&opt)
+	}
+	m, err := NewAccounts(opt)
 	if err != nil {
 		t.Fatal(err)
 	}

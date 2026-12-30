@@ -350,9 +350,7 @@ func TestAMoveMakesADamagedCloneAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.waitMove(MoveDone)
-		if _, err := os.Stat(filepath.Join(a.root(a.in.ID), "assets")); err != nil {
-			t.Fatal(err)
-		}
+		nothingLost(t, a, want)
 	})
 }
 

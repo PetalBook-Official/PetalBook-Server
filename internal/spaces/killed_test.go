@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
@@ -38,7 +39,7 @@ func TestWhatIsSavedDuringAMoveToTheServerOutlivesAKill(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		var e *resumeEnv
 		var back func()
-		var late string
+		late := make(chan error, 1)
 		reached := make(chan struct{})
 		var on atomic.Bool
 		on.Store(true)
@@ -56,12 +57,16 @@ func TestWhatIsSavedDuringAMoveToTheServerOutlivesAKill(t *testing.T) {
 				t.Error(err)
 				return err
 			}
-			a, err := h.Space.PutAsset(space.Author{}, p.ID, "late.png", []byte("LATE"))
-			if err != nil {
-				t.Error(err)
-				return err
+			// Attachments wait at the switch, so one added now is not said to be saved.
+			go func() {
+				_, err := h.Space.PutAsset(space.Author{}, p.ID, "late.png", []byte("LATE"))
+				late <- err
+			}()
+			select {
+			case err := <-late:
+				t.Errorf("an attachment did not wait for the switch: %v", err)
+			case <-time.After(200 * time.Millisecond):
 			}
-			late = a.Rel
 			back = killedAt(t, e.dir)
 			h.Release()
 			close(reached)
@@ -87,9 +92,6 @@ func TestWhatIsSavedDuringAMoveToTheServerOutlivesAKill(t *testing.T) {
 		defer h.Release()
 		if got := titles(t, h.Space); !slices.Contains(got, "During") {
 			t.Fatalf("the page that was saved is lost: %v", got)
-		}
-		if b, _, err := readAsset(t, h.Space, late); err != nil || b != "LATE" {
-			t.Fatalf("the attachment that was saved: %q %v", b, err)
 		}
 	})
 }
