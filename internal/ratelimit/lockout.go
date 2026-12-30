@@ -17,8 +17,8 @@ import (
 type Lockout struct {
 	mu      sync.Mutex
 	m       map[string]*entry
-	age     list   // every entry, oldest start first
-	held    list   // held entries, in the order they were held
+	age     list   // entries that are not locked, oldest start first
+	locked  list   // entries under lock, the first to end first
 	low     *group // free entries with the fewest failures; groups rise from here
 	spare   *group // groups for reuse, so counting allocates nothing
 	max     int
@@ -27,6 +27,8 @@ type Lockout struct {
 	sk      *sketch // failures of keys with no entry; nil until the table is first full
 	skWidth int     // cells a sketch row; 0 is sketchWidth (tests make it small)
 	now     Clock
+	window  time.Duration // of the latest call: what forget goes by
+	tidy    tidy
 }
 
 // group is the free entries with one failure count, oldest first.
@@ -289,6 +291,7 @@ func (t *Lockout) count(key string, now time.Time, window time.Duration, max int
 		e = &entry{key: key, start: now}
 		t.m[key] = e
 		t.age.push(e)
+		plan(t, &t.tidy)
 	}
 	if !e.until.IsZero() { // already locked: nothing more to count
 		return Result{N: e.n, AtCap: true, Wait: e.until.Sub(now)}
@@ -352,6 +355,7 @@ func (t *Lockout) countSketch(key string, now time.Time, window time.Duration, m
 // live returns the entry if it still counts: a lock that has ended or a
 // window that has run out forgets the key.
 func (t *Lockout) live(key string, window time.Duration, now time.Time) *entry {
+	t.window = window
 	e := t.m[key]
 	if e != nil && t.over(e, window, now) {
 		t.drop(e)
@@ -374,6 +378,24 @@ func (t *Lockout) ends(e *entry, window time.Duration) time.Time {
 	return e.start.Add(window)
 }
 
+// forget drops up to n keys whose window or lock is over, by the window of the
+// latest call (a longer one of a change of settings is known from the next call
+// on).
+func (t *Lockout) forget(n int) forgot {
+	now := t.now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, l := range [...]*list{&t.age, &t.locked} {
+		for ; n > 0 && l.head != nil && t.over(l.head, t.window, now); n-- {
+			t.drop(l.head)
+		}
+	}
+	if len(t.m) == 0 {
+		t.m, t.spare = map[string]*entry{}, nil // a map does not shrink
+	}
+	return t.tidy.after(n == 0, len(t.m))
+}
+
 // canAdd forgets entries that are over from the heads of the lists, and says
 // whether a new key would find room; when not, how long until it might.
 func (t *Lockout) canAdd(now time.Time, window time.Duration) (time.Duration, bool) {
@@ -382,7 +404,7 @@ func (t *Lockout) canAdd(now time.Time, window time.Duration) (time.Duration, bo
 			t.drop(h)
 			continue
 		}
-		if h := t.held.head; h != nil && t.over(h, window, now) {
+		if h := t.locked.head; h != nil && t.over(h, window, now) {
 			t.drop(h)
 			continue
 		}
@@ -390,7 +412,7 @@ func (t *Lockout) canAdd(now time.Time, window time.Duration) (time.Duration, bo
 			return 0, true
 		}
 		var first time.Time
-		for _, h := range [...]*entry{t.age.head, t.held.head} {
+		for _, h := range [...]*entry{t.age.head, t.locked.head} {
 			if h != nil && (first.IsZero() || t.ends(h, window).Before(first)) {
 				first = t.ends(h, window)
 			}
@@ -455,16 +477,21 @@ func (t *Lockout) hold(e *entry) {
 	}
 	t.leave(e)
 	e.held = true
-	t.held.push(e)
 }
 
+// lock puts an entry that is not locked under lock.
 func (t *Lockout) lock(e *entry, until time.Time) {
-	e.until = until
-	if e.held {
-		t.held.toBack(e)
-		return
-	}
 	t.hold(e)
+	e.until = until
+	t.age.remove(e)
+	// Behind the locks that end no later: the last place, but for a lock that a
+	// change of settings made shorter than those before it (a walk past the longer
+	// ones, at most the keys of the table, until they are over).
+	at := t.locked.tail
+	for at != nil && at.until.After(until) {
+		at = at.cls.prev
+	}
+	t.locked.insertAfter(at, e)
 }
 
 // leave takes a free entry out of its group, dropping the group when empty.
@@ -501,12 +528,12 @@ func (t *Lockout) evict(e *entry, now time.Time, window time.Duration) {
 }
 
 func (t *Lockout) drop(e *entry) {
-	t.age.remove(e)
-	if e.held {
-		t.held.remove(e)
+	if e.until.IsZero() {
+		t.age.remove(e)
 	} else {
-		t.leave(e)
+		t.locked.remove(e)
 	}
+	t.leave(e) // of no group when it is held
 	delete(t.m, e.key)
 }
 
