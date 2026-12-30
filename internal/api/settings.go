@@ -634,6 +634,11 @@ func (s *server) mySettings(c *call) {
 		}
 		out = append(out, it)
 	}
+	links, err := s.settings.PublicLinks(ctx, true)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -642,9 +647,9 @@ func (s *server) mySettings(c *call) {
 		Settings []item          `json:"settings"`
 		// Contact is legal.contact in effect for the organisation, "" for none.
 		Contact string `json:"contact"`
-		// HelpURL is legal.helpUrl in effect for the organisation, "" for none.
-		HelpURL string `json:"helpUrl"`
-	}{features, out, s.contactFor(ctx, tenant), s.helpURLFor(ctx, tenant)}); err != nil {
+		// Links are the site's links for the app, the same for every organisation.
+		Links []settings.PublicLink `json:"links"`
+	}{features, out, s.contactFor(ctx, tenant), links}); err != nil {
 		s.fail(c.w, err)
 		return
 	}

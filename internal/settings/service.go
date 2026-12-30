@@ -157,6 +157,8 @@ type snapshot struct {
 	// plan and no rows of their own, by plan id.
 	follow, all map[string]*Effective
 	plans       sync.Map
+	// In the site's snapshot only: the site's links as the app and as the pages before it read them.
+	appLinks, publicLinks []PublicLink
 }
 
 // Of returns the settings of a store: one for every package that reads them, so
@@ -613,6 +615,11 @@ func (s *Service) computeSite(ctx context.Context, now time.Time) (*snapshot, er
 			p.all[d.Key] = e
 		}
 	}
+	links, _, err := readLinks(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	p.appLinks, p.publicLinks = publicLinks(links, true), publicLinks(links, false)
 	return p, nil
 }
 
