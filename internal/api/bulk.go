@@ -359,7 +359,7 @@ func (s *server) bulkItem(ctx context.Context, req confirmRequest, id string, ac
 		role, member := s.spaces.MemberRole(ctx, actor.ID, id)
 		owns := member && role == perm.Owner
 		_, err = s.spaces.StartStorageMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: actor.ID, ByName: actor.Username, Capacity: capacity, SiteOnly: access.SiteWide(authz.TenantSpacesManage),
-			Exempt: !owns})
+			Exempt: !owns, Stay: req.Attachments == attachmentsStay})
 		return err
 	case "pin", "unpin":
 		if !can(authz.SiteStorageManage) {

@@ -113,6 +113,9 @@ func (s *server) moveSpaceStorage(c *call) {
 	id := c.r.PathValue("space")
 	var req struct {
 		Mode string `json:"mode"`
+		// Attachments "stay": those on the server's disk may stay there when the target has
+		// no place for them.
+		Attachments string `json:"attachments"`
 	}
 	if !s.readJSON(c.w, c.r, &req, false) {
 		return
@@ -141,13 +144,21 @@ func (s *server) moveSpaceStorage(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Mode is server, own, tenant or site.")
 		return
 	}
+	if !attachmentsWord(c, req.Attachments) {
+		return
+	}
 	if req.Mode == spaces.ModeOwn {
 		// Nothing moves until the owner connects: the answer is the way in.
-		if _, err := s.spaces.PlanMove(ctx, id, req.Mode); err != nil {
+		pl, err := s.spaces.PlanMove(ctx, id, req.Mode)
+		if err != nil {
 			s.failMove(c, err)
 			return
 		}
-		writeJSON(c.w, http.StatusOK, map[string]any{"space": id, "mode": spaces.ModeOwn, "moved": false, "by": "owner", "connect": "/api/spaces/" + id + "/remote"})
+		out := map[string]any{"space": id, "mode": spaces.ModeOwn, "moved": false, "by": "owner", "connect": "/api/spaces/" + id + "/remote"}
+		if pl.Files > 0 {
+			out["files"], out["bytes"] = pl.Files, pl.FileBytes // what the connection asks about
+		}
+		writeJSON(c.w, http.StatusOK, out)
 		return
 	}
 	capacity := ""
@@ -155,7 +166,7 @@ func (s *server) moveSpaceStorage(c *call) {
 		capacity = capacityIn(c.p.Access, authz.TenantSpacesManage, row.TenantID)
 	}
 	job, err := s.spaces.StartStorageMove(ctx, spaces.MoveRequest{SpaceID: id, To: req.Mode, By: c.user().ID, ByName: c.user().Username, Capacity: capacity, SiteOnly: admin && c.siteWide(authz.TenantSpacesManage),
-		Exempt: s.actsForSomebody(c, admin, id)})
+		Exempt: s.actsForSomebody(c, admin, id), Stay: req.Attachments == attachmentsStay})
 	if err != nil {
 		s.failMove(c, err)
 		return
@@ -163,6 +174,16 @@ func (s *server) moveSpaceStorage(c *call) {
 	writeJSON(c.w, http.StatusAccepted, struct {
 		Job jobResp `json:"job"`
 	}{jobOf(job)})
+}
+
+// attachmentsWord refuses another word than "stay" for attachments, and reports whether it
+// did not.
+func attachmentsWord(c *call, word string) bool {
+	if word == "" || word == attachmentsStay {
+		return true
+	}
+	writeError(c.w, http.StatusBadRequest, "invalid", `Attachments is "stay" or not given.`)
+	return false
 }
 
 // mayMove is who may move a space or follow its move: its owners, its tenant's
@@ -307,6 +328,9 @@ func (s *server) planMoveLine(c *call, sc store.Scope, req confirmRequest, id st
 		writeError(c.w, http.StatusBadRequest, "invalid", "Mode is tenant, site or server: a space moves to a remote of its own by its owner connecting it.")
 		return moveLine{}, false
 	}
+	if !attachmentsWord(c, req.Attachments) {
+		return moveLine{}, false
+	}
 	if !c.can(authz.TenantSpacesManage) {
 		writeError(c.w, http.StatusForbidden, "forbidden", "Moving spaces to another storage place is for the administrators of their organization.")
 		return moveLine{}, false
@@ -339,6 +363,13 @@ func (s *server) planMoveLine(c *call, sc store.Scope, req confirmRequest, id st
 	if err == nil && !pl.RetryAt.IsZero() && !s.actsForSomebody(c, true, id) {
 		err = &spaces.CooldownError{Until: pl.RetryAt}
 	}
+	if err == nil && pl.Files > 0 {
+		out.line["attachments"], out.line["files"], out.line["bytes"] = pl.Attachments, pl.Files, pl.FileBytes
+		out.state += "|" + pl.Attachments
+		if pl.Attachments == spaces.AttachmentsStay && req.Attachments != attachmentsStay {
+			err = &spaces.AttachmentsStayError{Files: pl.Files, Bytes: pl.FileBytes}
+		}
+	}
 	if err != nil {
 		code, msg := errorCodeOf(s, err)
 		out.blocker = map[string]any{"space": id, "reason": code, "message": msg}
@@ -346,6 +377,10 @@ func (s *server) planMoveLine(c *call, sc store.Scope, req confirmRequest, id st
 		var ce *spaces.CooldownError
 		if errors.As(err, &ce) {
 			out.blocker["retryAt"] = retryAt(ce.Until)
+		}
+		var stay *spaces.AttachmentsStayError
+		if errors.As(err, &stay) {
+			out.blocker["files"], out.blocker["bytes"] = stay.Files, stay.Bytes
 		}
 	}
 	return out, true

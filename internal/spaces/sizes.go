@@ -536,18 +536,7 @@ func (m *Manager) admitUpload(ctx context.Context, spaceID string, bytes int64) 
 		return done, err
 	}
 	up := &diskUpload{space: spaceID, user: t.UserID, tenant: t.TenantID, bytes: bytes}
-	var sameSpace, samePerson, sameTenant int64
-	for u := range m.du.under {
-		if u.space == up.space {
-			sameSpace += u.bytes
-		}
-		if u.tenant == up.tenant {
-			sameTenant += u.bytes
-			if u.user == up.user {
-				samePerson += u.bytes
-			}
-		}
-	}
+	sameSpace, under := m.du.others(up)
 	if limit := m.Storage().LocalSpaces.MaxBytes; limit != nil {
 		row, err := store.GetAdminSpace(ctx, q, store.AllTenants(), spaceID)
 		if err != nil {
@@ -568,12 +557,7 @@ func (m *Manager) admitUpload(ctx context.Context, spaceID string, bytes int64) 
 		}
 	}
 	if m.readOnlyHooks.Room != nil {
-		ro, err := m.readOnlyHooks.Room(ctx, spaceID, t.TenantID, bytes, true, 100, func(userID string) (person, total int64) {
-			if userID != up.user {
-				return 0, sameTenant
-			}
-			return samePerson, sameTenant
-		})
+		ro, err := m.readOnlyHooks.Room(ctx, spaceID, t.TenantID, bytes, true, 100, under)
 		if err != nil {
 			return done, err
 		}
@@ -581,13 +565,70 @@ func (m *Manager) admitUpload(ctx context.Context, spaceID string, bytes int64) 
 			return done, ReadOnlyError(ro)
 		}
 	}
-	if m.du.under == nil {
-		m.du.under = map[*diskUpload]struct{}{}
+	return m.du.add(up), nil
+}
+
+// others is what everything under way but up may still add: to up's space, and to a
+// person and the tenant. The caller holds mu.
+func (d *diskUploads) others(up *diskUpload) (inSpace int64, under func(userID string) (person, total int64)) {
+	var samePerson, sameTenant int64
+	for u := range d.under {
+		if u == up {
+			continue
+		}
+		if u.space == up.space {
+			inSpace += u.bytes
+		}
+		if u.tenant == up.tenant {
+			sameTenant += u.bytes
+			if u.user == up.user {
+				samePerson += u.bytes
+			}
+		}
 	}
-	m.du.under[up] = struct{}{}
+	return inSpace, func(userID string) (person, total int64) {
+		if userID != up.user {
+			return 0, sameTenant
+		}
+		return samePerson, sameTenant
+	}
+}
+
+// add counts up as under way until done is called. The caller holds mu.
+func (d *diskUploads) add(up *diskUpload) (done func()) {
+	if d.under == nil {
+		d.under = map[*diskUpload]struct{}{}
+	}
+	d.under[up] = struct{}{}
 	return func() {
-		m.du.mu.Lock()
-		delete(m.du.under, up)
-		m.du.mu.Unlock()
-	}, nil
+		d.mu.Lock()
+		delete(d.under, up)
+		d.mu.Unlock()
+	}
+}
+
+// admitArrivals refuses the attachments of a repository that are on their way to the disk
+// (bytes: all of them, since none counts before the switch) when refuse does, which is
+// given what everything else under way may add. From here to done they are under way
+// themselves, once, however often this is asked. The answer may take a walk of the space,
+// so it is not waited for by others: of two that fit only alone, both may be refused.
+func (m *Manager) admitArrivals(ctx context.Context, spaceID string, bytes int64, refuse func(ctx context.Context, bytes int64, under func(userID string) (person, total int64)) error) (done func(), err error) {
+	done = func() {}
+	if m.single != nil || bytes <= 0 {
+		return done, nil
+	}
+	t, err := store.SpaceCountedFor(ctx, m.opt.Store.Q(), spaceID)
+	if err != nil {
+		return done, err
+	}
+	up := &diskUpload{space: spaceID, user: t.UserID, tenant: t.TenantID, bytes: bytes}
+	m.du.mu.Lock()
+	_, under := m.du.others(up)
+	over := m.du.add(up)
+	m.du.mu.Unlock()
+	if err := refuse(ctx, bytes, under); err != nil {
+		over()
+		return done, err
+	}
+	return over, nil
 }

@@ -32,7 +32,7 @@ func (s *server) bindQuota() {
 	s.spaces.SetQuota(s.quota.SpaceLimits, s.quota.Handle)
 	// A space is read only while its owner or its tenant is over bytes or pages:
 	// the marks are in memory, read from the stored ones before anything is served.
-	s.spaces.SetReadOnly(spaces.ReadOnlyHooks{OfSpace: s.quota.ReadOnly, OfPerson: s.quota.ReadOnlyPerson, Room: s.quota.Room})
+	s.spaces.SetReadOnly(spaces.ReadOnlyHooks{OfSpace: s.quota.ReadOnly, OfPerson: s.quota.ReadOnlyPerson, Room: s.quota.Room, ToDisk: s.quota.RoomOnDisk})
 	if err := s.quota.LoadMarks(context.Background()); err != nil {
 		s.log.Error("could not read which spaces are over a quota", "error", err)
 	}

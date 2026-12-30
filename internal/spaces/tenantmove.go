@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"slices"
 
+	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -32,6 +33,9 @@ type TenantMovePlan struct {
 	// (or is at the source's own storage target), and where the move would put it
 	// (To "" with Blocked: there is no place that works).
 	Storage StorageNeed
+	// Attachments is where the space keeps its attachments, and whether the target allows
+	// that place.
+	Attachments TenantAttachments
 	// Quota is the refusal the move would meet (nil: it fits).
 	Quota *QuotaError
 	// Publishing is what the move turns off.
@@ -48,6 +52,279 @@ type StorageNeed struct {
 	To      string
 	Blocked bool
 }
+
+// TenantAttachments is what a move to another organisation finds of a space's attachments.
+// They stay where they are, or go where a move of the files takes them.
+type TenantAttachments struct {
+	// Place is a value of the setting storage.assets: "space" (the space itself, or the
+	// server's disk), "repository" or "bucket". It is where they are to be after the move.
+	Place string
+	// Files is how many they are, -1 when nobody has counted them.
+	Files, Bytes int64
+	// Blocked: there are some, and the target does not allow the place, or (Unreachable)
+	// they are in a repository that is read through a connection the space leaves behind.
+	Blocked, Unreachable bool
+}
+
+const (
+	codeAttachmentsNotAllowed  = "attachments_not_allowed"
+	codeAttachmentsUnreachable = "attachments_unreachable"
+)
+
+// Code is what the refusal is called.
+func (e *AttachmentsNotAllowedError) Code() string {
+	if e.Unreachable {
+		return codeAttachmentsUnreachable
+	}
+	return codeAttachmentsNotAllowed
+}
+
+// AttachmentsNotAllowedError refuses a move to an organisation whose rule does not allow
+// where a space's attachments are kept (409 attachments_not_allowed), or could not read them
+// there (attachments_unreachable). Spaces is how many
+// spaces have such, more than one for a merge.
+type AttachmentsNotAllowedError struct {
+	TenantAttachments
+	Spaces int
+}
+
+func (e *AttachmentsNotAllowedError) Error() string {
+	if e.Unreachable {
+		return "The attachments are in a repository that the space can only read where it is now. Move the space or its attachments to the server first."
+	}
+	if e.Spaces > 1 {
+		return fmt.Sprintf("The organization does not allow the place where %d of the spaces keep their attachments. Move those attachments first, or change the organization's setting.", e.Spaces)
+	}
+	where := map[string]string{"space": "with the space", "repository": "in a repository of their own", "bucket": "in the bucket"}[e.Place]
+	return "The organization does not allow attachments " + where + ", where this space has them. Move them first, or change the organization's setting."
+}
+
+// Refusal is the refusal of the move for its attachments, nil when they may stay.
+func (a TenantAttachments) Refusal() error {
+	if !a.Blocked {
+		return nil
+	}
+	return &AttachmentsNotAllowedError{TenantAttachments: a, Spaces: 1}
+}
+
+// attachmentsIn is where the attachments of the space are once it is in an organisation
+// with the policy, its files moved as need says. A space without a remote keeps them on
+// the server with it, which no rule forbids: the setting is about spaces that have one.
+// manages says whether a person manages the space then.
+func (m *Manager) attachmentsIn(ctx context.Context, id, to string, need StorageNeed, pol AssetsPolicy, manages func(user string) (bool, error)) (TenantAttachments, error) {
+	q := m.opt.Store.Q()
+	a := TenantAttachments{Place: "space", Files: -1}
+	place, err := m.placeOf(ctx, id)
+	if err != nil {
+		return a, err
+	}
+	remote := func(role string) (*store.Remote, error) {
+		r, err := store.GetRemote(ctx, q, id, role)
+		if errors.Is(err, store.ErrNotFound) || err == nil && !r.Connected() {
+			return nil, nil
+		} else if err != nil {
+			return nil, errPlaceUnknown(err)
+		}
+		return r, nil
+	}
+	assets, err := remote(store.RoleAssets)
+	if err != nil {
+		return a, err
+	}
+	switch {
+	case place != store.AttachmentsGit:
+		if a.Files, a.Bytes, err = m.diskWeight(ctx, id); err != nil {
+			return a, err
+		}
+		if place == store.AttachmentsBucket {
+			a.Place = "bucket"
+		} else if assets != nil && !assets.MovedBack() {
+			a.Place = "repository" // they are on their way there
+		} else if need.Needed && need.To != ModeServer && pol.Default == "repository" {
+			a.Place = "repository" // the move of the files takes them there
+		}
+	case assets != nil && !assets.MovedBack():
+		a.Place = "repository"
+	}
+	server := need.Needed && need.To == ModeServer
+	if !need.Needed {
+		content, err := remote(store.RoleContent)
+		if err != nil {
+			return a, err
+		}
+		server = content == nil
+	}
+	// A space on the server has no remote to read the bucket through.
+	ok := slices.Contains(pol.Allowed, a.Place)
+	if server {
+		ok = a.Place != "bucket"
+	}
+	if place == store.AttachmentsGit && a.Place == "repository" {
+		reads, err := m.readableIn(ctx, assets, to, manages)
+		if err != nil {
+			return a, err
+		}
+		a.Unreachable = !reads
+	}
+	if ok && !a.Unreachable {
+		return a, nil
+	}
+	if place == store.AttachmentsGit {
+		if a, err = m.weighAttachments(ctx, a, id, assets); err != nil {
+			return a, err
+		}
+	}
+	a.Blocked = a.Files != 0
+	a.Unreachable = a.Unreachable && a.Blocked
+	return a, nil
+}
+
+// readableIn reports whether the space can read its attachment repository once it is in the
+// organisation: one it reads through the installation of the organisation it leaves, or as a
+// person who does not manage it there, it cannot.
+func (m *Manager) readableIn(ctx context.Context, assets *store.Remote, to string, manages func(user string) (bool, error)) (bool, error) {
+	if assets.CredType != CredConnection {
+		return true, nil
+	}
+	q := m.opt.Store.Q()
+	if assets.TargetID != "" {
+		if t, err := store.GetStorageTarget(ctx, q, assets.TargetID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		} else if err == nil && t.Owner == store.SiteOwner {
+			return true, nil // through the site's, wherever the space is
+		}
+	}
+	if assets.Via != connections.ViaApp {
+		if to != store.DefaultTenantID && m.githubProvider(assets.Provider) {
+			return false, nil // an organisation's space is read through its own installation
+		}
+		return manages(assets.CredUserID)
+	}
+	in, err := store.GetGitHubInstallation(ctx, q, assets.Provider, assets.InstallationID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if to == store.DefaultTenantID {
+		if assets.CredUserID == "" || in.OwnerUser != assets.CredUserID {
+			return false, nil
+		}
+		return manages(assets.CredUserID)
+	}
+	return in.OwnerTenant == to, nil
+}
+
+// weighAttachments counts what a space has in its attachment repository, or measures what
+// it has in itself: a.Files is 0 for none.
+func (m *Manager) weighAttachments(ctx context.Context, a TenantAttachments, id string, assets *store.Remote) (TenantAttachments, error) {
+	if a.Place == "repository" {
+		r, _, err := m.assetRepo(ctx, id)
+		if err != nil || r == nil || !r.Known() {
+			return a, nil // it has one, and what is in it cannot be told
+		}
+		a.Files, a.Bytes = 0, 0
+		for rel := range r.Files() {
+			a.Files++
+			if info, ok := r.Lookup(rel); ok && info.Size > 0 {
+				a.Bytes += info.Size
+			}
+		}
+		if a.Files == 0 && assets.HasAssets() {
+			a.Files = -1
+		}
+		return a, nil
+	}
+	size := func() (known bool, err error) {
+		var n int
+		err = m.opt.Store.Q().QueryRow(ctx, `SELECT asset_size, CASE WHEN size_bytes IS NULL THEN 0 ELSE 1 END FROM spaces WHERE id = ?`, id).Scan(&a.Bytes, &n)
+		return n != 0, err
+	}
+	known, err := size()
+	if err != nil {
+		return a, err
+	}
+	if !known {
+		if _, _, err := m.Resize(ctx, store.AllTenants(), id); err != nil {
+			return a, err
+		}
+		if _, err := size(); err != nil {
+			return a, err
+		}
+	}
+	if a.Bytes == 0 {
+		a.Files = 0
+	}
+	return a, nil
+}
+
+// AttachmentsBlocker is a space whose attachments keep it from a merge.
+type AttachmentsBlocker struct {
+	SpaceID, Name string
+	TenantAttachments
+}
+
+// MergeAttachments finds the spaces of src whose attachments are where dst does not allow
+// them: how many they are, and the first of them, at most most.
+func (m *Manager) MergeAttachments(ctx context.Context, src, dst string, most int) (first []AttachmentsBlocker, sum *AttachmentsNotAllowedError, err error) {
+	pol, err := m.assetsPolicyOf(ctx, dst)
+	if err != nil {
+		return nil, nil, err
+	}
+	q := m.opt.Store.Q()
+	for after := ""; ; {
+		ids, err := store.TenantSpaceIDs(ctx, q, src, after, mergeLook)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := m.readPlaces(ctx, ids); err != nil {
+			return nil, nil, err
+		}
+		for _, id := range ids {
+			after = id
+			mode, _, err := store.GetSpaceMode(ctx, q, id)
+			if err != nil {
+				return nil, nil, err
+			}
+			need, err := m.storageNeed(ctx, mode, dst)
+			if err != nil {
+				return nil, nil, err
+			}
+			a, err := m.attachmentsIn(ctx, id, dst, need, pol, func(user string) (bool, error) {
+				return store.ManagesAfterMove(ctx, q, id, dst, user, "", true)
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			if !a.Blocked {
+				continue
+			}
+			if sum == nil {
+				sum = &AttachmentsNotAllowedError{TenantAttachments: TenantAttachments{Place: a.Place, Blocked: true, Unreachable: a.Unreachable}}
+			}
+			sum.Spaces++
+			sum.Bytes += a.Bytes
+			if a.Files < 0 || sum.Files < 0 {
+				sum.Files = -1
+			} else {
+				sum.Files += a.Files
+			}
+			if len(first) < most {
+				row, err := store.GetAdminSpace(ctx, q, store.AllTenants(), id) // of the organisation being merged, by id
+				if err != nil {
+					return nil, nil, err
+				}
+				first = append(first, AttachmentsBlocker{id, row.Name, a})
+			}
+		}
+		if len(ids) < mergeLook {
+			return first, sum, nil
+		}
+	}
+}
+
+// mergeLook is how many spaces of a merge are read at once.
+const mergeLook = 200
 
 // TenantRoom refuses (a QuotaError that is Incoming) what a move would add to a
 // tenant over its totals: spaces, bytes or pages. Nothing is counted for a total
@@ -147,6 +424,15 @@ func (m *Manager) PlanTenantMove(ctx context.Context, id, to, owner string) (*Te
 		return nil, err
 	}
 	if pl.Storage, err = m.storageNeed(ctx, mode, to); err != nil {
+		return nil, err
+	}
+	pol, err := m.assetsPolicyOf(ctx, to)
+	if err != nil {
+		return nil, err
+	}
+	if pl.Attachments, err = m.attachmentsIn(ctx, id, to, pl.Storage, pol, func(user string) (bool, error) {
+		return store.ManagesAfterMove(ctx, q, id, to, user, owner, false)
+	}); err != nil {
 		return nil, err
 	}
 	pl.Quota = m.TenantRoom(ctx, to, 1, pl.Bytes, pl.Pages)

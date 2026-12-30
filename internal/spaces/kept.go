@@ -58,13 +58,10 @@ type keptTable struct {
 	paths   int64                    // the bytes of the paths
 	flights map[string]*bucketFlight // by content id: the reads from the bucket in progress
 	stale   bool                     // a change may or may not have been made: read again first
-	puts    int                      // the uploads under way
-	closed  bool                     // the space is leaving the place: no upload starts
 	// gone are the removed files on the server's disk, by their contents, for uploads of
 	// the same; nil until the first upload asks (sameAs). It is a hint: one that was
 	// deleted since is not found, and the upload is written.
 	gone map[contents][16]byte
-	idle chan struct{} // closed when the last upload ends, while closed
 
 	// change is held from a change in the database until files has it.
 	change sync.Mutex
@@ -73,6 +70,8 @@ type keptTable struct {
 	// asked for since the last look at those that none has (dropIdleTables).
 	users  int
 	unused bool
+
+	gate // shut while the space is leaving the place
 }
 
 // contents tells files with the same contents, as far as the table knows.
@@ -151,54 +150,6 @@ func (t *keptTable) doubted() bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.stale
-}
-
-// begin starts an upload; false when the space is leaving the place.
-func (t *keptTable) begin() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.closed {
-		return false
-	}
-	t.puts++
-	return true
-}
-
-func (t *keptTable) end() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.puts--
-	if t.puts == 0 && t.idle != nil {
-		close(t.idle)
-		t.idle = nil
-	}
-}
-
-// shut lets no upload start any more and waits for those under way: afterwards the
-// table has all that the space will ever have in the place, until open.
-func (t *keptTable) shut(ctx context.Context) error {
-	t.mu.Lock()
-	t.closed = true
-	if t.puts > 0 && t.idle == nil {
-		t.idle = make(chan struct{})
-	}
-	idle := t.idle
-	t.mu.Unlock()
-	if idle == nil {
-		return nil
-	}
-	select {
-	case <-idle:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (t *keptTable) open() {
-	t.mu.Lock()
-	t.closed = false
-	t.mu.Unlock()
 }
 
 // --- the tables the manager has -------------------------------------------------------
@@ -338,8 +289,9 @@ func (m *Manager) dropIdleTables() {
 			continue
 		}
 		t.mu.RLock()
-		busy := t.puts > 0 || len(t.flights) > 0
+		busy := len(t.flights) > 0
 		t.mu.RUnlock()
+		busy = busy || t.busy()
 		if t.unused && !busy {
 			delete(m.bk.tables, id)
 		}
@@ -560,10 +512,10 @@ func undoOf(files []space.AssetRestore) []store.AttachmentUndo {
 
 // restore puts removed files back: their rows say live again. space.ErrExists when
 // one has a file again, space.ErrNotFound for one that is not among the removed.
-func (b keptFiles) restore(ctx context.Context, undo []store.AttachmentUndo) error {
+func (b keptFiles) restore(ctx context.Context, place string, undo []store.AttachmentUndo) error {
 	var back []store.Attachment
 	err := b.changing(ctx, func() (err error) {
-		back, err = store.RestoreAttachments(ctx, b.m.opt.Store.Q(), b.id, undo)
+		back, err = store.RestoreAttachments(ctx, b.m.opt.Store.Q(), b.id, place, undo)
 		b.m.at("kept-restored")
 		return err
 	}, func() { b.t.set(back) })
@@ -576,6 +528,8 @@ func restoreFailed(err error) error {
 		return space.ErrExists
 	case errors.Is(err, store.ErrNotFound):
 		return space.ErrNotFound
+	case errors.Is(err, store.ErrPlaceLeft):
+		return putFailed(err)
 	}
 	return err
 }

@@ -439,11 +439,8 @@ func (m *Manager) bucketActive(ctx context.Context, id string) (*store.SpaceBuck
 }
 
 // refuseInBucket refuses what a space cannot do while its attachments are in the
-// bucket, or on the server's disk.
+// bucket.
 func (m *Manager) refuseInBucket(ctx context.Context, id string) error {
-	if err := m.refuseOnDisk(ctx, id); err != nil {
-		return err
-	}
 	if sb, err := m.bucketActive(ctx, id); err != nil {
 		return err
 	} else if sb != nil {
@@ -541,6 +538,15 @@ func (m *Manager) notePlace(id, place string) {
 		m.bk.places = map[string]string{}
 	}
 	m.bk.places[id] = place
+}
+
+// doubtPlace has the database asked again where the space keeps its attachments: a change of
+// that may have been made, or not.
+func (m *Manager) doubtPlace(id string) {
+	m.bk.mu.Lock()
+	defer m.bk.mu.Unlock()
+	m.bk.placings++
+	delete(m.bk.places, id)
 }
 
 // forgetPlace drops what is remembered of where the space keeps its attachments,

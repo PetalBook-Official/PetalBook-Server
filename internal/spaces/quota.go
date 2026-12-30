@@ -78,6 +78,9 @@ type ReadOnlyHooks struct {
 	// (percent of the limit is what may be filled.) under, if not nil, is what
 	// uploads under way may still add: to the person, and to the tenant.
 	Room func(ctx context.Context, spaceID, tenant string, extra int64, attachment bool, percent int64, under func(userID string) (person, total int64)) (*ReadOnly, error)
+	// ToDisk is Room for attachments that come to the server's disk from a place where
+	// they may not count: there they do, whatever the space's place is now.
+	ToDisk func(ctx context.Context, spaceID string, extra int64, under func(userID string) (person, total int64)) (*ReadOnly, error)
 }
 
 // SetReadOnly installs them; nil functions mean none is refused. Call it before

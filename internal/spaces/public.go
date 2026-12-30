@@ -57,6 +57,9 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 			return nil, 0, "", err
 		} else if on {
 			a, err := m.publicOnDisk(ctx, id, below)
+			if errors.Is(err, errLeftDisk) {
+				return m.OpenPublicAsset(ctx, id, rel)
+			}
 			if err != nil {
 				return nil, 0, "", err
 			}
@@ -93,6 +96,9 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 	if err != nil {
 		// A name longer than a file's can be is the name of no file.
 		if errors.Is(err, space.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) {
+			if isAsset && m.cameToDiskNow(ctx, id) {
+				return m.OpenPublicAsset(ctx, id, rel) // in this very moment
+			}
 			if repo != nil && repo.Unknown(below) {
 				if r := repo.repo(); r != nil {
 					m.refreshUnknown(id, r)
@@ -121,6 +127,11 @@ func (m *Manager) publicOnDisk(ctx context.Context, id, below string) (*store.At
 	}
 	a, err := store.AttachmentAt(ctx, m.opt.Store.Q(), id, below)
 	if errors.Is(err, store.ErrNotFound) {
+		// Its files may have moved to its repository in this very moment.
+		if place, err := store.SpaceAttachments(ctx, m.opt.Store.Q(), id); err == nil && place != store.AttachmentsDisk {
+			m.notePlace(id, place)
+			return nil, errLeftDisk
+		}
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -128,6 +139,9 @@ func (m *Manager) publicOnDisk(ctx context.Context, id, below string) (*store.At
 	}
 	return a, nil
 }
+
+// errLeftDisk: the space keeps its attachments elsewhere since it was asked.
+var errLeftDisk = errors.New("the attachments of the space are not on the disk any more")
 
 // PublicAssetAtHand reports whether OpenPublicAsset would read the attachment
 // without fetching it. Nothing is fetched for the answer.
@@ -181,6 +195,9 @@ func (m *Manager) PublicAssetID(ctx context.Context, id, rel string) (blob strin
 			return "", 0, false
 		} else if on {
 			a, err := m.publicOnDisk(ctx, id, below)
+			if errors.Is(err, errLeftDisk) {
+				return m.PublicAssetID(ctx, id, rel)
+			}
 			if err != nil {
 				return "", 0, false
 			}
@@ -211,6 +228,9 @@ func (m *Manager) PublicAssetID(ctx context.Context, id, rel string) (blob strin
 	root, _ := m.paths(id)
 	f, st, err := space.OpenFileIn(root, rel)
 	if err != nil {
+		if strings.HasPrefix(rel, space.AssetsDir+"/") && m.cameToDiskNow(ctx, id) {
+			return m.PublicAssetID(ctx, id, rel)
+		}
 		return "", 0, false
 	}
 	defer f.Close()

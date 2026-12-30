@@ -64,7 +64,7 @@ func TestAttachmentsOnTheDiskAreCounted(t *testing.T) {
 		if len(removed) != 1 || removed["S1"] != 20 {
 			t.Fatal(removed)
 		}
-		_, err = store.RestoreAttachments(ctx, q, "S1", []store.AttachmentUndo{{Path: "b.png"}})
+		_, err = store.RestoreAttachments(ctx, q, "S1", store.AttachmentsDisk, []store.AttachmentUndo{{Path: "b.png"}})
 		noErr(t, err)
 		is("restored", diskCounts{1520, 1020, 1020, 1520, 1020, 1520, 1520})
 		// A lost file put back: the new one takes the place of the old.
@@ -137,5 +137,37 @@ func TestAttachmentsOnTheDiskBesideWhatAProviderReports(t *testing.T) {
 		if got := countsOf(t, st, "S1", "U1"); got.used != 1045 || got.usedAssets != 1005 || got.person != 1045 {
 			t.Fatalf("%+v", got)
 		}
+	})
+}
+
+// Files that leave the disk, or come to it, in one step are counted in the same step.
+func TestTheSwitchBetweenTheDiskAndARepositoryIsCounted(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "U1", "kazuha", "admin")
+		q := st.Q()
+		noErr(t, store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "Films", "", "", store.AttachmentsDisk, attT0))
+		noErr(t, store.AddMember(ctx, q, "S1", "U1", "owner", attT0))
+		addDisk(t, st, "S1", nil, diskFile(1, "a.mp4", 1000), diskFile(2, "b.png", 20))
+		measure(t, st, "S1", 500, 1)
+		noErr(t, store.PutRemote(ctx, q, store.Remote{SpaceID: "S1", URL: "https://example.test/x.git", Branch: "main", CredType: "token", State: "ok", Updated: attT0}))
+		noErr(t, store.PutRemote(ctx, q, store.Remote{SpaceID: "S1", Role: store.RoleAssets, URL: "u", Branch: "main", CredType: "token", State: "ok", Updated: attT0}))
+		is := func(step string, want diskCounts) {
+			t.Helper()
+			if got := countsOf(t, st, "S1", "U1"); got != want {
+				t.Fatalf("%s: %+v, want %+v", step, got, want)
+			}
+			consistent(t, st)
+		}
+		is("on the disk", diskCounts{1520, 1020, 1020, 1020, 1020, 1020, 1020})
+		noErr(t, store.LeaveDisk(ctx, q, "S1", "u", map[string]bool{object(1): true, object(2): true}, attT0))
+		is("left", diskCounts{500, 0, 0, 0, 0, 0, 0})
+
+		back := []store.Attachment{diskFile(3, "a.mp4", 1000), diskFile(4, "c.png", 7)}
+		noErr(t, store.WriteArrivals(ctx, q, "S1", back, attT0))
+		noErr(t, store.ArrivalsWritten(ctx, q, back))
+		is("arriving", diskCounts{500, 0, 0, 0, 0, 0, 0})
+		noErr(t, store.EnterDisk(ctx, q, "S1", "u", map[string]bool{object(3): true, object(4): true}, false, attT0))
+		is("back", diskCounts{1507, 1007, 1007, 1007, 1007, 1007, 1007})
 	})
 }

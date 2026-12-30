@@ -241,6 +241,74 @@ func LeaveBucket(ctx context.Context, q Q, spaceID string, had map[string]bool, 
 	})
 }
 
+// LeaveDisk records that the attachments of a space on the server's disk are in its
+// attachment repository at url, and gives their files up to be deleted at due, in one
+// transaction. had is every live file that was seen in the repository, by object: when
+// the space has another one, or one of them was removed meanwhile, nothing is done
+// (ErrAttachmentState). ErrPlaceLeft when the space is not on the disk or has another
+// repository. The removed files stay until their days are over: the undo is the server's.
+func LeaveDisk(ctx context.Context, q Q, spaceID, url string, had map[string]bool, due time.Time) error {
+	return atomically(ctx, q, func(q Q) error {
+		if err := inPlace(ctx, q, spaceID, AttachmentsDisk); err != nil {
+			return err
+		}
+		live, err := LiveAttachments(ctx, q, spaceID)
+		if err != nil {
+			return err
+		}
+		if len(live) != len(had) {
+			return fmt.Errorf("%w: %d files, not %d", ErrAttachmentState, len(live), len(had))
+		}
+		for _, a := range live {
+			if !had[a.Object] {
+				return fmt.Errorf("%w: %s was added", ErrAttachmentState, a.Path)
+			}
+		}
+		if err := oneRow(q.Exec(ctx, `UPDATE remotes SET used = ? WHERE space_id = ? AND role = 'assets' AND url = ? AND url <> ''`, AssetsMoved, spaceID, url)); errors.Is(err, ErrNotFound) {
+			return ErrPlaceLeft
+		} else if err != nil {
+			return err
+		}
+		if err := oneRow(q.Exec(ctx, `UPDATE spaces SET attachments = 'git' WHERE id = ?`, spaceID)); err != nil {
+			return err
+		}
+		res, err := q.Exec(ctx, `UPDATE attachments SET state = 'deleting', tries = 0, last_error = '', due = ? WHERE space_id = ? AND state = 'live'`, ms(due), spaceID)
+		if err != nil {
+			return err
+		}
+		// Fewer than were compared would mean that one was removed in between, whose file
+		// would come back with the repository.
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n != int64(len(live)) {
+			return fmt.Errorf("%w: files were removed meanwhile", ErrAttachmentState)
+		}
+		return SettleDiskBytes(ctx, q, spaceID)
+	})
+}
+
+// PendingDiskMoves are the spaces whose attachments are on the disk though they have an
+// attachment repository, and whose last move into it, if any, did not end: "" or a job
+// that is not there. Those whose move failed wait for a person, and those whose attachments
+// came back from it (AssetsBack) stay.
+func PendingDiskMoves(ctx context.Context, q Q) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT s.id FROM spaces s JOIN remotes r ON r.space_id = s.id AND r.role = 'assets' AND r.url <> '' AND r.used <> ?
+		WHERE s.attachments = 'disk' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = r.job_id) ORDER BY s.id`, AssetsBack)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // inPlace takes the space's row for the rest of the transaction and checks that
 // its attachments are in place; ErrPlaceLeft when they are not.
 func inPlace(ctx context.Context, q Q, spaceID, place string) error {
@@ -439,10 +507,15 @@ func RemovedBytes(ctx context.Context, q Q, spaceIDs []string) (map[string]int64
 // WriteAttachments makes the rows of files that are about to be written to place;
 // ErrPlaceLeft when the space does not keep its attachments there.
 func WriteAttachments(ctx context.Context, q Q, spaceID, place string, files []Attachment, now time.Time) error {
+	return writeAttachments(ctx, q, spaceID, place, place, files, now)
+}
+
+// writeAttachments is WriteAttachments for a space that keeps its attachments in from.
+func writeAttachments(ctx context.Context, q Q, spaceID, from, place string, files []Attachment, now time.Time) error {
 	word := placeWord(place)
 	return atomically(ctx, q, func(q Q) error {
 		at, err := SpaceAttachments(ctx, q, spaceID)
-		if errors.Is(err, ErrNotFound) || err == nil && at != place {
+		if errors.Is(err, ErrNotFound) || err == nil && at != from {
 			return ErrPlaceLeft
 		}
 		if err != nil {
@@ -542,6 +615,121 @@ func AttachmentsUnwritten(ctx context.Context, q Q, objects []string, now time.T
 			objects = objects[n:]
 		}
 		return nil
+	})
+}
+
+// --- files that come to the disk before the space does -------------------------------------
+
+// The files of a space whose attachments are in its attachment repository, on their way to
+// the server's disk: rows that say writing, and have their SHA-256 once the file is there,
+// whole and flushed. They are no attachments until EnterDisk, and given up like any file
+// that is written for longer than AttachmentWriteFor (KeepArrivals).
+
+const arriving = `space_id = ? AND state <> 'live' AND state = 'writing' AND place = 'disk'`
+
+// WriteArrivals makes the rows of such files, which are about to be written; ErrPlaceLeft
+// when the space does not keep its attachments in a repository.
+func WriteArrivals(ctx context.Context, q Q, spaceID string, files []Attachment, now time.Time) error {
+	return writeAttachments(ctx, q, spaceID, AttachmentsGit, AttachmentsDisk, files, now)
+}
+
+// ArrivalsWritten records that the files are there; ErrAttachmentState when one was given up.
+func ArrivalsWritten(ctx context.Context, q Q, files []Attachment) error {
+	return atomically(ctx, q, func(q Q) error {
+		for _, f := range files {
+			if err := stepped(q.Exec(ctx, `UPDATE attachments SET sha256 = ? WHERE object_id = ? AND state = 'writing'`, f.SHA256, f.Object)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Arrivals are the files of the space that are being written to the disk; one that is
+// there has its SHA-256.
+func Arrivals(ctx context.Context, q Q, spaceID string) ([]Attachment, error) {
+	rows, err := q.Query(ctx, `SELECT object_id, path, bytes, blob_id, sha256, created FROM attachments WHERE `+arriving+` ORDER BY path, object_id`, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Attachment
+	for rows.Next() {
+		a := Attachment{SpaceID: spaceID}
+		var created int64
+		if err := rows.Scan(&a.Object, &a.Path, &a.Bytes, &a.BlobID, &a.SHA256, &created); err != nil {
+			return nil, err
+		}
+		a.Created = fromMS(created)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// KeepArrivals gives those files their time again from now on.
+func KeepArrivals(ctx context.Context, q Q, spaceID string, now time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE attachments SET due = ? WHERE `+arriving, ms(now.Add(AttachmentWriteFor)), spaceID)
+	return err
+}
+
+// EnterDisk makes the files that arrived (had, by object) the space's attachments, and the
+// disk its place, in one transaction: the attachment repository at url is not read any more.
+// It stays connected as one the attachments came back from (AssetsBack), or with let its row
+// goes too. Other arrivals of the space are given up. ErrPlaceLeft when the space or its
+// repository is another one by now, ErrAttachmentState when a file was given up: nothing is
+// done then.
+func EnterDisk(ctx context.Context, q Q, spaceID, url string, had map[string]bool, let bool, now time.Time) error {
+	return atomically(ctx, q, func(q Q) error {
+		if err := inPlace(ctx, q, spaceID, AttachmentsGit); err != nil {
+			return err
+		}
+		change := `UPDATE remotes SET used = ? WHERE used <> ?`
+		args := []any{AssetsBack, AssetsBack}
+		if let {
+			change, args = `DELETE FROM remotes WHERE used <> ?`, args[1:]
+		}
+		err := oneRow(q.Exec(ctx, change+` AND space_id = ? AND role = 'assets' AND url = ? AND url <> ''`, append(args, spaceID, url)...))
+		if errors.Is(err, ErrNotFound) {
+			return ErrPlaceLeft
+		} else if err != nil {
+			return err
+		}
+		there, err := Arrivals(ctx, q, spaceID)
+		if err != nil {
+			return err
+		}
+		var enter, rest []string
+		for _, a := range there {
+			if had[a.Object] && a.SHA256 != "" {
+				enter = append(enter, a.Object)
+			} else {
+				rest = append(rest, a.Object)
+			}
+		}
+		if len(enter) != len(had) {
+			return fmt.Errorf("%w: %d files, not %d", ErrAttachmentState, len(enter), len(had))
+		}
+		for len(enter) > 0 {
+			n := min(len(enter), attachmentBatch)
+			res, err := q.Exec(ctx, `UPDATE attachments SET state = 'live', due = 0 WHERE state = 'writing' AND object_id IN (`+placeholders(n)+`)`, withStrings(nil, enter[:n])...)
+			if err != nil {
+				return err
+			}
+			// The sweeper does not take the space's row.
+			if k, err := res.RowsAffected(); err != nil {
+				return err
+			} else if k != int64(n) {
+				return fmt.Errorf("%w: files were given up meanwhile", ErrAttachmentState)
+			}
+			enter = enter[n:]
+		}
+		if err := AttachmentsUnwritten(ctx, q, rest, now); err != nil {
+			return err
+		}
+		if err := oneRow(q.Exec(ctx, `UPDATE spaces SET attachments = 'disk' WHERE id = ?`, spaceID)); err != nil {
+			return err
+		}
+		return SettleDiskBytes(ctx, q, spaceID)
 	})
 }
 
@@ -699,11 +887,12 @@ func FindRemoved(ctx context.Context, q Q, spaceID string, undo []AttachmentUndo
 
 // RestoreAttachments brings removed files back, all or none: ErrNotFound when one
 // is not among the removed, ErrAttachmentExists when there is a file at its path
-// again. The answer are the files.
-func RestoreAttachments(ctx context.Context, q Q, spaceID string, undo []AttachmentUndo) (back []Attachment, err error) {
+// again, ErrPlaceLeft when the space does not keep its attachments in place any more: a
+// file made live there would be nobody's. The answer are the files.
+func RestoreAttachments(ctx context.Context, q Q, spaceID, place string, undo []AttachmentUndo) (back []Attachment, err error) {
 	err = atomically(ctx, q, func(q Q) error {
 		back = nil
-		if err := LockSpace(ctx, q, spaceID); err != nil && !errors.Is(err, ErrNotFound) {
+		if err := inPlace(ctx, q, spaceID, place); err != nil {
 			return err
 		}
 		var onDisk int64
@@ -713,12 +902,12 @@ func RestoreAttachments(ctx context.Context, q Q, spaceID string, undo []Attachm
 				return err
 			}
 			r := rs[0]
-			var place string
-			err = q.QueryRow(ctx, `UPDATE attachments SET state = 'live', removed_at = 0, removed_by = '', removal = '', due = 0 WHERE object_id = ? AND state = 'removed' RETURNING place`, r.Object).Scan(&place)
+			var at string
+			err = q.QueryRow(ctx, `UPDATE attachments SET state = 'live', removed_at = 0, removed_by = '', removal = '', due = 0 WHERE object_id = ? AND state = 'removed' RETURNING place`, r.Object).Scan(&at)
 			if errors.Is(err, sql.ErrNoRows) {
 				err = ErrAttachmentState
 			}
-			if err == nil && place == AttachmentsDisk {
+			if err == nil && at == AttachmentsDisk {
 				onDisk += r.Bytes
 			}
 			switch {
@@ -737,6 +926,19 @@ func RestoreAttachments(ctx context.Context, q Q, spaceID string, undo []Attachm
 		return nil, err
 	}
 	return back, nil
+}
+
+// GiveUpRemoved has removed files deleted now: they were put back somewhere else. One that
+// is not removed any more stays as it is.
+func GiveUpRemoved(ctx context.Context, q Q, objects []string, now time.Time) error {
+	return atomically(ctx, q, func(q Q) error {
+		for _, o := range objects {
+			if _, err := q.Exec(ctx, `UPDATE attachments SET state = 'deleting', tries = 0, last_error = '', due = ? WHERE object_id = ? AND state = 'removed'`, ms(now), o); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // --- deleting ---------------------------------------------------------------------------
