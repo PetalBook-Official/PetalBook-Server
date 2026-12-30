@@ -449,6 +449,22 @@ func TestTheBudgetOfAnEditorByTheLink(t *testing.T) {
 		}
 		mk(f.otto, "more").want(t, 429, "link_limit")
 
+		// Who wrote a version is told by name, never by address.
+		sp, release, err := a.mgr.Acquire(ctxBG, f.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = sp.Flush()
+		release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for tail, name := range map[string]string{"": `"lastEditor":{`, "/history": "mem-acme"} {
+			if r := f.otto.do("GET", f.path("/pages/"+f.id+tail), nil).want(t, 200, ""); strings.Contains(r.raw, "@") || !strings.Contains(r.raw, name) {
+				t.Fatalf("%q: %s", tail, r.raw)
+			}
+		}
+
 		// Only reading: refused in the middle of what they were writing, too.
 		a.clock.Advance(61 * time.Minute)
 		page := mk(f.otto, "Last").want(t, 201, "").body

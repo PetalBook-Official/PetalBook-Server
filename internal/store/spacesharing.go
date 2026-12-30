@@ -34,11 +34,9 @@ type OpenSpaceRow struct {
 	Ends         int64  // ms; 0 for none
 }
 
-const openSpaceFrom = `SELECT s.id, s.tenant_id, s.open_to, s.open_role, EXISTS (SELECT 1 FROM publish_takedowns d WHERE d.space_id = s.id), COALESCE(l.id, ''), COALESCE(l.ends, 0)
-	FROM spaces s LEFT JOIN share_links l ON l.space_id = s.id AND l.page_id = '' WHERE `
-
-func openSpaces(ctx context.Context, q Q, where string, args ...any) ([]OpenSpaceRow, error) {
-	rows, err := q.Query(ctx, openSpaceFrom+where, args...)
+// openSpaces reads the rows of from, which has the spaces as s and their links as l.
+func openSpaces(ctx context.Context, q Q, from string, args ...any) ([]OpenSpaceRow, error) {
+	rows, err := q.Query(ctx, `SELECT s.id, s.tenant_id, s.open_to, s.open_role, EXISTS (SELECT 1 FROM publish_takedowns d WHERE d.space_id = s.id), COALESCE(l.id, ''), COALESCE(l.ends, 0) `+from, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -57,13 +55,13 @@ func openSpaces(ctx context.Context, q Q, where string, args ...any) ([]OpenSpac
 // ListOpenSpaces are all the spaces open to more than their members: one query
 // over the partial index spaces_open.
 func ListOpenSpaces(ctx context.Context, q Q) ([]OpenSpaceRow, error) {
-	return openSpaces(ctx, q, `s.open_to <> ''`)
+	return openSpaces(ctx, q, `FROM spaces s LEFT JOIN share_links l ON l.space_id = s.id AND l.page_id = '' WHERE s.open_to <> ''`)
 }
 
 // GetOpenSpace is a space's organisation and its stored choice; ErrNotFound for
 // a space that is not there.
 func GetOpenSpace(ctx context.Context, q Q, id string) (OpenSpaceRow, error) {
-	l, err := openSpaces(ctx, q, `s.id = ?`, id)
+	l, err := openSpaces(ctx, q, `FROM spaces s LEFT JOIN share_links l ON l.space_id = s.id AND l.page_id = '' WHERE s.id = ?`, id)
 	switch {
 	case err != nil:
 		return OpenSpaceRow{}, err
