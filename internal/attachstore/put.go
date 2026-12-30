@@ -33,6 +33,13 @@ type File struct {
 	Data []byte // the contents when Path is empty
 	// Hash asks for the two hashes of the contents.
 	Hash bool
+	// Same, when not empty, is an object of the space, or of the same call, that is
+	// thought to have the same contents: when it does, the new object is a hard link to
+	// its file, and the contents take room once. It is read and compared with SHA256
+	// first (with Hash, the contents' own); where it is not the same, or cannot be
+	// linked, the file is made as without Same.
+	Same   string
+	SHA256 string // of the contents, in hex; needed with Same, unless Hash is set
 }
 
 // Stored is what Put made of a File, in the same order. It is all zero for a
@@ -57,7 +64,11 @@ func (s *Store) Put(ctx context.Context, space string, files []File) ([]Stored, 
 		if !ValidObjectID(f.Object) {
 			return nil, fmt.Errorf("%w: object %q", ErrName, f.Object)
 		}
-		if f.Path == "" {
+		if f.Same != "" && !ValidObjectID(f.Same) {
+			return nil, fmt.Errorf("%w: object %q", ErrName, f.Same)
+		}
+		// One that may be shared is counted when it has to be written.
+		if f.Path == "" && f.Same == "" {
 			size += int64(len(f.Data))
 		}
 	}
@@ -84,8 +95,25 @@ func (s *Store) Put(ctx context.Context, space string, files []File) ([]Stored, 
 	out := make([]Stored, len(files))
 	made := make([]bool, len(files))
 	var wg sync.WaitGroup
+	// Those that share a file of this call come after it.
+	own := make(map[string]bool, len(files))
+	for _, f := range files {
+		own[f.Object] = true
+	}
+	var order, after []int
+	for i, f := range files {
+		if own[f.Same] {
+			after = append(after, i)
+		} else {
+			order = append(order, i)
+		}
+	}
+	firsts := len(order)
 loop:
-	for i := range files {
+	for n, i := range append(order, after...) {
+		if n == firsts {
+			wg.Wait()
+		}
 		select {
 		case s.slots <- struct{}{}:
 		case <-ctx.Done():
@@ -100,7 +128,7 @@ loop:
 			defer wg.Done()
 			defer func() { <-s.slots }()
 			var err error
-			out[i], made[i], err = s.file(filepath.Join(dir, files[i].Object), files[i], need)
+			out[i], made[i], err = s.file(dir, files[i], need)
 			if err != nil {
 				cancel(classify(err))
 			}
@@ -165,7 +193,16 @@ func (s *Store) place(space, dir string) error {
 
 // file makes one file. made says that target was made by this call, also when
 // it failed after that.
-func (s *Store) file(target string, in File, need *atomic.Int64) (out Stored, made bool, err error) {
+func (s *Store) file(dir string, in File, need *atomic.Int64) (out Stored, made bool, err error) {
+	target := filepath.Join(dir, in.Object)
+	if in.Same != "" {
+		if out, made, err = s.share(filepath.Join(dir, in.Same), target, in); made || err != nil {
+			return out, made, err
+		}
+		if in.Path == "" && s.room != nil && !s.room(need.Add(int64(len(in.Data)))) {
+			return out, false, ErrFull
+		}
+	}
 	if in.Path == "" {
 		out, made, err = s.create(target, in.Hash, int64(len(in.Data)), bytes.NewReader(in.Data))
 		return out, made, err
@@ -197,6 +234,72 @@ func (s *Store) file(target string, in File, need *atomic.Int64) (out Stored, ma
 	}
 	defer f.Close()
 	return s.create(target, in.Hash, in.Size, f)
+}
+
+// share makes target a hard link to source when that has the contents of in. made is
+// false, without an error, when the file has to be made in another way: source is not
+// there (any more), is not the same, or cannot be linked.
+func (s *Store) share(source, target string, in File) (out Stored, made bool, err error) {
+	out.Size = in.Size
+	if in.Path == "" {
+		out.Size = int64(len(in.Data))
+	}
+	want := in.SHA256
+	if in.Hash {
+		if out, err = hashFile(in, out.Size); err != nil {
+			return out, false, nil // making the file says what is wrong
+		}
+		want = out.SHA256
+	}
+	f, src, err := openRegular(source)
+	if err != nil {
+		return out, false, nil
+	}
+	defer f.Close()
+	if src.Size() != out.Size {
+		return out, false, nil
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil || hex.EncodeToString(h.Sum(nil)) != want {
+		return out, false, nil
+	}
+	if err := s.ops.link(source, target); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return out, false, err
+		}
+		return out, false, nil
+	}
+	// The file that was read, and no other that came to its name since.
+	if now, err := os.Lstat(target); err != nil || !os.SameFile(src, now) {
+		if err := os.Remove(target); err != nil {
+			return out, true, err
+		}
+		return out, false, nil
+	}
+	_, err = s.linked(target, src, File{Path: source, Size: out.Size})
+	return out, true, err
+}
+
+// hashFile hashes the contents of a file that is to be made.
+func hashFile(in File, size int64) (Stored, error) {
+	out := Stored{Size: size}
+	var r io.Reader = bytes.NewReader(in.Data)
+	if in.Path != "" {
+		f, _, err := openRegular(in.Path)
+		if err != nil {
+			return out, err
+		}
+		defer f.Close()
+		r = f
+	}
+	h := newHashes(size)
+	if n, err := io.Copy(h, r); err != nil {
+		return out, err
+	} else if n != size {
+		return out, fmt.Errorf("attachstore: read %d bytes of %d", n, size)
+	}
+	h.sum(&out)
+	return out, nil
 }
 
 // linked looks at, flushes and hashes a file that was made as a hard link.

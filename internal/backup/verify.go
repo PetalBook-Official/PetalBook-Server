@@ -107,7 +107,7 @@ func Verify(ctx context.Context, path string) (*Manifest, error) {
 	} else if id == "" && m.Attachments.Files > 0 {
 		return nil, invalid("it has attachments and no id of their folder")
 	}
-	if err := a.attachments(ctx, func(string, string, io.Reader) error { return nil }); err != nil {
+	if err := a.attachments(ctx, func(string, string, string, io.Reader) error { return nil }); err != nil {
 		return nil, err
 	}
 	for _, r := range m.Repos {

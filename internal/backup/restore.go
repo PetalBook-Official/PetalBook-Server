@@ -47,6 +47,15 @@ type RestoreOptions struct {
 	flush func(dir *os.File) error
 	// wrapFile is a test seam: it wraps the file of each attachment.
 	wrapFile func(io.Writer) io.Writer
+	// noLinks is a test seam: it stands for a file system without hard links.
+	noLinks bool
+}
+
+func (o *RestoreOptions) link(from, to string) error {
+	if o.noLinks {
+		return errors.ErrUnsupported
+	}
+	return os.Link(from, to)
 }
 
 func (o *RestoreOptions) say(format string, a ...any) {

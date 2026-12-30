@@ -321,6 +321,9 @@ type Options struct {
 	// NewSpacesOnDisk has a space made on the server without a remote keep its attachments on the
 	// server's disk (tests, until backups, exports and quotas know of them).
 	NewSpacesOnDisk bool
+	// noSweeper leaves the attachments that are due to calls of SweepAttachments (tests: one that
+	// runs by itself would take what a test has just made due).
+	noSweeper bool
 	// BucketRetry is how long a delete of an attachment that failed waits for its next try, by how many
 	// tries it has had (default: a minute doubling to an hour).
 	BucketRetry func(tries int) time.Duration
@@ -589,7 +592,9 @@ func NewAccounts(opt Options) (*Manager, error) {
 	m := newManager(opt, nil)
 	m.lock = lock
 	m.initStorage(context.Background())
-	m.startSweeper() // the attachments due, also from before a stop
+	if !opt.noSweeper {
+		m.startSweeper() // the attachments due, also from before a stop
+	}
 	if opt.Serve {
 		// The exports and the recycle actions a crash cut short are taken up by
 		// the jobs runner when it starts (each kind's Recover), and what a
