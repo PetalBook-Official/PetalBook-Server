@@ -212,6 +212,21 @@ the size and the SHA-256 in its row: one that is missing or different is named, 
 others are backed up, and the backup is incomplete (below). A different file is
 kept and restored as it was found.
 
+**Checking the attachments on the disk.** `petalbook attachments check --data DIR`
+compares the files in `attachments/` with the database: every attachment, those a
+cleanup removed and that can still be brought back too, has its file with the right
+size, and every file there is one the database names. `--read` also compares each
+file's SHA-256, `--space ID` looks at one space, `--json` prints one object, and
+`--database` is as for the other commands. A file nobody knows is listed with its
+SHA-256. No attachment and no record is changed, and it may run while the server
+does: what looks wrong is looked at a second time before it is said. It ends with 0
+when nothing is wrong, 3 when it found something, and 1 when it could not look (the
+disk is not mounted, or the folder belongs to another database) or not at
+everything: a folder of a space that cannot be read is named and the others are
+checked. With `--json` the object is printed also then, with `error`. Site
+administrators see the counts, the files found missing while serving, and whether
+deletes are waiting at `GET /api/admin/storage/attachments`.
+
 **One damaged space does not stop the others.** An object that is lost, or a file a
 power cut emptied, is found when the backup is made (`git fsck` of each repository;
 `--no-fsck` leaves it out): what can be read of the space is in the file, and the
