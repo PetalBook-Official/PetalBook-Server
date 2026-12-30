@@ -2,6 +2,7 @@ package secret
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"io/fs"
 	"os"
@@ -43,6 +44,25 @@ func TestSealOpenAndBinding(t *testing.T) {
 	for _, bad := range []string{string(raw), sealed[:10], "", "!!!not base64!!!"} {
 		if _, err := b.Open("SPACE00001", "token", bad); !errors.Is(err, ErrCannotDecrypt) {
 			t.Errorf("%q: %v", bad, err)
+		}
+	}
+}
+
+// Seal leaves the colon to the formats and the keys that come later: a value without one
+// is known to be of the first (see Seal), and one with it is none of them.
+func TestSealedValuesLeaveRoomForAnotherFormat(t *testing.T) {
+	t.Setenv(EnvKey, "")
+	b := NewBox(t.TempDir())
+	for n := range 100 {
+		sealed, err := b.Seal("S", "token", bytes.Repeat([]byte{0xff}, n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := base64.StdEncoding.Strict().DecodeString(sealed); err != nil || strings.Contains(sealed, ":") {
+			t.Fatalf("%q: %v", sealed, err)
+		}
+		if _, err := b.Open("S", "token", "2:"+sealed); !errors.Is(err, ErrCannotDecrypt) {
+			t.Fatalf("a value of another format: %v", err)
 		}
 	}
 }
