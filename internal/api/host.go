@@ -10,6 +10,7 @@ import (
 	"petalbook.app/core/client/userstate"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetpass"
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
@@ -46,7 +47,7 @@ func (s *server) nameReader(c *call) {
 // localCall is c as the shared handlers see it. Its Host is c itself, which
 // only serverHost reads.
 func (s *server) localCall(c *call) *localapi.Call {
-	lc := &localapi.Call{W: c.w, R: c.r, Tenant: c.tenant(), OwnDrafts: c.ownDrafts(), Host: c}
+	lc := &localapi.Call{W: c.w, R: c.r, Tenant: c.tenant(), TenantOnly: auth.ScopedTo(c.self) != "", OwnDrafts: c.ownDrafts(), Host: c}
 	if c.p != nil {
 		lc.UserID = c.p.User.ID
 	}

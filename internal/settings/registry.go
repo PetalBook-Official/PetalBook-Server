@@ -37,8 +37,6 @@ const (
 	// LegalContact is where people reach whoever runs the layer: an email address
 	// or an https page, "" for none.
 	LegalContact = "legal.contact"
-	// LegalHelpURL is the layer's help center: an https page, "" for none.
-	LegalHelpURL = "legal.helpUrl"
 
 	// AdminViewAsNotify is whether the person is told that an administrator views
 	// the app as them: "none", "after" (told when the view starts) or "before"
@@ -483,7 +481,6 @@ func baseDefinitions() []*Def {
 		{Key: LegalPrivacyURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
 		{Key: LegalVersion, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkLegalVersion},
 		{Key: LegalContact, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkContact},
-		{Key: LegalHelpURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
 		// The safeguards of administrators' views of people: a tenant may
 		// only tighten the site's notice, and the site decides whether it may turn the
 		// approval off.
