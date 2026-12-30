@@ -539,7 +539,7 @@ func (m *Manager) rebuildOne(ctx context.Context, t *store.StorageTarget, admin 
 				return errRebuildOverrun
 			}
 		}
-		if err := store.InsertSpace(ctx, q, tenantID, spaceID, stg.Name(), "", inbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, spaceID, stg.Name(), "", inbox, store.AttachmentsGit, now); err != nil {
 			return err
 		}
 		if err := store.AddMember(ctx, q, spaceID, admin.ID, perm.Owner, now); err != nil {

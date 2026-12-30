@@ -270,7 +270,7 @@ func exportAttachments(t *testing.T, a *assetFixture) (notes string, files int) 
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	notes = strings.Join(linesOf(a.m.zipAssets(ctx, zw, nil, a.in.ID, "space", nil)), "\n")
+	notes = strings.Join(linesOf(a.m.zipAssets(ctx, zw, nil, a.in.ID, "space", nil, nil)), "\n")
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -350,9 +350,7 @@ func TestAMoveMakesADamagedCloneAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.waitMove(MoveDone)
-		if _, err := os.Stat(filepath.Join(a.root(a.in.ID), "assets")); err != nil {
-			t.Fatal(err)
-		}
+		nothingLost(t, a, want)
 	})
 }
 

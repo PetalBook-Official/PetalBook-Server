@@ -23,7 +23,7 @@ func TestTheArchiveRecordsAndItsCandidates(t *testing.T) {
 		// Five spaces that follow a remote and one that does not.
 		ids := []string{"S1", "S2", "S3", "S4", "S5"}
 		for _, id := range append(ids, "L1") {
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", t0); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, t0); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.AddMember(ctx, q, id, "U1", "owner", t0); err != nil {
@@ -159,7 +159,7 @@ func TestArchivingAndRestoringASpaceInTheStateDatabase(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		q := st.Q()
 		t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", t0); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, t0); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutRemote(ctx, q, store.Remote{SpaceID: "S1", URL: "https://example.test/x.git", Branch: "main", CredType: "token", State: store.RemoteOK, Updated: t0}); err != nil {

@@ -71,6 +71,8 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// The attachments on the server's disk, for the site's storage administrators (storageattachments_test.go).
+	"GET /api/admin/storage/attachments":           {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"GET /api/account/notifications":               {"ok", "ok", "ok", "403 token_scope"},
 	"PATCH /api/account/notifications":             {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/notifications/{id}":                  {"ok", "ok", "ok", "403 token_scope"},

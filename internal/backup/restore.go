@@ -45,6 +45,19 @@ type RestoreOptions struct {
 	onStage func(stage string)
 	// flush is a test seam: what puts the restored directory on the disk.
 	flush func(dir *os.File) error
+	// wrapFile is a test seam: it wraps the file of each attachment.
+	wrapFile func(io.Writer) io.Writer
+	// noLinks is a test seam: it stands for a file system without hard links.
+	noLinks bool
+	// schema is a test seam: that of a later build.
+	schema *store.Schema
+}
+
+func (o *RestoreOptions) link(from, to string) error {
+	if o.noLinks {
+		return errors.ErrUnsupported
+	}
+	return os.Link(from, to)
 }
 
 func (o *RestoreOptions) say(format string, a ...any) {
@@ -56,7 +69,9 @@ func (o *RestoreOptions) say(format string, a ...any) {
 // Restore unpacks a backup into a new data directory and a new state database.
 // Nothing is replaced: both must be empty. The directory is built beside its
 // final place and moved there when whole, and until the database is loaded (for
-// PostgreSQL, which is loaded after the move) the marker file keeps a server out. A
+// PostgreSQL, which is loaded after the move) the marker file keeps a server out. The
+// rows of a backup of an earlier version are loaded into the tables of that version and
+// upgraded in the same transaction. A
 // repository that is damaged is restored as far as it goes and marked in the manifest
 // that is returned (Manifest.Damaged).
 func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, error) {
@@ -69,8 +84,13 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 	}
 	defer a.Close()
 	m := a.m
-	if want := store.BaselineHash(); m.Baseline != want {
-		return nil, fmt.Errorf("the backup was made from schema baseline %s, this build has %s: %w", m.Baseline, want, store.ErrOtherBaseline)
+	schema := o.schema
+	if schema == nil {
+		schema = store.ThisSchema()
+	}
+	version, err := schemaOf(schema, m)
+	if err != nil {
+		return nil, err
 	}
 	if err := checkEnvKey(m, o.IgnoreKey); err != nil {
 		return nil, err
@@ -163,6 +183,9 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 			return nil, fmt.Errorf("the secret key in the backup does not match its fingerprint (use --ignore-key to restore anyway)")
 		}
 	}
+	if err := extractAttachments(ctx, a, stage, &o); err != nil {
+		return nil, err
+	}
 	damaged, err := extractRepos(ctx, a, stage, &o)
 	if err != nil {
 		return nil, err
@@ -170,7 +193,7 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 
 	var st *store.Store
 	if dbInStage {
-		if st, err = store.OpenForRestore(ctx, dbTarget); err != nil {
+		if st, err = schema.OpenForRestore(ctx, dbTarget, version); err != nil {
 			return nil, err
 		}
 		o.say("loading %d tables", len(m.Tables))
@@ -179,7 +202,7 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 		if err != nil {
 			return nil, err
 		}
-	} else if st, err = store.OpenForRestore(ctx, dbTarget); err != nil {
+	} else if st, err = schema.OpenForRestore(ctx, dbTarget, version); err != nil {
 		return nil, err
 	} else {
 		defer st.Close()
@@ -226,7 +249,13 @@ func Restore(ctx context.Context, file string, o RestoreOptions) (*Manifest, err
 			fmt.Fprintln(o.Warn, "damaged: "+r.problem())
 		}
 	}
-	o.say("restored %d spaces, %d from the recycle bin, %d evicted, into %s", m.Totals.Spaces, m.Totals.Recycled, m.Totals.Evicted, final)
+	if version != schema.Version() {
+		o.say("the database was of schema %d and was upgraded to %d", version, schema.Version())
+	}
+	o.say("restored %d spaces, %d from the recycle bin, %d evicted, and %d attachments, into %s", m.Totals.Spaces, m.Totals.Recycled, m.Totals.Evicted, m.Attachments.Files, final)
+	if n := m.Attachments.InBucket; n > 0 {
+		o.say("note: %d attachments are in the site's bucket and were not in the backup: the restored site reads them there", n)
+	}
 	if n := len(m.Uncommitted); n > 0 {
 		o.say("note: %d spaces had changes that were not yet committed when the backup was made, and come back without them: %s", n, strings.Join(m.Uncommitted, ", "))
 	}

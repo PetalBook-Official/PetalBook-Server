@@ -31,7 +31,7 @@ func TestStoragePolicyQueries(t *testing.T) {
 			{"S1", "U1", t0, ""}, {"S2", "U1", t0, "token"}, {"S3", "U1", t0.Add(100 * day), ""}, {"S4", "U2", t0, ""},
 		}
 		for _, s := range spaces {
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, s.id, s.id, "", "", s.created); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, s.id, s.id, "", "", store.AttachmentsGit, s.created); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.AddMember(ctx, q, s.id, s.owner, "owner", s.created); err != nil {

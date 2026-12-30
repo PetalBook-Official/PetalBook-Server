@@ -35,7 +35,7 @@ func blockWorld(t *testing.T, st *store.Store) {
 
 func homeSpace(t *testing.T, st *store.Store, id string, people ...string) {
 	t.Helper()
-	noErr(t, store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", blockT0))
+	noErr(t, store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, blockT0))
 	for i, p := range people {
 		role := "editor"
 		if i == 0 {
@@ -203,7 +203,7 @@ func TestSpaceInviteRows(t *testing.T) {
 		block(t, st, "d", "b")
 		mustInvite(t, st, "HOME", "d", "b", false)
 		mustInvite(t, st, "HOME2", "d", "c", true)
-		noErr(t, store.InsertSpace(ctx, q, tenB, "ORGS", "ORGS", "", "", blockT0))
+		noErr(t, store.InsertSpace(ctx, q, tenB, "ORGS", "ORGS", "", "", store.AttachmentsGit, blockT0))
 		mustInvite(t, st, "ORGS", "f", "b", false) // no invitations in an organisation
 
 		names := func(l []store.SpaceInvite, err error) string {
@@ -496,7 +496,7 @@ func TestPageInvitesOfABlockedPerson(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		blockWorld(t, st)
 		q := st.Q()
-		noErr(t, store.InsertSpace(ctx, q, tenB, "ORGS", "ORGS", "", "", blockT0))
+		noErr(t, store.InsertSpace(ctx, q, tenB, "ORGS", "ORGS", "", "", store.AttachmentsGit, blockT0))
 		for _, sp := range []string{"ORGS", "HOME"} {
 			noErr(t, store.KeepPage(ctx, q, sp, "P1", "Plan", blockT0))
 			for _, id := range []string{"a", "f"} {
@@ -714,7 +714,7 @@ func TestThePlansOfTheHomeSearch(t *testing.T) {
 			}
 			for i := range 60 {
 				id := fmt.Sprintf("S%03d", i)
-				if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", blockT0); err != nil {
+				if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, blockT0); err != nil {
 					return err
 				}
 				for k := range 20 {

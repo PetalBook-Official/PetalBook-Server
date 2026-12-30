@@ -11,13 +11,56 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/store/upgrade"
 )
 
 // ErrInvalid wraps every reason a file is not a whole, readable backup.
 var ErrInvalid = errors.New("not a valid PetalBook backup")
 
+// errNewerFormat: the file may be whole, and this build cannot tell.
+var errNewerFormat = errors.New("the backup was made by a newer version of PetalBook")
+
+// Unreadable says that err is not about the file, which may be whole, but about this
+// build, which cannot check or restore it.
+func Unreadable(err error) bool {
+	var other *otherSchema
+	return errors.Is(err, errNewerFormat) || errors.As(err, &other)
+}
+
 func invalid(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, a...))
+}
+
+// otherSchema is the refusal of a backup whose tables this build can neither load nor
+// upgrade. It is store's error, whose own words are about a database.
+type otherSchema struct {
+	m   *Manifest
+	c   *store.Schema
+	err error
+}
+
+func (e *otherSchema) Error() string {
+	made := fmt.Sprintf("petalbook %s, database schema %d %s; this build has %d %s", e.m.Petalbook, e.m.Schema, e.m.Baseline, e.c.Version(), e.c.Hash())
+	switch {
+	case errors.Is(e.err, store.ErrNewer):
+		return "the backup was made by a newer version of PetalBook (" + made + "): use that version, or a later one, to check or restore it"
+	case errors.Is(e.err, store.ErrTooOld):
+		return "the backup was made by a version of PetalBook that this one no longer upgrades (" + made + "): restore it with an earlier version, upgrade that, and make a new backup"
+	}
+	return "the backup was made by another build of PetalBook, whose database is laid out differently (" + made + "): use the build that made it to check or restore it"
+}
+
+func (e *otherSchema) Unwrap() error { return e.err }
+
+// schemaOf is the version of the database a backup holds: the one of c, or an earlier
+// one that c upgrades. Any other is refused.
+func schemaOf(c *store.Schema, m *Manifest) (int, error) {
+	if err := c.Check(m.Schema, m.Baseline); err != nil && !errors.Is(err, store.ErrOlder) {
+		return 0, &otherSchema{m, c, err}
+	}
+	return m.Schema, nil
 }
 
 // archive is a backup file opened for reading: its structure is checked, its
@@ -77,6 +120,9 @@ func openArchive(path string) (*archive, error) {
 	if err := a.readJSON(HeaderName, &hdr); err != nil {
 		return nil, err
 	}
+	if hdr.Format > FormatVersion {
+		return nil, fmt.Errorf("%w (petalbook %s, format %d; this build reads format %d): use that version, or a later one", errNewerFormat, hdr.Petalbook, hdr.Format, FormatVersion)
+	}
 	if hdr.Format != FormatVersion {
 		return nil, fmt.Errorf("this backup has format %d; this build reads format %d", hdr.Format, FormatVersion)
 	}
@@ -103,6 +149,9 @@ func openArchive(path string) (*archive, error) {
 		if _, ok := a.entries[name]; !ok {
 			return nil, invalid("%s is in the file but not in the manifest", name)
 		}
+	}
+	if m.Schema == 0 {
+		m.Schema = upgrade.First // from before backups had the number; the hash still decides
 	}
 	a.m = &m
 	ok = true

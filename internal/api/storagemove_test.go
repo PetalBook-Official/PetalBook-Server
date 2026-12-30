@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"petalbook.app/server/internal/spaces"
+	"petalbook.app/server/internal/store"
 )
 
 // Moving a space between storage modes (3.6, docs/api.md "When the mode
@@ -76,6 +77,44 @@ func moved(t *testing.T, owner, follower *client, sid, mode string) map[string]a
 	return waitJob(t, follower, j["id"].(string))
 }
 
+// keptInItsFiles makes the space one that has its attachments in its own files, as one has
+// that was made before the server kept them on its disk.
+func keptInItsFiles(t *testing.T, a *acc, sid string) {
+	t.Helper()
+	if n := rowCount(t, a, `SELECT COUNT(*) FROM attachments WHERE space_id = '`+sid+`'`); n != 0 {
+		t.Fatalf("%d attachments are on the disk", n)
+	}
+	if _, err := a.st.Q().Exec(t.Context(), `UPDATE spaces SET attachments = 'git' WHERE id = ?`, sid); err != nil {
+		t.Fatal(err)
+	}
+	// The server knows where they are: it looks again at a space that comes back.
+	it, err := a.mgr.RecycleSpace(t.Context(), store.AllTenants(), sid, spaces.RecycleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.mgr.RestoreSpace(t.Context(), store.AllTenants(), it.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// attachmentsFollowed waits until the attachments of a space that moved to a storage target, or
+// that got a repository for them, are there: they go by themselves, in a job of their own.
+func attachmentsFollowed(t *testing.T, c *client, sid string) {
+	t.Helper()
+	var last string
+	defer func() {
+		if t.Failed() {
+			t.Log(last)
+		}
+	}()
+	eventually(t, "the attachments to follow", func() bool {
+		r := c.do("GET", "/api/spaces/"+sid+"/remote/assets", nil)
+		last = r.raw
+		m, _ := r.body["move"].(map[string]any)
+		return m != nil && m["state"] == "done" && m["direction"] == "in"
+	})
+}
+
 // cloneDir is where the server keeps the space's files.
 func cloneDir(a *acc, sid string) string { return filepath.Join(a.dir, "spaces", sid) }
 
@@ -100,6 +139,7 @@ func TestAServerSpaceMovesToTheTargetWithItsHistoryAndAttachments(t *testing.T) 
 		if j["state"] != "done" || j["error"] != "" {
 			t.Fatalf("%v", j)
 		}
+		attachmentsFollowed(t, f.memB, sid)
 		full := "acme-gh/notes"
 		if a.fake.RepoByName(full) == nil {
 			t.Fatal("no repository was made at the target")
@@ -114,8 +154,11 @@ func TestAServerSpaceMovesToTheTargetWithItsHistoryAndAttachments(t *testing.T) 
 			t.Fatalf("%s commits at the remote, %s on the server", got, commits)
 		}
 		files := remoteFiles(t, a, full)
-		if !strings.Contains(files, rel) || !strings.Contains(files, ".petalbook/space.yml") {
-			t.Fatalf("the remote lacks files:\n%s", files)
+		if strings.Contains(files, rel) || !strings.Contains(files, ".petalbook/space.yml") {
+			t.Fatalf("the remote's files:\n%s", files)
+		}
+		if got := remoteFiles(t, a, full+"-assets"); !strings.Contains(got, strings.TrimPrefix(rel, "assets/")) {
+			t.Fatalf("the attachment is not in its repository:\n%s", got)
 		}
 		// The space follows it, as one made there does; it reads the same.
 		rm := f.memB.do("GET", base+"/remote", nil).want(t, 200, "")

@@ -26,6 +26,10 @@ func (m *Manager) stillMayMove(ctx context.Context, j *store.Job) error {
 		return nil
 	}
 	ok, err := m.moverMay(ctx, j.MadeBy, j.Subject, j.Kind == MoveKind)
+	if err == nil && !ok && j.Kind == MoveKind && paramsOf(j).Follows {
+		// An administrator who is no member may move the space, and its attachments with it.
+		ok, err = m.moverMay(ctx, j.MadeBy, j.Subject, false)
+	}
 	if err == nil && !ok {
 		err = errMoverGone
 	}

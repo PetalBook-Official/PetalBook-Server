@@ -32,7 +32,7 @@ func TestAPersonalSpaceIsSharedOnlyWithThoseWhoShareAnOrganisationWithItsOwner(t
 			}
 		}
 		for _, o := range []string{"Dual", "Home1"} {
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "P-"+o, "P "+o, o, "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "P-"+o, "P "+o, o, "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 		}

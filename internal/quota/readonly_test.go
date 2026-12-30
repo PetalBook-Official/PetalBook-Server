@@ -33,7 +33,7 @@ func newWorld(t *testing.T, st *store.Store) *world {
 		}
 	}
 	if err := st.Tx(ctx, func(q store.Q) error {
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sp", "Sp", "", "", w.now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sp", "Sp", "", "", store.AttachmentsGit, w.now); err != nil {
 			return err
 		}
 		return store.AddMember(ctx, q, "Sp", "Up", "owner", w.now)

@@ -96,9 +96,12 @@ func TestAPushGoesOnWithoutAnAttachmentThatIsLost(t *testing.T) {
 
 // withPictures publishes Alpha and Beta, each with a picture, on a site with an
 // index. fail makes Alpha's picture one that cannot be had.
-func withPictures(t *testing.T, a *acc, fail *atomic.Bool, alphaID *atomic.Value) (e *pagesEnv, alpha, beta string) {
+func withPictures(t *testing.T, a *acc, fail *atomic.Bool, alphaID *atomic.Value, inItsFiles ...bool) (e *pagesEnv, alpha, beta string) {
 	t.Helper()
 	e = pagesSetup(t, a, true)
+	if len(inItsFiles) > 0 {
+		keptInItsFiles(t, a, e.sid)
+	}
 	e.put(t, e.target(nil), map[string]any{"index": true}).want(t, 200, "")
 	for _, title := range []string{"Alpha", "Beta"} {
 		id := mkPage(t, e.owner, e.sid, title, "see it", nil)
@@ -195,7 +198,7 @@ func TestReplacedContentsDoNotStayOnTheSite(t *testing.T) {
 	eachAccounts(t, pagesOpts(alphaFault(&fail, &alpha, &asked)), func(t *testing.T, a *acc) {
 		fail.Store(false)
 		alpha.Store("")
-		e, pa, beta := withPictures(t, a, &fail, &alpha)
+		e, pa, beta := withPictures(t, a, &fail, &alpha, true)
 		found, _ := filepath.Glob(filepath.Join(a.dir, "spaces", e.sid, "assets", pa, "*.png"))
 		if len(found) != 1 {
 			t.Fatalf("%v", found)

@@ -363,7 +363,10 @@ func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progres
 	defer release()
 	m.exportAssetsReady(ctx, src.SpaceID)
 	pace := m.exportPacer(c.Duty)
-	wctx, retry := m.wanted(ctx)
+	wctx, retry, err := m.wantedOf(ctx, src.SpaceID)
+	if err != nil {
+		return err
+	}
 	req := export.Request{Folder: params.Folder, Format: export.Format(params.Format), Name: src.Name, Pace: pace.Wait, Retry: retry}
 	ex, err := export.Prepare(ctx, sp, req, export.Limits{})
 	if err != nil {

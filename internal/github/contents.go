@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/githubapp"
@@ -12,7 +13,10 @@ import (
 
 // Contents of a file from GitHub, by its blob id (connections.ContentReader).
 
-var _ connections.ContentReader = (*Service)(nil)
+var (
+	_ connections.ContentReader = (*Service)(nil)
+	_ connections.SizeLister    = (*Service)(nil)
+)
 
 // OpenContents reads a file of the repository from byte from.
 func (s *Service) OpenContents(ctx context.Context, r *store.Remote, ref connections.FileRef, from, n int64) (*connections.Contents, error) {
@@ -90,4 +94,18 @@ func (s *Service) ContentSize(ctx context.Context, r *store.Remote, ref connecti
 		return 0, c.Rate, connections.Errorf(s.id, http.StatusBadGateway, connections.CodeInvalid, "The host does not say how large the file is.")
 	}
 	return c.Size, c.Rate, nil
+}
+
+// ContentSizes lists the sizes of the files at a commit, by their blob ids.
+func (s *Service) ContentSizes(ctx context.Context, r *store.Remote, commit string) (map[string]int64, error) {
+	if err := connections.ContentRemote(s.id, r); err != nil {
+		return nil, err
+	}
+	tok, err := s.GitToken(ctx, r, false)
+	if err != nil {
+		return nil, connections.CredentialFailure(ctx, s.id, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	return s.c.TreeSizes(ctx, tok, r.RepoID, commit)
 }

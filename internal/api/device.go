@@ -774,8 +774,9 @@ func (a *applying) prepare() bool {
 		case err != nil:
 			a.s.deviceFail(a.c, err)
 			return false
-		case had.ID == file.ID:
+		case had.ID == file.ID && !a.lostAt(at):
 			continue // it is there
+		case had.ID == file.ID: // it is put back
 		case had.ID != "":
 			return a.taken(at)
 		}
@@ -881,6 +882,18 @@ func (a *applying) infoAt(at string) (space.AssetInfo, error) {
 	defer f.Close()
 	id, err := blobIDFrom(f, fi.Size())
 	return space.AssetInfo{ID: id, Size: fi.Size()}, err
+}
+
+// lostAt says whether the attachment, which infoAt knows, is not there: the file of one
+// on the server's disk is missing. The same contents put it back.
+func (a *applying) lostAt(at string) bool {
+	b, ok := a.c.sp.Space.Assets().(space.AssetLoser)
+	if !ok {
+		return false
+	}
+	rel := strings.TrimPrefix(at, space.AssetsDir+"/")
+	_, has := a.c.sp.Space.Assets().Lookup(rel)
+	return has && b.Lost(rel)
 }
 
 // sizeAt is the size of an attachment that is not at hand, which fetches it.

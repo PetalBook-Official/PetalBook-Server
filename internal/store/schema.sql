@@ -1,10 +1,10 @@
 -- The schema of PetalBook's state database, for SQLite and PostgreSQL alike:
--- the baseline. Until the first release it is edited in place, and nothing
--- converts a database from one version of it to another: a database records
--- the hash of the baseline it was made from (schema_baseline), and one made from
--- another is refused at start and must be made again. After the first release,
--- upgrades are code of their own in internal/store/upgrade, never edits that
--- assume an old database (docs/design/database.md, "5.3 Database baseline (2026-11-24)").
+-- what a new database is made from. Until the first release it is edited in place:
+-- run "make schema-sample" after a change. A database records the hash of the
+-- schema it was made from (schema_baseline), and one made from another is
+-- refused at start and must be made again. After the first release, a change here
+-- comes with a step in internal/store/upgrade, which brings a database of the
+-- version before to the same (docs/design/database.md, "5.6 Upgrading the database").
 --
 -- One schema for both databases: TEXT and BIGINT columns only, times as Unix
 -- milliseconds, booleans as 0/1. Every TEXT column is COLLATE "C": text
@@ -374,8 +374,22 @@ CREATE TABLE spaces (
   icon_small     TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- What everyone in the space's organisation may do in it: '' nothing, 'viewer' or 'editor'
   -- (Core's docs/api.md, "Sharing"). Always '' for a personal space and in the default tenant.
-  org_role       TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (org_role IN ('', 'viewer', 'editor'))
+  org_role       TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (org_role IN ('', 'viewer', 'editor')),
+  -- Where the attachments are: 'git' (the space's repository, or its attachment repository
+  -- when remotes has one), 'disk' (DATA/attachments) or 'bucket' (the site's). No default on
+  -- purpose: who makes a space says it. attachments_used and attachments_job are of the moves
+  -- into the bucket and out of it: what has gone there (0 nothing, 1 an attachment, 2 the
+  -- space's own were moved, 3 they were moved back and attachments is 'git' again), and the
+  -- last move's job (which may have been pruned).
+  attachments      TEXT COLLATE "C" NOT NULL CHECK (attachments IN ('git', 'disk', 'bucket')),
+  attachments_used BIGINT NOT NULL DEFAULT 0,
+  attachments_job  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- What the live attachments on the server's disk weigh (the sum of their rows), kept with
+  -- them. size_bytes, asset_size, usage_bytes and usage_assets have it in them.
+  disk_bytes       BIGINT NOT NULL DEFAULT 0
 );
+-- Whether the site's bucket is in use.
+CREATE INDEX spaces_bucket ON spaces(id) WHERE attachments = 'bucket';
 -- The spaces open to their organisation: what the server holds in memory, and the list of them by name.
 CREATE INDEX spaces_open ON spaces(tenant_id, name_key, id) WHERE org_role <> '';
 -- The lists of spaces: one index for each sort, within a tenant and across all
@@ -2306,61 +2320,59 @@ CREATE TABLE site_bucket (
   updated     BIGINT NOT NULL
 );
 
--- The spaces whose attachments are in the bucket: used is what has gone to it
--- (0 nothing yet, 1 an attachment, 2 the space's own were moved in, as
--- remotes.used for an attachment repository); job_id the last move (a job's id,
--- which may have been pruned). A row goes with its space into the recycle bin and
--- comes back with it.
-CREATE TABLE space_buckets (
-  space_id TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
-  used     BIGINT NOT NULL DEFAULT 0,
-  job_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
-  created  BIGINT NOT NULL
-);
-
--- One row per attachment written to the bucket, recorded after the object is
--- there: the table is what the space reads, lists and is measured by, so the
--- bucket is never listed for it. blob_id is the content id the cache is keyed
--- by. No foreign key: the rows stay while the space is in the recycle bin and
--- are deleted with its objects at the purge.
-CREATE TABLE bucket_objects (
-  space_id TEXT COLLATE "C" NOT NULL,
-  path     TEXT COLLATE "C" NOT NULL,
-  bytes    BIGINT NOT NULL,
-  blob_id  TEXT COLLATE "C" NOT NULL,
-  created  BIGINT NOT NULL,
-  PRIMARY KEY (space_id, path)
-);
-
--- The deletes the bucket still owes: one object (kind 'object') or everything
--- under a prefix (kind 'prefix', a purge), tried again with a growing wait until
--- the bucket has done them. key is the whole key as it was when queued.
-CREATE TABLE bucket_deletes (
-  key        TEXT COLLATE "C" PRIMARY KEY,
-  kind       TEXT COLLATE "C" NOT NULL CHECK (kind IN ('object', 'prefix')),
-  tries      BIGINT NOT NULL DEFAULT 0,
-  next_at    BIGINT NOT NULL,
-  last_error TEXT COLLATE "C" NOT NULL DEFAULT '',
-  created    BIGINT NOT NULL
-);
-CREATE INDEX bucket_deletes_due ON bucket_deletes(next_at);
-
--- Attachments a cleanup removed from the bucket's table, kept for the 30 days of
--- the undo: the object is still in the bucket until bucket_deletes has deleted it
--- (queued when the days are over, or at the purge of the space). removal is the
--- cleanup's id. No foreign key, as bucket_objects.
-CREATE TABLE bucket_removed (
+-- One row per attachment file the server keeps outside a space's repository, on its own
+-- disk (place 'disk', DATA/attachments/<space>/<object>) or in the site's bucket (place
+-- 'bucket', <prefix><space>/<object>). The row is there before the file and goes after
+-- it, so nothing ever has to be listed to find a file nobody knows. object_id is 32
+-- random hex digits, made for one file and never used again. state:
+--   writing   the file is being made and nobody may read it. due is when it is given up
+--   live      the attachment at path
+--   removed   taken away by a cleanup, kept until due for the undo
+--   deleting  nobody may read it or bring it back. The file goes, then the row
+-- blob_id is Git's id of the contents (the ETag and the key of the cache), sha256 their
+-- SHA-256 in hex ('' while it is written). tries and last_error are of a delete that failed.
+-- No foreign key: the rows stay while the space is in the recycle bin.
+CREATE TABLE attachments (
+  object_id  TEXT COLLATE "C" PRIMARY KEY,
   space_id   TEXT COLLATE "C" NOT NULL,
   path       TEXT COLLATE "C" NOT NULL,
+  place      TEXT COLLATE "C" NOT NULL CHECK (place IN ('disk', 'bucket')),
+  state      TEXT COLLATE "C" NOT NULL CHECK (state IN ('writing', 'live', 'removed', 'deleting')),
   bytes      BIGINT NOT NULL,
   blob_id    TEXT COLLATE "C" NOT NULL,
+  sha256     TEXT COLLATE "C" NOT NULL,
   created    BIGINT NOT NULL,
-  removed_at BIGINT NOT NULL,
+  removed_at BIGINT NOT NULL DEFAULT 0,
   removed_by TEXT COLLATE "C" NOT NULL DEFAULT '',
   removal    TEXT COLLATE "C" NOT NULL DEFAULT '',
-  PRIMARY KEY (space_id, path)
+  due        BIGINT NOT NULL DEFAULT 0,
+  tries      BIGINT NOT NULL DEFAULT 0,
+  last_error TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
-CREATE INDEX bucket_removed_at ON bucket_removed(removed_at);
+-- One live file at a path, and all that a space reads, lists and is measured by.
+CREATE UNIQUE INDEX attachments_live ON attachments(space_id, path) WHERE state = 'live';
+-- What the undo offers.
+CREATE INDEX attachments_removed ON attachments(space_id, removed_at) WHERE state = 'removed';
+-- What the sweeper looks at.
+CREATE INDEX attachments_due ON attachments(due) WHERE state <> 'live';
+-- Whether the site's bucket is in use, and all a space has there.
+CREATE INDEX attachments_bucket ON attachments(space_id) WHERE place = 'bucket';
+
+-- The folder the rows with place 'disk' belong to. One row, made with the folder.
+-- store_id is also in DATA/attachments/store-id: where they differ (a disk that is not
+-- mounted, another data directory) nothing is read, written or deleted.
+CREATE TABLE attachment_store (
+  id       BIGINT PRIMARY KEY CHECK (id = 1),
+  store_id TEXT COLLATE "C" NOT NULL
+);
+
+-- The sweeper of attachments, for every place. One row, made in its first round: seen_at
+-- is its last round, and hold_until when it may delete again after the clock jumped.
+CREATE TABLE attachment_sweep (
+  id         BIGINT PRIMARY KEY CHECK (id = 1),
+  seen_at    BIGINT NOT NULL,
+  hold_until BIGINT NOT NULL DEFAULT 0
+);
 
 -- Notices that wait in the mail queue (internal/mail), kept so that a restart
 -- does not lose them: only the kinds that carry no link or token and cannot be

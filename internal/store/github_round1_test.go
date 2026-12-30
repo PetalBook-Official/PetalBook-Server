@@ -83,7 +83,7 @@ func TestAProviderWithASpaceOnItIsNeverDeleted(t *testing.T) {
 		q := st.Q()
 		now := time.Date(2026, 11, 26, 8, 0, 0, 0, time.UTC)
 		mkGitHubRow(t, st, now)
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutRemote(ctx, q, store.Remote{SpaceID: "S1", URL: "https://github.com/o/s1.git", Branch: "main", State: "ok", Updated: now,
@@ -158,7 +158,7 @@ func TestARemoteIsRefusedOnAProviderThatIsGone(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		q := st.Q()
 		now := time.Date(2026, 11, 26, 8, 0, 0, 0, time.UTC)
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		r := store.Remote{SpaceID: "S1", URL: "https://gitlab.example.test/o/s1.git", Branch: "main", State: "ok", Updated: now,
@@ -187,7 +187,7 @@ func TestAHostInUseIsNeverDeleted(t *testing.T) {
 		if err := store.InsertConnProviderRow(ctx, q, store.ConnProviderRow{ID: "gl", Type: "gitlab", Host: "gitlab.example.test", Scheme: "https", Name: "GL", Owner: store.ConnProviderSite, Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutRemote(ctx, q, store.Remote{SpaceID: "S1", URL: "https://gitlab.example.test/o/s1.git", Branch: "main", State: "ok", Updated: now,

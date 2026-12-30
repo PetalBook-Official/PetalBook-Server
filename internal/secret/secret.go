@@ -170,6 +170,11 @@ func aad(spaceID, purpose string) []byte { return []byte(spaceID + "\x00" + purp
 
 // Seal encrypts plaintext for a space and a purpose ("token", "ssh-key"). The
 // result is text: base64 of nonce and ciphertext.
+//
+// It has no number of its format or its key, and needs none yet: base64 has no colon,
+// so a value without one is of this format and of the server's first key, for good. A
+// second key or format puts its name and a colon in front of what it seals, and Open
+// goes by that.
 func (b *Box) Seal(spaceID, purpose string, plaintext []byte) (string, error) {
 	a, err := b.init()
 	if err != nil {

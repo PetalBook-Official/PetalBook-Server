@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"slices"
 	"time"
+
+	"petalbook.app/server/internal/perm"
 )
 
 // The kinds of the jobs that move a space to another organisation and that merge
@@ -188,6 +190,34 @@ func PreviewSpaceMove(ctx context.Context, q Q, spaceID, to, owner string, keepG
 		p.OwnerRequired = n == 0 && owner == ""
 	}
 	return p, nil
+}
+
+// ManagesAfterMove says whether the person would manage the space once it is in the tenant:
+// the owner a move names, or a person of the target who has a role of their own that does.
+// The grants of groups end with a move. A merge takes the people and the groups along.
+func ManagesAfterMove(ctx context.Context, q Q, spaceID, to, user, owner string, merge bool) (bool, error) {
+	if merge {
+		ps, disabled, err := MemberStanding(ctx, q, spaceID, user)
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		}
+		return err == nil && !disabled && ps.Has(perm.Manage), err
+	}
+	if user == "" {
+		return false, nil
+	}
+	if ok, err := IsTenantPerson(ctx, q, to, user); err != nil || !ok {
+		return false, err
+	}
+	if user == owner {
+		return true, nil
+	}
+	// A role of the old tenant's own becomes viewer, and an owner who is a viewer of the target
+	// an editor.
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM space_members m WHERE m.space_id = ? AND m.user_id = ? AND m.role = 'owner'
+		AND NOT EXISTS (SELECT 1 FROM tenant_members tm WHERE tm.tenant_id = ? AND tm.user_id = m.user_id AND tm.role = 'viewer')`, spaceID, user, to).Scan(&n)
+	return n > 0, err
 }
 
 // SpaceMove is a move of a space from one tenant to another.

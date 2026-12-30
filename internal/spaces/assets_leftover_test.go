@@ -182,14 +182,17 @@ func TestAMoveToAnotherPlaceKnowsThatTheAttachmentsWereMovedOut(t *testing.T) {
 	})
 }
 
-func TestASpaceWhoseAttachmentsWereMovedOutIsNotMovedToTheServer(t *testing.T) {
+func TestASpaceWhoseAttachmentsWereMovedOutComesToTheServerWithThem(t *testing.T) {
 	eachLateKnown(t, func(t *testing.T, e *resumeEnv) {
 		j, err := e.m.StartStorageMove(ctx, MoveRequest{SpaceID: e.in.ID, To: ModeServer, By: e.user.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := jobEnded(t, e.m, j.ID); got.State == store.JobDone || !strings.Contains(got.Error, "move them back into the space first") {
+		if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
 			t.Errorf("the move to the server is %s %q", got.State, got.Error)
+		}
+		if p, err := store.SpaceAttachments(ctx, e.st.Q(), e.in.ID); err != nil || p != store.AttachmentsDisk {
+			t.Errorf("the attachments are kept in %s (%v)", p, err)
 		}
 		e.readsAll(map[string]string{e.asset: "PNG", e.old(): "OLD"})
 	})

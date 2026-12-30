@@ -15,7 +15,7 @@ import (
 func TestALookupInFlightDoesNotRestoreAPreTakedownRow(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		ctx := context.Background()
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutPublish(ctx, st.Q(), "S1", "h", true); err != nil {

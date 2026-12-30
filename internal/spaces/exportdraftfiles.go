@@ -218,10 +218,14 @@ func spelled(text string) string {
 // files of a draft are of the saved page too, and then no page is read. What it does not know
 // a page to refer to is looked for in the texts of the commit, for the index keeps what the
 // body and the cover refer to and not, say, the other properties. They are read from the
-// repository, so nobody who writes waits for it.
+// repository, so nobody who writes waits for it. Without a commit, or when it cannot be read,
+// nothing says that a file is of a saved page, and all of them are left out.
 func (m *Manager) withhold(ctx context.Context, sp *space.Space, repo *gitstore.Repo, commit string, files []string, pace *lowprio.Pacer) (withheld, error) {
-	if commit == "" || len(files) == 0 {
+	if len(files) == 0 {
 		return nil, nil
+	}
+	if commit == "" {
+		return withheldOf(files), nil
 	}
 	if sp != nil {
 		var unused []string
@@ -240,8 +244,8 @@ func (m *Manager) withhold(ctx context.Context, sp *space.Space, repo *gitstore.
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		m.log.Warn("an export could not read which attachments the pages refer to, and leaves none out", "error", err)
-		return nil, nil
+		m.log.Warn("an export could not read which attachments the pages refer to, and leaves out those that unsaved texts of others name", "files", len(files), "error", err)
+		return withheldOf(files), nil
 	}
 	return w, nil
 }

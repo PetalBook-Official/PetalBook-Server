@@ -360,7 +360,6 @@ var recycledTables = []recycledTable{
 	{name: "space_members", user: "user_id"},
 	{name: "space_groups", grp: "group_id"},
 	{name: "remotes"},
-	{name: "space_buckets"},
 	{name: "space_daily"},
 	{name: "space_autoclean"},
 	{name: "folder_moves"},
@@ -537,7 +536,6 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 	for _, stmt := range []string{
 		`DELETE FROM drafts WHERE space_id = ?`,
 		`DELETE FROM remotes WHERE space_id = ?`,
-		`DELETE FROM space_buckets WHERE space_id = ?`,
 		`DELETE FROM favorites WHERE space_id = ?`,
 		`DELETE FROM space_prefs WHERE space_id = ?`,
 		`DELETE FROM space_daily WHERE space_id = ?`,
@@ -897,7 +895,9 @@ type RecycledDraft struct {
 // RecycledSummary is what an export reads from the records of a recycled space.
 type RecycledSummary struct {
 	RemoteURL, AssetsURL string
-	Drafts               []RecycledDraft
+	// Attachments is where the space kept its attachments (AttachmentsGit and the others).
+	Attachments string
+	Drafts      []RecycledDraft
 }
 
 // RecycledView reads the drafts and the remote addresses (never a
@@ -915,6 +915,10 @@ func RecycledView(ctx context.Context, q Q, it *RecycleItem) (RecycledSummary, e
 			}
 		}
 		return ""
+	}
+	st := rec.Space
+	for _, r := range st.Rows {
+		out.Attachments = str(st, r, "attachments")
 	}
 	rt := rec.Tables["remotes"]
 	for _, r := range rt.Rows {

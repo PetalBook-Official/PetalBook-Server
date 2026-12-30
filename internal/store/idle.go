@@ -36,7 +36,7 @@ type Idle struct {
 	ID, Name, TenantID string
 	LastUsed           time.Time
 	Cache              string
-	CloneBytes         int64 // the clone's stored size (0 once it left)
+	CloneBytes         int64 // the clone's stored size (0 once it left), without attachments on the disk
 	IndexBytes         int64
 	RestoreBytes       int64 // what a restore fetches
 	Favourites         int64 // favourites in the space
@@ -88,7 +88,7 @@ func IdleSpaces(ctx context.Context, q Q, f IdleQuery) ([]Idle, error) {
 		args = append(args, used, f.After.ID)
 	}
 	args = append(args, f.Limit)
-	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.tenant_id, s.last_used, s.cache_state, COALESCE(s.size_bytes, 0), s.index_bytes, s.restore_bytes,
+	rows, err := q.Query(ctx, `SELECT s.id, s.name, s.tenant_id, s.last_used, s.cache_state, CASE WHEN s.size_bytes IS NULL THEN 0 ELSE s.size_bytes - s.disk_bytes END, s.index_bytes, s.restore_bytes,
 		(SELECT COUNT(*) FROM favorites fv WHERE fv.space_id = s.id),
 		COALESCE((SELECT MAX(COALESCE(u.last_active, 0)) FROM space_members m JOIN users u ON u.id = m.user_id WHERE m.space_id = s.id AND u.deleted_at IS NULL), 0)
 		FROM spaces s WHERE s.id IN (

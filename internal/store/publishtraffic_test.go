@@ -47,7 +47,7 @@ func TestTheListOfTrafficIsOneRead(t *testing.T) {
 		}
 		for i, tenant := range []string{store.DefaultTenantID, store.DefaultTenantID, store.DefaultTenantID, org} {
 			id := fmt.Sprintf("s%d", i)
-			if _, err := st.Q().Exec(ctx, `INSERT INTO spaces(id, tenant_id, name, name_key, created) VALUES (?, ?, ?, ?, 0)`, id, tenant, id, id); err != nil {
+			if _, err := st.Q().Exec(ctx, `INSERT INTO spaces(id, tenant_id, name, name_key, created, attachments) VALUES (?, ?, ?, ?, 0, 'git')`, id, tenant, id, id); err != nil {
 				t.Fatal(err)
 			}
 			// s2 sent only before today.
@@ -109,7 +109,7 @@ func TestTheTrafficOfFewAndOfManySpaces(t *testing.T) {
 		}
 		space := func(q store.Q, id, tenant string) {
 			t.Helper()
-			if _, err := q.Exec(ctx, `INSERT INTO spaces(id, tenant_id, name, name_key, created) VALUES (?, ?, ?, ?, 0)`, id, tenant, id, id); err != nil {
+			if _, err := q.Exec(ctx, `INSERT INTO spaces(id, tenant_id, name, name_key, created, attachments) VALUES (?, ?, ?, ?, 0, 'git')`, id, tenant, id, id); err != nil {
 				t.Fatal(err)
 			}
 		}

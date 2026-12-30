@@ -85,7 +85,7 @@ func TestTenantForeignKeys(t *testing.T) {
 		if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "U1", Username: "u1", Name: "u1", Role: "member", Created: now}, "nowhere"); err == nil {
 			t.Fatal("a user of a tenant that does not exist was stored")
 		}
-		if err := store.InsertSpace(ctx, st.Q(), "nowhere", "S1", "S1", "", "", now); err == nil {
+		if err := store.InsertSpace(ctx, st.Q(), "nowhere", "S1", "S1", "", "", store.AttachmentsGit, now); err == nil {
 			t.Fatal("a space of a tenant that does not exist was stored")
 		}
 		if err := store.InsertGroup(ctx, st.Q(), store.Group{ID: "G1", Name: "g", Source: store.GroupLocal, TenantID: "nowhere", Created: now, Updated: now}); err == nil {

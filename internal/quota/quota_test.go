@@ -123,7 +123,7 @@ func TestACrossingIsAuditedOnceAndEvaluateScopeFindsEveryone(t *testing.T) {
 			}
 			sid := "S" + id
 			if err := st.Tx(ctx, func(q store.Q) error {
-				if err := store.InsertSpace(ctx, q, store.DefaultTenantID, sid, sid, "", "", now); err != nil {
+				if err := store.InsertSpace(ctx, q, store.DefaultTenantID, sid, sid, "", "", store.AttachmentsGit, now); err != nil {
 					return err
 				}
 				return store.AddMember(ctx, q, sid, id, "owner", now)
@@ -277,7 +277,7 @@ func TestADualMembersQuotaIsFoundAndAuditedInTheSpacesTenant(t *testing.T) {
 			bytes  int64
 		}{"SA": {ta, 100}, "SB": {tb, 10}} {
 			if err := st.Tx(ctx, func(q store.Q) error {
-				if err := store.InsertSpace(ctx, q, x.tenant, sid, sid, "", "", now); err != nil {
+				if err := store.InsertSpace(ctx, q, x.tenant, sid, sid, "", "", store.AttachmentsGit, now); err != nil {
 					return err
 				}
 				return store.AddMember(ctx, q, sid, "P1", "owner", now)
@@ -358,7 +358,7 @@ func TestNearIsStoredAndClearedWithoutAuditing(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := st.Tx(ctx, func(q store.Q) error {
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sn", "Sn", "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sn", "Sn", "", "", store.AttachmentsGit, now); err != nil {
 				return err
 			}
 			return store.AddMember(ctx, q, "Sn", "Un", "owner", now)

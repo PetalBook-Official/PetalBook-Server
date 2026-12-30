@@ -14,7 +14,7 @@ func TestAPublicNameIsUniqueOnTheSiteAndGoesWithItsSpace(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		for _, id := range []string{"S1", "S2"} {
-			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", time.Now()); err != nil {
+			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -74,7 +74,7 @@ func TestAPublicNameIsUniqueOnTheSiteAndGoesWithItsSpace(t *testing.T) {
 func TestPublicPagesKeepTheirOrderSlugsAndRedirects(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutPublish(ctx, st.Q(), "S1", "h", true); err != nil {
@@ -144,7 +144,7 @@ func TestPublicPagesKeepTheirOrderSlugsAndRedirects(t *testing.T) {
 func TestAGitHubPagesTargetIsKeptWithTheRowAndTheStateOfItsPushes(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		gh := store.GithubTarget{Repo: "tang/site", Branch: "gh-pages", Via: "app", Domain: "docs.example.com", User: "U1"}
@@ -196,7 +196,7 @@ func TestAWithheldPageIsFoundByNoRequest(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		q := st.Q()
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutPublish(ctx, q, "S1", "h", true); err != nil {

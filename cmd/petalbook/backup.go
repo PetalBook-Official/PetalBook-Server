@@ -26,9 +26,11 @@ check such a file, and restore it into a new directory and a new database.
 What a backup holds: every table of the state database (a logical dump, so a
 backup made from SQLite restores into PostgreSQL and back), the server's secret
 key, the Git repository of every space that has a clone on this machine (and of
-every item in the recycle bin), the index of each evicted space, and the plain
-files that belong to people's data (avatars, the drop area, images of reported
-pages, feedback screenshots, SSH host keys, lost-git). What it leaves out is
+every item in the recycle bin), the index of each evicted space, the attachments
+kept on this server's disk (those a cleanup removed too, while they can be
+brought back), and the plain files that belong to people's data (avatars, the
+drop area, images of reported pages, feedback screenshots, SSH host keys,
+lost-git). What it leaves out is
 rebuilt or fetched again: the work tree and index of a space, published pages,
 finished exports, caches of attachments, the database of places for addresses.
 The app files of --interface-dir are outside DIR and not in it. A space that
@@ -47,7 +49,9 @@ and the repositories after it, so every commit the database names is in the
 copy. A space is restored as of its last commit at the moment it was copied:
 changes still waiting in its journal (up to --commit-max, 10 minutes of
 continuous typing) are not in the backup; drafts are, as they are in the
-database. --offline instead takes the data lock, so it fails while a server
+database. Attachments are those the database names in that snapshot: a page saved
+while the backup runs may name one that was added after it. The server deletes no
+attachment file while they are copied, and a second backup waits until then. --offline instead takes the data lock, so it fails while a server
 runs, and refuses spaces a crash left uncommitted changes in.
 
 A restored server holds back what it would do by itself: mail that waited,
@@ -95,11 +99,12 @@ the same machine is not slowed; --fast turns that off.
 
 A space that is damaged on the disk (an object that is lost, a file a power cut
 emptied) does not stop the backup of the others: what can be read of it is in the
-file. Each repository is checked for that with git fsck unless --no-fsck. What is
+file. Each repository is checked for that with git fsck unless --no-fsck. Nor does
+an attachment that is missing, or is not the file that was stored. What is
 missing or damaged is printed to standard error, also with --quiet.
 
 Exit status 0 means that the backup is whole, 3 that the file was written and is
-incomplete (a space is missing or damaged), 1 that there is no file.
+incomplete (a space or an attachment is missing or damaged), 1 that there is no file.
 
 The file holds the server's secret key and is not encrypted: see "petalbook backup --help".`,
 		Args: cobra.NoArgs,
@@ -161,12 +166,16 @@ func newBackupVerify() *cobra.Command {
 		Use:   "verify FILE",
 		Short: "Check a backup file without unpacking it",
 		Long: `Check a backup file: the ZIP is whole, the SHA-256 of every entry matches the
-manifest, every table decodes and has the rows the manifest counts, and every ref
-of every repository points at an object the backup holds. Nothing is unpacked, so
+manifest, every table decodes and has the rows the manifest counts, every ref of
+every repository points at an object the backup holds, and the attachments and
+their rows agree, both ways. Nothing is unpacked, so
 the history behind those refs is not walked: that is done when the backup is made
 and again by the restore. What the backup lacks (spaces that were missing or
 damaged, the key) is printed to standard error, also with --quiet.
-Exit status 0 means valid and whole, 3 valid and incomplete, 1 invalid.`,
+A backup of an earlier version is checked as that version's, and the output says
+that a restore upgrades its database. One of a newer version is refused.
+Exit status 0 means valid and whole, 3 valid and incomplete, 1 invalid, or of a
+version that this one cannot restore.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := signalContext(cmd)
@@ -176,13 +185,22 @@ Exit status 0 means valid and whole, 3 valid and incomplete, 1 invalid.`,
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				fmt.Fprintln(cmd.ErrOrStderr(), "invalid:", err)
+				what := "invalid:"
+				if backup.Unreadable(err) {
+					what = "cannot be checked or restored by this version:"
+				}
+				fmt.Fprintln(cmd.ErrOrStderr(), what, err)
 				return exitError{1}
 			}
 			if !quiet {
 				t := m.Totals
-				fmt.Fprintf(cmd.OutOrStdout(), "ok: %s backup of %s, made %s by petalbook %s; %d tables (%d rows), %d spaces, %d recycled, %d evicted, %d on their remote only, %d files\n",
-					m.Mode, m.DB, m.Created, m.Petalbook, len(m.Tables), t.Rows, t.Spaces, t.Recycled, t.Evicted, t.Referenced, t.Files)
+				fmt.Fprintf(cmd.OutOrStdout(), "ok: %s backup of %s, made %s by petalbook %s; %d tables (%d rows), %d spaces, %d recycled, %d evicted, %d on their remote only, %d files, %d attachments\n",
+					m.Mode, m.DB, m.Created, m.Petalbook, len(m.Tables), t.Rows, t.Spaces, t.Recycled, t.Evicted, t.Referenced, t.Files, m.Attachments.Files)
+				if now := store.ThisSchema().Version(); m.Schema == now {
+					fmt.Fprintf(cmd.OutOrStdout(), "this version can restore it: its database has schema %d, the one of this version\n", now)
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "this version can restore it: its database has schema %d, and the restore upgrades it to %d\n", m.Schema, now)
+				}
 				if n := len(m.Uncommitted); n > 0 {
 					fmt.Fprintf(cmd.OutOrStdout(), "note: %d spaces had changes that were not yet committed; those changes are not in the backup: %s\n", n, strings.Join(m.Uncommitted, ", "))
 				}
@@ -221,6 +239,9 @@ as it goes, and does not stop the others: it is named at the end, and the pages
 that are lost of it are not taken for deleted ones. Exit status 0 means that the
 site was restored whole, 3 that it was restored and something is missing or
 damaged, 1 that it was not restored.
+
+The database of a backup of an earlier version is upgraded as it is loaded. A
+backup of a newer version is refused: use that version, or a later one.
 
 If the backup was made with a key from PETALBOOK_SECRET_KEY, the key is not in
 it: set the variable to the same value. A key that does not match the backup's
@@ -302,6 +323,7 @@ while the server runs.`,
 				{n.Drafts, "drafts to be saved to their pages"},
 				{n.Jobs, "jobs, among them moves of repositories and exports"},
 				{n.Publishing, "spaces published to GitHub Pages"},
+				{n.DiskDeletes, "deletions of attachments on this server's disk"},
 				{n.BucketDeletes, "deletions in object storage"},
 				{n.AccountDeletions, "accounts whose deletion is due"},
 			} {
@@ -334,7 +356,7 @@ them: what waited in the mail queue, notices of changed terms that were going
 out, and the mails of reminders that came due meanwhile (they are shown in the
 app). --send-mail sends them instead; messages older than a day are never sent.
 Everything else goes on where it was: drafts, syncs, publishing, moves and other jobs,
-deletions of accounts that are due, the recycle bin.
+deletions of accounts and attachments that are due, the recycle bin.
 
 It works while the server runs, which goes on within seconds.`,
 		Args: cobra.NoArgs,

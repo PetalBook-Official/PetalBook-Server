@@ -17,7 +17,7 @@ func TestRowLocksWriteNothing(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Now()
 		mkUser(t, st, "U1", "u1", "member")
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.InsertGroup(ctx, st.Q(), store.Group{ID: "G1", Name: "g", Source: store.GroupLocal, Created: now, Updated: now}); err != nil {
@@ -73,7 +73,7 @@ func TestSpaceLockSerialisesWithoutBlockingReferences(t *testing.T) {
 			t.Skip("SQLite has one writer: its transactions take turns anyway")
 		}
 		now := time.Now()
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		held := make(chan struct{})

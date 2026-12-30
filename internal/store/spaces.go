@@ -29,8 +29,9 @@ type SpaceInfo struct {
 const DefaultInbox = userstate.DefaultInbox
 
 // InsertSpace adds a space row. personalOf is the user a personal space
-// belongs to, or "". An empty inbox is DefaultInbox.
-func InsertSpace(ctx context.Context, q Q, tenantID, id, name, personalOf, inbox string, now time.Time) error {
+// belongs to, or "". An empty inbox is DefaultInbox. attachments is where its
+// attachments are kept (AttachmentsGit and the others).
+func InsertSpace(ctx context.Context, q Q, tenantID, id, name, personalOf, inbox, attachments string, now time.Time) error {
 	var owner any
 	if personalOf != "" {
 		owner = personalOf
@@ -41,7 +42,7 @@ func InsertSpace(ctx context.Context, q Q, tenantID, id, name, personalOf, inbox
 	if tenantID == "" {
 		tenantID = DefaultTenantID
 	}
-	if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, personal_of, inbox, created, tenant_id, last_used) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, name, FoldName(name), owner, inbox, ms(now), tenantID, ms(now)); err != nil {
+	if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, personal_of, inbox, created, tenant_id, last_used, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, name, FoldName(name), owner, inbox, ms(now), tenantID, ms(now), attachments); err != nil {
 		return err
 	}
 	if err := queueMeasure(ctx, q, id); err != nil {
@@ -464,7 +465,7 @@ func EnsureLocal(ctx context.Context, q Q, spaceID, spaceName string, now time.T
 		ON CONFLICT (id) DO NOTHING`, LocalUserID, ms(now), FoldName("Local user")); err != nil {
 		return err
 	}
-	if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, personal_of, created) VALUES (?, ?, ?, ?, ?)
+	if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, personal_of, created, attachments) VALUES (?, ?, ?, ?, ?, 'git')
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_key = excluded.name_key`, spaceID, spaceName, FoldName(spaceName), LocalUserID, ms(now)); err != nil {
 		return err
 	}

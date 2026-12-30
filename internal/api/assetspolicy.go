@@ -24,8 +24,12 @@ func (s *server) assetsRule(ctx context.Context, tenantID string) (settings.Asse
 	if err != nil {
 		return r, err
 	}
-	if s.spaces != nil && !s.single && !s.spaces.HasBucket(ctx) {
-		r = withoutBucket(r)
+	if s.spaces != nil && !s.single {
+		if has, err := s.spaces.HasBucket(ctx); err != nil {
+			return r, err
+		} else if !has {
+			r = withoutBucket(r)
+		}
 	}
 	return r, nil
 }

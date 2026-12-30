@@ -24,7 +24,7 @@ func TestStorageTargetChangesStayWithTheirTenant(t *testing.T) {
 				App: "site", State: store.TargetOK, InUse: true, Created: now, Updated: now}); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.InsertSpace(ctx, q, id, "S"+id, id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, id, "S"+id, id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.PutRemote(ctx, q, store.Remote{SpaceID: "S" + id, URL: "https://github.com/acme/x.git", Branch: "main", State: "ok", Updated: now,
@@ -74,7 +74,7 @@ func TestRestoringAccessLostIsForTheTenantsOwnSpaces(t *testing.T) {
 			if err := st.CreateTenant(ctx, store.Tenant{ID: id, Slug: id, Name: id, Created: now}); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.InsertSpace(ctx, q, id, "S"+id, id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, id, "S"+id, id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.PutRemote(ctx, q, store.Remote{SpaceID: "S" + id, URL: "https://github.com/acme/x.git", Branch: "main", State: "ok", Updated: now,

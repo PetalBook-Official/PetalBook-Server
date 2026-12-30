@@ -172,7 +172,7 @@ func (e *resumeEnv) whole(m *Manager) {
 
 func TestAMoveToTheTargetGoesOnAfterARestart(t *testing.T) {
 	t.Parallel()
-	for _, step := range []string{"history", "created", "assets-copied", "pushed", "before-switch", "switched", "verified"} {
+	for _, step := range []string{"history", "created", "assets-copied", "pushed", "before-switch", "switched", "verified", "recorded"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -184,6 +184,7 @@ func TestAMoveToTheTargetGoesOnAfterARestart(t *testing.T) {
 				if got := jobEnded(t, m, j.ID); got.State != store.JobDone {
 					t.Fatalf("%s %q", got.State, got.Error)
 				}
+				e.readable(m)
 				e.moved(m, 2)
 				for _, name := range []string{"kazuhahub/own", "kazuhahub/own-assets"} {
 					if !e.f.Exists(name) {
@@ -200,7 +201,7 @@ func TestAMoveToTheTargetGoesOnAfterARestart(t *testing.T) {
 
 func TestAMoveToTheServerGoesOnAfterARestart(t *testing.T) {
 	t.Parallel()
-	for _, step := range []string{"history", "switching", "attachments-back"} {
+	for _, step := range []string{"history", "switching", "attachments-back", "recorded"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			storetest.Each(t, func(t *testing.T, st *store.Store) {

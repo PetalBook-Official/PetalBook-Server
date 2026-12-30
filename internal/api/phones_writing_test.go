@@ -402,7 +402,7 @@ func TestPhonesAddFilesWithoutANetwork(t *testing.T) {
 				t.Errorf("%s is shown by %v", at, l)
 			}
 		}
-		if n := len(strings.Fields(rg(t, w.root(), "ls-files", "assets"))); n != len(files) {
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM attachments WHERE space_id = '`+w.tm.sid+`'`); n != len(files) {
 			t.Errorf("%d files on the server, want %d", n, len(files))
 		}
 	})

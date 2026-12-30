@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -31,18 +32,65 @@ var tableName = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 // DumpTables are the tables a dump holds, in the order of schema.sql, which is
 // an order that foreign keys allow rows to be loaded in. schema_baseline is not
 // one: a database makes its own.
-func DumpTables() ([]string, error) {
-	stmts, _, err := baseline()
-	if err != nil {
-		return nil, err
-	}
+func DumpTables() ([]string, error) { return ThisSchema().DumpTables(), nil }
+
+// DumpTables is the package's DumpTables for a build with this schema.
+func (c *Schema) DumpTables() []string {
 	var out []string
-	for _, st := range stmts {
+	for _, st := range c.stmts {
 		if m := createTable.FindStringSubmatch(st.sql); m != nil {
 			out = append(out, m[1])
 		}
 	}
+	return out
+}
+
+// Tables are the tables of a version and their columns: what a dump of it has.
+func (c *Schema) Tables(ctx context.Context, version int) (map[string][]string, error) {
+	if v, ok := c.tablesCache.Load(version); ok {
+		return v.(map[string][]string), nil
+	}
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db, dialect: SQLite, schema: c}
+	out := map[string][]string{}
+	err = s.changeSchema(ctx, func(q Q) error {
+		var err error
+		if version == c.Version() {
+			err = s.run(ctx, q, c.stmts)
+		} else {
+			err = s.makeVersion(ctx, q, version)
+		}
+		if err != nil {
+			return err
+		}
+		tables, err := s.tableNames(ctx, q)
+		delete(tables, "schema_baseline")
+		for name := range tables {
+			if out[name], err = columnsOf(ctx, q, name); err != nil {
+				return err
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	c.tablesCache.Store(version, out)
 	return out, nil
+}
+
+func columnsOf(ctx context.Context, q Q, table string) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT * FROM `+table+` LIMIT 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return rows.Columns()
 }
 
 // --- the row codec ---------------------------------------------------------------------
@@ -174,6 +222,7 @@ type Snapshot struct {
 	db      *sql.DB
 	tx      *sql.Tx
 	dialect Dialect
+	version int
 	hash    string
 }
 
@@ -185,7 +234,7 @@ type TableDump struct {
 
 // OpenSnapshot opens the database at target (as Open takes it) for reading
 // only, and begins the snapshot. It never creates a file or a schema, and
-// refuses a database made from another baseline.
+// refuses a database of another version.
 func OpenSnapshot(ctx context.Context, target string) (*Snapshot, error) {
 	s, err := openSnapshot(ctx, target)
 	if err != nil {
@@ -199,7 +248,7 @@ func openSnapshot(ctx context.Context, target string) (*Snapshot, error) {
 	var opts *sql.TxOptions
 	var dialect Dialect
 	var err error
-	if strings.HasPrefix(target, "postgres://") || strings.HasPrefix(target, "postgresql://") {
+	if isPostgresURL(target) {
 		dialect = Postgres
 		db, err = sql.Open("pgx", target)
 		opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
@@ -237,17 +286,15 @@ func openSnapshot(ctx context.Context, target string) (*Snapshot, error) {
 		return nil, err
 	}
 	snap := &Snapshot{db: db, tx: tx, dialect: dialect}
-	// The first read pins the snapshot (SQLite) and checks the baseline.
-	var have string
-	if err := tx.QueryRowContext(ctx, `SELECT hash FROM schema_baseline WHERE id = 1`).Scan(&have); err != nil {
+	// The first read pins the snapshot (SQLite) and checks the version.
+	if err := tx.QueryRowContext(ctx, lastBaseline).Scan(&snap.version, &snap.hash); err != nil {
 		snap.Close()
 		return nil, fmt.Errorf("this is not a PetalBook state database, or it was made by an earlier build: %w", err)
 	}
-	if want := BaselineHash(); have != want {
+	if err := ThisSchema().Check(snap.version, snap.hash); err != nil {
 		snap.Close()
-		return nil, ErrOtherBaseline
+		return nil, err
 	}
-	snap.hash = have
 	return snap, nil
 }
 
@@ -256,6 +303,9 @@ func (s *Snapshot) Dialect() Dialect { return s.dialect }
 
 // Baseline is the hash of the schema the database was made from.
 func (s *Snapshot) Baseline() string { return s.hash }
+
+// Version is the number of that schema.
+func (s *Snapshot) Version() int { return s.version }
 
 // Rows runs a read in the snapshot (no placeholders: write the values in).
 func (s *Snapshot) Rows(ctx context.Context, query string) (*sql.Rows, error) {
@@ -323,7 +373,7 @@ func (s *Snapshot) Close() error {
 // CheckEmptyTarget refuses a database that is not empty: a SQLite path where
 // something exists, a PostgreSQL database that has tables.
 func CheckEmptyTarget(ctx context.Context, target string) error {
-	if strings.HasPrefix(target, "postgres://") || strings.HasPrefix(target, "postgresql://") {
+	if isPostgresURL(target) {
 		s, err := openPostgres(target)
 		if err != nil {
 			return redact(err, target)
@@ -354,23 +404,39 @@ func CheckEmptyTarget(ctx context.Context, target string) error {
 // OpenForRestore makes the schema in an empty database at target and opens it
 // for Load. It refuses a database that has anything in it.
 func OpenForRestore(ctx context.Context, target string) (*Store, error) {
+	c := ThisSchema()
+	return c.OpenForRestore(ctx, target, c.Version())
+}
+
+// OpenForRestore is the package's OpenForRestore for a dump of a version: the schema is
+// made as that version has it.
+func (c *Schema) OpenForRestore(ctx context.Context, target string, version int) (*Store, error) {
 	if err := CheckEmptyTarget(ctx, target); err != nil {
 		return nil, err
 	}
-	var s *Store
-	var err error
-	if strings.HasPrefix(target, "postgres://") || strings.HasPrefix(target, "postgresql://") {
-		s, err = openPostgres(target)
-	} else {
+	if !isPostgresURL(target) {
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return nil, err
 		}
-		s, err = openSQLite(target)
 	}
+	s, err := c.connect(target)
 	if err != nil {
 		return nil, redact(err, target)
 	}
-	if err := s.prepareSchema(ctx); err != nil {
+	if version == c.Version() {
+		err = s.prepareSchema(ctx, nil)
+	} else {
+		err = s.changeSchema(ctx, func(q Q) error {
+			if err := s.lockSchema(ctx, q, nil); err != nil {
+				return err
+			}
+			if _, _, err := s.readVersion(ctx, q); !errors.Is(err, errNoSchema) {
+				return errors.Join(ErrTargetNotEmpty, err)
+			}
+			return s.makeVersion(ctx, q, version)
+		})
+	}
+	if err != nil {
 		s.Close()
 		return nil, redact(err, target)
 	}
@@ -395,44 +461,31 @@ const (
 )
 
 // Load replaces the rows of a database made by OpenForRestore with the rows of a
-// dump, in one transaction: the rows the schema starts with are deleted (in
-// reverse table order), then every table is inserted in schema order, and each
-// table's count is checked against the one the dump recorded. baseline is the
-// hash the dump was made from. open returns the stream of one table. Exports
+// dump, in one transaction: the rows the schema starts with are deleted, then every
+// table is inserted, in the order of tables, which is that of the schema the dump was
+// made from (DumpTables) and one the foreign keys allow, and each table's count is
+// checked against the one the dump recorded. Then the steps bring a dump of an earlier
+// version to this one, in the same transaction. baseline is the hash the dump was made
+// from. open returns the stream of one table. Exports
 // that were finished are marked to expire: their files are not in the dump. The
 // site is held in the same transaction (hold.go): made is when the backup was
 // begun, and what is older than now, or than the backup by a clock that ran ahead
 // of this one, came with it.
 func (s *Store) Load(ctx context.Context, baseline string, tables []LoadTable, open func(table string) (io.ReadCloser, error), made, now time.Time) error {
-	if want := BaselineHash(); baseline != want {
-		return fmt.Errorf("the backup was made from schema baseline %s, this build has %s: %w", baseline, want, ErrOtherBaseline)
-	}
-	order, err := DumpTables()
+	version, have, err := s.readVersion(ctx, s.Q())
 	if err != nil {
 		return err
 	}
-	byName := map[string]LoadTable{}
-	for _, t := range tables {
-		byName[t.Name] = t
+	if baseline != have {
+		return fmt.Errorf("the backup was made from schema baseline %s, this database has %s: %w", baseline, have, ErrOtherBaseline)
 	}
-	for _, name := range order {
-		if _, ok := byName[name]; !ok {
-			return fmt.Errorf("the backup has no table %s", name)
+	load := func(q Q) error {
+		if err := s.replaceRows(ctx, q, tables, open); err != nil {
+			return err
 		}
-	}
-	if len(byName) != len(order) {
-		return fmt.Errorf("the backup has %d tables, this build has %d", len(byName), len(order))
-	}
-	return s.Tx(ctx, func(q Q) error {
-		for i := len(order) - 1; i >= 0; i-- {
-			if _, err := q.Exec(ctx, `DELETE FROM `+order[i]); err != nil {
-				return err
-			}
-		}
-		for _, name := range order {
-			if err := loadTable(ctx, q, byName[name], open); err != nil {
-				return fmt.Errorf("table %s: %w", name, err)
-			}
+		// From here on the tables are those of this version, which the statements are about.
+		if err := s.runSteps(ctx, q, version, s.schema.Version(), nil); err != nil {
+			return fmt.Errorf("upgrading the restored database: %w", err)
 		}
 		if _, err := q.Exec(ctx, `UPDATE jobs SET expires = ? WHERE kind = 'export' AND state = 'done'`, ms(now)); err != nil {
 			return err
@@ -442,63 +495,53 @@ func (s *Store) Load(ctx context.Context, baseline string, tables []LoadTable, o
 			since = made.Add(time.Second)
 		}
 		return putHold(ctx, q, Hold{Since: since, Backup: made}, now)
-	})
+	}
+	if version == s.schema.Version() {
+		return s.Tx(ctx, load)
+	}
+	return s.changeSchema(ctx, load)
+}
+
+// replaceRows deletes what is in the tables of the database and loads those of a dump,
+// which have to be the same.
+func (s *Store) replaceRows(ctx context.Context, q Q, tables []LoadTable, open func(table string) (io.ReadCloser, error)) error {
+	names, err := s.tableNames(ctx, q)
+	if err != nil {
+		return err
+	}
+	delete(names, "schema_baseline")
+	want := len(names)
+	for _, t := range tables {
+		if !names[t.Name] {
+			return fmt.Errorf("the backup has a table %q that its schema does not, or has it twice", t.Name)
+		}
+		delete(names, t.Name)
+	}
+	for name := range names {
+		return fmt.Errorf("the backup has no table %s (it has %d of %d)", name, len(tables), want)
+	}
+	for i := len(tables) - 1; i >= 0; i-- {
+		if _, err := q.Exec(ctx, `DELETE FROM `+tables[i].Name); err != nil {
+			return err
+		}
+	}
+	for _, t := range tables {
+		if err := loadTable(ctx, q, t, open); err != nil {
+			return fmt.Errorf("table %s: %w", t.Name, err)
+		}
+	}
+	return nil
 }
 
 func loadTable(ctx context.Context, q Q, t LoadTable, open func(string) (io.ReadCloser, error)) error {
-	if len(t.Columns) == 0 {
-		return errors.New("no columns recorded")
-	}
-	// Only columns the table has: the names go into the statement.
-	probe, err := q.Query(ctx, `SELECT * FROM `+t.Name+` LIMIT 0`)
-	if err != nil {
-		return err
-	}
-	tableCols, err := probe.Columns()
-	probe.Close()
-	if err != nil {
-		return err
-	}
-	known := map[string]bool{}
-	for _, c := range tableCols {
-		known[c] = true
-	}
-	for _, c := range t.Columns {
-		if !known[c] {
-			return fmt.Errorf("the backup has a column %q that the table does not", c)
-		}
-	}
 	rc, err := open(t.Name)
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
-	rr := NewRowReader(rc, len(t.Columns))
-	batch := min(loadBatch, loadParams/len(t.Columns))
-	if batch < 1 {
-		batch = 1
-	}
-	head := `INSERT INTO ` + t.Name + `(` + strings.Join(t.Columns, ", ") + `) VALUES `
-	one := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(t.Columns)), ", ") + ")"
-	var total int64
-	for {
-		args, n, err := readBatch(rr, batch, loadBytes)
-		if err != nil && err != io.EOF {
-			return err
-		}
-		if n > 0 {
-			text := head + strings.TrimSuffix(strings.Repeat(one+", ", n), ", ")
-			if _, err := q.Exec(ctx, text, args...); err != nil {
-				return err
-			}
-			total += int64(n)
-		}
-		if err == io.EOF {
-			break
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	total, err := loadRows(ctx, q, t.Name, t.Columns, rc)
+	if err != nil {
+		return err
 	}
 	if total != t.Rows {
 		return fmt.Errorf("%d rows read, %d recorded", total, t.Rows)
@@ -511,6 +554,46 @@ func loadTable(ctx context.Context, q Q, t LoadTable, open func(string) (io.Read
 		return fmt.Errorf("%d rows loaded, %d recorded", have, t.Rows)
 	}
 	return nil
+}
+
+// loadRows inserts the rows of a stream into a table and says how many they were.
+func loadRows(ctx context.Context, q Q, table string, columns []string, r io.Reader) (total int64, err error) {
+	if len(columns) == 0 {
+		return 0, errors.New("no columns recorded")
+	}
+	// Only columns the table has: the names go into the statement.
+	known, err := columnsOf(ctx, q, table)
+	if err != nil {
+		return 0, err
+	}
+	for _, c := range columns {
+		if !slices.Contains(known, c) {
+			return 0, fmt.Errorf("the backup has a column %q that the table does not", c)
+		}
+	}
+	rr := NewRowReader(r, len(columns))
+	batch := max(1, min(loadBatch, loadParams/len(columns)))
+	head := `INSERT INTO ` + table + `(` + strings.Join(columns, ", ") + `) VALUES `
+	one := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(columns)), ", ") + ")"
+	for {
+		args, n, err := readBatch(rr, batch, loadBytes)
+		if err != nil && err != io.EOF {
+			return total, err
+		}
+		if n > 0 {
+			text := head + strings.TrimSuffix(strings.Repeat(one+", ", n), ", ")
+			if _, err := q.Exec(ctx, text, args...); err != nil {
+				return total, err
+			}
+			total += int64(n)
+		}
+		if err == io.EOF {
+			return total, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+	}
 }
 
 // readBatch reads rows until there are maxRows of them or their texts reach maxBytes.

@@ -167,6 +167,9 @@ type confirmRequest struct {
 	Emergency bool `json:"emergency"`
 	// Mode is where move_storage moves the spaces: tenant, site or server.
 	Mode string `json:"mode"`
+	// Attachments "stay": attachments on the server's disk may stay there where the target of
+	// move_storage has no place for them. A space of which that is so is skipped without it.
+	Attachments string `json:"attachments,omitempty"`
 }
 
 // confirmPlan is what an action would do, as the confirmation shows it.

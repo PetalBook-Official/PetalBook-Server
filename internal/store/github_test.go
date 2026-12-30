@@ -21,7 +21,7 @@ func TestGitHubInstallationsAndSpaces(t *testing.T) {
 		mkGitHubRow(t, st, now)
 		// Spaces by installation and by user.
 		for _, id := range []string{"S1", "S2", "S3"} {
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -41,7 +41,7 @@ func TestGitHubInstallationsAndSpaces(t *testing.T) {
 		if n, _ := store.CountGitHubSpaces(ctx, q, "github"); n != 3 {
 			t.Fatal(n)
 		}
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S4", "S4", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S4", "S4", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutRemote(ctx, q, store.Remote{SpaceID: "S4", URL: "https://example.test/o/S4.git", Branch: "main", State: "ok", Updated: now, CredType: "token"}); err != nil {
@@ -107,7 +107,7 @@ func TestGitHubSpaceCountsIncludeAttachmentRepositories(t *testing.T) {
 		q := st.Q()
 		mkGitHubRow(t, st, now)
 		for _, id := range []string{"S1", "S2", "S3"} {
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -282,7 +282,7 @@ func TestDisconnectingAnInstallationLosesItsSpacesAccess(t *testing.T) {
 		}
 		claim("T1")
 		for _, id := range []string{"SB", "SA", "SC"} {
-			if err := store.InsertSpace(ctx, q, "T1", id, "name "+id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, "T1", id, "name "+id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -444,7 +444,7 @@ func TestAReclaimedInstallationShowsOnlyTheNewOwnersSpaces(t *testing.T) {
 			}
 		}
 		claim(a)
-		if err := store.InsertSpace(ctx, q, "TA", "SA", "A's notes", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, "TA", "SA", "A's notes", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutRemote(ctx, q, store.Remote{SpaceID: "SA", URL: "https://github.com/o/a.git", Branch: "main", State: "ok", Updated: now,
@@ -489,7 +489,7 @@ func TestDisconnectingMarksASpaceOnlyWhenItsOwnRepositoryWasOnIt(t *testing.T) {
 		if err := store.ClaimGitHubInstallation(ctx, q, store.GitHubInstallation{Provider: "github", ID: 5, Account: "Org", AccountType: "Organization", OwnerTenant: "T1", Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, q, "T1", "SX", "x", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, "T1", "SX", "x", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutRemote(ctx, q, store.Remote{SpaceID: "SX", URL: "https://example.test/x.git", Branch: "main", State: "ok", Updated: now, CredType: "token"}); err != nil {

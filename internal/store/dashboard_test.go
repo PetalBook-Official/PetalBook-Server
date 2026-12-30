@@ -208,7 +208,7 @@ func TestFailingRemotesAreCappedAndScoped(t *testing.T) {
 		twoTenants(t, st)
 		now := time.Now().UnixMilli()
 		const n = 130
-		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, remote_via, remote_state", n, 50, func(i int) []any {
+		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, remote_via, remote_state, attachments", n, 50, func(i int) []any {
 			state := "error"
 			switch {
 			case i%10 == 9:
@@ -216,11 +216,11 @@ func TestFailingRemotesAreCappedAndScoped(t *testing.T) {
 			case i%10 == 8:
 				state = "rewritten"
 			}
-			return []any{fmt.Sprintf("F%04d", i), fmt.Sprintf("Failing %d", i), fmt.Sprintf("failing %d", i), now + int64(i), tenA, "git", state}
+			return []any{fmt.Sprintf("F%04d", i), fmt.Sprintf("Failing %d", i), fmt.Sprintf("failing %d", i), now + int64(i), tenA, "git", state, store.AttachmentsGit}
 		})
 		// One in error elsewhere, one rescued (listed apart), one personal.
-		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, remote_via, remote_state", 1, 1, func(int) []any {
-			return []any{"Fother", "Other", "other", now, tenB, "git", "error"}
+		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, remote_via, remote_state, attachments", 1, 1, func(int) []any {
+			return []any{"Fother", "Other", "other", now, tenB, "git", "error", store.AttachmentsGit}
 		})
 		bulk(t, st, "remotes", "space_id, role, url, updated, error_kind, state", 1, 1, func(int) []any {
 			return []any{"F0000", store.RoleContent, "https://example.test/r.git", now, "rescued", "error"}

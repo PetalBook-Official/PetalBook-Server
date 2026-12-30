@@ -50,6 +50,10 @@ type Store struct {
 	// the reads outside a transaction use (see Q).
 	rdb     *sql.DB
 	dialect Dialect
+	// schema is what this build knows of the versions of the database (schema.go).
+	schema *Schema
+	// file is the path of a SQLite database.
+	file    string
 	rebinds sync.Map // query -> rewritten query (PostgreSQL only)
 	// people is what NoteActive and NoteWrite remember of who was written lately.
 	people noted
@@ -300,37 +304,52 @@ func (s *Store) rebind(q string) string {
 	return b.String()
 }
 
-// Open opens the state database at target and brings its schema up to date.
+// Open opens the state database at target, and makes its schema when it is empty.
 // target is a postgres:// or postgresql:// URL, or the path of a SQLite file
-// (created if missing). The error never contains the password of a URL.
+// (created if missing). A database of an earlier version is refused with ErrOlder:
+// a server that still runs on it must not have it changed under it, so only a start
+// of the server upgrades one (Schema.Open). The error never contains the password
+// of a URL.
 func Open(ctx context.Context, target string) (*Store, error) {
-	var s *Store
-	var err error
-	if strings.HasPrefix(target, "postgres://") || strings.HasPrefix(target, "postgresql://") {
+	return ThisSchema().Open(ctx, target, nil)
+}
+
+// Open is the package's Open for a build with this schema. With up, which is for the
+// start of a server, a database of an earlier version is upgraded first.
+func (c *Schema) Open(ctx context.Context, target string, up *UpgradeOptions) (*Store, error) {
+	s, err := c.connect(target)
+	if err != nil {
+		return nil, redact(err, target)
+	}
+	for _, step := range []func() error{
+		func() error { return s.prepareSchema(ctx, up) },
+		func() error { return s.loadTenantState(ctx) },
+		func() error { return s.loadCustomRoles(ctx) },
+		func() error { return s.loadHold(ctx) },
+	} {
+		if err := step(); err != nil {
+			s.Close()
+			return nil, redact(err, target)
+		}
+	}
+	return s, nil
+}
+
+// connect connects to the database at target and looks at nothing in it.
+func (c *Schema) connect(target string) (s *Store, err error) {
+	if isPostgresURL(target) {
 		s, err = openPostgres(target)
 	} else {
 		s, err = openSQLite(target)
 	}
-	if err != nil {
-		return nil, redact(err, target)
+	if err == nil {
+		s.schema = c
 	}
-	if err := s.prepareSchema(ctx); err != nil {
-		s.Close()
-		return nil, redact(err, target)
-	}
-	if err := s.loadTenantState(ctx); err != nil {
-		s.Close()
-		return nil, redact(err, target)
-	}
-	if err := s.loadCustomRoles(ctx); err != nil {
-		s.Close()
-		return nil, redact(err, target)
-	}
-	if err := s.loadHold(ctx); err != nil {
-		s.Close()
-		return nil, redact(err, target)
-	}
-	return s, nil
+	return s, err
+}
+
+func isPostgresURL(target string) bool {
+	return strings.HasPrefix(target, "postgres://") || strings.HasPrefix(target, "postgresql://")
 }
 
 func openSQLite(path string) (*Store, error) {
@@ -383,7 +402,7 @@ func openSQLite(path string) (*Store, error) {
 	}
 	rdb.SetMaxOpenConns(readConns)
 	rdb.SetMaxIdleConns(readConns)
-	return &Store{db: db, rdb: rdb, dialect: SQLite}, nil
+	return &Store{db: db, rdb: rdb, dialect: SQLite, file: abs}, nil
 }
 
 // readConns is the size of SQLite's read pool.
@@ -509,8 +528,18 @@ func redact(err error, target string) error {
 			msg = strings.ReplaceAll(msg, pw, "xxxxx")
 		}
 	}
-	return fmt.Errorf("database: %s", msg)
+	return &redacted{"database: " + msg, err}
 }
+
+// redacted says msg. The error it was made of can be asked for (errors.Is) and not
+// be had, as its text may hold the password.
+type redacted struct {
+	msg string
+	err error
+}
+
+func (e *redacted) Error() string        { return e.msg }
+func (e *redacted) Is(target error) bool { return errors.Is(e.err, target) }
 
 // UniqueOn reports whether err is a unique-constraint violation, and which
 // columns or constraint it names (for example "users.username" on SQLite,

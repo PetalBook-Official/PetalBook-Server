@@ -1,5 +1,5 @@
 // Package s3fake is a small S3-compatible server for tests: path-style PUT,
-// GET, HEAD and DELETE of objects, ListObjectsV2, the Content-MD5 check of a
+// GET, HEAD and DELETE of objects, the Content-MD5 check of a
 // PUT, and faults to inject (a bucket that is down, requests that fail, an
 // upload cut off in the middle). An object is visible only when its whole body
 // was received and checked, as in S3.
@@ -9,7 +9,6 @@ import (
 	"crypto/md5"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/xml"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,6 +44,8 @@ type Server struct {
 	badTag  bool // answer a wrong ETag for a PUT
 	slowGet chan struct{}
 	files   *conntest.Files // serves the GETs once FailGets was called
+
+	stored, deleting func(key string)
 }
 
 // New starts a fake bucket named Bucket.
@@ -75,6 +76,14 @@ func (s *Server) IgnoreMD5(on bool) { s.mu.Lock(); s.ignore = on; s.mu.Unlock() 
 
 // WrongETag makes the PUT answers carry an ETag that is not the digest.
 func (s *Server) WrongETag(on bool) { s.mu.Lock(); s.badTag = on; s.mu.Unlock() }
+
+// OnStored is called with the key of each PUT once its object is stored, before
+// the answer (nil: no more).
+func (s *Server) OnStored(fn func(key string)) { s.mu.Lock(); s.stored = fn; s.mu.Unlock() }
+
+// OnDelete is called with the key of each DELETE before its object goes (nil:
+// no more).
+func (s *Server) OnDelete(fn func(key string)) { s.mu.Lock(); s.deleting = fn; s.mu.Unlock() }
 
 // Has reports whether an object is stored at key.
 func (s *Server) Has(key string) bool {
@@ -164,7 +173,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodGet && key == "":
-		s.list(w, r)
+		xmlError(w, http.StatusNotImplemented, "NotImplemented", "the server never lists a bucket")
 	case r.Method == http.MethodPut:
 		s.put(w, r, key, cut, ign, bad)
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
@@ -182,6 +191,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			w.Write(b)
 		}
 	case r.Method == http.MethodDelete:
+		s.mu.Lock()
+		hook := s.deleting
+		s.mu.Unlock()
+		if hook != nil {
+			hook(key)
+		}
 		s.mu.Lock()
 		delete(s.objects, key)
 		s.mu.Unlock()
@@ -217,52 +232,17 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, key string, cut int
 	}
 	s.mu.Lock()
 	s.objects[key] = body
+	hook := s.stored
 	s.mu.Unlock()
+	if hook != nil {
+		hook(key)
+	}
 	tag := hex.EncodeToString(sum[:])
 	if wrongTag {
 		tag = strings.Repeat("0", 32)
 	}
 	w.Header().Set("ETag", `"`+tag+`"`)
 	w.WriteHeader(http.StatusOK)
-}
-
-type listResult struct {
-	XMLName     xml.Name `xml:"ListBucketResult"`
-	Name        string   `xml:"Name"`
-	Prefix      string   `xml:"Prefix"`
-	KeyCount    int      `xml:"KeyCount"`
-	MaxKeys     int      `xml:"MaxKeys"`
-	IsTruncated bool     `xml:"IsTruncated"`
-	Contents    []struct {
-		Key  string `xml:"Key"`
-		Size int    `xml:"Size"`
-	} `xml:"Contents"`
-}
-
-func (s *Server) list(w http.ResponseWriter, r *http.Request) {
-	prefix := r.URL.Query().Get("prefix")
-	max := 1000
-	if n, err := strconv.Atoi(r.URL.Query().Get("max-keys")); err == nil && n > 0 && n < max {
-		max = n
-	}
-	res := listResult{Name: Bucket, Prefix: prefix, MaxKeys: max}
-	for _, k := range s.Keys() {
-		if !strings.HasPrefix(k, prefix) {
-			continue
-		}
-		if len(res.Contents) == max {
-			res.IsTruncated = true
-			break
-		}
-		b, _ := s.Object(k)
-		res.Contents = append(res.Contents, struct {
-			Key  string `xml:"Key"`
-			Size int    `xml:"Size"`
-		}{k, len(b)})
-	}
-	res.KeyCount = len(res.Contents)
-	w.Header().Set("Content-Type", "application/xml")
-	xml.NewEncoder(w).Encode(res)
 }
 
 func hexMD5(b []byte) string { s := md5.Sum(b); return hex.EncodeToString(s[:]) }

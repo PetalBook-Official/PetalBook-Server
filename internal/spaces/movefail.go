@@ -28,6 +28,9 @@ const (
 type moveSaid struct {
 	code, message string
 	err           error
+	// path and bytes are the attachment it failed for, when it was one.
+	path  string
+	bytes int64
 }
 
 func (e *moveSaid) Error() string {
@@ -41,6 +44,11 @@ func (e *moveSaid) Unwrap() error { return e.err }
 
 func said(code string, cause error, format string, a ...any) error {
 	return &moveSaid{code: code, message: fmt.Sprintf(format, a...), err: cause}
+}
+
+// saidOf is said about one attachment, by its path below assets/.
+func saidOf(path string, bytes int64, code string, cause error, format string, a ...any) error {
+	return &moveSaid{code: code, message: fmt.Sprintf(format, a...), err: cause, path: path, bytes: bytes}
 }
 
 // MoveFailure is what people read of a move that failed: a code and a sentence
@@ -84,6 +92,8 @@ func MoveFailure(err error) *ConnectError {
 		return of("move_cooldown", waiting.Error())
 	case errors.As(err, &quota):
 		return of("quota_exceeded", quota.Error())
+	case errors.Is(err, ErrAttachmentsFull):
+		return of("insufficient_storage", "The server's disk has no room for the attachments. They stay where they are.")
 	case errors.As(err, &full):
 		return of("space_full", full.Error())
 	case errors.As(err, &limit):
@@ -127,6 +137,10 @@ func MoveFailure(err error) *ConnectError {
 // said stays in the log.
 func moveFailed(p *jobs.Progress, spaceID string, err error) error {
 	f := MoveFailure(err)
-	p.Fail(store.JobFailure{ID: spaceID, Error: f.Message, Code: f.Code})
+	out := store.JobFailure{ID: spaceID, Error: f.Message, Code: f.Code}
+	if own := (*moveSaid)(nil); errors.As(err, &own) && own.path != "" {
+		out.Path, out.Bytes = space.AssetsDir+"/"+own.path, own.bytes
+	}
+	p.Fail(out)
 	return errors.New(f.Message)
 }

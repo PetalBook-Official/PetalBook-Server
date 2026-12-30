@@ -512,7 +512,13 @@ func (m *Manager) openIndexOnly(ctx context.Context, id string) (*space.Space, e
 	if err != nil {
 		return nil, err
 	}
-	return space.OpenIndexOnly(space.Options{Root: root, StateDir: state, Name: name, Logger: m.log.With("space", id)})
+	assets, opened, err := m.openAssets(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	sp, err := space.OpenIndexOnly(space.Options{Root: root, StateDir: state, Name: name, Logger: m.log.With("space", id), Assets: assets})
+	opened(sp)
+	return sp, err
 }
 
 func (m *Manager) idxRelease(id string, e *idxEntry) func() {
@@ -525,7 +531,7 @@ func (m *Manager) idxRelease(id string, e *idxEntry) func() {
 			closing := e.stale && e.refs <= 0 && e.sp != nil
 			m.ev.mu.Unlock()
 			if closing {
-				e.sp.Close()
+				m.closeSpace(e.sp)
 			}
 		})
 	}
@@ -550,7 +556,7 @@ func (m *Manager) closeIndexOnly(id string) {
 			delete(m.ev.idx, id)
 			m.ev.mu.Unlock()
 			if e.sp != nil {
-				e.sp.Close()
+				m.closeSpace(e.sp)
 			}
 			return
 		}
@@ -571,7 +577,7 @@ func (m *Manager) closeIndexOnly(id string) {
 	m.ev.mu.Unlock()
 	if refs <= 0 {
 		if e.sp != nil {
-			e.sp.Close()
+			m.closeSpace(e.sp)
 		}
 		return
 	}
@@ -591,7 +597,7 @@ func (m *Manager) trimIndexOnly() {
 	}
 	m.ev.mu.Unlock()
 	for _, e := range closing {
-		e.sp.Close()
+		m.closeSpace(e.sp)
 	}
 }
 
@@ -1181,7 +1187,7 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 		if err := sp.Flush(); err != nil {
 			return busyf("Its pending changes could not be committed yet.")
 		}
-		if err := sp.Close(); err != nil {
+		if err := m.closeSpace(sp); err != nil {
 			return busyf("It could not be closed cleanly: %v.", err)
 		}
 	}

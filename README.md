@@ -74,6 +74,38 @@ Until the first release the state database has one baseline schema
 records which baseline made it, and a development or demonstration database made
 from another baseline is refused at start and must be made again.
 
+**Updating.** From the first release on, a new version upgrades the state database of an
+earlier one when it starts, before it serves; an update of the server is to stop it and to
+start the new version on the same data. The upgrade happens wholly or not at all: whatever
+stops it, the database is as it was. The log says that it is upgrading, from which schema
+to which, and where the copy is.
+
+- *Before:* make a backup with the version that runs (`petalbook backup create`, below). It
+  also holds the spaces and the files; restoring it is the way back to that moment. Stop
+  the old server; with PostgreSQL, also any other that uses the database.
+- *The copy:* the server first writes the database as it was to
+  `before-upgrade/schema-N.db.gz` in the data directory (in single-user mode, in the state
+  directory), and removes it after 7 days. It is a compressed SQLite file, for PostgreSQL
+  too. While it upgrades it needs room for about twice the size of the database and 64 MB
+  (for PostgreSQL, which keeps long texts compressed, twice what they take uncompressed: that
+  can be several times the size PostgreSQL gives); what stays is much smaller. Without the room it does not start, says how much is needed, and has changed nothing.
+  `--upgrade-copy=false` makes no copy.
+- *Going back:* the version before refuses an upgraded database. Stop the server, remove
+  `petalbook.db`, `petalbook.db-wal` and `petalbook.db-shm`, unpack the copy with
+  `gunzip -c before-upgrade/schema-N.db.gz > petalbook.db` in the data directory, as the
+  user the server runs as, and start the version before. (In single-user mode the file is
+  `state.db`, in the state directory.) With PostgreSQL, do the same and start it without
+  `--database`; to return to PostgreSQL, back that up and restore it into an empty database.
+  What the database took in since the upgrade (drafts, accounts, settings) is lost; pages
+  that were saved are in the repositories of their spaces. Attachments on the server's disk
+  are not in the copy: files uploaded since, or moved to the disk since, are still there but
+  have no entry in the database, and spaces whose attachments left the disk since look for
+  them there. Run `petalbook attachments check` (below), which lists both, or restore the
+  full backup made before the upgrade instead.
+
+The commands that work beside a server (`user`, `token`, `draft`, `security reset`,
+`backup`) do not upgrade a database: start the server of the new version first.
+
 **Container image.** The image has `git` and `ssh`, runs as a non-root user and
 keeps its data in the volume `/data`. The default command is
 `petalbook serve --data /data --listen :8080` (multi-user mode). `--public-url`
@@ -173,10 +205,11 @@ whole accounts-mode data directory into one ZIP, while the server runs. It holds
 every table of the state database (a logical dump, read in one snapshot), the
 server's secret key, the Git repository of each space that has a clone on this
 machine (and of each item in the recycle bin), the index of each evicted space,
-and the plain files that belong to people's data: avatars, the drop area, images
-of reported pages, feedback screenshots, SSH host keys. Invitations, the word
-filter, blocks, reports and announcements are in the database, so they are in it
-too. It leaves out what is rebuilt or fetched again: work trees and indexes,
+the attachments kept on the server's disk (`attachments/`, with those a cleanup
+removed while they can still be brought back; those that share a file are in it once), and the plain files that belong to
+people's data: avatars, the drop area, images of reported pages, feedback
+screenshots, SSH host keys. Invitations, the word filter, blocks, reports and
+announcements are in the database, so they are in it too. It leaves out what is rebuilt or fetched again: work trees and indexes,
 published pages, finished exports, caches of attachments and of daily sentences,
 attachments a device had sent ahead of a change, and `ip-places/` (keep a copy of
 an own file there yourself). The folder of `--interface-dir` is outside the data
@@ -202,6 +235,30 @@ server on the directory once and stop it). The summary names the spaces that had
 changes waiting. A space that is deleted, brought back, evicted or fetched again
 while the backup is made is looked for in its new place.
 
+The attachments on the server's disk are those the database names in the snapshot:
+one that is added later is not in the backup, though a page saved while the backup
+runs may name it. The server deletes no attachment file from before the snapshot
+until they are copied, which is done before the repositories; a second backup that
+starts meanwhile waits, so that deletes get their turn. Each file is compared with
+the size and the SHA-256 in its row: one that is missing or different is named, the
+others are backed up, and the backup is incomplete (below). A different file is
+kept and restored as it was found.
+
+**Checking the attachments on the disk.** `petalbook attachments check --data DIR`
+compares the files in `attachments/` with the database: every attachment, those a
+cleanup removed and that can still be brought back too, has its file with the right
+size, and every file there is one the database names. `--read` also compares each
+file's SHA-256, `--space ID` looks at one space, `--json` prints one object, and
+`--database` is as for the other commands. A file nobody knows is listed with its
+SHA-256. No attachment and no record is changed, and it may run while the server
+does: what looks wrong is looked at a second time before it is said. It ends with 0
+when nothing is wrong, 3 when it found something, and 1 when it could not look (the
+disk is not mounted, or the folder belongs to another database) or not at
+everything: a folder of a space that cannot be read is named and the others are
+checked. With `--json` the object is printed also then, with `error`. Site
+administrators see the counts, the files found missing while serving, and whether
+deletes are waiting at `GET /api/admin/storage/attachments`.
+
 **One damaged space does not stop the others.** An object that is lost, or a file a
 power cut emptied, is found when the backup is made (`git fsck` of each repository;
 `--no-fsck` leaves it out): what can be read of the space is in the file, and the
@@ -218,9 +275,13 @@ site.zip.age`. A key that comes from `PETALBOOK_SECRET_KEY` is not in the file:
 set the same value when restoring.
 
 `petalbook backup verify site.zip` checks a file without unpacking it (every
-entry's SHA-256, every table's row count, and that each ref points at an object
-the file holds) and exits 1 when it is not valid. It does not walk the history
-behind those refs; `create` and `restore` do. `petalbook backup restore
+entry's SHA-256, every table's row count, that each ref points at an object the
+file holds, and that the attachments and their rows agree, both ways) and exits 1
+when it is not valid. It does not walk the history behind those refs; `create` and
+`restore` do. It also says whether this version can restore the file: the database of a
+backup of an earlier version is upgraded as it is restored, and a backup of a newer
+version is refused, as is one of a development build whose database is laid out
+differently (use the build that made it). `petalbook backup restore
 site.zip --data NEW_DIR` builds the directory beside its final place and moves it
 there when whole: the directory must not exist or be empty, and the database must
 be new, a SQLite file (by default `NEW_DIR/petalbook.db`) or an empty PostgreSQL
@@ -238,10 +299,10 @@ administrator lets it go. People can sign in and work, and what they do is done
 as usual (codes by mail and pushes of what they save included). What waits: mail
 that was in the queue, notices of changed terms, reminders, saving drafts that
 were left alone, syncs with remotes, publishing to GitHub Pages, jobs from before
-the restore (moves of repositories among them), deletions in object storage, the
-recycle bin, deletions of accounts that are due, and the rechecks of domains.
-Scheduled announcements are not sent by any server yet. The hold outlives
-restarts, and the log names it at each start.
+the restore (moves of repositories among them), deletions of attachments on the
+server's disk and in object storage, the recycle bin, deletions of accounts that
+are due, and the rechecks of domains. Scheduled announcements are not sent by any
+server yet. The hold outlives restarts, and the log names it at each start.
 
 Connections to GitHub, GitLab and Gitea that came with the backup are used until
 their access token ends (some hours) and are not renewed meanwhile: a renewal would

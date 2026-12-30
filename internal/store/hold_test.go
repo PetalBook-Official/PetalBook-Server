@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -70,13 +71,26 @@ func TestARestoredSiteIsHeldUntilItIsReleased(t *testing.T) {
 						t.Fatalf("%s: %v", q.sql, err)
 					}
 				}
+				// Attachments: given up, due while the site was held, and not due yet.
+				for i, a := range []struct {
+					place, state string
+					due          time.Time
+				}{
+					{"disk", "deleting", now.Add(time.Hour)}, {"disk", "removed", now.Add(-time.Hour)}, {"disk", "removed", now.Add(time.Hour)}, {"disk", "live", time.UnixMilli(0)},
+					{"bucket", "deleting", now}, {"bucket", "removed", now.Add(time.Hour)}, {"bucket", "live", time.UnixMilli(0)},
+				} {
+					if _, err := src.Q().Exec(ctx, `INSERT INTO attachments(object_id, space_id, path, place, state, bytes, blob_id, sha256, created, due) VALUES (?, 'S', ?, ?, ?, 1, 'b', 's', 1, ?)`,
+						fmt.Sprintf("%032d", i), fmt.Sprint(i), a.place, a.state, ms(a.due)); err != nil {
+						t.Fatal(err)
+					}
+				}
 				st, target := restoredCopy(t, backend, dumpAll(t, from), now.Add(-time.Second), now)
 				h, held := st.Held()
 				if !held || !h.Since.Equal(now) {
 					t.Fatalf("%+v, held %v", h, held)
 				}
 				w, err := store.ReadHeldWork(ctx, st.Q(), h, now)
-				if err != nil || w.Mails != 1 || w.Reminders != 2 || w.Jobs != 1 {
+				if err != nil || w.Mails != 1 || w.Reminders != 2 || w.Jobs != 1 || w.DiskDeletes != 2 || w.BucketDeletes != 1 {
 					t.Fatalf("%+v, %v", w, err)
 				}
 				// What the restored site itself queued is not the backup's.

@@ -19,7 +19,7 @@ func TestAMemberIsNeverADisabledOrDeletedPerson(t *testing.T) {
 		for _, id := range []string{"OWNER", "OFF", "GONE"} {
 			mkUser(t, st, id, id, "member")
 		}
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S000000001", "Team", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S000000001", "Team", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, st.Q(), "S000000001", "OWNER", "owner", now); err != nil {
@@ -47,7 +47,7 @@ func TestADeletedPersonIsNotAnotherOwner(t *testing.T) {
 		now := time.Now()
 		mkUser(t, st, "LIVE", "live", "member")
 		mkUser(t, st, "GONE", "gone", "member")
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S000000001", "Team", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S000000001", "Team", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		for _, id := range []string{"LIVE", "GONE"} {
@@ -83,7 +83,7 @@ func TestLeavingASpaceHidesItsInvitations(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		must(store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S000000001", "Team", "", "", now))
+		must(store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S000000001", "Team", "", "", store.AttachmentsGit, now))
 		must(store.AddMember(ctx, st.Q(), "S000000001", "OWN", "owner", now))
 		must(store.AddMember(ctx, st.Q(), "S000000001", "ANN", "viewer", now))
 		if _, err := store.AddEmail(ctx, st.Q(), "ANN", "ann@example.test", true, "", false, now); err != nil {
@@ -185,7 +185,7 @@ func TestTheDeletionPlanNamesAnAttachmentRepositoryOnThePersonsConnection(t *tes
 		mkUser(t, st, "EDDIE", "eddie", "member")
 		mkGitHubRow(t, st, now)
 		for _, sid := range []string{"S00000000C", "S00000000A"} {
-			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, sid, sid, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, sid, sid, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.AddMember(ctx, st.Q(), sid, "OLIVE", "owner", now); err != nil {

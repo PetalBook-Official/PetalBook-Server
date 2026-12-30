@@ -431,7 +431,8 @@ func (s *Store) SetSiteSpaceSize(ctx context.Context, spaceID string, bytes int6
 		if err := stampMeasured(ctx, q, spaceID, at); err != nil {
 			return err
 		}
-		res, err := q.Exec(ctx, `UPDATE spaces SET usage_bytes = ? WHERE id = ? AND usage_bytes <> ?`, bytes, spaceID, bytes)
+		// Attachments on the server's disk are not in what the provider reports.
+		res, err := q.Exec(ctx, `UPDATE spaces SET usage_bytes = ? + disk_bytes WHERE id = ? AND usage_bytes <> ? + disk_bytes`, bytes, spaceID, bytes)
 		if err != nil {
 			return err
 		}

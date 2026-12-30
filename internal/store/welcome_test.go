@@ -100,10 +100,10 @@ func TestSpaceBriefSaysWhereASpaceBelongsAndWhetherItIsPersonal(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		mkUser(t, st, "W5", "w5", "member")
 		now := time.Now()
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "SP00000001", "Shared", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "SP00000001", "Shared", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "SP00000002", "My notes", "W5", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "SP00000002", "My notes", "W5", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		b, err := store.GetSpaceBrief(ctx, st.Q(), "SP00000001")

@@ -270,7 +270,7 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 	m.refreshOpen(ctx, id)
 	m.setSync(id, "")
 	m.assetsGone(id)
-	m.forgetBucketPlaced(id)
+	m.forgetPlace(id)
 	m.noteConnected(id, false)
 	m.forgetCacheState(id)
 	m.forgetNotices(id)
@@ -590,10 +590,16 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 	m.refreshOpen(ctx, it.SpaceID)
 	m.setSync(it.SpaceID, out.Remote)
 	m.noteConnected(it.SpaceID, out.AssetsRemote)
-	m.forgetBucketPlaced(it.SpaceID)
+	m.forgetPlace(it.SpaceID)
 	m.restoreCacheState(it.SpaceID, out.Cache)
 	m.usageAdded(ctx, out.Counted)
 	m.wakeTodos()
+	if out.AssetsRemote {
+		// Attachments that were on their way into the repository go on (their job was
+		// cancelled when the space was deleted).
+		by, name := m.lastConnector(ctx, it.SpaceID)
+		m.goBg(func() { m.startPendingMove(m.closedCtx(), it.SpaceID, by, name) })
+	}
 	m.log.Info("space restored", "space", it.SpaceID, "item", it.ID)
 	p.Return(&RestoreResult{SpaceID: it.SpaceID, Name: it.Name, Skipped: out.Skipped})
 	p.Step(1, it.Bytes)
@@ -813,9 +819,9 @@ func (m *Manager) finishPurge(ctx context.Context, it *store.RecycleItem) error 
 		if err := store.ReleaseTargetRepos(ctx, m.opt.Store.Q(), it.SpaceID); err != nil {
 			return err
 		}
-		// What the space kept in the bucket is deleted there (queued, and tried
-		// until the bucket has done it).
-		if err := m.bucketPurge(ctx, it.SpaceID, it.ID); err != nil {
+		// What the space kept in the bucket or on the disk is given up, before the item
+		// goes: the sweeper deletes it, and tries until that is done.
+		if err := m.purgeAttachments(ctx, it.SpaceID); err != nil {
 			return err
 		}
 	}

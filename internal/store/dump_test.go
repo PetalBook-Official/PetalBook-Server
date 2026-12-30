@@ -131,8 +131,8 @@ func seedDump(t *testing.T, st *store.Store, raw bool) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	exec(`INSERT INTO spaces(id, name, created, size_bytes, icon) VALUES (?, ?, ?, ?, ?)`, "S1", "one", math.MaxInt64, nil, "")
-	exec(`INSERT INTO spaces(id, name, created, size_bytes, icon_small) VALUES (?, ?, ?, ?, ?)`, "S2", "二 ✓ two", math.MinInt64, math.MaxInt64, "e:🌸")
+	exec(`INSERT INTO spaces(id, name, created, size_bytes, icon, attachments) VALUES (?, ?, ?, ?, ?, 'git')`, "S1", "one", math.MaxInt64, nil, "")
+	exec(`INSERT INTO spaces(id, name, created, size_bytes, icon_small, attachments) VALUES (?, ?, ?, ?, ?, 'git')`, "S2", "二 ✓ two", math.MinInt64, math.MaxInt64, "e:🌸")
 	exec(`INSERT INTO remote_hosts(host, checked) VALUES (?, ?)`, "", 0)
 	exec(`INSERT INTO remote_hosts(host, checked) VALUES (?, ?)`, "line\nbreak\ttab", -1)
 	if raw {
@@ -429,4 +429,29 @@ func rowLen(all []byte, off, cols int) int {
 		}
 	}
 	return i
+}
+
+// sortedRows are the rows of a table of a dump as text, sorted: rows compare as a set.
+func sortedRows(t *testing.T, d *dumped, table string) string {
+	t.Helper()
+	for _, lt := range d.tables {
+		if lt.Name != table {
+			continue
+		}
+		rr := store.NewRowReader(bytes.NewReader(d.data[table]), len(lt.Columns))
+		var out []string
+		for {
+			row, err := rr.Next()
+			if err == io.EOF {
+				sort.Strings(out)
+				return strings.Join(append(out, lt.Columns...), "\n")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, fmt.Sprintf("%#v", row))
+		}
+	}
+	t.Fatalf("no table %s", table)
+	return ""
 }
