@@ -3,6 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -85,7 +86,8 @@ func TestTheSitesLinksWithoutAChange(t *testing.T) {
 		r := root.do("GET", linksPath, nil).want(t, 200, "")
 		want := `{"rev":1,"max":20,"links":[` +
 			`{"id":"help","kind":"help","names":{"zh-CN":"","en-US":""},"icon":"","url":"","on":true,"places":{"menu":"label","sidebar":"icon","signIn":"icon"}},` +
-			`{"id":"rules","kind":"rules","names":{"zh-CN":"","en-US":""},"icon":"","url":"","on":true,"places":{"about":"label","menu":"label"}}]}`
+			`{"id":"rules","kind":"rules","names":{"zh-CN":"","en-US":""},"icon":"","url":"","on":true,"places":{"about":"label","menu":"label"}},` +
+			`{"id":"apps","kind":"apps","names":{"zh-CN":"","en-US":""},"icon":"","url":"","on":true,"places":{"menu":"label","signIn":"icon"}}]}`
 		if strings.TrimSpace(r.raw) != want {
 			t.Fatal(r.raw)
 		}
@@ -114,7 +116,7 @@ func TestTheSitesLinksAreRefused(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		root := a.setup("root", pw)
 		rev, two := linkDoc(t, root)
-		help, rules := two[0], two[1]
+		help, rules, apps := two[0], two[1], two[2]
 		refused := func(field string, links ...any) {
 			t.Helper()
 			r := putLinks(root, rev, links...).want(t, 400, "invalid")
@@ -124,16 +126,19 @@ func TestTheSitesLinksAreRefused(t *testing.T) {
 		}
 		// The list.
 		refused("links")
-		refused("links", help)
-		refused("links", rules)
-		refused("links", help, rules, help)
-		refused("links", help, rules, ownLink("a", "id", "01JUNKNOWN"))
-		refused("links", help, rules, ownLink("a", "id", "help"))
-		refused("links", with(help, "kind", "own"), rules)
-		refused("links", with(help, "id", ""), rules)
-		refused("links", help, rules, ownLink("a", "kind", "help"))
-		refused("links", help, rules, ownLink("a", "kind", "other"))
-		many := []any{help, rules}
+		refused("links", help, apps)
+		refused("links", rules, apps)
+		refused("links", help, rules)
+		refused("links", help, rules, apps, help)
+		refused("links", help, rules, apps, apps)
+		refused("links", help, rules, with(apps, "kind", "own"))
+		refused("links", help, rules, apps, ownLink("a", "id", "01JUNKNOWN"))
+		refused("links", help, rules, apps, ownLink("a", "id", "help"))
+		refused("links", with(help, "kind", "own"), rules, apps)
+		refused("links", with(help, "id", ""), rules, apps)
+		refused("links", help, rules, apps, ownLink("a", "kind", "help"))
+		refused("links", help, rules, apps, ownLink("a", "kind", "other"))
+		many := []any{help, rules, apps}
 		for i := range 21 {
 			many = append(many, ownLink(fmt.Sprint("l", i)))
 		}
@@ -143,13 +148,13 @@ func TestTheSitesLinksAreRefused(t *testing.T) {
 		}
 
 		// Names and icon.
-		refused("links[2].names", help, rules, ownLink("  "))
-		refused("links[2].names.en-US", help, rules, ownLink(strings.Repeat("界", 61)))
-		refused("links[2].names.en-US", help, rules, ownLink("a\tb"))
-		refused("links[2].names.zh-CN", help, rules, ownLink("a", "names", map[string]any{"zh-CN": "a\u0085b", "en-US": "a"}))
-		refused("links[0].names.zh-CN", with(help, "names", map[string]any{"zh-CN": strings.Repeat("a", 61)}), rules)
+		refused("links[3].names", help, rules, apps, ownLink("  "))
+		refused("links[3].names.en-US", help, rules, apps, ownLink(strings.Repeat("界", 61)))
+		refused("links[3].names.en-US", help, rules, apps, ownLink("a\tb"))
+		refused("links[3].names.zh-CN", help, rules, apps, ownLink("a", "names", map[string]any{"zh-CN": "a\u0085b", "en-US": "a"}))
+		refused("links[0].names.zh-CN", with(help, "names", map[string]any{"zh-CN": strings.Repeat("a", 61)}), rules, apps)
 		for _, bad := range []string{"no-such-icon", "preset:x", "<b>", "ab cd", "🙂🙂"} {
-			refused("links[2].icon", help, rules, ownLink("a", "icon", bad))
+			refused("links[3].icon", help, rules, apps, ownLink("a", "icon", bad))
 		}
 
 		// Addresses.
@@ -163,35 +168,36 @@ func TestTheSitesLinksAreRefused(t *testing.T) {
 			"mailto:a%40b@example.test", "mailto:a@example.test#x", "mailto://a@example.test", "MAILTO:a@example.test", "a@example.test",
 			"mailto:" + strings.Repeat("a", 250) + "@example.test",
 		} {
-			r := putLinks(root, rev, help, rules, ownLink("a", "url", bad))
-			if r.code != 400 || (r.body["field"] != "links[2].url" && !strings.Contains(bad, "\u0000")) {
+			r := putLinks(root, rev, help, rules, apps, ownLink("a", "url", bad))
+			if r.code != 400 || (r.body["field"] != "links[3].url" && !strings.Contains(bad, "\u0000")) {
 				t.Fatalf("%q: %d %s", bad, r.code, r.raw)
 			}
 		}
 		for _, bad := range []string{"http://help.example.test/", "help@example.test", "mailto:a@example.test?x"} {
-			refused("links[0].url", with(help, "url", bad), rules)
+			refused("links[0].url", with(help, "url", bad), rules, apps)
 		}
 		for _, bad := range []string{"mailto:a@example.test", "http://example.test/", "/rules"} {
-			refused("links[1].url", help, with(rules, "url", bad))
+			refused("links[1].url", help, with(rules, "url", bad), apps)
+			refused("links[2].url", help, rules, with(apps, "url", bad))
 		}
 
 		// Places.
 		at := func(places map[string]any) map[string]any { return ownLink("a", "places", places) }
-		refused("links[2].places", help, rules, at(map[string]any{}))
-		refused("links[2].places", help, rules, ownLink("a", "places", nil))
-		refused("links[2].places", help, rules, at(map[string]any{"footer": "label"}))
-		refused("links[2].places", help, rules, at(map[string]any{"menu": "big"}))
-		refused("links[2].places", help, rules, at(map[string]any{"menu": ""}))
+		refused("links[3].places", help, rules, apps, at(map[string]any{}))
+		refused("links[3].places", help, rules, apps, ownLink("a", "places", nil))
+		refused("links[3].places", help, rules, apps, at(map[string]any{"footer": "label"}))
+		refused("links[3].places", help, rules, apps, at(map[string]any{"menu": "big"}))
+		refused("links[3].places", help, rules, apps, at(map[string]any{"menu": ""}))
 		for _, p := range []string{"menu", "about"} {
-			refused("links[2].places", help, rules, at(map[string]any{p: "icon"}))
-			refused("links[1].places", help, with(rules, "places", map[string]any{p: "icon"}))
+			refused("links[3].places", help, rules, apps, at(map[string]any{p: "icon"}))
+			refused("links[1].places", help, with(rules, "places", map[string]any{p: "icon"}), apps)
 		}
-		refused("links[2].places", help, rules, at(map[string]any{"sidebar": "label"}))
-		refused("links[2].places", help, rules, at(map[string]any{"help": "label"}))
+		refused("links[3].places", help, rules, apps, at(map[string]any{"sidebar": "label"}))
+		refused("links[3].places", help, rules, apps, at(map[string]any{"help": "label"}))
 		// The first that is wrong is named.
-		refused("links[2].url", help, rules, ownLink("a", "url", "x", "places", map[string]any{}), ownLink(""))
+		refused("links[3].url", help, rules, apps, ownLink("a", "url", "x", "places", map[string]any{}), ownLink(""))
 
-		if rev2, now := linkDoc(t, root); rev2 != rev || len(now) != 2 {
+		if rev2, now := linkDoc(t, root); rev2 != rev || len(now) != 3 {
 			t.Fatal("something was stored", rev2, now)
 		}
 		// A request body is at most 64 KiB.
@@ -208,6 +214,7 @@ func TestTheSitesLinksAreSaidWhereTheyAre(t *testing.T) {
 		list := []any{
 			with(two[0], "url", "mailto:help@example.test", "on", false),
 			with(two[1], "url", "https://example.test/rules?v=2", "on", false),
+			with(two[2], "url", "https://example.test/download/", "on", false),
 		}
 		// Every place with every look it has.
 		places := []struct{ place, look string }{
@@ -229,26 +236,45 @@ func TestTheSitesLinksAreSaidWhereTheyAre(t *testing.T) {
 			l := v.(map[string]any)
 			id := l["id"].(string)
 			ids = append(ids, id)
-			if i < 2 && l["on"] != true {
+			if i < 3 && l["on"] != true {
 				t.Fatal("a built-in link is always on", l)
 			}
-			if i >= 2 && len(id) != 10 {
+			if i >= 3 && len(id) != 10 {
 				t.Fatal("no id made", l)
 			}
 		}
-		if n := stored[2].(map[string]any)["names"].(map[string]any); n["en-US"] != "own0" {
+		if n := stored[3].(map[string]any)["names"].(map[string]any); n["en-US"] != "own0" {
 			t.Fatal("names are trimmed", n)
 		}
 		sameList(t, said(t, anon.do("GET", "/api/auth/providers", nil)),
-			`help {"signIn":"icon"}`, `rules {}`,
-			ids[5]+` {"signIn":"label"}`, ids[6]+` {"signIn":"icon"}`, ids[7]+` {"shared":"label"}`, ids[8]+` {"shared":"icon"}`,
-			ids[9]+` {"shared":"icon","signIn":"icon"}`)
+			`help {"signIn":"icon"}`, `rules {}`, `apps {"signIn":"icon"}`,
+			ids[6]+` {"signIn":"label"}`, ids[7]+` {"signIn":"icon"}`, ids[8]+` {"shared":"label"}`, ids[9]+` {"shared":"icon"}`,
+			ids[10]+` {"shared":"icon","signIn":"icon"}`)
 		app := []string{
-			`help {"menu":"label","sidebar":"icon"}`, `rules {"about":"label","menu":"label"}`,
-			ids[2] + ` {"menu":"label"}`, ids[3] + ` {"sidebar":"icon"}`, ids[4] + ` {"about":"label"}`,
-			ids[9] + ` {"about":"label","menu":"label","sidebar":"icon"}`,
+			`help {"menu":"label","sidebar":"icon"}`, `rules {"about":"label","menu":"label"}`, `apps {"menu":"label"}`,
+			ids[3] + ` {"menu":"label"}`, ids[4] + ` {"sidebar":"icon"}`, ids[5] + ` {"about":"label"}`,
+			ids[10] + ` {"about":"label","menu":"label","sidebar":"icon"}`,
 		}
 		sameList(t, said(t, root.do("GET", "/api/settings", nil)), app...)
+
+		// The apps' link is said to nobody without an address, nor to a reader who has none of its places.
+		for _, hidden := range []map[string]any{
+			with(stored[2], "url", ""),
+			with(stored[2], "places", map[string]any{}),
+		} {
+			next := slices.Clone(stored)
+			next[2] = hidden
+			now, _ := linkDoc(t, root)
+			putLinks(root, now, next...).want(t, 200, "")
+			for _, got := range append(said(t, anon.do("GET", "/api/auth/providers", nil)), said(t, root.do("GET", "/api/settings", nil))...) {
+				if strings.HasPrefix(got, "apps ") {
+					t.Fatal(got)
+				}
+			}
+		}
+		now, _ := linkDoc(t, root)
+		r = putLinks(root, now, stored...).want(t, 200, "")
+		rev = r.body["rev"].(float64) - 1
 
 		// A built-in one saved with no places keeps none; a link without the field has none.
 		bare := with(stored[0])
@@ -298,15 +324,15 @@ func TestWhoChangesTheSitesLinksAndWhatTheLogSays(t *testing.T) {
 		}
 		added := ownLink("Status", "url", "https://status.example.test:8443/private/path?key=topsecret#frag")
 		desk := ownLink("", "names", map[string]any{"zh-CN": "服务台", "en-US": ""}, "url", "mailto:desk@mail.example.test")
-		r := putLinks(f.root, rev, two[0], two[1], added, desk).want(t, 200, "")
+		r := putLinks(f.root, rev, two[0], two[1], two[2], added, desk).want(t, 200, "")
 		for _, c := range []*client{f.root, f.admB} {
 			got := c.do("GET", "/api/settings", nil, "If-None-Match", tags[c]).want(t, 200, "")
 			if !strings.Contains(got.raw, "topsecret") {
 				t.Fatal(got.raw)
 			}
 		}
-		four := r.body["links"].([]any)
-		putLinks(f.root, rev+1, four[1], with(four[0], "url", "https://help.example.test/secretpath?q=1"), four[2]).want(t, 200, "")
+		five := r.body["links"].([]any)
+		putLinks(f.root, rev+1, five[1], with(five[0], "url", "https://help.example.test/secretpath?q=1"), five[2], five[3]).want(t, 200, "")
 
 		log := f.root.do("GET", "/api/admin/audit?kind=links_changed", nil).want(t, 200, "")
 		items := log.body["items"].([]any)
@@ -369,7 +395,7 @@ func TestTwoWritersOfTheSitesLinks(t *testing.T) {
 			if cur == nil || cur["rev"] != rev+1 || cur["max"] != 20.0 || len(cur["links"].([]any)) != len(links)+1 {
 				t.Fatal(lost.raw)
 			}
-			if _, now := linkDoc(t, root); len(now) != 3+round {
+			if _, now := linkDoc(t, root); len(now) != 4+round {
 				t.Fatal(now)
 			}
 		}

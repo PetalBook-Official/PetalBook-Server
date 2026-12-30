@@ -166,6 +166,21 @@ func (s *Service) AppRefused(ctx context.Context, tenant, platform string) bool 
 	return !slices.Contains(l, "*") && !slices.Contains(l, platform)
 }
 
+// LowestAppVersion is the lowest version of a platform's app the site talks to, "" for any.
+// What cannot be read refuses nobody.
+func (s *Service) LowestAppVersion(ctx context.Context, platform string) string {
+	set := s.settings.Load()
+	if set == nil || !slices.Contains(settings.AppPlatforms, platform) {
+		return ""
+	}
+	e, err := set.Get(ctx, "", settings.AppsMinVersion+platform)
+	if err != nil {
+		return ""
+	}
+	v, _ := e.Value.(string)
+	return v
+}
+
 // AppLifetimes is how long a sign-in may go unused and last in all (0: without end) by
 // the tenant's rules ("" for the site's).
 func (s *Service) AppLifetimes(ctx context.Context, tenant string) (idle, max time.Duration) {

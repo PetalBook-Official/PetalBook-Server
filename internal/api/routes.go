@@ -800,7 +800,12 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		panic("api: route " + rt.method + " " + rt.pattern + " does not say which feature it belongs to (on) or that it belongs to none (always)")
 	}
 	viewable := viewableRoutes[rt.method+" "+rt.pattern]
+	forOld := oldAppRoutes[rt.method+" "+rt.pattern]
 	return func(w http.ResponseWriter, r *http.Request) {
+		// An app that is too old is told so before anything of the request counts (appversion.go).
+		if !forOld && s.tooOld(w, r) {
+			return
+		}
 		// A view as a person reads, through the viewable routes only; every
 		// other route refuses it before anything else (viewas.go).
 		// Every WebAuthn ceremony happens on the app's host, where the passkeys were made (5.14).

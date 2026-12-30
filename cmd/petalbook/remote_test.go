@@ -80,6 +80,7 @@ func TestRemoteSpaceEndToEnd(t *testing.T) {
 	remote := filepath.Join(tempDir(t), "remote.git")
 	os.MkdirAll(remote, 0o755)
 	rgit(t, remote, "init", "--bare", "-q", "-b", "main")
+	rgit(t, remote, "config", "uploadpack.allowFilter", "true") // a host that sends contents on demand
 	cfg := serveConfig{data: data, committer: "Svc <svc@example.test>", commitIdle: time.Hour, commitMax: time.Hour,
 		pullInterval: 100 * time.Millisecond, remoteHosts: []string{"*"}, remoteUnsafe: true, remoteTimeout: 30 * time.Second}
 	srv := start(t, cfg)

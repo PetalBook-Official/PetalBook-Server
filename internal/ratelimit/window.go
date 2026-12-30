@@ -32,6 +32,7 @@ type Window struct {
 	sk      *sketch // what keys with no entry spent (Open, Overflow); nil until first full
 	skWidth int     // cells a sketch row; 0 is sketchWidth (tests make it small)
 	now     Clock
+	tidy    tidy
 }
 
 // NewWindow makes a table of at most maxKeys keys with windows of the given
@@ -243,7 +244,27 @@ func (w *Window) add(key string, now time.Time) *entry {
 	w.m[key] = e
 	w.age.push(e)
 	w.free.push(e)
+	plan(w, &w.tidy)
 	return e
+}
+
+// forget drops up to n keys whose window is over. The windows of a table are of
+// one length, so they end in the order they began.
+func (w *Window) forget(n int) forgot {
+	now := w.now()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for ; n > 0; n-- {
+		h := w.age.head
+		if h == nil || now.Sub(h.start) < w.window {
+			break
+		}
+		w.drop(h)
+	}
+	if len(w.m) == 0 {
+		w.m = map[string]*entry{} // a map does not shrink
+	}
+	return w.tidy.after(n == 0, len(w.m))
 }
 
 func (w *Window) hold(e *entry) {

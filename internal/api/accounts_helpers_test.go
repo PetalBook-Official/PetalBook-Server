@@ -290,6 +290,13 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { mgr.Close() })
+	// Bare repositories on disk and most fakes do not filter, which the default of storage.partial.unsupported
+	// refuses (partial_policy_test.go): a server that follows them allows complete copies.
+	if sopt.RemotePolicy.AllowUnsafe {
+		if _, err := settings.Of(st).SetSite(ctx, settings.StoragePartialUnsupported, settings.Change{HasValue: true, Value: "allow"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	trusted, err := auth.ParseTrustedProxies(o.proxies)
 	if err != nil {
 		t.Fatal(err)

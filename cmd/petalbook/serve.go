@@ -43,6 +43,7 @@ import (
 	"petalbook.app/server/internal/ipplaces"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/push"
+	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/secrets"
 	"petalbook.app/server/internal/settings"
@@ -483,6 +484,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	if err != nil {
 		return err
 	}
+	ratelimit.ForgetIdle()
 	if c.maxRebuilds > 0 {
 		index.SetBigSyncLimit(c.maxRebuilds)
 	}
