@@ -59,19 +59,78 @@ func (c *handClock) add(d time.Duration) {
 }
 func (*handClock) NewTimer(d time.Duration) todos.Timer { return todos.RealClock{}.NewTimer(d) }
 
-// counting is a service that takes everything, and counts it by address.
+// counting are the services: they take everything and count it by address, unless a host fails or hangs.
 type counting struct {
 	mu  sync.Mutex
 	got map[string]int
+	// fails are the hosts that answer 503, hangs those that answer only when their channel is closed.
+	fails map[string]bool
+	hangs map[string]chan struct{}
+	// now is how many requests are on their way, most the highest that was.
+	now, most int
 }
 
 func (c *counting) RoundTrip(r *http.Request) (*http.Response, error) {
 	_, _ = io.Copy(io.Discard, r.Body)
 	c.mu.Lock()
-	c.got[r.URL.String()]++
+	hang := c.hangs[r.URL.Host]
+	c.now++
+	c.most = max(c.most, c.now)
 	c.mu.Unlock()
-	return &http.Response{StatusCode: 201, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+	if hang != nil {
+		<-hang
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now--
+	status := 201
+	if c.fails[r.URL.Host] {
+		status = 503
+	} else {
+		c.got[r.URL.String()]++
+	}
+	return &http.Response{StatusCode: status, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
 }
+
+// hang has the host answer nothing until the func it returns is called.
+func (c *counting) hang(host string) func() {
+	free := make(chan struct{})
+	c.mu.Lock()
+	c.hangs = map[string]chan struct{}{host: free}
+	c.mu.Unlock()
+	return sync.OnceFunc(func() {
+		c.mu.Lock()
+		c.hangs = nil
+		c.mu.Unlock()
+		close(free)
+	})
+}
+
+func (c *counting) count(prefix string) (n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for u, k := range c.got {
+		if strings.HasPrefix(u, prefix) {
+			n += k
+		}
+	}
+	return n
+}
+
+func until(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(15 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal(what)
+		}
+	}
+}
+
+const (
+	appleHost   = "https://web.push.apple.com/"
+	googleHost  = "https://fcm.googleapis.com/fcm/send/"
+	mozillaHost = "https://updates.push.services.mozilla.com/wpush/v2/"
+)
 
 func must(t *testing.T, err error) {
 	t.Helper()
@@ -83,7 +142,7 @@ func must(t *testing.T, err error) {
 const announced = "an_1"
 
 // crowded is a sender with short queues that nobody empties yet, and browsers to reach.
-func crowded(t *testing.T, st *store.Store, people, room int) (*Service, *handClock, *counting) {
+func crowded(t *testing.T, st *store.Store, people, room int, hosts ...string) (*Service, *handClock, *counting) {
 	t.Helper()
 	ctx, q := context.Background(), st.Q()
 	clock, service := &handClock{t: time.Now().Truncate(time.Second)}, &counting{got: map[string]int{}}
@@ -99,7 +158,7 @@ func crowded(t *testing.T, st *store.Store, people, room int) (*Service, *handCl
 		id := fmt.Sprintf("u%03d", i)
 		must(t, store.InsertUser(ctx, q, store.User{ID: id, Username: id, Name: id, Role: "member", Created: now.Add(-time.Hour)}))
 		must(t, store.InsertSession(ctx, q, store.Session{ID: "s-" + id, UserID: id, Created: now, LastUsed: now}))
-		must(t, s.Register(ctx, store.PushTarget{UserID: id, SessionID: "s-" + id, Kind: store.PushWeb, Address: "https://web.push.apple.com/" + id}, key.PublicKey().Bytes(), make([]byte, 16)))
+		must(t, s.Register(ctx, store.PushTarget{UserID: id, SessionID: "s-" + id, Kind: store.PushWeb, Address: append(hosts, appleHost)[i%max(len(hosts), 1)] + id}, key.PublicKey().Bytes(), make([]byte, 16)))
 	}
 	a := store.Announcement{ID: announced, State: store.AnnouncementDraft, Kind: store.AnnouncementUrgent, Color: "red", Audience: "all", BarDays: 7, Lang: "en-US",
 		Rev: 1, MadeBy: "u000", Created: now, Updated: now, Published: now, Conditions: "{}", Texts: map[string]store.AnnouncementText{"en-US": {Title: "T", Body: "B"}}}
@@ -111,6 +170,141 @@ func crowded(t *testing.T, st *store.Store, people, room int) (*Service, *handCl
 	return s, clock, service
 }
 
+// notifyAll tells everybody of one notice; those whose number is not of the host are left out.
+func notifyAll(t *testing.T, st *store.Store, people, hosts, host int, now time.Time) {
+	t.Helper()
+	for i := host; i < people; i += hosts {
+		must(t, store.NotifyUser(context.Background(), st.Q(), fmt.Sprintf("u%03d", i), store.NotifyPasswordSet, "x", map[string]any{}, now))
+	}
+}
+
+func TestAnAnnouncementReachesTheOthersWhileAServiceHangs(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		const people, each = 120, 40
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		s, clock, service := crowded(t, st, people, 40, mozillaHost, appleHost, googleHost)
+		free := service.hang("updates.push.services.mozilla.com")
+		defer free()
+		s.Start(ctx)
+		notifyAll(t, st, people, 3, 0, clock.Now())
+		clock.add(store.PushWait)
+		must(t, s.Pass(ctx))
+		must(t, s.Announce(ctx, announced))
+		must(t, s.Pass(ctx))
+		until(t, "Mozilla's service hangs, and the announcement does not reach the others", func() bool {
+			return service.count(appleHost) == each && service.count(googleHost) == each
+		})
+		// Nor does it fill what is left of the queue: a notice of one person has room.
+		for range 3 {
+			clock.add(2 * time.Second)
+			must(t, s.Pass(ctx))
+		}
+		if n := service.count(mozillaHost); n != 0 {
+			t.Errorf("%d reached a service that hangs", n)
+		}
+		free()
+		for range 20 {
+			s.Wait()
+			clock.add(time.Minute)
+			must(t, s.Pass(ctx))
+		}
+		s.Wait()
+		for u, n := range service.got {
+			want := 1
+			if strings.HasPrefix(u, mozillaHost) {
+				want = 2 // the notice and the announcement
+			}
+			if n != want {
+				t.Errorf("%s was told %d times, want %d", u, n, want)
+			}
+		}
+		if len(service.got) != people {
+			t.Errorf("%d of %d people were told", len(service.got), people)
+		}
+	})
+}
+
+func TestWhatAnAnnouncementDoesNotReachInTimeIsCounted(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		// More than one step of the walk, a third for each service; nobody empties a queue.
+		const people = 3 * (walkStep/2 + 10)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		s, clock, service := crowded(t, st, people, 40, mozillaHost, appleHost, googleHost)
+		must(t, s.Announce(ctx, announced))
+		must(t, s.Pass(ctx))
+		clock.add(MaxAge + time.Minute)
+		s.Start(ctx)
+		for range 10 {
+			must(t, s.Pass(ctx))
+			s.Wait()
+			clock.add(time.Minute)
+		}
+		if len(service.got) != 0 || s.Missed() != people {
+			t.Errorf("%d told a day late, %d of %d counted", len(service.got), s.Missed(), people)
+		}
+		if v, err := s.Settings(ctx); err != nil || v.Missed != people {
+			t.Errorf("the administration is told of %d: %v", v.Missed, err)
+		}
+		s.mu.Lock()
+		if len(s.behind) != 0 {
+			t.Errorf("still kept: %v", s.behind)
+		}
+		s.mu.Unlock()
+	})
+}
+
+func TestAServiceThatFailsForMinutesIsAskedByOne(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		const people = 20
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		s, clock, service := crowded(t, st, people, 40)
+		service.fails = map[string]bool{"web.push.apple.com": true}
+		s.Start(ctx)
+		notifyAll(t, st, people, people, 0, clock.Now())
+		for range 12 {
+			clock.add(time.Minute)
+			must(t, s.Pass(ctx))
+			s.Wait()
+		}
+		service.mu.Lock()
+		service.fails, service.most = nil, 0
+		service.mu.Unlock()
+		free := service.hang("web.push.apple.com")
+		defer free()
+		notifyAll(t, st, people, 1, 0, clock.Now())
+		clock.add(store.PushWait)
+		must(t, s.Pass(ctx))
+		time.Sleep(300 * time.Millisecond)
+		service.mu.Lock()
+		if service.most != 1 {
+			t.Errorf("%d ask a service that has failed for minutes", service.most)
+		}
+		service.mu.Unlock()
+		free()
+		s.Wait()
+		if n := service.count(appleHost); n < people {
+			t.Errorf("%d of %d arrived when it answered again", n, people)
+		}
+		// It answers: all ask it again.
+		free = service.hang("web.push.apple.com")
+		defer free()
+		notifyAll(t, st, people, 1, 0, clock.Now())
+		clock.add(store.PushWait)
+		must(t, s.Pass(ctx))
+		until(t, "not all workers ask it again", func() bool {
+			service.mu.Lock()
+			defer service.mu.Unlock()
+			return service.now == workers
+		})
+	})
+}
+
 func TestAnAnnouncementWaitsForAFullQueueAndMissesNobody(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -120,18 +314,10 @@ func TestAnAnnouncementWaitsForAFullQueueAndMissesNobody(t *testing.T) {
 		s, clock, service := crowded(t, st, people, 40)
 		must(t, s.Announce(ctx, announced))
 		must(t, s.Pass(ctx))
-		_, first, err := store.PushingAnnouncement(ctx, st.Q())
-		must(t, err)
-		if first == "" {
-			t.Fatal("the walk did not start")
-		}
-		// Nobody empties the queue: the walk stands still.
+		// Nobody empties the queue: it takes no more than has room beside the notices of single people.
 		for range 3 {
 			clock.add(2 * time.Second)
 			must(t, s.Pass(ctx))
-		}
-		if _, at, err := store.PushingAnnouncement(ctx, st.Q()); err != nil || at != first {
-			t.Errorf("the walk went on to %q from %q: %v", at, first, err)
 		}
 		s.Start(ctx)
 		s.Wait()

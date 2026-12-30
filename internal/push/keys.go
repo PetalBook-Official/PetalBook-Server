@@ -305,6 +305,7 @@ type View struct {
 	FCM         *FCMView         `json:"fcm"`
 	Web         WebView          `json:"webpush"`
 	Devices     map[string]int64 `json:"devices"`
+	Missed      int64            `json:"missed"`
 }
 
 // Settings is what is set up, without any key, and how many devices there are of each kind.
@@ -313,7 +314,7 @@ func (s *Service) Settings(ctx context.Context) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	out := View{Web: WebView{c.web.public}, Devices: map[string]int64{store.PushAPNs: 0, store.PushAPNsSandbox: 0, store.PushFCM: 0, store.PushWeb: 0}}
+	out := View{Web: WebView{c.web.public}, Missed: s.Missed(), Devices: map[string]int64{store.PushAPNs: 0, store.PushAPNsSandbox: 0, store.PushFCM: 0, store.PushWeb: 0}}
 	apple := func(k *apnsKey) *APNsView {
 		if k == nil {
 			return nil

@@ -60,6 +60,10 @@ const (
 	// decided again.
 	freshFor = 2 * time.Second
 	maxKeys  = 100000
+	// downAfter is how long a service fails in a row before only one asks it, until it answers.
+	downAfter = 3 * time.Minute
+	// behindWait is how often the room for those behind is looked at while there is none.
+	behindWait = 5 * time.Second
 )
 
 // retryAfter are the waits after the first tries; then every hour.
@@ -109,6 +113,7 @@ type Service struct {
 
 	sender sender
 	queues map[string]chan *job
+	hosts  map[string]*host
 	// inflight counts the messages queued or on their way, for tests (Wait).
 	inflight sync.WaitGroup
 
@@ -123,15 +128,27 @@ type Service struct {
 	readBy map[string]time.Time
 	items  func(context.Context) ([]*announce.Item, error)
 	walkAt time.Time
-	// paused says that the walk of an announcement waits for a queue.
-	paused bool
-	conf   *conf
+	// behind are the services an announcement has not reached all of: the walk goes on
+	// without them, and they have their own once there is room (catchUp), at behindAt.
+	behind   map[behind]string
+	behindAt time.Time
+	conf     *conf
+
+	// missed counts the addresses given up as an announcement became too old, since the start.
+	missed atomic.Int64
 }
+
+// behind is an announcement and the queue of a service; what is kept for it is the last
+// address that was seen, "" for the beginning.
+type behind struct{ announcement, queue string }
+
+// Missed is how many addresses urgent announcements did not reach in time since the start.
+func (s *Service) Missed() int64 { return s.missed.Load() }
 
 // New makes a Service; Run starts it.
 func New(cfg Config) *Service {
 	s := &Service{cfg: cfg, clock: cfg.Clock, log: cfg.Log, wake: make(chan struct{}, 1), queues: map[string]chan *job{},
-		retries: map[string]*retry{}, readBy: map[string]time.Time{}}
+		retries: map[string]*retry{}, readBy: map[string]time.Time{}, behind: map[behind]string{}, hosts: map[string]*host{}}
 	if s.clock == nil {
 		s.clock = todos.RealClock{}
 	}
@@ -143,7 +160,7 @@ func New(cfg Config) *Service {
 	s.perHour = ratelimit.NewWindow(maxKeys, time.Hour, ratelimit.KeepLive, ratelimit.Clock(s.clock.Now))
 	s.reads = ratelimit.NewWindow(maxKeys, time.Hour, ratelimit.KeepLive, ratelimit.Clock(s.clock.Now))
 	for _, name := range queueNames() {
-		s.queues[name] = make(chan *job, queueLen)
+		s.queues[name], s.hosts[name] = make(chan *job, queueLen), &host{}
 	}
 	cfg.Store.OnPushDue(s.Wake)
 	return s
@@ -205,9 +222,9 @@ func (s *Service) Announce(ctx context.Context, id string) error {
 
 // Start starts the workers that send; they end with ctx.
 func (s *Service) Start(ctx context.Context) {
-	for _, q := range s.queues {
+	for name, q := range s.queues {
 		for range workers {
-			go s.work(ctx, q)
+			go s.work(ctx, q, s.hosts[name])
 		}
 	}
 }
@@ -274,6 +291,9 @@ func (s *Service) next(ctx context.Context, now time.Time) (time.Time, error) {
 	}
 	for _, t := range s.readBy {
 		sooner(t)
+	}
+	if len(s.behind) > 0 {
+		sooner(s.behindAt)
 	}
 	walk, walks := s.walkAt, s.items != nil
 	s.mu.Unlock()

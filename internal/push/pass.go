@@ -382,24 +382,28 @@ func (s *Service) more(ctx context.Context, p *person, t reader, until time.Time
 	return s.seal(ctx, t, c, "more", "group:"+string(corepush.Results), until)
 }
 
-// urgent is the live urgent announcement with the id, or nil when it is none any more or too old.
-func (s *Service) urgent(ctx context.Context, id string) (*announce.Item, error) {
+// urgent is the live urgent announcement with the id, or nil when it is none any more, or
+// (old) was sent too long ago.
+func (s *Service) urgent(ctx context.Context, id string) (item *announce.Item, old bool, err error) {
 	s.mu.Lock()
 	items := s.items
 	s.mu.Unlock()
 	if items == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	l, err := items(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, it := range l {
-		if it.ID == id && it.Kind == store.AnnouncementUrgent && s.clock.Now().Sub(it.Published) <= MaxAge {
-			return it, nil
+		if it.ID == id && it.Kind == store.AnnouncementUrgent {
+			if s.clock.Now().Sub(it.Published) > MaxAge {
+				return nil, true, nil
+			}
+			return it, false, nil
 		}
 	}
-	return nil, nil
+	return nil, false, nil
 }
 
 // announcement decides what an address is told of an announcement, as both are now.
@@ -408,7 +412,10 @@ func (s *Service) announcement(id string) maker {
 		if !p.choice.On(corepush.Announcements) {
 			return nil, nil
 		}
-		item, err := s.urgent(ctx, id)
+		item, old, err := s.urgent(ctx, id)
+		if old {
+			s.miss(id, queueOf(t.PushTarget), 1)
+		}
 		if item == nil || err != nil {
 			return nil, err
 		}

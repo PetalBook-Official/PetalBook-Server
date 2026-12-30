@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"sync"
 	"time"
 
 	"petalbook.app/server/internal/store"
@@ -85,22 +86,60 @@ func (s *Service) enqueue(j *job) {
 
 // filling says whether a queue is half full: then what goes to many waits, so that the
 // notices of single people still find room.
-func (s *Service) filling() (string, bool) {
-	for name, q := range s.queues {
-		if len(q) > cap(q)/2 {
-			return name, true
-		}
-	}
-	return "", false
+func (s *Service) filling(name string) bool {
+	q := s.queues[name]
+	return len(q) > cap(q)/2
 }
 
-func (s *Service) work(ctx context.Context, q chan *job) {
+// host is how a service answered lately.
+type host struct {
+	mu sync.Mutex
+	// failing is since when it only fails; zero when it answered.
+	failing time.Time
+	// one is held by who asks it while it is down.
+	one sync.Mutex
+}
+
+func (h *host) down(now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.failing.IsZero() && now.Sub(h.failing) >= downAfter
+}
+
+// turn waits until the caller may ask, and returns what to call after it did.
+func (h *host) turn(now func() time.Time) func() {
+	if !h.down(now()) {
+		return func() {}
+	}
+	h.one.Lock()
+	if !h.down(now()) {
+		h.one.Unlock()
+		return func() {}
+	}
+	return h.one.Unlock
+}
+
+// answered notes an answer: none and an error of the service itself are failures.
+func (h *host) answered(r result, now time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case r.status != 0 && r.status < 500:
+		h.failing = time.Time{}
+	case r.outcome == later && r.reason != "database" && h.failing.IsZero():
+		h.failing = now
+	}
+}
+
+func (s *Service) work(ctx context.Context, q chan *job, h *host) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case j := <-q:
+			over := h.turn(s.clock.Now)
 			s.deliver(ctx, j)
+			over()
 			s.inflight.Done()
 		}
 	}
@@ -133,6 +172,7 @@ func (s *Service) deliver(ctx context.Context, j *job) {
 		}
 	}
 	r := s.send(ctx, j.to, *j.m)
+	s.hosts[queueOf(j.to)].answered(r, s.clock.Now())
 	if r.outcome == gone {
 		if err := store.DeletePushTarget(ctx, q, j.to.ID); err != nil {
 			s.log.Warn("push: could not forget a dead address", "error", err)
@@ -359,36 +399,46 @@ func (s *Service) readUntil(ids []string, until time.Time) maker {
 }
 
 // walk hands a live urgent announcement to the next addresses, at most walkStep a second,
-// and waits while a queue fills. There is no row for each person: who it is for is decided
-// address by address, when the message leaves.
+// but for those of a service whose queue fills (catchUp). There is no row for each person:
+// who it is for is decided address by address, when the message leaves.
 func (s *Service) walk(ctx context.Context, now time.Time) error {
 	s.mu.Lock()
 	walks, walkAt := s.items != nil, s.walkAt
 	s.mu.Unlock()
-	if !walks || now.Before(walkAt) {
+	if !walks {
 		return nil
 	}
-	q := s.cfg.Store.Q()
-	id, after, err := store.PushingAnnouncement(ctx, q)
+	id, after, err := store.PushingAnnouncement(ctx, s.cfg.Store.Q())
 	if errors.Is(err, store.ErrNotFound) {
-		return nil
+		return s.catchUp(ctx, now, "")
 	}
 	if err != nil {
 		return err
 	}
-	name, wait := s.filling()
-	s.mu.Lock()
-	if wait && !s.paused {
-		s.log.Warn("push: an announcement waits, as a service is far behind", "queue", name, "announcement", id)
+	if !now.Before(walkAt) {
+		s.mu.Lock()
+		s.walkAt = now.Add(time.Second)
+		s.mu.Unlock()
+		err = s.step(ctx, id, after)
 	}
-	s.paused, s.walkAt = wait, now.Add(time.Second)
-	s.mu.Unlock()
-	if wait {
-		return nil
-	}
-	item, err := s.urgent(ctx, id)
+	return errors.Join(err, s.catchUp(ctx, now, id))
+}
+
+func (s *Service) step(ctx context.Context, id, after string) error {
+	q := s.cfg.Store.Q()
+	item, old, err := s.urgent(ctx, id)
 	if err != nil {
 		return err
+	}
+	if old {
+		// What is left is counted there.
+		s.mu.Lock()
+		for name := range s.queues {
+			if _, ok := s.behind[behind{id, name}]; !ok {
+				s.behind[behind{id, name}] = after
+			}
+		}
+		s.mu.Unlock()
 	}
 	targets, err := store.PushTargetsAfter(ctx, q, after, walkStep)
 	if err != nil {
@@ -403,8 +453,86 @@ func (s *Service) walk(ctx context.Context, now time.Time) error {
 	if err != nil || !ok {
 		return err
 	}
+	skip := map[string]bool{}
+	s.mu.Lock()
+	for name := range s.queues {
+		b := behind{id, name}
+		_, skip[name] = s.behind[b]
+		if !skip[name] && s.filling(name) {
+			skip[name], s.behind[b] = true, after
+			s.log.Warn("push: a service is far behind; it gets an announcement when it has room", "queue", name, "announcement", id)
+		}
+	}
+	s.mu.Unlock()
 	for _, t := range targets {
-		s.enqueue(&job{to: t, make: s.announcement(id)})
+		if !skip[queueOf(t)] {
+			s.enqueue(&job{to: t, make: s.announcement(id)})
+		}
 	}
 	return nil
+}
+
+// catchUp walks on for the services that are behind and have room again. walking is the
+// announcement whose walk is not over: it leaves out who is noted here until its end. What
+// is behind when the announcement is too old is counted and given up.
+func (s *Service) catchUp(ctx context.Context, now time.Time, walking string) (failed error) {
+	s.mu.Lock()
+	places := maps.Clone(s.behind)
+	if now.Before(s.behindAt) {
+		places = nil
+	}
+	s.mu.Unlock()
+	if len(places) == 0 {
+		return nil
+	}
+	wait := behindWait
+	for b, after := range places {
+		item, old, err := s.urgent(ctx, b.announcement)
+		if err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		if item != nil && s.filling(b.queue) {
+			continue
+		}
+		var targets []store.PushTarget
+		if item != nil || old {
+			if targets, err = store.PushTargetsAfter(ctx, s.cfg.Store.Q(), after, walkStep); err != nil {
+				failed = errors.Join(failed, err)
+				continue
+			}
+		}
+		wait = time.Second
+		s.mu.Lock()
+		if len(targets) > 0 {
+			s.behind[b] = targets[len(targets)-1].ID
+		}
+		if len(targets) < walkStep && b.announcement != walking {
+			delete(s.behind, b)
+		}
+		s.mu.Unlock()
+		missed := 0
+		for _, t := range targets {
+			switch {
+			case queueOf(t) != b.queue:
+			case old:
+				missed++
+			default:
+				s.enqueue(&job{to: t, make: s.announcement(b.announcement)})
+			}
+		}
+		s.miss(b.announcement, b.queue, missed)
+	}
+	s.mu.Lock()
+	s.behindAt = now.Add(wait)
+	s.mu.Unlock()
+	return failed
+}
+
+// miss counts the addresses that an announcement did not reach before it was too old.
+func (s *Service) miss(id, queue string, n int) {
+	if n > 0 {
+		s.missed.Add(int64(n))
+		s.log.Warn("push: an announcement is too old and is given up for some addresses", "queue", queue, "announcement", id, "addresses", n)
+	}
 }
