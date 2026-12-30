@@ -92,6 +92,9 @@ func (s *server) costGate(c *call, rt route) bool {
 		return true // a list, not a search
 	}
 	if wait, ok := s.costs[class].Take(c.self.User.ID); !ok {
+		if class == costUpload {
+			s.drainDrop(c, c.self.User.ID, max(s.opt.MaxUpload, s.opt.MaxImport))
+		}
 		s.tooOften(c, wait)
 		return false
 	}

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +53,12 @@ func TestCostlyRoutesHaveAnAllowanceOfEachPerson(t *testing.T) {
 		}
 		over(upload())
 		over(tm.owner.do("POST", base+"/import", "x", "Content-Type", "application/octet-stream"))
+		// The body is taken in, as a browser that is still sending does not see the answer.
+		rest := strings.NewReader(strings.Repeat("x", 3<<20))
+		over(tm.owner.do("POST", base+"/import", rest, "Content-Type", "application/octet-stream"))
+		if rest.Len() != 0 {
+			t.Fatalf("%d bytes were not read", rest.Len())
+		}
 	})
 }
 

@@ -42,7 +42,7 @@ func TestFailureCapByAddressIsCheckedBeforeThePassword(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		admin := a.setup("kazuha", pw)
-		admin.putSetting("signin.maxFailures", 3).want(t, 200, "")
+		admin.putSetting("signin.maxAddressFailures", 3).want(t, 200, "")
 		c := a.newClient("203.0.113.50")
 		for i := range 3 {
 			c.do("POST", "/api/login", bad(fmt.Sprintf("nobody%d", i))).want(t, 401, "")
@@ -67,6 +67,76 @@ func TestFailureCapByAddressIsCheckedBeforeThePassword(t *testing.T) {
 		if len(rows) != 1 { // the address, once per window; not per request
 			t.Fatalf("%d rate_limited rows: %v", len(rows), rows)
 		}
+	})
+}
+
+// Many people behind one address: their mistakes together do not reach the cap of one name, and it is one name's own
+// that does.
+func TestOneAddressHasRoomForTheMistakesOfMany(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		a.setup("kazuha", pw)
+		c := a.newClient("203.0.113.55")
+		for i := range 50 {
+			if i == 49 {
+				c.do("POST", "/api/login", good("kazuha")).want(t, 200, "")
+			}
+			c.do("POST", "/api/login", bad(fmt.Sprintf("somebody%d", i/9))).want(t, 401, "")
+		}
+		c.do("POST", "/api/login", good("kazuha")).want(t, 429, "rate_limited")
+
+		d := a.newClient("203.0.113.56")
+		for range 9 {
+			d.do("POST", "/api/login", bad("kazuha")).want(t, 401, "")
+		}
+		d.do("POST", "/api/login", bad("kazuha")).want(t, 429, "rate_limited")
+		// From there no more is tried against that name, right or wrong: others at the address, and the name elsewhere, go on.
+		ops := auth.HashOps(a.auth)
+		d.do("POST", "/api/login", good("kazuha")).want(t, 429, "rate_limited")
+		if auth.HashOps(a.auth) != ops {
+			t.Fatal("a password was hashed past the cap of the name at that address")
+		}
+		d.do("POST", "/api/login", bad("somebody")).want(t, 401, "")
+		a.newClient("203.0.113.57").do("POST", "/api/login", good("kazuha")).want(t, 200, "")
+		a.clock.Advance(15 * time.Minute)
+		d.do("POST", "/api/login", good("kazuha")).want(t, 200, "")
+	})
+}
+
+// A lock ends when it says, also inside the window of the failures.
+func TestALockShorterThanTheWindowEnds(t *testing.T) {
+	t.Parallel()
+	for _, scope := range []string{"ip_account", "account"} {
+		eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+			admin := a.setup("kazuha", pw)
+			admin.putSetting("signin.maxFailures", 3).want(t, 200, "")
+			admin.putSetting("signin.lockout.enabled", true).want(t, 200, "")
+			admin.putSetting("signin.lockout.minutes", 5).want(t, 200, "")
+			admin.putSetting("signin.lockout.scope", scope).want(t, 200, "")
+			c := a.newClient("203.0.113.81")
+			for range 3 {
+				c.do("POST", "/api/login", bad("kazuha"))
+			}
+			c.do("POST", "/api/login", good("kazuha")).want(t, 429, "rate_limited")
+			a.clock.Advance(5 * time.Minute)
+			c.do("POST", "/api/login", good("kazuha")).want(t, 200, "")
+		})
+	}
+}
+
+// A password an administrator sets is tried anew, also where the old one was got wrong too often.
+func TestATemporaryPasswordForgivesTheFailures(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		admin := a.setup("kazuha", pw)
+		a.addUser("tang", pw, "member")
+		c := a.newClient("203.0.113.82")
+		for range 10 {
+			c.do("POST", "/api/login", bad("tang"))
+		}
+		c.do("POST", "/api/login", good("tang")).want(t, 429, "rate_limited")
+		admin.do("POST", "/api/users/"+mustUserID(t, a, "tang")+"/password", map[string]any{"password": "a new one for tang"}).want(t, 204, "")
+		c.do("POST", "/api/login", map[string]any{"identifier": "tang", "password": "a new one for tang"}).want(t, 200, "")
 	})
 }
 
@@ -110,7 +180,7 @@ func TestRequestsPerMinuteAreSharedAndAudited(t *testing.T) {
 func TestTheLimitsFollowTheTrustedProxy(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{proxies: []string{"10.0.0.0/8"}}, func(t *testing.T, a *acc) {
-		a.setup("kazuha", pw)
+		a.setup("kazuha", pw).putSetting("signin.maxAddressFailures", 10).want(t, 200, "")
 		viaProxy := func(client string) *client {
 			c := a.newClient("10.0.0.2")
 			c.headers["X-Forwarded-For"] = client
@@ -124,7 +194,7 @@ func TestTheLimitsFollowTheTrustedProxy(t *testing.T) {
 	})
 	// A peer that is not a trusted proxy cannot pick its own address.
 	eachAccounts(t, accOpts{proxies: []string{"10.0.0.0/8"}}, func(t *testing.T, a *acc) {
-		a.setup("kazuha", pw)
+		a.setup("kazuha", pw).putSetting("signin.maxAddressFailures", 10).want(t, 200, "")
 		for i := range 10 {
 			c := a.newClient("203.0.113.9")
 			c.headers["X-Forwarded-For"] = fmt.Sprintf("198.51.100.%d", i)
@@ -140,14 +210,14 @@ func TestWrongSetupAndInviteTokensCountAgainstTheAddress(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		c := a.newClient("203.0.113.60")
-		for range 10 {
+		for range 50 {
 			c.do("POST", "/api/setup", map[string]any{"token": "guess", "username": "x1", "password": pw}).want(t, 403, "")
 		}
 		c.do("POST", "/api/setup", map[string]any{"token": a.auth.SetupToken(), "username": "kazuha", "password": pw}).want(t, 429, "rate_limited")
 		d := a.newClient("203.0.113.61")
 		d.do("POST", "/api/setup", map[string]any{"token": a.auth.SetupToken(), "username": "kazuha", "password": pw}).want(t, 201, "")
 		e := a.newClient("203.0.113.62")
-		for range 10 {
+		for range 50 {
 			e.do("POST", "/api/invites/check", map[string]any{"token": "guess"}).want(t, 404, "")
 		}
 		e.do("POST", "/api/invites/check", map[string]any{"token": "guess"}).want(t, 429, "rate_limited")
@@ -163,7 +233,7 @@ func TestABurstOfWrongPasswordsGetsOnlyItsAllowance(t *testing.T) {
 		c.HashConcurrency = 1
 	}}
 	eachAccounts(t, o, func(t *testing.T, a *acc) {
-		a.setup("kazuha", pw)
+		a.setup("kazuha", pw).putSetting("signin.maxAddressFailures", 10).want(t, 200, "")
 		const n = 60
 		run := func(mk func(i int) (string, map[string]any)) map[int]int {
 			codes := make([]int, n)
@@ -198,6 +268,14 @@ func TestABurstOfWrongPasswordsGetsOnlyItsAllowance(t *testing.T) {
 		if h := auth.HashOps(a.auth) - ops; h != 10 {
 			t.Fatalf("%d hashes for ten attempts", h)
 		}
+		// One username from one address: its own cap holds in a burst too, below the address's.
+		a.clock.Advance(time.Hour)
+		a.setSetting(t, "signin.maxAddressFailures", 50)
+		ops = auth.HashOps(a.auth)
+		run(func(i int) (string, map[string]any) { return "198.51.100.98", bad("kazuha") })
+		if h := auth.HashOps(a.auth) - ops; h != 10 {
+			t.Fatalf("%d hashes for ten attempts at one name", h)
+		}
 		// A success gives its place back: it does not use up the allowance.
 		a.clock.Advance(time.Hour)
 		c := a.newClient("198.51.100.5")
@@ -216,6 +294,7 @@ func TestLockoutScopes(t *testing.T) {
 				admin := a.setup("kazuha", pw)
 				a.addUser("tang", pw, "member")
 				admin.putSetting("signin.maxFailures", 3).want(t, 200, "")
+				admin.putSetting("signin.maxAddressFailures", 3).want(t, 200, "")
 				admin.putSetting("signin.windowMinutes", 5).want(t, 200, "")
 				admin.putSetting("signin.lockout.enabled", true).want(t, 200, "")
 				admin.putSetting("signin.lockout.minutes", 30).want(t, 200, "")
@@ -338,14 +417,14 @@ func TestMadeUpFailuresDoNotFloodTheAuditLog(t *testing.T) {
 
 		// A locked address: each refusal is login_failed rate_limited, once a minute.
 		admin.putSetting("captcha.contexts", map[string]any{"login": map[string]any{"on": false}}).want(t, 200, "")
-		admin.putSetting("signin.maxFailures", 2).want(t, 200, "")
+		admin.putSetting("signin.maxAddressFailures", 2).want(t, 200, "")
 		admin.putSetting("signin.windowMinutes", 5).want(t, 200, "")
 		admin.putSetting("signin.lockout.enabled", true).want(t, 200, "")
 		admin.putSetting("signin.lockout.minutes", 30).want(t, 200, "")
 		admin.putSetting("signin.lockout.scope", "ip").want(t, 200, "")
 		l := a.newClient("203.0.113.102")
 		l.do("POST", "/api/login", bad("kazuha")).want(t, 401, "")
-		l.do("POST", "/api/login", bad("kazuha")).want(t, 429, "rate_limited")
+		l.do("POST", "/api/login", bad("kazuha")).want(t, 401, "") // and it locks the address
 		for range 4 {
 			l.do("POST", "/api/login", good("kazuha")).want(t, 429, "rate_limited")
 		}

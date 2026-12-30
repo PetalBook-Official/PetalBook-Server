@@ -328,21 +328,22 @@ const (
 
 	// The sign-in policy, the same for every tenant: the sign-in page comes
 	// before any tenant is known.
-	SigninMode           = "signin.mode" // dual, sso_first, sso_redirect or local_only
-	SigninSSOOnly        = "signin.ssoOnly"
-	SigninEmailCode      = "signin.emailCode"    // sign-in (and sign-up) by a code mailed to the address
-	SigninEmailFirst     = "signin.emailFirst"   // the sign-in page asks for the address first, then decides the next step
-	SigninPasskeyRoles   = "signin.passkeyRoles" // the roles that must hold a passkey: admin, member
-	SigninLockoutEnabled = "signin.lockout.enabled"
-	SigninLockoutMinutes = "signin.lockout.minutes"
-	SigninLockoutScope   = "signin.lockout.scope" // ip_account, ip or account
-	SigninPerMinute      = "signin.perMinute"
-	SigninMaxFailures    = "signin.maxFailures"
-	SigninWindowMinutes  = "signin.windowMinutes"
-	SessionsIdleDays     = "sessions.idleDays"
-	SessionsMaxDays      = "sessions.maxDays"
-	CaptchaProvider      = "captcha.provider" // image, turnstile, recaptcha or hcaptcha
-	CaptchaContexts      = "captcha.contexts" // {login, invite, setup, forgot, register: {on, when, failures}}
+	SigninMode               = "signin.mode" // dual, sso_first, sso_redirect or local_only
+	SigninSSOOnly            = "signin.ssoOnly"
+	SigninEmailCode          = "signin.emailCode"    // sign-in (and sign-up) by a code mailed to the address
+	SigninEmailFirst         = "signin.emailFirst"   // the sign-in page asks for the address first, then decides the next step
+	SigninPasskeyRoles       = "signin.passkeyRoles" // the roles that must hold a passkey: admin, member
+	SigninLockoutEnabled     = "signin.lockout.enabled"
+	SigninLockoutMinutes     = "signin.lockout.minutes"
+	SigninLockoutScope       = "signin.lockout.scope" // ip_account, ip or account
+	SigninPerMinute          = "signin.perMinute"
+	SigninMaxFailures        = "signin.maxFailures" // of what was typed, and of it with the address
+	SigninMaxAddressFailures = "signin.maxAddressFailures"
+	SigninWindowMinutes      = "signin.windowMinutes"
+	SessionsIdleDays         = "sessions.idleDays"
+	SessionsMaxDays          = "sessions.maxDays"
+	CaptchaProvider          = "captcha.provider" // image, turnstile, recaptcha or hcaptcha
+	CaptchaContexts          = "captcha.contexts" // {login, invite, setup, forgot, register: {on, when, failures}}
 
 	// The server's storage policy: the requirement of a remote, the limit
 	// on spaces that have none, the hosts a remote may be on, and the cache of
@@ -620,8 +621,10 @@ func baseDefinitions() []*Def {
 		{Key: SigninLockoutEnabled, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictHigher},
 		{Key: SigninLockoutMinutes, Kind: Limit, Layers: []Layer{Site}, Default: int64(15), Min: 1, Max: 10080, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictHigher},
 		{Key: SigninLockoutScope, Kind: Choice, Layers: []Layer{Site}, Default: "ip_account", Choices: []string{"ip_account", "ip", "account"}, Lower: Lower{Mode: Allow}, ServerWide: signinWhy},
-		{Key: SigninPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(10), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
+		{Key: SigninPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(60), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
 		{Key: SigninMaxFailures, Kind: Limit, Layers: []Layer{Site}, Default: int64(10), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
+		// Many people may share one address, so it has room for more of them than one name has.
+		{Key: SigninMaxAddressFailures, Kind: Limit, Layers: []Layer{Site}, Default: int64(50), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
 		{Key: SigninWindowMinutes, Kind: Limit, Layers: []Layer{Site}, Default: int64(15), Min: 1, Max: 10080, Lower: Lower{Mode: Allow}, ServerWide: signinWhy},
 		// The server's flags are the defaults (SetDefault). An organisation may
 		// shorten the lifetimes of its own people, never lengthen them.

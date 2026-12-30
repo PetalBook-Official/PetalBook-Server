@@ -90,7 +90,7 @@ type Config struct {
 	ServesHost     func(host string) bool
 	TrustedProxies []netip.Prefix
 	Password       PasswordParams // zero: DefaultPasswordParams
-	// HashConcurrency is how many password hashes may run at once (default 4).
+	// HashConcurrency is how many password hashes may run at once (0: half of the cores, 1 to 8).
 	HashConcurrency int
 	SessionIdle     time.Duration
 	SessionMax      time.Duration
@@ -181,6 +181,13 @@ type Service struct {
 	proxyUnnamed               sync.Once         // ClientAddr has warned
 	auditIP                    *ratelimit.Window // auditThrottled: one row per address, reason and minute
 	failIP, failUser, failPair *ratelimit.Lockout
+	// tryPair holds the passwords being tried for a name from an address, and those that were wrong (gatePair).
+	tryPair *ratelimit.Lockout
+	// trying counts the passwords being tried now, by address and by pair (a key of failIP or tryPair).
+	trying struct {
+		sync.Mutex
+		n map[string]int
+	}
 	// failTyped counts failed sign-ins by what was typed as failUser does, those with a mailed
 	// code too, for the captcha that asks after failures: a wrong code is no reason to lock a password.
 	failTyped *ratelimit.Lockout

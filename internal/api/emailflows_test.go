@@ -472,7 +472,7 @@ func TestForgotAndResetWrongTokensCountAsFailuresOfTheAddress(t *testing.T) {
 		srv := fakeMail(t)
 		root := a.setup("root", pw)
 		enableMail(t, root, srv)
-		root.putSetting("signin.maxFailures", 3).want(t, 200, "")
+		root.putSetting("signin.maxAddressFailures", 3).want(t, 200, "")
 		root.putSetting("signin.perMinute", 100).want(t, 200, "")
 		anon := a.newClient("198.51.100.9")
 		for i := 0; i < 3; i++ {

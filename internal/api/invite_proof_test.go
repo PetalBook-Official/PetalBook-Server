@@ -259,7 +259,7 @@ func TestTheCodeOfAnInvitationHasItsTriesAndTime(t *testing.T) {
 		// Many wrong codes from one address lock that address out, and nobody else.
 		bad := next()
 		last := 0
-		for range 40 {
+		for range 60 {
 			if last = inviteCodeFinish(bad, tok, "000000").code; last == 429 {
 				break
 			}

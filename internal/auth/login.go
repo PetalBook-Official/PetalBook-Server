@@ -33,14 +33,53 @@ func (s *Service) AllowPublic(ctx context.Context, ip string) error { return s.a
 // looked at; the caller gives it back with refundIP when the attempt turns out
 // well. The address's failure cap is judged here.
 func (s *Service) gateIP(st *secState, ip string) error {
-	wait, ok, first := s.failIP.Reserve("ip:"+ip, st.Limits.MaxFailures, st.window)
+	wait, ok, first := s.failIP.Reserve("ip:"+ip, st.Limits.MaxAddressFailures, st.window)
 	if ok {
 		return nil
 	}
 	if first {
 		s.Audit(AuditEvent{Kind: "rate_limited", IP: ip, Detail: map[string]any{"limit": "ip"}})
 	}
-	return retryAfter(wait)
+	return retryAfter(s.waitFor(s.failIP, "ip:"+ip, st.Limits.MaxAddressFailures, st.window, wait))
+}
+
+// try notes a password being tried for a key; the caller calls what it returns when it is over.
+func (s *Service) try(key string) func() {
+	s.trying.Lock()
+	defer s.trying.Unlock()
+	if s.trying.n == nil {
+		s.trying.n = map[string]int{}
+	}
+	s.trying.n[key]++
+	return func() {
+		s.trying.Lock()
+		defer s.trying.Unlock()
+		if s.trying.n[key]--; s.trying.n[key] <= 0 {
+			delete(s.trying.n, key)
+		}
+	}
+}
+
+// waitFor is how long a refused key waits: a moment when it is only the passwords being tried now that fill its cap,
+// as most of them may be right, else what the table says.
+func (s *Service) waitFor(table *ratelimit.Lockout, key string, max int, window, wait time.Duration) time.Duration {
+	s.trying.Lock()
+	now := s.trying.n[key]
+	s.trying.Unlock()
+	if _, locked := table.LockedFor(key, window); !locked && table.Count(key, window)-now < max {
+		return min(wait, 5*time.Second)
+	}
+	return wait
+}
+
+// gatePair is gateIP for one name typed at one address, whose cap is that of a
+// name and so lower: from there no more than that many passwords are tried
+// against it, whether the next is right or not. Elsewhere the name goes on.
+func (s *Service) gatePair(st *secState, pkey string) error {
+	if wait, ok, _ := s.tryPair.Reserve(pkey, st.Limits.MaxFailures, st.window); !ok {
+		return retryAfter(s.waitFor(s.tryPair, pkey, st.Limits.MaxFailures, st.window, wait))
+	}
+	return nil
 }
 
 func (s *Service) refundIP(ip string) { s.failIP.Refund("ip:" + ip) }
@@ -105,6 +144,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: map[string]any{"method": "password", "reason": "rate_limited"}}), "rate_limited")
 		return nil, err
 	}
+	defer s.try("ip:" + ip)()
 	reserved := true
 	defer func() {
 		if reserved {
@@ -142,6 +182,16 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 			}
 		}
 	}
+	if err := s.gatePair(st, pkey); err != nil {
+		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: map[string]any{"method": "password", "reason": "rate_limited"}}), "rate_limited")
+		return nil, err
+	}
+	defer s.try(pkey)()
+	defer func() {
+		if reserved {
+			s.tryPair.Refund(pkey)
+		}
+	}()
 	if len(p.Password) > MaxPasswordBytes {
 		return nil, s.wrongPassword(ctx, st, p, ukey, pkey, "bad_password", &reserved)
 	}
@@ -196,6 +246,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	s.failUser.Reset(ukey)
 	s.failTyped.Reset(ukey)
 	s.failPair.Reset(pkey)
+	s.tryPair.Reset(pkey)
 	s.refundIP(ip)
 	reserved = false
 	if rehash && !restricted {
@@ -267,7 +318,7 @@ func (s *Service) wrongPassword(ctx context.Context, st *secState, p LoginParams
 		case "ip_account":
 			lockPair = st.lock
 		case "ip":
-			if s.failIP.LockIfAtCap("ip:"+ip, st.Limits.MaxFailures, st.window, st.lock) {
+			if s.failIP.LockIfAtCap("ip:"+ip, st.Limits.MaxAddressFailures, st.window, st.lock) {
 				s.auditLock(st, p.Identifier, ip)
 			}
 		}
@@ -275,6 +326,9 @@ func (s *Service) wrongPassword(ctx context.Context, st *secState, p LoginParams
 	s.failTyped.Fail(ukey, st.Limits.MaxFailures, st.window, 0)
 	resU := s.failUser.Fail(ukey, st.Limits.MaxFailures, st.window, lockUser)
 	resP := s.failPair.Fail(pkey, st.Limits.MaxFailures, st.window, lockPair)
+	if resU.Locked || resP.Locked {
+		s.tryPair.Reset(pkey) // the lock holds from here, and for as long as it says
+	}
 	detail := map[string]any{"method": "password", "reason": reason}
 	if p.Reverify {
 		detail["method"], detail["reverify"] = "reverify", true
