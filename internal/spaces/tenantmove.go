@@ -110,8 +110,8 @@ func (a TenantAttachments) Refusal() error {
 // attachmentsIn is where the attachments of the space are once it is in an organisation
 // with the policy, its files moved as need says. A space without a remote keeps them on
 // the server with it, which no rule forbids: the setting is about spaces that have one.
-// lost are the people who lose their place in the space.
-func (m *Manager) attachmentsIn(ctx context.Context, id, to string, need StorageNeed, pol AssetsPolicy, lost []store.MovePerson) (TenantAttachments, error) {
+// manages says whether a person manages the space then.
+func (m *Manager) attachmentsIn(ctx context.Context, id, to string, need StorageNeed, pol AssetsPolicy, manages func(user string) (bool, error)) (TenantAttachments, error) {
 	q := m.opt.Store.Q()
 	a := TenantAttachments{Place: "space", Files: -1}
 	place, err := m.placeOf(ctx, id)
@@ -160,7 +160,7 @@ func (m *Manager) attachmentsIn(ctx context.Context, id, to string, need Storage
 		ok = a.Place != "bucket"
 	}
 	if place == store.AttachmentsGit && a.Place == "repository" {
-		reads, err := m.readableIn(ctx, assets, to, lost)
+		reads, err := m.readableIn(ctx, assets, to, manages)
 		if err != nil {
 			return a, err
 		}
@@ -181,8 +181,8 @@ func (m *Manager) attachmentsIn(ctx context.Context, id, to string, need Storage
 
 // readableIn reports whether the space can read its attachment repository once it is in the
 // organisation: one it reads through the installation of the organisation it leaves, or as a
-// person who loses their place in it, it cannot.
-func (m *Manager) readableIn(ctx context.Context, assets *store.Remote, to string, lost []store.MovePerson) (bool, error) {
+// person who does not manage it there, it cannot.
+func (m *Manager) readableIn(ctx context.Context, assets *store.Remote, to string, manages func(user string) (bool, error)) (bool, error) {
 	if assets.CredType != CredConnection {
 		return true, nil
 	}
@@ -195,8 +195,10 @@ func (m *Manager) readableIn(ctx context.Context, assets *store.Remote, to strin
 		}
 	}
 	if assets.Via != connections.ViaApp {
-		return (to == store.DefaultTenantID || !m.githubProvider(assets.Provider)) &&
-			!slices.ContainsFunc(lost, func(p store.MovePerson) bool { return p.ID == assets.CredUserID }), nil
+		if to != store.DefaultTenantID && m.githubProvider(assets.Provider) {
+			return false, nil // an organisation's space is read through its own installation
+		}
+		return manages(assets.CredUserID)
 	}
 	in, err := store.GetGitHubInstallation(ctx, q, assets.Provider, assets.InstallationID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -205,7 +207,10 @@ func (m *Manager) readableIn(ctx context.Context, assets *store.Remote, to strin
 		return false, err
 	}
 	if to == store.DefaultTenantID {
-		return assets.CredUserID != "" && in.OwnerUser == assets.CredUserID, nil
+		if assets.CredUserID == "" || in.OwnerUser != assets.CredUserID {
+			return false, nil
+		}
+		return manages(assets.CredUserID)
 	}
 	return in.OwnerTenant == to, nil
 }
@@ -285,7 +290,9 @@ func (m *Manager) MergeAttachments(ctx context.Context, src, dst string, most in
 			if err != nil {
 				return nil, nil, err
 			}
-			a, err := m.attachmentsIn(ctx, id, dst, need, pol, nil)
+			a, err := m.attachmentsIn(ctx, id, dst, need, pol, func(user string) (bool, error) {
+				return store.ManagesAfterMove(ctx, q, id, dst, user, "", true)
+			})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -423,7 +430,9 @@ func (m *Manager) PlanTenantMove(ctx context.Context, id, to, owner string) (*Te
 	if err != nil {
 		return nil, err
 	}
-	if pl.Attachments, err = m.attachmentsIn(ctx, id, to, pl.Storage, pol, pv.Removed); err != nil {
+	if pl.Attachments, err = m.attachmentsIn(ctx, id, to, pl.Storage, pol, func(user string) (bool, error) {
+		return store.ManagesAfterMove(ctx, q, id, to, user, owner, false)
+	}); err != nil {
 		return nil, err
 	}
 	pl.Quota = m.TenantRoom(ctx, to, 1, pl.Bytes, pl.Pages)

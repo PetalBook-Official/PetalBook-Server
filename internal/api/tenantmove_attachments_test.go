@@ -194,3 +194,53 @@ func TestAttachmentsComeBackToTheDiskOnlyWithRoom(t *testing.T) {
 		readsFile(t, f.memB, file, "AAA")
 	})
 }
+
+// Read as a person, a repository can be read only while that person manages the space: not as
+// one who is not of the target, and not through a group, whose place a move ends.
+func TestAMoveLooksAtThePersonAnAttachmentRepositoryIsReadAs(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, diskRemoteOpts(), func(t *testing.T, a *acc) {
+		f := newMvFx(t, a)
+		away, _ := awayAttachments(t, f, "Away")
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, err := a.st.Q().Exec(t.Context(), q, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		as := func(user string) {
+			exec(`UPDATE remotes SET cred_type = 'connection', via = 'user', provider = 'forge', cred_user_id = ? WHERE space_id = ? AND role = 'assets'`, user, away)
+		}
+		blocked := func(what string, want bool) {
+			t.Helper()
+			r := f.move(f.root, away, f.tenA, map[string]any{"owner": f.userA, "dryRun": true}).want(t, 200, "")
+			if p := r.body["attachments"].(map[string]any); p["blocked"] != want {
+				t.Fatalf("%s: %v", what, p)
+			}
+			if want {
+				f.move(f.root, away, f.tenA, map[string]any{"owner": f.userA}).want(t, 409, "attachments_unreachable")
+			}
+		}
+		as(mustUserID(t, a, "mem-b"))
+		blocked("a person who is not of the target", true)
+		as(f.userBoth)
+		blocked("a person without a place in the space", true)
+		exec(`INSERT INTO groups (id, tenant_id, name, name_key, source, created, updated) VALUES ('GROUPMANAG', ?, 'Managers', 'managers', 'local', 1, 1)`, f.tenB)
+		exec(`INSERT INTO group_members (group_id, user_id, created) VALUES ('GROUPMANAG', ?, 1)`, f.userBoth)
+		exec(`INSERT INTO space_groups (space_id, group_id, role, created) VALUES (?, 'GROUPMANAG', 'owner', 1)`, away)
+		blocked("one who manages it through a group", true)
+		exec(`INSERT INTO space_members (space_id, user_id, role, created) VALUES (?, ?, 'editor', 1)`, away, f.userBoth)
+		blocked("one who only edits it", true)
+		exec(`UPDATE space_members SET role = 'owner' WHERE space_id = ? AND user_id = ?`, away, f.userBoth)
+		blocked("an owner who is of both", false)
+		as(f.userA)
+		blocked("the new owner", false)
+
+		// A merge takes the people and the groups along.
+		as(f.userBoth)
+		exec(`DELETE FROM space_members WHERE space_id = ? AND user_id = ?`, away, f.userBoth)
+		if m := f.merge(f.root, f.tenB, f.tenA, true).want(t, 200, ""); m.body["blockerCount"] != float64(0) {
+			t.Fatalf("%s", m.raw)
+		}
+	})
+}
