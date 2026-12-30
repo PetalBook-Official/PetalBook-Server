@@ -262,9 +262,13 @@ func (s *server) getNotification(c *call) {
 		return
 	}
 	n, err := store.NotificationByID(c.r.Context(), s.opt.Store.Q(), c.user().ID, id)
+	// A session for one organization has that organization's alone.
+	if only := auth.ScopedTo(c.self); err == nil && only != "" && n.Tenant != only {
+		err = store.ErrNotFound
+	}
 	// One of an organization is there for a session that reaches it, whichever it shows now.
 	if err == nil && n.Tenant != store.DefaultTenantID {
-		if m, ok := c.self.Access.Members[n.Tenant]; !ok || m.State != authz.MemberActive || !s.auth.GateOf(c.r.Context(), c.self, n.Tenant).Open() {
+		if m, ok := c.self.Access.Members[n.Tenant]; !ok || m.State != authz.MemberActive || s.closed(c, n.Tenant) {
 			err = store.ErrNotFound
 		}
 	}

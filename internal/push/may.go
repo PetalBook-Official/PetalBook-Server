@@ -1,9 +1,13 @@
 package push
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
+
+	corepush "petalbook.app/core/client/push"
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
@@ -45,34 +49,99 @@ func spaceOf(n store.Notification, payload map[string]any) string {
 	return ""
 }
 
+// about is a row and what the database says now of what it names: the same for all
+// addresses of its person, so it is read once for them.
+type about struct {
+	row     store.PushRow
+	payload map[string]any
+	// todo is the to-do of a reminder, nil when it is gone.
+	todo *store.Todo
+	// space is the space the notice names, "" for none, and tenant where that is now.
+	space, tenant string
+	// blocked says that the person blocked who the notice is from.
+	blocked bool
+}
+
+func payloadOf(n store.Notification) map[string]any {
+	var out map[string]any
+	_ = json.Unmarshal([]byte(n.Payload), &out)
+	return out
+}
+
+func (s *Service) about(ctx context.Context, r store.PushRow) (a *about, err error) {
+	q := s.cfg.Store.Q()
+	a = &about{row: r, payload: payloadOf(r.Notification)}
+	a.space = spaceOf(r.Notification, a.payload)
+	if r.Kind == store.NotifyTodo {
+		if a.todo, err = s.todo(ctx, r.UserID, a.payload); err != nil {
+			return nil, err
+		}
+		if a.todo != nil {
+			a.space = a.todo.SpaceID
+		}
+	}
+	if a.space != "" {
+		if a.tenant, err = store.SpaceTenantAny(ctx, q, a.space); err != nil {
+			return nil, err
+		}
+	}
+	if group, _ := corepush.GroupOf(r.Kind); group == corepush.Shares {
+		if by, _ := a.payload["byId"].(string); by != "" {
+			if a.blocked, err = store.Blocks(ctx, q, r.UserID, by); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return a, nil
+}
+
 // may decides, when a notice is about to leave, what the sign-in behind one address may be
-// told of it. Nobody gets a notice about what they may no longer read.
-func (s *Service) may(ctx context.Context, p *auth.Principal, n store.Notification, payload map[string]any) (say, error) {
-	// A sign-in for one organization gets that organization's notices alone.
-	if only := auth.ScopedTo(p); only != "" && n.Tenant != only {
+// told of it. Nobody gets a notice about what they may no longer read, or from somebody
+// they blocked. The organization of the row is asked, and that of the space it names, which
+// may have moved since.
+func (s *Service) may(ctx context.Context, p *auth.Principal, a *about) (say, error) {
+	n := a.row.Notification
+	if a.blocked {
 		return sayNothing, nil
 	}
 	out := sayAll
-	org := n.Tenant != "" && n.Tenant != store.DefaultTenantID
-	if org {
-		m, ok := p.Access.Members[n.Tenant]
-		if !ok || m.State != authz.MemberActive {
+	tenants := []string{cmp.Or(n.Tenant, store.DefaultTenantID)}
+	if a.tenant != "" && a.tenant != tenants[0] {
+		tenants = append(tenants, a.tenant)
+	}
+	for i, tenant := range tenants {
+		// A sign-in for one organization gets that organization's notices alone.
+		if only := auth.ScopedTo(p); only != "" && tenant != only {
 			return sayNothing, nil
 		}
-		switch gate := s.cfg.People.GateOf(ctx, p, n.Tenant); {
-		case gate.Code == "":
-		case gate.Code == auth.GateDisabled || gate.Code == auth.GateApp || gate.Code == auth.GateScoped:
-			return sayNothing, nil
-		default:
-			// The organization asks for more before it shows anything.
+		if tenant != store.DefaultTenantID {
+			// Who is not of the space's organization may be its guest, which reading decides.
+			if m, ok := p.Access.Members[tenant]; i == 0 && (!ok || m.State != authz.MemberActive) {
+				return sayNothing, nil
+			}
+			switch gate := s.cfg.People.GateOf(ctx, p, tenant); gate.Code {
+			case "":
+			case auth.GateDisabled, auth.GateApp, auth.GateScoped:
+				return sayNothing, nil
+			default:
+				// The organization asks for more before it shows anything.
+				out = sayGroup
+			}
+		}
+		// So does who has not agreed to the terms in force there.
+		due, err := s.cfg.People.TermsDue(ctx, p.User.ID, tenant)
+		if err != nil {
+			return sayNothing, err
+		}
+		if due != nil {
 			out = sayGroup
 		}
 	}
-	admin := adminKinds[n.Kind] || (n.Kind == store.NotifyQuotaNear || n.Kind == store.NotifyQuotaOver) && payload["scope"] == "tenant" || payload["admin"] == true
+	admin := adminKinds[n.Kind] || (n.Kind == store.NotifyQuotaNear || n.Kind == store.NotifyQuotaOver) && a.payload["scope"] == "tenant" || a.payload["admin"] == true
 	if admin && !administers(p, n.Tenant) {
 		return sayNothing, nil
 	}
-	ok, err := s.mayRead(ctx, p, n, payload)
+	ok, err := s.mayRead(ctx, p, a)
 	if err != nil || !ok {
 		return sayNothing, err
 	}
@@ -97,8 +166,8 @@ func administers(p *auth.Principal, tenant string) bool {
 }
 
 // mayRead says whether the person still reads what the notice is about.
-func (s *Service) mayRead(ctx context.Context, p *auth.Principal, n store.Notification, payload map[string]any) (bool, error) {
-	user := p.User.ID
+func (s *Service) mayRead(ctx context.Context, p *auth.Principal, a *about) (bool, error) {
+	n, payload, user := a.row.Notification, a.payload, p.User.ID
 	reads := func(space string) (bool, error) {
 		if space == "" {
 			return false, nil
@@ -123,9 +192,9 @@ func (s *Service) mayRead(ctx context.Context, p *auth.Principal, n store.Notifi
 		}
 		return s.cfg.Spaces.PageReadableBy(ctx, user, space, page)
 	case n.Kind == store.NotifyTodo:
-		t, err := s.todo(ctx, user, payload)
-		if t == nil || err != nil || !t.DoneAt.IsZero() || !t.LostAt.IsZero() {
-			return false, err
+		t := a.todo
+		if t == nil || !t.DoneAt.IsZero() || !t.LostAt.IsZero() {
+			return false, nil
 		}
 		if t.SpaceID == "" {
 			return true, nil
@@ -159,15 +228,14 @@ func (s *Service) todo(ctx context.Context, user string, payload map[string]any)
 // phoneReminds says whether the phone has seen this to-do as it is and this firing, so
 // that it reminds of it by itself: the to-do was not changed since asOf, and the firing
 // is before until.
-func (s *Service) phoneReminds(ctx context.Context, t store.PushTarget, r store.PushRow, payload map[string]any) (bool, error) {
-	todo, err := s.todo(ctx, r.UserID, payload)
-	if todo == nil || err != nil {
-		return false, err
+func phoneReminds(t store.PushTarget, a *about) bool {
+	if a.todo == nil || t.AsOf.IsZero() {
+		return false
 	}
-	at := payloadTime(payload, "at")
+	at := payloadTime(a.payload, "at")
 	if at.IsZero() {
-		at = r.Created
+		at = a.row.Created
 	}
 	// Without an until the phone had room for all there is.
-	return todo.Updated.Before(t.AsOf) && (t.Until.IsZero() || at.Before(t.Until)), nil
+	return a.todo.Updated.Before(t.AsOf) && (t.Until.IsZero() || at.Before(t.Until))
 }

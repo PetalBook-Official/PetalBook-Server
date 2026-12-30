@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/secrets"
 	"petalbook.app/server/internal/store"
 )
@@ -56,6 +57,9 @@ type fcmKey struct {
 	keyID       string
 	privateKey  []byte
 }
+
+// id names the account and its key, for what is made with them.
+func (c *fcmKey) id() string { return c.ClientEmail + "\x00" + c.keyID }
 
 type vapidKey struct {
 	key    *ecdsa.PrivateKey
@@ -136,13 +140,30 @@ func (c *fcmKey) check() error {
 	return nil
 }
 
+// errUnusable: a stored key cannot be opened with the server's key, or is none. Its service
+// is one that is not set up.
+var errUnusable = errors.New("the stored key cannot be used")
+
+// open is the text of one secret; false when it is not set.
+func (s *Service) open(ctx context.Context, q store.Q, name string) (string, bool, error) {
+	text, ok, err := s.secrets.Open(ctx, q, "", name)
+	if errors.Is(err, secret.ErrCannotDecrypt) {
+		err = fmt.Errorf("%w: %w", errUnusable, err)
+	}
+	return text, ok, err
+}
+
 // load opens one secret into v; false when it is not set.
 func (s *Service) load(ctx context.Context, q store.Q, name string, v any) (bool, error) {
-	text, ok, err := s.secrets.Open(ctx, q, "", name)
+	text, ok, err := s.open(ctx, q, name)
 	if err != nil || !ok {
 		return false, err
 	}
-	return true, json.Unmarshal([]byte(text), v)
+	// What is wrong with it is not said: it may hold a key.
+	if json.Unmarshal([]byte(text), v) != nil {
+		return false, errUnusable
+	}
+	return true, nil
 }
 
 // config is the keys as they are now, read once and again after a change (Reload).
@@ -154,36 +175,32 @@ func (s *Service) config(ctx context.Context) (*conf, error) {
 	}
 	q := s.cfg.Store.Q()
 	c := &conf{}
-	// A secret that cannot be opened or read is a service that is not set up, and said.
-	broken := func(name string, err error) {
-		s.log.Warn("push: a key cannot be used; its service is off until it is set again", "secret", name, "error", err)
+	// use loads and checks one key; false when its service is not set up.
+	use := func(name string, k interface{ check() error }) (bool, error) {
+		ok, err := s.load(ctx, q, name, k)
+		if ok && k.check() != nil {
+			ok, err = false, errUnusable
+		}
+		if errors.Is(err, errUnusable) {
+			s.log.Warn("push: a key cannot be used; its service is off until it is set again", "secret", name, "error", err)
+			return false, nil
+		}
+		return ok, err
 	}
 	for name, into := range map[string]**apnsKey{secrets.PushAPNsKey: &c.apns, secrets.PushAPNsSandboxKey: &c.sandbox} {
 		k := &apnsKey{}
-		ok, err := s.load(ctx, q, name, k)
-		if ok && err == nil {
-			err = k.check()
-		}
-		switch {
-		case err != nil && ok:
-			broken(name, err)
-		case err != nil:
+		if ok, err := use(name, k); err != nil {
 			return nil, err
-		case ok:
+		} else if ok {
 			*into = k
 		}
 	}
 	k := &fcmKey{}
-	ok, err := s.load(ctx, q, secrets.PushFCMAccount, k)
-	if ok && err == nil {
-		err = k.check()
-	}
-	switch {
-	case err != nil && ok:
-		broken(secrets.PushFCMAccount, err)
-	case err != nil:
+	ok, err := use(secrets.PushFCMAccount, k)
+	if err != nil {
 		return nil, err
-	case ok:
+	}
+	if ok {
 		c.fcm = k
 	}
 	if c.web, err = s.vapid(ctx, q); err != nil {
@@ -193,11 +210,15 @@ func (s *Service) config(ctx context.Context) (*conf, error) {
 	return c, nil
 }
 
-// vapid is the server's own key pair for the browsers' services, made when there is none.
+// vapid is the server's own key pair for the browsers' services, made when there is none
+// that can be used: the browsers then subscribe anew.
 func (s *Service) vapid(ctx context.Context, q store.Q) (*vapidKey, error) {
-	text, ok, err := s.secrets.Open(ctx, q, "", secrets.PushVAPIDKey)
-	if err != nil {
+	text, ok, err := s.open(ctx, q, secrets.PushVAPIDKey)
+	if err != nil && !errors.Is(err, errUnusable) {
 		return nil, err
+	}
+	if err != nil {
+		s.log.Warn("push: the pair for the browsers cannot be used; a new one is made", "error", err)
 	}
 	var key *ecdsa.PrivateKey
 	if ok {
@@ -362,7 +383,7 @@ func (s *Service) Change(ctx context.Context, ch Changes, by string) (changed []
 			if k.Key == "" {
 				var old apnsKey
 				ok, err := s.load(ctx, q, name, &old)
-				if err != nil {
+				if err != nil && !errors.Is(err, errUnusable) {
 					return err
 				}
 				if !ok {
@@ -463,14 +484,18 @@ func (s *Service) Test(ctx context.Context, userID string) ([]TestResult, error)
 	}
 	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
-	var messages []*job
+	type test struct {
+		to reader
+		m  *message
+	}
+	var messages []test
 	for _, t := range p.readers {
-		j, err := s.more(ctx, p, t, s.clock.Now())
+		m, err := s.more(ctx, p, t, s.clock.Now().Add(MaxAge))
 		if err != nil {
 			return nil, err
 		}
-		if j != nil {
-			messages = append(messages, j)
+		if m != nil {
+			messages = append(messages, test{t, m})
 		}
 	}
 	out := make([]TestResult, len(messages))
@@ -487,7 +512,7 @@ func (s *Service) Test(ctx context.Context, userID string) ([]TestResult, error)
 		}
 		go func() {
 			defer func() { done <- struct{}{} }()
-			r := s.send(ctx, t.PushTarget, j.m)
+			r := s.send(ctx, t.PushTarget, *j.m)
 			if r.outcome == gone {
 				if err := store.DeletePushTarget(context.WithoutCancel(ctx), q, t.ID); err != nil {
 					s.log.Warn("push: could not forget a dead address", "error", err)

@@ -2,11 +2,13 @@
 // directly to Apple, Google and the browsers' push services. One goroutine sleeps until a
 // row of the notification centre is due, decides for each of the person's addresses what
 // it may be told, and hands the message to the workers of its service, so that a slow
-// service holds up neither a request nor another service.
+// service holds up neither a request nor another service. A message that waited there is
+// decided and made again when it leaves (job): what a person may be told is what holds then.
 package push
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -26,9 +28,13 @@ import (
 
 // The numbers of the sender.
 const (
-	// PerHour is how many notices one person gets in an hour, reminders aside; after them
-	// one that says there is more, and nothing until the hour is over.
+	// PerHour is how many notices one person gets in an hour, reminders and those of the
+	// account aside; after them one that says there is more, and nothing until the hour is over.
 	PerHour = 20
+	// remindersAtOnce is how many reminders of one person leave in one pass; the rest wait
+	// for restWait, and then as many leave again.
+	remindersAtOnce = 20
+	restWait        = time.Minute
 	// MaxAge is how old a notice may be and still be sent; LateReminder how late a
 	// reminder.
 	MaxAge       = 24 * time.Hour
@@ -41,15 +47,19 @@ const (
 	walkStep  = 200
 	// maxSleep is the longest the sender sleeps: then it looks once.
 	maxSleep = 5 * time.Minute
+	// errorWait is how long the sender waits after an error, putOffFor how long what could
+	// not be read does.
+	errorWait = 10 * time.Second
+	putOffFor = time.Minute
 	// queueLen is how many messages wait for one service; workers how many are on their
 	// way to it at once.
 	queueLen    = 10000
 	workers     = 8
 	sendTimeout = 20 * time.Second
-	// recheckAfter is how long a message may have waited before its person's right to it
-	// is asked again.
-	recheckAfter = 2 * time.Second
-	maxKeys      = 100000
+	// freshFor is how long what was decided about a message holds: one that waited longer is
+	// decided again.
+	freshFor = 2 * time.Second
+	maxKeys  = 100000
 )
 
 // retryAfter are the waits after the first tries; then every hour.
@@ -59,6 +69,7 @@ var retryWaits = []time.Duration{time.Minute, 5 * time.Minute, 25 * time.Minute,
 type People interface {
 	Unattended(ctx context.Context, userID, deviceID, sessionID string) (*auth.Principal, clientinfo.Client, error)
 	GateOf(ctx context.Context, p *auth.Principal, tenant string) auth.Gate
+	TermsDue(ctx context.Context, userID, tenant string) (*auth.TermsLayer, error)
 	DefaultLanguage(ctx context.Context, tenant string) string
 }
 
@@ -106,16 +117,21 @@ type Service struct {
 
 	mu      sync.Mutex
 	retries map[string]*retry
-	readBy  map[string]bool
-	items   func(context.Context) ([]*announce.Item, error)
-	walkAt  time.Time
-	conf    *conf
+	// later are messages of no row that wait for another try.
+	later []*job
+	// readBy are the people whose phones are to be told what was read, and when.
+	readBy map[string]time.Time
+	items  func(context.Context) ([]*announce.Item, error)
+	walkAt time.Time
+	// paused says that the walk of an announcement waits for a queue.
+	paused bool
+	conf   *conf
 }
 
 // New makes a Service; Run starts it.
 func New(cfg Config) *Service {
 	s := &Service{cfg: cfg, clock: cfg.Clock, log: cfg.Log, wake: make(chan struct{}, 1), queues: map[string]chan *job{},
-		retries: map[string]*retry{}, readBy: map[string]bool{}}
+		retries: map[string]*retry{}, readBy: map[string]time.Time{}}
 	if s.clock == nil {
 		s.clock = todos.RealClock{}
 	}
@@ -126,8 +142,8 @@ func New(cfg Config) *Service {
 	s.sender.init(cfg.Transport, s.clock.Now, cfg.Subject)
 	s.perHour = ratelimit.NewWindow(maxKeys, time.Hour, ratelimit.KeepLive, ratelimit.Clock(s.clock.Now))
 	s.reads = ratelimit.NewWindow(maxKeys, time.Hour, ratelimit.KeepLive, ratelimit.Clock(s.clock.Now))
-	for _, svc := range []string{store.PushAPNs, store.PushFCM, store.PushWeb} {
-		s.queues[svc] = make(chan *job, queueLen)
+	for _, name := range queueNames() {
+		s.queues[name] = make(chan *job, queueLen)
 	}
 	cfg.Store.OnPushDue(s.Wake)
 	return s
@@ -168,10 +184,11 @@ func (s *Service) Read(userID string) {
 	if s == nil {
 		return
 	}
+	now := s.clock.Now()
 	s.mu.Lock()
-	s.readBy[userID] = true
+	s.readBy[userID] = now
 	s.mu.Unlock()
-	s.Wake(s.clock.Now())
+	s.Wake(now)
 }
 
 // Announce has a live urgent announcement pushed.
@@ -208,13 +225,13 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		}
 		now := s.clock.Now().Round(0)
-		var at time.Time
-		if err == nil {
-			at, err = s.next(ctx, now)
-		}
-		if err != nil {
-			s.log.Warn("push: could not read or write its work; it tries again", "error", err)
-			at = now.Add(time.Minute)
+		// What failed was put off, so the next time is that of all the others too.
+		at, nextErr := s.next(ctx, now)
+		if err = errors.Join(err, nextErr); err != nil {
+			s.log.Warn("push: could not read or write some of its work; it tries again", "error", err)
+			if soonest := now.Add(errorWait); at.Before(soonest) {
+				at = soonest
+			}
 		}
 		if at.IsZero() || at.Sub(now) > maxSleep {
 			at = now.Add(maxSleep)
@@ -252,8 +269,12 @@ func (s *Service) next(ctx context.Context, now time.Time) (time.Time, error) {
 			sooner(r.at)
 		}
 	}
-	s.mu.Unlock()
-	s.mu.Lock()
+	for _, j := range s.later {
+		sooner(j.at)
+	}
+	for _, t := range s.readBy {
+		sooner(t)
+	}
 	walk, walks := s.walkAt, s.items != nil
 	s.mu.Unlock()
 	if !walks {

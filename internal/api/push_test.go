@@ -502,8 +502,9 @@ func TestTwentyInAnHourThenOneThatSaysMore(t *testing.T) {
 		w.setup("root", pw)
 		tm := newTeam(t, w.acc)
 		bk := subscribe(t, tm.editor, "edith")
+		tm.editor.do("PATCH", "/api/account/notifications", obj{"groups": obj{"results": true}}).want(t, 200, "")
 		for range push.PerHour + 5 {
-			w.notify(t, tm.editorID, store.NotifyPasswordSet, "x", map[string]any{})
+			w.notify(t, tm.editorID, store.NotifySync, tm.sid, map[string]any{"space": "Team", "event": "failed"})
 		}
 		got := w.later(t)
 		more := 0

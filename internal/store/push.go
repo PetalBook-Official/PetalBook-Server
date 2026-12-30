@@ -125,7 +125,10 @@ func SetPushTarget(ctx context.Context, q Q, t PushTarget) error {
 		if t.SessionID != "" {
 			session = t.SessionID
 		}
-		if _, err := q.Exec(ctx, `INSERT INTO push_targets(`+pushTargetCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		// Somebody else may register the same address at this moment: the later one has it.
+		if _, err := q.Exec(ctx, `INSERT INTO push_targets(`+pushTargetCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (id) DO UPDATE SET user_id = excluded.user_id, device_id = excluded.device_id, session_id = excluded.session_id, keys = excluded.keys,
+			reminders_as_of = excluded.reminders_as_of, reminders_until = excluded.reminders_until, created = excluded.created`,
 			t.ID, t.UserID, t.Kind, t.Address, t.DeviceID, session, t.Keys, msIfSet(t.AsOf), msIfSet(t.Until), ms(t.Created)); err != nil {
 			return err
 		}
@@ -273,7 +276,7 @@ func pushRows(ctx context.Context, q Q, rest string, args ...any) ([]PushRow, er
 
 // DuePushes are rows whose time to be pushed has come, the longest waiting first.
 func DuePushes(ctx context.Context, q Q, now time.Time, limit int) ([]PushRow, error) {
-	return pushRows(ctx, q, `WHERE push_at > 0 AND push_at <= ? ORDER BY push_at LIMIT ?`, ms(now), limit)
+	return pushRows(ctx, q, `WHERE push_at > 0 AND push_at <= ? ORDER BY push_at, id LIMIT ?`, ms(now), limit)
 }
 
 // NextPush is when the next row is due; zero when none waits.
@@ -300,14 +303,25 @@ func ClaimPush(ctx context.Context, q Q, id string, at int64) (bool, error) {
 	return n == 1, err
 }
 
-// SetPushAt gives a claimed row another time to be sent, or (zero) says that no phone has
-// it, so that reading it is told to none.
-func SetPushAt(ctx context.Context, q Q, id string, at time.Time) error {
+// MovePush gives a row another time to be sent, or (zero) says that no phone has it, so
+// that reading it is told to none. from is the row's time as it was read, 0 for a claimed
+// one; false when that changed.
+func MovePush(ctx context.Context, q Q, id string, from int64, at time.Time) (bool, error) {
 	var v any
 	if !at.IsZero() {
 		v = ms(at)
 	}
-	_, err := q.Exec(ctx, `UPDATE notifications SET push_at = ? WHERE id = ? AND push_at = 0`, v, id)
+	res, err := q.Exec(ctx, `UPDATE notifications SET push_at = ? WHERE id = ? AND push_at = ?`, v, id, from)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// PutOffReminders has all reminders of the person that are due wait until then.
+func PutOffReminders(ctx context.Context, q Q, userID string, now, until time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE notifications SET push_at = ? WHERE user_id = ? AND kind = '`+NotifyTodo+`' AND push_at > 0 AND push_at <= ?`, ms(until), userID, ms(now))
 	return err
 }
 

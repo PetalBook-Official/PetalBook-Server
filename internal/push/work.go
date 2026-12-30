@@ -5,27 +5,33 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
+	"maps"
+	"net/url"
+	"slices"
 	"time"
 
-	corepush "petalbook.app/core/client/push"
-
-	"petalbook.app/server/internal/announce"
-	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/store"
 )
 
 // job is one message on its way to one address.
 type job struct {
-	to     reader
-	m      message
-	queued time.Time
-	// flight is the row the message is of; nil for what is not tried again.
-	flight *flight
-	// again asks once more whether the address may still be told.
-	again func(context.Context) (bool, error)
+	to store.PushTarget
+	// make decides what the address is told and makes the message; m is what it made, nil
+	// before, and made when.
+	make maker
+	m    *message
+	made time.Time
+	// flight is the row the message is of; nil for one of no row, which waits in
+	// Service.later until at when it has to be tried again.
+	flight  *flight
+	attempt int
+	at      time.Time
 }
+
+// maker decides what an address is told now, by what the person may see and has chosen now;
+// nil for nothing.
+type maker func(ctx context.Context, p *person, t reader) (*message, error)
 
 // flight follows the messages of one row until all of them are answered.
 type flight struct {
@@ -49,16 +55,43 @@ func tag(secretKey []byte, text string) string {
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
+// queueOf names the queue of an address: one for each host that is called, so that one that
+// hangs holds up no other. The names below Microsoft's are one service.
+func queueOf(t store.PushTarget) string {
+	if t.Kind != store.PushWeb {
+		return t.Kind
+	}
+	if u, err := url.Parse(t.Address); err == nil && webHosts[u.Host] {
+		return u.Host
+	}
+	return webSuffix
+}
+
+func queueNames() []string {
+	return append(slices.Collect(maps.Keys(webHosts)), webSuffix, store.PushAPNs, store.PushAPNsSandbox, store.PushFCM)
+}
+
 // enqueue hands a message to the workers of its service. A queue that is full is a service
 // that is far behind: the message waits with the retries instead, and nobody else waits.
 func (s *Service) enqueue(j *job) {
 	s.inflight.Add(1)
 	select {
-	case s.queues[service(j.to.Kind)] <- j:
+	case s.queues[queueOf(j.to)] <- j:
 	default:
 		s.done(context.Background(), j, result{outcome: later, reason: "queue"})
 		s.inflight.Done()
 	}
+}
+
+// filling says whether a queue is half full: then what goes to many waits, so that the
+// notices of single people still find room.
+func (s *Service) filling() (string, bool) {
+	for name, q := range s.queues {
+		if len(q) > cap(q)/2 {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 func (s *Service) work(ctx context.Context, q chan *job) {
@@ -74,7 +107,8 @@ func (s *Service) work(ctx context.Context, q chan *job) {
 }
 
 // deliver sends one message, if its address is still there: a sign-out or a removal stops
-// also what waits.
+// also what waits. One that waited, or whose device gave other keys or saw other to-dos
+// meanwhile, is decided and made again.
 func (s *Service) deliver(ctx context.Context, j *job) {
 	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
@@ -88,18 +122,17 @@ func (s *Service) deliver(ctx context.Context, j *job) {
 		s.done(ctx, j, result{outcome: later, reason: "database"})
 		return
 	}
-	if j.again != nil && s.clock.Now().Sub(j.queued) > recheckAfter {
-		ok, err := j.again(ctx)
-		if err != nil {
+	if j.m == nil || t.Keys != j.to.Keys || !t.AsOf.Equal(j.to.AsOf) || !t.Until.Equal(j.to.Until) || s.clock.Now().Sub(j.made) > freshFor {
+		if err := s.decide(ctx, j, *t); err != nil {
 			s.done(ctx, j, result{outcome: later, reason: "database"})
 			return
 		}
-		if !ok {
-			s.done(ctx, j, result{outcome: refused, reason: "removed"})
+		if j.m == nil {
+			s.done(ctx, j, result{outcome: refused, reason: "nothing"})
 			return
 		}
 	}
-	r := s.send(ctx, j.to.PushTarget, j.m)
+	r := s.send(ctx, j.to, *j.m)
 	if r.outcome == gone {
 		if err := store.DeletePushTarget(ctx, q, j.to.ID); err != nil {
 			s.log.Warn("push: could not forget a dead address", "error", err)
@@ -109,6 +142,20 @@ func (s *Service) deliver(ctx context.Context, j *job) {
 		s.log.Warn("push: a message was not taken", "service", j.to.Kind, "status", r.status, "reason", r.reason)
 	}
 	s.done(ctx, j, r)
+}
+
+// decide makes the message of j for its address as it is now; nil when its person is told
+// nothing.
+func (s *Service) decide(ctx context.Context, j *job, t store.PushTarget) error {
+	p, err := s.personOf(ctx, t.UserID, []store.PushTarget{t})
+	if err != nil {
+		return err
+	}
+	j.to, j.m, j.made = t, nil, p.read
+	if len(p.readers) > 0 {
+		j.m, err = j.make(ctx, p, p.readers[0])
+	}
+	return err
 }
 
 // send sends one message with the keys configured now.
@@ -134,6 +181,9 @@ func (s *Service) send(ctx context.Context, t store.PushTarget, m message) resul
 func (s *Service) done(ctx context.Context, j *job, r result) {
 	f := j.flight
 	if f == nil {
+		if r.outcome == later {
+			s.keep(j, r.after)
+		}
 		return
 	}
 	s.mu.Lock()
@@ -157,7 +207,7 @@ func (s *Service) done(ctx context.Context, j *job, r result) {
 	}
 	var at time.Time
 	if len(f.failed) > 0 {
-		wait := max(retryWaits[min(f.attempt, len(retryWaits)-1)], f.after)
+		wait := waitOf(f.attempt, f.after)
 		if t := s.clock.Now().Add(wait); t.Before(f.row.Created.Add(MaxAge)) {
 			at = t
 		}
@@ -175,9 +225,9 @@ func (s *Service) done(ctx context.Context, j *job, r result) {
 	switch {
 	case !at.IsZero() && !f.reached:
 		// Nobody has it: the row keeps the time, so that a restart does not lose it.
-		err = store.SetPushAt(ctx, q, f.row.ID, at)
+		_, err = store.MovePush(ctx, q, f.row.ID, 0, at)
 	case at.IsZero() && !f.phone:
-		err = store.SetPushAt(ctx, q, f.row.ID, time.Time{})
+		_, err = store.MovePush(ctx, q, f.row.ID, 0, time.Time{})
 	}
 	if err != nil {
 		s.log.Warn("push: could not write what became of a notice", "error", err)
@@ -187,67 +237,135 @@ func (s *Service) done(ctx context.Context, j *job, r result) {
 	}
 }
 
-// tellRead tells the phones of those who read notices meanwhile to take them away.
-func (s *Service) tellRead(ctx context.Context) error {
-	s.mu.Lock()
-	who := s.readBy
-	s.readBy = map[string]bool{}
-	s.mu.Unlock()
-	q := s.cfg.Store.Q()
-	for user := range who {
-		rows, err := store.ReadPushed(ctx, q, user, 100)
-		if err != nil {
-			return err
-		}
-		if len(rows) == 0 {
-			continue
-		}
-		targets, err := store.PushTargetsOf(ctx, q, user)
-		if err != nil {
-			return err
-		}
-		p, err := s.personOf(ctx, user, targets)
-		if err != nil {
-			return err
-		}
-		ids := make([]string, len(rows))
-		for i, r := range rows {
-			ids[i] = r.ID
-		}
-		var phones []reader
-		limited := false
-		for _, t := range p.readers {
-			if t.Kind == store.PushWeb {
-				continue
-			}
-			if _, ok, _ := s.reads.Take(t.ID, 1, ReadsPerHour); !ok {
-				limited = true
-				continue
-			}
-			phones = append(phones, t)
-		}
-		// Rows stay for a phone that was told too often: the next reading tells it.
-		if !limited {
-			for _, r := range rows {
-				if err := store.SetPushAt(ctx, q, r.ID, time.Time{}); err != nil {
-					return err
-				}
-			}
-		}
-		for _, t := range phones {
-			s.enqueue(&job{to: t, m: message{read: ids}, queued: s.clock.Now()})
-		}
-	}
-	return nil
+func waitOf(attempt int, after time.Duration) time.Duration {
+	return max(retryWaits[min(attempt, len(retryWaits)-1)], after)
 }
 
-// walk sends a live urgent announcement to the next addresses, at most walkStep a second.
-// There is no row for each person: who it is for is decided address by address.
+// keep has a message of no row wait in memory for another try. It is made again then, and
+// its maker ends it when it is too old.
+func (s *Service) keep(j *job, after time.Duration) {
+	j.m, j.at = nil, s.clock.Now().Add(waitOf(j.attempt, after))
+	j.attempt++
+	s.mu.Lock()
+	full := len(s.later) >= maxKeys
+	if !full {
+		s.later = append(s.later, j)
+	}
+	s.mu.Unlock()
+	if full {
+		s.log.Error("push: too much waits for another try; a message is given up", "service", j.to.Kind)
+		return
+	}
+	s.Wake(j.at)
+}
+
+// tryLater hands on what waited in memory long enough.
+func (s *Service) tryLater(now time.Time) {
+	var due []*job
+	s.mu.Lock()
+	s.later = slices.DeleteFunc(s.later, func(j *job) bool {
+		if j.at.After(now) {
+			return false
+		}
+		due = append(due, j)
+		return true
+	})
+	s.mu.Unlock()
+	for _, j := range due {
+		s.enqueue(j)
+	}
+}
+
+// tellRead tells the phones of those who read notices meanwhile to take them away. Who
+// cannot be read is asked again in a while, and holds up nobody else.
+func (s *Service) tellRead(ctx context.Context, now time.Time) (failed error) {
+	var who []string
+	s.mu.Lock()
+	for user, at := range s.readBy {
+		if !at.After(now) {
+			who = append(who, user)
+			delete(s.readBy, user)
+		}
+	}
+	s.mu.Unlock()
+	for _, user := range who {
+		if err := s.tellReadOf(ctx, user, now); err != nil {
+			failed = errors.Join(failed, err)
+			s.mu.Lock()
+			if _, again := s.readBy[user]; !again {
+				s.readBy[user] = now.Add(putOffFor)
+			}
+			s.mu.Unlock()
+		}
+	}
+	return failed
+}
+
+func (s *Service) tellReadOf(ctx context.Context, user string, now time.Time) error {
+	q := s.cfg.Store.Q()
+	rows, err := store.ReadPushed(ctx, q, user, 100)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	targets, err := store.PushTargetsOf(ctx, q, user)
+	if err != nil {
+		return err
+	}
+	p, err := s.personOf(ctx, user, targets)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	var phones []reader
+	limited := false
+	for _, t := range p.readers {
+		if t.Kind == store.PushWeb {
+			continue
+		}
+		if _, ok, _ := s.reads.Take(t.ID, 1, ReadsPerHour); !ok {
+			limited = true
+			continue
+		}
+		phones = append(phones, t)
+	}
+	for _, t := range phones {
+		s.enqueue(&job{to: t.PushTarget, make: s.readUntil(ids, now.Add(MaxAge)), m: &message{read: ids}, made: p.read})
+	}
+	// Rows stay for a phone that was told too often: the next reading tells it.
+	if limited {
+		return nil
+	}
+	// Told, and only then written: to be told twice does nothing.
+	return store.Atomically(ctx, q, func(q store.Q) error {
+		for _, id := range ids {
+			if _, err := store.MovePush(ctx, q, id, 0, time.Time{}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Service) readUntil(ids []string, until time.Time) maker {
+	return func(context.Context, *person, reader) (*message, error) {
+		if s.clock.Now().After(until) {
+			return nil, nil
+		}
+		return &message{read: ids}, nil
+	}
+}
+
+// walk hands a live urgent announcement to the next addresses, at most walkStep a second,
+// and waits while a queue fills. There is no row for each person: who it is for is decided
+// address by address, when the message leaves.
 func (s *Service) walk(ctx context.Context, now time.Time) error {
 	s.mu.Lock()
-	items, walkAt := s.items, s.walkAt
+	walks, walkAt := s.items != nil, s.walkAt
 	s.mu.Unlock()
-	if items == nil || now.Before(walkAt) {
+	if !walks || now.Before(walkAt) {
 		return nil
 	}
 	q := s.cfg.Store.Q()
@@ -258,21 +376,25 @@ func (s *Service) walk(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	l, err := items(ctx)
+	name, wait := s.filling()
+	s.mu.Lock()
+	if wait && !s.paused {
+		s.log.Warn("push: an announcement waits, as a service is far behind", "queue", name, "announcement", id)
+	}
+	s.paused, s.walkAt = wait, now.Add(time.Second)
+	s.mu.Unlock()
+	if wait {
+		return nil
+	}
+	item, err := s.urgent(ctx, id)
 	if err != nil {
 		return err
-	}
-	var item *announce.Item
-	for _, it := range l {
-		if it.ID == id {
-			item = it
-		}
 	}
 	targets, err := store.PushTargetsAfter(ctx, q, after, walkStep)
 	if err != nil {
 		return err
 	}
-	if item == nil || item.Kind != store.AnnouncementUrgent || now.Sub(item.Published) > MaxAge || len(targets) == 0 {
+	if item == nil || len(targets) == 0 {
 		_, err := store.AdvanceAnnouncementPush(ctx, q, id, after, "", true)
 		return err
 	}
@@ -281,87 +403,8 @@ func (s *Service) walk(ctx context.Context, now time.Time) error {
 	if err != nil || !ok {
 		return err
 	}
-	s.mu.Lock()
-	s.walkAt = now.Add(time.Second)
-	s.mu.Unlock()
-	people := map[string]*person{}
-	byUser := map[string][]store.PushTarget{}
 	for _, t := range targets {
-		byUser[t.UserID] = append(byUser[t.UserID], t)
-	}
-	for user, mine := range byUser {
-		p, err := s.personOf(ctx, user, mine)
-		if err != nil {
-			return err
-		}
-		people[user] = p
-	}
-	for _, p := range people {
-		for _, t := range p.readers {
-			j, err := s.announcement(ctx, p, t, item, now)
-			if err != nil {
-				return err
-			}
-			if j != nil {
-				s.enqueue(j)
-			}
-		}
+		s.enqueue(&job{to: t, make: s.announcement(id)})
 	}
 	return nil
-}
-
-func (s *Service) announcement(ctx context.Context, p *person, t reader, item *announce.Item, now time.Time) (*job, error) {
-	if !p.choice.On(corepush.Announcements) {
-		return nil, nil
-	}
-	who := announce.Person{ID: p.id, Created: t.p.User.Created, Only: scopedTo(t), Members: map[string]announce.Membership{},
-		Lang: p.lang, Device: announce.DeviceOf(t.device)}
-	for tenant, m := range t.p.Access.Members {
-		who.Members[tenant] = announce.Membership{Active: m.State == authz.MemberActive, Admin: m.Administers(), Joined: m.Joined}
-	}
-	who.OrgAdmin = announce.AdministersOne(who.Members, who.Only)
-	if !announce.Applies(item, who, now) || !item.Conditions.Meet(who) {
-		return nil, nil
-	}
-	n := "announcement:" + item.ID
-	c := corepush.Content{N: n, Group: corepush.Announcements, Sentence: corepush.Sentence(p.lang, corepush.Announcements)}
-	if p.choice.Details() {
-		c.Title = item.Titles[announce.Choose(item.Titles, p.lang, item.Lang)]
-	}
-	j, err := s.seal(ctx, t, c, n, "group:"+string(corepush.Announcements), item.Published.Add(MaxAge))
-	if j == nil || err != nil {
-		return nil, err
-	}
-	j.again = func(ctx context.Context) (bool, error) {
-		a, err := store.GetAnnouncement(ctx, s.cfg.Store.Q(), item.ID)
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		return a.State == store.AnnouncementLive, nil
-	}
-	return j, nil
-}
-
-// rowAgain asks, for a message that waited, whether its row may still be told.
-func (s *Service) rowAgain(t reader, row store.PushRow) func(context.Context) (bool, error) {
-	return func(ctx context.Context) (bool, error) {
-		r, err := store.PushRowByID(ctx, s.cfg.Store.Q(), row.ID)
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		if err != nil || r.Read {
-			return false, err
-		}
-		p, _, err := s.cfg.People.Unattended(ctx, t.UserID, t.DeviceID, t.SessionID)
-		if err != nil || p == nil {
-			return false, err
-		}
-		var payload map[string]any
-		_ = json.Unmarshal([]byte(r.Payload), &payload)
-		said, err := s.may(ctx, p, r.Notification, payload)
-		return said != sayNothing, err
-	}
 }

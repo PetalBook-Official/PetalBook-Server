@@ -24,7 +24,6 @@ import (
 	"golang.org/x/oauth2/jwt"
 
 	"petalbook.app/server/internal/dailyfetch"
-	"petalbook.app/server/internal/store"
 )
 
 // The addresses of the services. Those of the browsers are in the subscriptions.
@@ -93,6 +92,8 @@ type sender struct {
 
 	apns, fcm, web *http.Client
 
+	// What was made with a key is kept under that key: a request that was on its way with
+	// the old one when it was replaced leaves nothing for the new one.
 	mu       sync.Mutex
 	apnsJWTs map[string]signed
 	webJWTs  map[string]signed
@@ -291,12 +292,12 @@ func (s *sender) apnsToken(c *apnsKey) (string, error) {
 func (s *sender) source(c *fcmKey) oauth2.TokenSource {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	src, ok := s.sources[c.ClientEmail]
+	src, ok := s.sources[c.id()]
 	if !ok {
 		// The token is asked for at Google's address, never at one the file names.
 		conf := &jwt.Config{Email: c.ClientEmail, PrivateKey: c.privateKey, PrivateKeyID: c.keyID, Scopes: []string{fcmScope}, TokenURL: fcmTokenURL}
 		src = conf.TokenSource(context.WithValue(context.Background(), oauth2.HTTPClient, s.fcm))
-		s.sources[c.ClientEmail] = src
+		s.sources[c.id()] = src
 	}
 	return src
 }
@@ -358,7 +359,7 @@ func (s *sender) sendFCM(ctx context.Context, c *fcmKey, address string, m messa
 			r.outcome = gone
 		case r.status == http.StatusUnauthorized && try == 0:
 			s.mu.Lock()
-			delete(s.sources, c.ClientEmail)
+			delete(s.sources, c.id())
 			s.mu.Unlock()
 			continue
 		}
@@ -403,8 +404,8 @@ func (s *sender) sendWeb(ctx context.Context, c *vapidKey, address string, m mes
 func (s *sender) webToken(c *vapidKey, audience string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.now()
-	if t, ok := s.webJWTs[audience]; ok && now.Sub(t.at) < time.Hour && !now.Before(t.at) {
+	now, id := s.now(), c.public+" "+audience
+	if t, ok := s.webJWTs[id]; ok && now.Sub(t.at) < time.Hour && !now.Before(t.at) {
 		return t.token, nil
 	}
 	token, err := jws(c.key, map[string]any{"typ": "JWT", "alg": "ES256"}, map[string]any{"aud": audience, "exp": now.Add(12 * time.Hour).Unix(), "sub": s.subject})
@@ -415,14 +416,6 @@ func (s *sender) webToken(c *vapidKey, audience string) (string, error) {
 	if len(s.webJWTs) >= 100 {
 		clear(s.webJWTs)
 	}
-	s.webJWTs[audience] = signed{token, now}
+	s.webJWTs[id] = signed{token, now}
 	return token, nil
-}
-
-// service is which queue and which kind of configuration a target's kind is of.
-func service(kind string) string {
-	if kind == store.PushAPNsSandbox {
-		return store.PushAPNs
-	}
-	return kind
 }
