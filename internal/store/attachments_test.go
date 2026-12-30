@@ -451,7 +451,7 @@ func TestTheStepsOfAFileOnTheDisk(t *testing.T) {
 		if err != nil || len(rs) != 1 || rs[0].Object != b.Object {
 			t.Fatalf("%+v %v", rs, err)
 		}
-		if _, err := store.RestoreAttachments(ctx, q, "D1", store.AttachmentsBucket, []store.AttachmentUndo{{Path: "b", Object: object(77)}}); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.RestoreAttachments(ctx, q, "D1", store.AttachmentsDisk, []store.AttachmentUndo{{Path: "b", Object: object(77)}}); !errors.Is(err, store.ErrNotFound) {
 			t.Fatal(err)
 		}
 
