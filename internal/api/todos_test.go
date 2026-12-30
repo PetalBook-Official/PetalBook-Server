@@ -477,6 +477,17 @@ func TestATodoThatRepeatsFiresAtItsNextTimeAfterEachChange(t *testing.T) {
 		fires("put back", first.AddDate(0, 0, 2))
 		change(map[string]any{"remindAt": first.Format(time.RFC3339), "tz": "UTC", "passed": true, "repeat": nil})
 		fires("put back without a rule", time.Time{})
+		// Moved to an earlier time and not finished then, it does not remind at the time it was moved from.
+		own := at(48 * time.Hour)
+		change(map[string]any{"remindAt": own.Format(time.RFC3339), "tz": "UTC", "repeat": daily})
+		soon := at(time.Hour)
+		change(map[string]any{"remindAt": soon.Format(time.RFC3339), "tz": "UTC"})
+		fires("moved", soon)
+		a.clock.Advance(2 * time.Hour)
+		change(map[string]any{"repeat": map[string]any{"unit": "day", "every": 1, "from": own.Format("2006-01-02T15:04"), "moved": own.Format("2006-01-02T15:04")}, "remindAt": soon.Format(time.RFC3339), "tz": "UTC", "passed": true})
+		fires("moved, overdue", own.AddDate(0, 0, 1))
+		change(map[string]any{"done": true})
+		fires("moved, finished", own.AddDate(0, 0, 1))
 	})
 }
 
