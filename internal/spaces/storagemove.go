@@ -284,6 +284,11 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 	if row.SizeBytes != nil {
 		pl.Bytes = *row.SizeBytes
 	}
+	if on, err := m.onDisk(ctx, id); err != nil {
+		return nil, err
+	} else if on {
+		return nil, moveConflict("its attachments are kept on the server's disk, and moving such a space is not possible yet")
+	}
 	if to == ModeSite {
 		// The quota first: what is stored with us counts.
 		if err := m.checkSiteQuota(ctx, id, row, from); err != nil {

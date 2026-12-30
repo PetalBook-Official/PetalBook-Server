@@ -78,7 +78,7 @@ func (f *bucketFixture) inBucket(rel, data string) {
 
 func (f *bucketFixture) owed() int {
 	f.t.Helper()
-	n, err := store.BucketDeletesOwed(ctx, f.st.Q())
+	n, err := store.AttachmentDeletesOwed(ctx, f.st.Q(), store.AttachmentsBucket)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -315,12 +315,10 @@ func misplaced(t *testing.T, st *store.Store, how string) (right func()) {
 		exec(`ALTER TABLE spaces RENAME COLUMN attachments TO attachments_away`)
 		return func() { t.Helper(); exec(`ALTER TABLE spaces RENAME COLUMN attachments_away TO attachments`) }
 	}
-	if how != store.AttachmentsDisk {
-		if st.Dialect() != store.Postgres {
-			t.Skip("SQLite does not let a word in that the table does not know")
-		}
-		exec(`ALTER TABLE spaces DROP CONSTRAINT spaces_attachments_check`)
+	if st.Dialect() != store.Postgres {
+		t.Skip("SQLite does not let a word in that the table does not know")
 	}
+	exec(`ALTER TABLE spaces DROP CONSTRAINT spaces_attachments_check`)
 	exec(`UPDATE spaces SET attachments = '` + how + `' WHERE attachments = 'bucket'`)
 	return func() { t.Helper(); exec(`UPDATE spaces SET attachments = 'bucket' WHERE attachments = '` + how + `'`) }
 }
@@ -329,7 +327,7 @@ func misplaced(t *testing.T, st *store.Store, how string) (right func()) {
 // uploads would be committed to the repository of its pages.
 func TestASpaceWhosePlaceCannotBeReadIsNotOpened(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"spaces", "attachments", store.AttachmentsDisk, "elsewhere"} {
+	for _, how := range []string{"spaces", "attachments", "elsewhere"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -364,7 +362,7 @@ func TestASpaceWhosePlaceCannotBeReadIsNotOpened(t *testing.T) {
 // place this build does not know.
 func TestNothingIsDecidedWhileThePlaceCannotBeRead(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"spaces", store.AttachmentsDisk, "elsewhere"} {
+	for _, how := range []string{"spaces", "elsewhere"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			storetest.Each(t, func(t *testing.T, st *store.Store) {

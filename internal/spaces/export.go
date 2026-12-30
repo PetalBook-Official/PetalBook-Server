@@ -395,6 +395,9 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 			}
 			drafts = append(drafts, exportedDraft{Page: d.PageID, UserID: d.UserID, Username: d.Username, BaseRev: d.BaseRev, Meta: rawJSON(d.Meta), Body: d.Body, Held: d.Held, Updated: d.Updated})
 		}
+		if err := m.refuseExportOfDisk(ctx, spaceID); err != nil {
+			return nil, 0, fmt.Errorf("%s: %w", name, err)
+		}
 		if !pathExists(clone) {
 			none := []export.Lack{{Code: export.LackNoFiles, Space: name}}
 			return none, 0, m.writeSmall(zw, folderFor(name, spaceID, used), drafts, remoteURL, assetsURL, none)
@@ -440,6 +443,9 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 		}
 	}
 	defer release()
+	if err := m.refuseExportOfDisk(ctx, spaceID); err != nil {
+		return lacks, missing, fmt.Errorf("%s: %w", name, err)
+	}
 	folder := folderFor(name, spaceID, used)
 	repo := gitstore.New(gitstore.Options{Dir: clone})
 	head := repo.Head(ctx)

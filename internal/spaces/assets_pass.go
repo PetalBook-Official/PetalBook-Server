@@ -210,6 +210,11 @@ func (m *Manager) PublicPasser(ctx context.Context, id, rel string) (from space.
 		space.AssetBackend
 		space.AssetPasser
 	}
+	if on, err := m.onDisk(ctx, id); err != nil {
+		return nil, "", "", err
+	} else if on {
+		return nil, "", "", space.ErrNotPassed // it is here: OpenPublicAsset opens it
+	}
 	if sb, err := m.bucketActive(ctx, id); err != nil {
 		return nil, "", "", err
 	} else if sb != nil {

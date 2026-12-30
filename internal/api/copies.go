@@ -804,6 +804,7 @@ func (s *server) deviceFiles(c *call) {
 		}
 	}
 	seen := map[string]bool{}
+	var lost error // one whose file is missing keeps none of the others from the device
 	for _, p := range in.Paths {
 		at := space.AssetsDir + "/" + p
 		if seen[p] || !space.ValidAssetPath(at) {
@@ -816,6 +817,10 @@ func (s *server) deviceFiles(c *call) {
 		f, fi, _, err := c.sp.Space.OpenFileTag(c.r.Context(), at)
 		to.start = to.start.Add(time.Since(began)) // no fault of the reader's
 		if errors.Is(err, space.ErrNotFound) {
+			continue
+		}
+		if errors.Is(err, spaces.ErrAttachmentLost) {
+			lost = err
 			continue
 		}
 		if err != nil {
@@ -842,6 +847,10 @@ func (s *server) deviceFiles(c *call) {
 		if room -= size; room <= 0 {
 			break
 		}
+	}
+	if !sent && lost != nil {
+		s.deviceFail(c, lost) // not "there is none"
+		return
 	}
 	start()
 	if err := out.Close(); err != nil {

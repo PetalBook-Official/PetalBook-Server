@@ -117,12 +117,12 @@ func (f *bucketFixture) waitDeleted() {
 	f.t.Helper()
 	for i := 0; i < 20; i++ {
 		f.m.SweepAttachments(ctx)
-		if n, err := store.BucketDeletesOwed(ctx, f.st.Q()); err != nil || n == 0 {
+		if n, err := store.AttachmentDeletesOwed(ctx, f.st.Q(), store.AttachmentsBucket); err != nil || n == 0 {
 			return
 		}
 		f.clk.Advance(2 * time.Second)
 	}
-	n, _ := store.BucketDeletesOwed(ctx, f.st.Q())
+	n, _ := store.AttachmentDeletesOwed(ctx, f.st.Q(), store.AttachmentsBucket)
 	f.t.Fatalf("%d deletes are still owed", n)
 }
 
@@ -694,7 +694,7 @@ func TestCleanupKeepsTheObjectsFor30DaysThenDeletesThemWithRetries(t *testing.T)
 		}
 		f.objects() // their keys are known from here on
 		res, err := f.h.Space.RemoveUnreferencedAttachments(ctx, space.Author{Name: "Bo", Email: "bo@example.test"}, space.CleanupInput{All: true})
-		if err != nil || len(res.Removed) != 2 || res.Commit == "" {
+		if err != nil || len(res.Removed) != 2 || res.Commit != "" { // no commit is made
 			t.Fatalf("%+v %v", res, err)
 		}
 		// Gone for readers, the list and the measurement at once; the objects are still in the bucket.
@@ -707,11 +707,11 @@ func TestCleanupKeepsTheObjectsFor30DaysThenDeletesThemWithRetries(t *testing.T)
 		if !f.fake.Has(f.key(gone1.Rel)) || !f.fake.Has(f.key(gone2.Rel)) || f.fake.Calls("DELETE") != 1 { // the check's probe only
 			t.Fatalf("the objects were deleted at once: %v", f.fake.Keys())
 		}
-		if n, _ := store.BucketDeletesOwed(ctx, st.Q()); n != 0 {
+		if n, _ := store.AttachmentDeletesOwed(ctx, st.Q(), store.AttachmentsBucket); n != 0 {
 			t.Fatalf("%d deletes queued at the cleanup", n)
 		}
 		items, err := f.h.Space.RemovedAttachments(ctx)
-		if err != nil || len(items) != 2 || items[0].RemovedBy != "Bo" || items[0].Bytes == 0 || items[0].Commit != res.Commit {
+		if err != nil || len(items) != 2 || items[0].RemovedBy != "Bo" || items[0].Bytes == 0 || items[0].Commit != "" || items[0].Removal == "" {
 			t.Fatalf("%+v %v", items, err)
 		}
 		// Restore puts one back: it reads again, and counts again.
@@ -731,7 +731,7 @@ func TestCleanupKeepsTheObjectsFor30DaysThenDeletesThemWithRetries(t *testing.T)
 		f.pass(31 * 24 * time.Hour)
 		f.fake.FailDeletes(100)
 		f.m.SweepAttachments(ctx)
-		if n, _ := store.BucketDeletesOwed(ctx, st.Q()); n != 1 || !f.fake.Has(f.key(gone2.Rel)) {
+		if n, _ := store.AttachmentDeletesOwed(ctx, st.Q(), store.AttachmentsBucket); n != 1 || !f.fake.Has(f.key(gone2.Rel)) {
 			t.Fatalf("%d owed, %v", n, f.fake.Keys())
 		}
 		f.fake.FailDeletes(0)
@@ -794,7 +794,7 @@ func TestRecycleKeepsTheObjectsUntilThePurgeDeletesThem(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.m.WaitPurges(ctx)
-		if owed, _ := store.BucketDeletesOwed(ctx, st.Q()); owed == 0 && len(f.fake.Keys()) > 1 {
+		if owed, _ := store.AttachmentDeletesOwed(ctx, st.Q(), store.AttachmentsBucket); owed == 0 && len(f.fake.Keys()) > 1 {
 			t.Fatal("the deletes are neither owed nor done")
 		}
 		f.pass(25 * time.Hour) // the bucket might still have been at the failed upload

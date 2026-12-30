@@ -888,6 +888,8 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusInsufficientStorage, "exports_full", "The exports already take the room they may; delete some, or wait for them to expire.")
 	case errors.Is(err, spaces.ErrNoStorage):
 		writeError(w, http.StatusInsufficientStorage, "insufficient_storage", "The server has no room for another export right now. Try again later.")
+	case errors.Is(err, spaces.ErrAttachmentsFull):
+		writeError(w, http.StatusInsufficientStorage, "insufficient_storage", "The server has no room for more attachments right now. Try again later.")
 	case errors.Is(err, spaces.ErrExportPending):
 		writeError(w, http.StatusConflict, "export_pending", "You already have exports being made: wait for one to finish.")
 	case errors.As(err, &ale):

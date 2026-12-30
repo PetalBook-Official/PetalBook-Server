@@ -813,9 +813,9 @@ func (m *Manager) finishPurge(ctx context.Context, it *store.RecycleItem) error 
 		if err := store.ReleaseTargetRepos(ctx, m.opt.Store.Q(), it.SpaceID); err != nil {
 			return err
 		}
-		// What the space kept in the bucket is given up, before the item goes: the
-		// sweeper deletes it, and tries until the bucket has done it.
-		if err := m.bucketPurge(ctx, it.SpaceID); err != nil {
+		// What the space kept in the bucket or on the disk is given up, before the item
+		// goes: the sweeper deletes it, and tries until that is done.
+		if err := m.purgeAttachments(ctx, it.SpaceID); err != nil {
 			return err
 		}
 	}

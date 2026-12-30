@@ -64,17 +64,17 @@ type bucketState struct {
 
 	mu        sync.Mutex
 	client    *assetbucket.Client
-	clientFor string            // what the client was made from
-	has       int8              // 0 unknown, 1 yes, -1 no
-	places    map[string]string // where spaces keep their attachments, as read (store.AttachmentsGit and the others)
-	placings  int               // counts the changes of what places holds
-	tables    map[string]*bucketTable
-	working   map[string]bool // the objects an upload is at: the sweeper passes over them
-	wake      chan struct{}
+	clientFor string                      // what the client was made from
+	has       int8                        // 0 unknown, 1 yes, -1 no
+	places    map[string]string           // where spaces keep their attachments, as read (store.AttachmentsGit and the others)
+	placings  int                         // counts the changes of what places holds
+	tables    map[string]*keptTable       // of the spaces with attachments in the bucket or on the disk (kept.go)
+	held      map[*space.Space]*keptTable // the table each open space has
+	working   map[string]bool             // the objects an upload is at: the sweeper passes over them
 	started   bool
 	noted     map[string]time.Time // when a change of state was last recorded, by state
 
-	sweeping sync.Mutex // one round of the sweeper at a time
+	sweepers [2]sweeper // by sweptPlaces (sweep.go)
 }
 
 var bucketNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
@@ -439,8 +439,11 @@ func (m *Manager) bucketActive(ctx context.Context, id string) (*store.SpaceBuck
 }
 
 // refuseInBucket refuses what a space cannot do while its attachments are in the
-// bucket.
+// bucket, or on the server's disk.
 func (m *Manager) refuseInBucket(ctx context.Context, id string) error {
+	if err := m.refuseOnDisk(ctx, id); err != nil {
+		return err
+	}
 	if sb, err := m.bucketActive(ctx, id); err != nil {
 		return err
 	} else if sb != nil {
@@ -452,8 +455,8 @@ func (m *Manager) refuseInBucket(ctx context.Context, id string) error {
 // testHookPlacesRead is called between reading where a space keeps its attachments and keeping it.
 var testHookPlacesRead func(*Manager)
 
-// placeOf is where the space keeps its attachments (store.AttachmentsGit or
-// AttachmentsBucket): from memory, read from the database once. A space that has
+// placeOf is where the space keeps its attachments (store.AttachmentsGit,
+// AttachmentsDisk or AttachmentsBucket): from memory, read from the database once. A space that has
 // no row has nothing anywhere else. *space.UnavailableError when it cannot be
 // read, or is a place this version does not know.
 func (m *Manager) placeOf(ctx context.Context, id string) (string, error) {
@@ -475,7 +478,7 @@ func (m *Manager) placeOf(ctx context.Context, id string) (string, error) {
 		}
 	}
 	switch place {
-	case store.AttachmentsGit, store.AttachmentsBucket:
+	case store.AttachmentsGit, store.AttachmentsDisk, store.AttachmentsBucket:
 		return place, nil
 	}
 	return "", errPlaceUnknown(fmt.Errorf("%w (%q)", store.ErrPlaceUnknown, place))
@@ -515,7 +518,8 @@ func (m *Manager) readPlaces(ctx context.Context, ids []string) error {
 		m.bk.places = map[string]string{}
 	}
 	for id, place := range read {
-		if place == store.AttachmentsGit || place == store.AttachmentsBucket { // else it is asked again
+		switch place { // another is asked again
+		case store.AttachmentsGit, store.AttachmentsDisk, store.AttachmentsBucket:
 			m.bk.places[id] = place
 		}
 	}
@@ -540,7 +544,7 @@ func (m *Manager) notePlace(id, place string) {
 }
 
 // forgetPlace drops what is remembered of where the space keeps its attachments,
-// and of what it has in the bucket (it went to the recycle bin or came back).
+// and of what it has there (it went to the recycle bin or came back).
 func (m *Manager) forgetPlace(id string) {
 	m.bk.mu.Lock()
 	m.bk.placings++
@@ -604,22 +608,4 @@ func (m *Manager) madeInBucket(sp *space.Space, bk *bucketBackend) {
 	m.AssetCache()
 	m.notePlace(bk.id, store.AttachmentsBucket)
 	bk.give(sp)
-}
-
-// bucketPurge is what the purge of a space does for its objects: their rows say
-// that they are to be deleted, and the sweeper does it. It asks nothing of the
-// bucket, nor whether there is one: the rows say what is there.
-func (m *Manager) bucketPurge(ctx context.Context, id string) error {
-	if m.single != nil {
-		return nil
-	}
-	n, err := store.PurgeBucketAttachments(ctx, m.opt.Store.Q(), id, m.opt.Now())
-	if err != nil {
-		return err
-	}
-	m.forgetPlace(id)
-	if n > 0 {
-		m.kickSweeper()
-	}
-	return nil
 }

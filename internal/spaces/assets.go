@@ -215,7 +215,7 @@ func (m *Manager) AssetTotals() (total, budget int64) {
 
 // AssetsMode is what the Space object's storage.assets says: "repository" when
 // the space has an attachment repository, "bucket" when they are in the site's
-// bucket, else "space"; *space.UnavailableError when that cannot be read.
+// bucket, "disk" when they are on the server's disk, else "space"; *space.UnavailableError when that cannot be read.
 func (m *Manager) AssetsMode(ctx context.Context, id string) (string, error) {
 	if m.single != nil {
 		return "space", nil
@@ -238,10 +238,13 @@ func (m *Manager) AssetsMode(ctx context.Context, id string) (string, error) {
 	if ok {
 		return "repository", nil
 	}
-	if placed, err := m.bucketPlaced(ctx, id); err != nil {
+	switch place, err := m.placeOf(ctx, id); {
+	case err != nil:
 		return "", err
-	} else if placed {
+	case place == store.AttachmentsBucket:
 		return "bucket", nil
+	case place == store.AttachmentsDisk:
+		return "disk", nil
 	}
 	return "space", nil
 }
@@ -618,6 +621,35 @@ func (b backend) Restore(ctx context.Context, files []space.AssetRestore, messag
 	return r.RestoreFiles(ctx, files, message, author, committer)
 }
 
+// openAssets is the place of the attachments of a space that is being opened, when that
+// is the bucket or the server's disk (nil: neither). It is given to space.Open, so that
+// the space knows it from its first step. opened is called with the space, or with nil
+// when it could not be opened.
+func (m *Manager) openAssets(ctx context.Context, id string) (b space.AssetBackend, opened func(*space.Space), err error) {
+	place, err := m.placeOf(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if place == store.AttachmentsGit {
+		return nil, func(*space.Space) {}, nil
+	}
+	t, err := m.openTable(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	kept := keptFiles{m, id, t}
+	if b = (diskBackend{kept}); place == store.AttachmentsBucket {
+		m.AssetCache()
+		b = bucketBackend{kept}
+	}
+	return b, func(sp *space.Space) {
+		if sp != nil {
+			m.tableOf(sp, t)
+		}
+		m.dropTable(t)
+	}, nil
+}
+
 // attachAssets gives a space that was just opened its attachment repository.
 // Nothing here touches the network: the table is what the last refresh left,
 // and a refresh follows in the background (on a restored site that is held only once a
@@ -627,6 +659,9 @@ func (b backend) Restore(ctx context.Context, files []space.AssetRestore, messag
 // which, the space must not be used: it would commit an upload to its own
 // repository.
 func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) error {
+	if on, err := m.onDisk(ctx, id); err != nil || on {
+		return err // given it as it was opened
+	}
 	if sb, err := m.bucketActive(ctx, id); err != nil {
 		return err
 	} else if sb != nil {

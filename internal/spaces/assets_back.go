@@ -89,6 +89,9 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 		return nil, false, errors.New("the server runs no jobs")
 	}
 	id := h.Info.ID
+	if err := m.refuseOnDisk(ctx, id); err != nil {
+		return nil, false, err
+	}
 	if sb, err := m.bucketActive(ctx, id); err != nil {
 		return nil, false, err
 	} else if sb != nil {

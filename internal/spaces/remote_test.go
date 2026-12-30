@@ -157,13 +157,19 @@ type rm struct {
 
 func remoteManager(t *testing.T, st *store.Store, mod ...func(*Options)) *rm {
 	t.Helper()
+	return remoteManagerAt(t, st, time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC), mod...)
+}
+
+// remoteManagerAt is remoteManager with the time its clock starts at.
+func remoteManagerAt(t *testing.T, st *store.Store, start time.Time, mod ...func(*Options)) *rm {
+	t.Helper()
 	needGit(t)
 	base, err := os.MkdirTemp("", "petalbook-remote-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(base) })
-	f := &rm{t: t, st: st, r: &runner{}, clk: &fakeClock{t: time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)}, dir: filepath.Join(base, "data")}
+	f := &rm{t: t, st: st, r: &runner{}, clk: &fakeClock{t: start}, dir: filepath.Join(base, "data")}
 	f.m = f.open(mod...)
 	f.user = addUser(t, st, "U1", "kazuha")
 	return f

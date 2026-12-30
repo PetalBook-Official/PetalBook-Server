@@ -130,7 +130,7 @@ func TestMinIOAttachmentsMoveInAndOutAndAreDeletedAtThePurge(t *testing.T) {
 		deadline = time.Now().Add(20 * time.Second)
 		for {
 			a.m.SweepAttachments(ctx)
-			if n, _ := store.BucketDeletesOwed(ctx, st.Q()); n == 0 {
+			if n, _ := store.AttachmentDeletesOwed(ctx, st.Q(), store.AttachmentsBucket); n == 0 {
 				break
 			}
 			if time.Now().After(deadline) {

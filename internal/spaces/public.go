@@ -53,6 +53,22 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 	below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/")
 	var repo *backend // the attachment repository, when the space has one
 	if isAsset {
+		if on, err := m.onDisk(ctx, id); err != nil {
+			return nil, 0, "", err
+		} else if on {
+			a, err := m.publicOnDisk(ctx, id, below)
+			if err != nil {
+				return nil, 0, "", err
+			}
+			f, now, err := m.openAttachment(ctx, *a)
+			if errors.Is(err, space.ErrNotFound) {
+				err = ErrNotFound
+			}
+			if err != nil {
+				return nil, 0, "", err
+			}
+			return f, now.Bytes, now.BlobID, nil
+		}
 		if sb, err := m.bucketActive(ctx, id); err != nil {
 			return nil, 0, "", err
 		} else if sb != nil {
@@ -90,11 +106,39 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 	return f, st.Size(), "", nil
 }
 
+// publicOnDisk is the row of an attachment on the disk, for a reader of public pages:
+// from the table when an open space has it, else asked for alone, so that a reader costs
+// no table. ErrNotFound when the space has none at the path.
+func (m *Manager) publicOnDisk(ctx context.Context, id, below string) (*store.Attachment, error) {
+	m.bk.mu.Lock()
+	t := m.bk.tables[id]
+	m.bk.mu.Unlock()
+	if t != nil && !t.doubted() {
+		if a, ok := t.lookup(below); ok {
+			return &a, nil
+		}
+		return nil, ErrNotFound
+	}
+	a, err := store.AttachmentAt(ctx, m.opt.Store.Q(), id, below)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, errPlaceUnknown(err)
+	}
+	return a, nil
+}
+
 // PublicAssetAtHand reports whether OpenPublicAsset would read the attachment
 // without fetching it. Nothing is fetched for the answer.
 func (m *Manager) PublicAssetAtHand(ctx context.Context, id, rel string) bool {
 	below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/")
 	if m.single != nil || !isAsset {
+		return true
+	}
+	if on, err := m.onDisk(ctx, id); err != nil {
+		return false
+	} else if on {
 		return true
 	}
 	if sb, err := m.bucketActive(ctx, id); err != nil {
@@ -133,6 +177,15 @@ func (m *Manager) PublicAssetID(ctx context.Context, id, rel string) (blob strin
 		return "", 0, false
 	}
 	if below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/"); isAsset {
+		if on, err := m.onDisk(ctx, id); err != nil {
+			return "", 0, false
+		} else if on {
+			a, err := m.publicOnDisk(ctx, id, below)
+			if err != nil {
+				return "", 0, false
+			}
+			return a.BlobID, a.Bytes, true
+		}
 		var backend space.AssetBackend
 		if sb, err := m.bucketActive(ctx, id); err != nil {
 			return "", 0, false

@@ -71,12 +71,15 @@ func TestOtherContentsAtARemovedPathLeaveTheRemovedFile(t *testing.T) {
 		}
 		rel := "assets/" + pageA + "/x.txt"
 		put("ONE")
-		first, err := f.backend().Remove(ctx, []string{below(rel)}, "", who, who)
-		if err != nil {
+		if _, err := f.backend().Remove(ctx, []string{below(rel)}, "", who, who); err != nil {
 			t.Fatal(err)
 		}
+		first, err := f.backend().Removals(ctx)
+		if err != nil || len(first) != 1 {
+			t.Fatal(first, err)
+		}
 		put("TWO")
-		undo := []space.AssetRestore{{Rel: below(rel), Commit: first}}
+		undo := []space.AssetRestore{{Rel: below(rel), Removal: first[0].Removal}}
 		if _, err := f.backend().Restore(ctx, undo, "", who, who); !errors.Is(err, space.ErrExists) {
 			t.Fatalf("the undo of a file that is there again: %v", err)
 		}

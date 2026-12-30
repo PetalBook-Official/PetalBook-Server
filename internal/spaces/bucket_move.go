@@ -81,6 +81,9 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 		return nil, false, errors.New("the server runs no jobs")
 	}
 	id := h.Info.ID
+	if err := m.refuseOnDisk(ctx, id); err != nil {
+		return nil, false, err
+	}
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, false, err
 	}

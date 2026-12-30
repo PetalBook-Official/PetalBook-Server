@@ -132,6 +132,9 @@ func (m *Manager) StartConnect(ctx context.Context, h *Handle, req ConnectReques
 		return nil, nil, err
 	}
 	id, q := h.Info.ID, m.opt.Store.Q()
+	if err := m.refuseOnDisk(ctx, id); err != nil {
+		return nil, nil, err // what becomes of them is not built yet
+	}
 	// Asked before anything is written: a new SSH key would go into the row.
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, nil, err
