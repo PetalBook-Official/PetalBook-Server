@@ -615,11 +615,6 @@ func (s *server) contactFor(ctx context.Context, tenant string) string {
 	return s.textFor(ctx, tenant, settings.LegalContact)
 }
 
-// helpURLFor is the help center's address (legal.helpUrl) in effect for a tenant, "" for none.
-func (s *server) helpURLFor(ctx context.Context, tenant string) string {
-	return s.textFor(ctx, tenant, settings.LegalHelpURL)
-}
-
 // textFor is a text setting in effect for a tenant, "" for none or when it cannot be read.
 func (s *server) textFor(ctx context.Context, tenant, key string) string {
 	e, err := s.settings.Get(ctx, tenant, key)
