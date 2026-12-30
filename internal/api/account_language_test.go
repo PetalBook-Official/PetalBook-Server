@@ -124,8 +124,8 @@ func TestMailIsInThePersonsLanguageThenTheRequestsThenTheDefault(t *testing.T) {
 		}
 		// The person's own comes before both.
 		c.do("PATCH", "/api/account", map[string]any{"lang": "zh-TW"}).want(t, 200, "")
-		if !chinese(send("Accept-Language", "en")) {
-			t.Fatal("zh-TW reads the texts of zh-CN")
+		if got := send("Accept-Language", "en"); !strings.Contains(got, "確認") {
+			t.Fatalf("zh-TW reads its own texts: %s", got)
 		}
 		c.do("PATCH", "/api/account", map[string]any{"lang": "en-GB"}).want(t, 200, "")
 		if chinese(send("Accept-Language", "zh-CN")) {
