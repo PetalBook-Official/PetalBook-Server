@@ -166,6 +166,35 @@ func Open(dir string, o Options) (*Store, error) {
 	return s, nil
 }
 
+// MakeRestored makes the folder for a database that was restored from a backup and
+// names a folder already: a new one, with that id, for the files that come with the
+// backup. A folder that is there is fs.ErrExist and is left as it is; after another
+// error nothing is left.
+func MakeRestored(dir, storeID string) (*Store, error) {
+	if !ValidObjectID(storeID) {
+		return nil, fmt.Errorf("%w: store-id %q", ErrName, storeID)
+	}
+	dir = filepath.Clean(dir)
+	if err := os.Mkdir(dir, dirMode); err != nil {
+		return nil, classify(err)
+	}
+	s := &Store{
+		dir: dir, id: storeID, ops: (*ops)(nil).withDefaults(),
+		slots: make(chan struct{}, AtOnce), placed: map[string]bool{}, writing: map[string]int{},
+	}
+	err := s.writeID(storeID)
+	for _, d := range []string{dir, filepath.Dir(dir)} {
+		if err == nil {
+			err = s.flushDir(d)
+		}
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	return s, nil
+}
+
 // ID is the store's id.
 func (s *Store) ID() string { return s.id }
 

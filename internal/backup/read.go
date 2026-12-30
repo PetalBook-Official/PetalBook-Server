@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"petalbook.app/server/internal/store"
 )
 
 // ErrInvalid wraps every reason a file is not a whole, readable backup.
@@ -19,6 +21,17 @@ var ErrInvalid = errors.New("not a valid PetalBook backup")
 func invalid(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, a...))
 }
+
+// otherBaseline is the refusal of a backup whose tables are not this build's. It is
+// store.ErrOtherBaseline, whose own words are about a database to be deleted.
+type otherBaseline struct{ m *Manifest }
+
+func (e *otherBaseline) Error() string {
+	return fmt.Sprintf("the backup was made by another build of PetalBook, whose database is laid out differently (petalbook %s, schema baseline %s; this build has %s): use the build that made it to check or restore it",
+		e.m.Petalbook, e.m.Baseline, store.BaselineHash())
+}
+
+func (e *otherBaseline) Unwrap() error { return store.ErrOtherBaseline }
 
 // archive is a backup file opened for reading: its structure is checked, its
 // entries are not read yet.

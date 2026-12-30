@@ -83,17 +83,19 @@ type Manifest struct {
 	Referenced []string    `json:"referenced,omitempty"` // ids of spaces whose content is on their remote only
 	Missing    []string    `json:"missing,omitempty"`    // what the database names and the backup does not hold
 	Warnings   []string    `json:"warnings,omitempty"`   // what the person making the backup should know (the key)
-	Notes      []string    `json:"notes,omitempty"`      // what changed while the backup was made, and lost nothing
+	Notes      []string    `json:"notes,omitempty"`      // what changed while the backup was made, and lost nothing, and what is kept elsewhere
 	// Uncommitted are the spaces with changes that were saved and not yet committed
 	// when they were copied: those changes are not in the backup.
 	Uncommitted []string `json:"uncommitted,omitempty"`
 	// RecycleCaches are the recycle items whose rows name a cache directory. The
 	// index in it is rebuilt, but an item is only brought back with its directories.
 	RecycleCaches []string `json:"recycle_caches,omitempty"`
-	Totals        Totals   `json:"totals"`
-	Key           KeyInfo  `json:"key"`
-	Started       string   `json:"started"`
-	Finished      string   `json:"finished"`
+	// Attachments are the files the server keeps on its own disk.
+	Attachments AttachmentInfo `json:"attachments"`
+	Totals      Totals         `json:"totals"`
+	Key         KeyInfo        `json:"key"`
+	Started     string         `json:"started"`
+	Finished    string         `json:"finished"`
 }
 
 // Damaged are the repositories that are not whole.

@@ -15,8 +15,9 @@ import (
 
 // Verify checks a backup file without unpacking anything: the structure, the
 // SHA-256 of every entry, that every table's rows decode and add up to the
-// manifest's count, and that every ref a repository records points at an
-// object the backup holds. It returns the manifest.
+// manifest's count, that every ref a repository records points at an object the
+// backup holds, and that the attachments are those of their rows, both ways. It
+// returns the manifest.
 func Verify(ctx context.Context, path string) (*Manifest, error) {
 	a, err := openArchive(path)
 	if err != nil {
@@ -34,10 +35,16 @@ func Verify(ctx context.Context, path string) (*Manifest, error) {
 	}
 	for _, n := range want {
 		if _, ok := tables[n]; !ok {
+			if m.Baseline != store.BaselineHash() {
+				return nil, &otherBaseline{m}
+			}
 			return nil, invalid("the table %s is missing", n)
 		}
 	}
 	if len(tables) != len(want) {
+		if m.Baseline != store.BaselineHash() {
+			return nil, &otherBaseline{m}
+		}
 		return nil, invalid("%d tables, this build has %d", len(tables), len(want))
 	}
 
@@ -60,6 +67,9 @@ func Verify(ctx context.Context, path string) (*Manifest, error) {
 	for _, e := range m.Entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if strings.HasPrefix(e.Name, attachmentsDir+"/") {
+			continue // read below
 		}
 		rc, err := a.open(e.Name)
 		if err != nil {
@@ -91,6 +101,14 @@ func Verify(ctx context.Context, path string) (*Manifest, error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+	if id, err := a.attachmentStoreID(); err != nil {
+		return nil, err
+	} else if id == "" && m.Attachments.Files > 0 {
+		return nil, invalid("it has attachments and no id of their folder")
+	}
+	if err := a.attachments(ctx, func(string, string, io.Reader) error { return nil }); err != nil {
+		return nil, err
 	}
 	for _, r := range m.Repos {
 		n := repos[r.Prefix]
