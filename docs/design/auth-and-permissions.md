@@ -108,6 +108,10 @@ unused. See docs/api.md, "More than one email address".
     is dropped.
   - A change by the link costs from a budget (`linkCosts`) where the space takes
     the place of the page, and stops at 90 % of a quota.
+    What is of more pages than an hour's budget is for is refused as that.
+  - Nobody loses unsaved text by it: deleting a page removes only the draft of
+    whoever deletes it (for members too), and a restored space brings back the
+    drafts of everybody who still has an account.
   - Not by link: tokens, OAuth grants, MCP, device copies, views as a person, and
     sessions for one organisation only.
 - **One page, to read** (sharing, second part; the contract is "Sharing one
