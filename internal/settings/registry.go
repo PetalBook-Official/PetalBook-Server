@@ -411,9 +411,9 @@ const (
 	ConnectionsUseSiteApps = "connections.useSiteApps"
 
 	// StoragePartialUnsupported is what happens when a space is connected to a
-	// remote that cannot sync partially: "allow" clones it in full, "refuse"
-	// answers 409 partial_unsupported. Site and tenant; refuse is the
-	// stricter. Reserved: nothing reads it yet.
+	// remote that cannot sync partially: "refuse" (the default) answers 409
+	// partial_unsupported, "allow" clones it in full. Site and tenant; refuse
+	// is the stricter.
 	StoragePartialUnsupported = "storage.partial.unsupported"
 
 	// The outgoing calls made for tenants' own configuration (docs/api.md,
@@ -687,7 +687,7 @@ func baseDefinitions() []*Def {
 		{Key: MailUseSite, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: DailyUseSiteAPIs, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: ConnectionsUseSiteApps, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
-		{Key: StoragePartialUnsupported, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "allow", Choices: []string{"allow", "refuse"}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
+		{Key: StoragePartialUnsupported, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "refuse", Choices: []string{"allow", "refuse"}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
 
 		// The outgoing calls made for tenants' configuration (reserved).
 		{Key: OutboundPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(600), Min: 1, Max: 1 << 30, Lower: Lower{Mode: Allow},

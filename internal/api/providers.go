@@ -11,6 +11,7 @@ import (
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/mail"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -685,9 +686,10 @@ func (s *server) listAccountLinks(c *call) {
 		provs = append(provs, toProvider(p.Descriptor(), in))
 	}
 	writeJSON(c.w, http.StatusOK, struct {
-		Links     []accountLinkResp `json:"links"`
-		Providers []providerResp    `json:"providers"`
-	}{links, provs})
+		Links       []accountLinkResp    `json:"links"`
+		Providers   []providerResp       `json:"providers"`
+		RemoteHosts []spaces.AllowedHost `json:"remoteHosts"`
+	}{links, provs, s.spaces.AllowedHosts(ctx)})
 }
 
 // accountLinkStart starts linking the signed-in person to an account at a
