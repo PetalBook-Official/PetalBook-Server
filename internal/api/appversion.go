@@ -49,23 +49,24 @@ func (s *server) lowestVersions(r *http.Request) map[string]string {
 	return out
 }
 
-// tooOld answers an app that is too old, and says whether it did. The web, and a client
-// that names no version that can be compared, are never too old.
+// tooOld answers an app that is too old, and says whether it did. One that names no
+// version that can be compared is, where the site has a lowest one: it would pass by
+// saying nothing. The web and any other client never are.
 func (s *server) tooOld(w http.ResponseWriter, r *http.Request) bool {
 	if s.auth == nil {
 		return false
 	}
-	c := clientinfo.FromHeader(r.Header)
-	if c.Platform == "" || c.Platform == "web" {
+	platform := clientinfo.ClaimsApp(r.Header)
+	if platform == "" {
 		return false
 	}
-	lowest := s.auth.LowestAppVersion(r.Context(), c.Platform)
+	lowest := s.auth.LowestAppVersion(r.Context(), platform)
 	if lowest == "" {
 		return false
 	}
-	has, ok := clientinfo.ParseVersion(c.Version)
+	has, ok := clientinfo.ParseVersion(clientinfo.FromHeader(r.Header).Version)
 	needs, known := clientinfo.ParseVersion(lowest)
-	if !ok || !known || has.Compare(needs) >= 0 {
+	if !known || ok && has.Compare(needs) >= 0 {
 		return false
 	}
 	localapi.WriteJSON(w, http.StatusUpgradeRequired, struct {

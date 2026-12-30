@@ -58,10 +58,16 @@ func TestAnAppThatIsTooOld(t *testing.T) {
 		if r := page.do("GET", path, nil).want(t, 200, ""); r.body["rev"] != old.body["rev"] || r.body["draft"] != nil {
 			t.Errorf("something was written: %s", r.raw)
 		}
-		for _, says := range []string{goodApp, "ios/10.0 (os ios)", "ios/unknown (os ios)", "ios/build-7 (os ios)", "desktop/0.1.0 (os windows)", "web/0.1.0 (os windows)", "ios/1.9.0 (((", ""} {
+		for _, says := range []string{goodApp, "ios/10.0 (os ios)", "desktop/0.1.0 (os windows)", "desktop/unknown (os windows)", "web/0.1.0 (os windows)", "web/unknown (((", "other/1.0", "iosthing/1.0", "", "((("} {
 			page.do("GET", path, nil, clientHeader, says).want(t, 200, "")
 		}
-		page.do("GET", path, nil, clientHeader, "ios/2.0.0-beta.1 (os ios)").want(t, 426, "client_too_old")
+		// An app that does not say its version, or says none that can be compared, cannot pass by that.
+		noVersion := []string{"ios/unknown (os ios)", "ios/build-7 (os ios)", "ios/2.0.0.0.0 (os ios)", "ios/9.0.0 (((", "ios/", "ios"}
+		for _, says := range append(noVersion, "ios/2.0.0-beta.1 (os ios)") {
+			if r := page.do("GET", path, nil, clientHeader, says); r.code != 426 || r.body["min"] != "2.0.0" {
+				t.Errorf("%q: %d %s", says, r.code, r.raw)
+			}
+		}
 
 		// What the app sends by itself: refused before the credential and the body.
 		late := newFile("BBBBBBBBB1", "Late.md", "written offline\n")
@@ -95,6 +101,9 @@ func TestAnAppThatIsTooOld(t *testing.T) {
 		page.do("POST", "/api/logout", obj{}, clientHeader, oldApp).want(t, http.StatusNoContent, "")
 		root.putSetting("apps.minVersion.ios", "").want(t, 200, "")
 		send(oldApp).want(t, 200, "")
+		for _, says := range noVersion {
+			root.do("GET", "/api/spaces", nil, clientHeader, says).want(t, 200, "")
+		}
 	})
 }
 
