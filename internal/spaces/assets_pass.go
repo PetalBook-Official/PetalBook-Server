@@ -210,7 +210,9 @@ func (m *Manager) PublicPasser(ctx context.Context, id, rel string) (from space.
 		space.AssetBackend
 		space.AssetPasser
 	}
-	if m.bucketActive(ctx, id) != nil {
+	if sb, err := m.bucketActive(ctx, id); err != nil {
+		return nil, "", "", err
+	} else if sb != nil {
 		if b, err = m.bucketBackendOf(ctx, id); err != nil {
 			return nil, "", "", err
 		}

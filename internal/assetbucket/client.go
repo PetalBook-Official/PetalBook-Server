@@ -251,6 +251,17 @@ func (c *Client) SpacePrefix(space string) string { return c.cfg.Prefix + space 
 // Key is the key of the file rel (below assets/) of a space.
 func (c *Client) Key(space, rel string) string { return c.SpacePrefix(space) + rel }
 
+// SplitKey is the space and the path of a key made by Key; ok is false for a key
+// that is not one.
+func (c *Client) SplitKey(key string) (space, rel string, ok bool) {
+	below, ok := strings.CutPrefix(key, c.cfg.Prefix)
+	if !ok {
+		return "", "", false
+	}
+	space, rel, ok = strings.Cut(below, "/")
+	return space, rel, ok && space != "" && rel != ""
+}
+
 // Source is what an upload sends: a file or memory, size bytes, read from the
 // start each time it is tried (Seek).
 type Source struct {
@@ -338,22 +349,37 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-// DeletePrefix deletes up to max objects under prefix and says whether none
-// is left (the next LIST was empty). One LIST per 1000 objects.
-func (c *Client) DeletePrefix(ctx context.Context, prefix string, max int) (done bool, n int, err error) {
+// DeletePrefix deletes up to max objects under prefix with del, which may leave
+// one (gone is false; nil: Delete), and says whether none is left but those: a
+// whole look at the prefix deleted nothing. One LIST per 1000 objects.
+func (c *Client) DeletePrefix(ctx context.Context, prefix string, max int, del func(ctx context.Context, key string) (gone bool, err error)) (done bool, n int, err error) {
+	if del == nil {
+		del = func(ctx context.Context, key string) (bool, error) { return true, c.Delete(ctx, key) }
+	}
 	for n < max {
-		out, err := c.s3.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(c.cfg.Bucket), Prefix: aws.String(prefix), MaxKeys: aws.Int32(1000)})
-		if err != nil {
-			return false, n, c.fail("list", err)
-		}
-		if len(out.Contents) == 0 {
-			return true, n, nil
-		}
-		for _, o := range out.Contents {
-			if err := c.Delete(ctx, aws.ToString(o.Key)); err != nil {
-				return false, n, err
+		before := n
+		var next *string
+		for {
+			out, err := c.s3.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(c.cfg.Bucket), Prefix: aws.String(prefix), MaxKeys: aws.Int32(1000), ContinuationToken: next})
+			if err != nil {
+				return false, n, c.fail("list", err)
 			}
-			n++
+			for _, o := range out.Contents {
+				gone, err := del(ctx, aws.ToString(o.Key))
+				if err != nil {
+					return false, n, err
+				}
+				if gone {
+					n++
+				}
+			}
+			next = out.NextContinuationToken
+			if n >= max || !aws.ToBool(out.IsTruncated) || aws.ToString(next) == "" {
+				break
+			}
+		}
+		if n == before {
+			return true, n, nil
 		}
 	}
 	return false, n, nil

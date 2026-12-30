@@ -346,7 +346,9 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		if err := m.checkRemovalPolicy(ctx, id); err != nil {
 			return nil, err
 		}
-		if m.bucketActive(ctx, id) != nil {
+		if sb, err := m.bucketActive(ctx, id); err != nil {
+			return nil, err
+		} else if sb != nil {
 			return nil, moveConflict("its attachments are in the bucket, and a space on the server has no remote to read them through; move them back into the space first (POST …/remote/assets/move-back)")
 		}
 		var extra int64

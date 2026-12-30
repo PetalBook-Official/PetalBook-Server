@@ -229,7 +229,7 @@ func TestMinIOClientDeletesAPrefixPageByPage(t *testing.T) {
 	if err := c.Put(ctx, c.Key("spAA", "p/keep"), assetbucket.MemorySource([]byte("x"))); err != nil {
 		t.Fatal(err)
 	}
-	done, deleted, err := c.DeletePrefix(ctx, c.SpacePrefix("spA"), 5000)
+	done, deleted, err := c.DeletePrefix(ctx, c.SpacePrefix("spA"), 5000, nil)
 	if err != nil || !done || deleted != n {
 		t.Fatalf("done %v deleted %d err %v", done, deleted, err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -193,12 +194,64 @@ func TestDeletePrefix(t *testing.T) {
 	for _, k := range []string{"pb/sp1/a", "pb/sp1/b/c", "pb/sp2/a", "pb/sp1x/a"} {
 		fake.Set(k, []byte("x"))
 	}
-	done, n, err := c.DeletePrefix(ctx, c.SpacePrefix("sp1"), 100)
+	done, n, err := c.DeletePrefix(ctx, c.SpacePrefix("sp1"), 100, nil)
 	if err != nil || !done || n != 2 {
 		t.Fatalf("done %v n %d err %v", done, n, err)
 	}
 	if got := strings.Join(fake.Keys(), ","); got != "pb/sp1x/a,pb/sp2/a" {
 		t.Fatalf("left %s", got)
+	}
+}
+
+// What is to be kept is passed over, on every page, and the prefix is done when
+// nothing else is left.
+func TestDeletePrefixKeepsWhatIsNeeded(t *testing.T) {
+	fake := s3fake.New()
+	defer fake.Close()
+	c := newClient(t, fake, "pb/")
+	want := 0
+	for i := range 2300 {
+		name := fmt.Sprintf("%04d", i)
+		if i < 1200 || i%2 == 0 {
+			name, want = name+"-keep", want+1
+		}
+		fake.Set(c.Key("sp1", name), []byte("x"))
+	}
+	del := func(ctx context.Context, key string) (bool, error) {
+		if strings.HasSuffix(key, "-keep") {
+			return false, nil
+		}
+		return true, c.Delete(ctx, key)
+	}
+	total := 0
+	for range 20 {
+		done, n, err := c.DeletePrefix(ctx, c.SpacePrefix("sp1"), 200, del)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total += n; done {
+			break
+		}
+	}
+	if total != 2300-want || len(fake.Keys()) != want {
+		t.Fatalf("%d deleted, %d left of %d to keep", total, len(fake.Keys()), want)
+	}
+}
+
+func TestSplitKey(t *testing.T) {
+	fake := s3fake.New()
+	defer fake.Close()
+	for _, prefix := range []string{"", "pb/", "a/b/"} {
+		c := newClient(t, fake, prefix)
+		if id, rel, ok := c.SplitKey(c.Key("sp1", "page/x.png")); !ok || id != "sp1" || rel != "page/x.png" {
+			t.Fatalf("%q: %q %q %v", prefix, id, rel, ok)
+		}
+		if _, _, ok := c.SplitKey(c.SpacePrefix("sp1")); ok {
+			t.Fatalf("%q: a prefix is taken for an object's key", prefix)
+		}
+	}
+	if _, _, ok := newClient(t, fake, "pb/").SplitKey("other/sp1/x"); ok {
+		t.Fatal("a key outside the prefix")
 	}
 }
 

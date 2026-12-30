@@ -325,6 +325,17 @@ func (b bucketBackend) Put(ctx context.Context, files []space.AssetFile, author,
 	}
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
+	// Held until the rows are written: a delete the bucket owes for one of the
+	// objects is made before this, or finds its row.
+	rels := make([]string, len(files))
+	for i, f := range files {
+		rels[i] = f.Rel
+	}
+	release, err := b.m.bk.held.take(ctx, b.id, rels)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var objs []store.BucketObject
 	for _, f := range files {
 		id := f.ID
@@ -465,12 +476,19 @@ func (b bucketBackend) Restore(ctx context.Context, files []space.AssetRestore, 
 	paths := make([]string, len(files))
 	for i, f := range files {
 		paths[i] = f.Rel
-		if _, ok := b.t.lookup(f.Rel); ok {
+	}
+	release, err := b.m.bk.held.take(ctx, b.id, paths)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	for _, p := range paths {
+		if _, ok := b.t.lookup(p); ok {
 			return "", space.ErrExists
 		}
 	}
 	var objs []store.BucketObject
-	err := b.m.opt.Store.Tx(ctx, func(q store.Q) error {
+	err = b.m.opt.Store.Tx(ctx, func(q store.Q) error {
 		var err error
 		objs, err = store.RestoreBucketRemoved(ctx, q, b.id, paths)
 		return err
@@ -483,6 +501,57 @@ func (b bucketBackend) Restore(ctx context.Context, files []space.AssetRestore, 
 	}
 	b.t.set(objs)
 	return "", nil
+}
+
+// --- the objects in use ---------------------------------------------------------------
+
+// heldObjects are the objects something is being done to: an upload from before
+// its bytes are sent until its row is written, a restore, a delete the bucket owes.
+// One at a time for an object, so that a delete never lands on what was just written.
+type heldObjects struct {
+	mu   sync.Mutex
+	objs map[[2]string]chan struct{} // by space and path; closed when it is let go
+}
+
+// tryTake takes the objects, all or none; busy is what to wait for when one is held.
+func (h *heldObjects) tryTake(space string, rels []string) (release func(), busy <-chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range rels {
+		if c := h.objs[[2]string{space, r}]; c != nil {
+			return nil, c
+		}
+	}
+	if h.objs == nil {
+		h.objs = map[[2]string]chan struct{}{}
+	}
+	done := make(chan struct{})
+	for _, r := range rels {
+		h.objs[[2]string{space, r}] = done
+	}
+	return func() {
+		h.mu.Lock()
+		for _, r := range rels {
+			delete(h.objs, [2]string{space, r})
+		}
+		h.mu.Unlock()
+		close(done)
+	}, nil
+}
+
+// take is tryTake that waits.
+func (h *heldObjects) take(ctx context.Context, space string, rels []string) (release func(), err error) {
+	for {
+		release, busy := h.tryTake(space, rels)
+		if release != nil {
+			return release, nil
+		}
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 // --- the deletes owed ------------------------------------------------------------------
@@ -562,6 +631,8 @@ func (m *Manager) startBucketSweeper() {
 // tried again later (a minute, doubling to an hour). It returns how many were
 // finished.
 func (m *Manager) RunBucketDeletes(ctx context.Context) (finished int) {
+	m.bk.sweeping.Lock() // two at once would each find the other's objects in use
+	defer m.bk.sweeping.Unlock()
 	m.expireBucketRemoved(ctx)
 	for ctx.Err() == nil {
 		due, err := store.DueBucketDeletes(ctx, m.opt.Store.Q(), m.opt.Now(), bucketDeleteBatch)
@@ -586,14 +657,25 @@ func (m *Manager) RunBucketDeletes(ctx context.Context) (finished int) {
 				done, err = m.makeDelete(ctx, client, d)
 			}
 			switch {
+			case errors.Is(err, errObjectBusy):
+				if err := store.PutOffBucketDelete(ctx, m.opt.Store.Q(), d.Key, m.opt.Now().Add(m.bucketRetryAfter(0))); err != nil {
+					m.log.Warn("could not put off a delete in the bucket", "error", err)
+					return finished
+				}
 			case err != nil:
 				if ctx.Err() != nil {
 					return finished
 				}
-				m.noteBucketState(false, err)
 				reason := reasonOf(err)
-				if cerr != nil {
+				switch {
+				case errors.Is(err, errObjectUnknown):
+					reason = "Whether the object is still needed could not be read."
+					m.log.Warn("could not read whether an object of the bucket is still needed; it is not deleted", "error", err)
+				case cerr != nil:
 					reason = "The bucket is not set up."
+					fallthrough
+				default:
+					m.noteBucketState(false, err)
 				}
 				if ferr := store.BucketDeleteFailed(ctx, m.opt.Store.Q(), d.Key, reason, m.opt.Now().Add(m.bucketRetryAfter(d.Tries))); ferr != nil {
 					m.log.Warn("could not record a failed delete in the bucket", "error", ferr)
@@ -620,8 +702,9 @@ func (m *Manager) RunBucketDeletes(ctx context.Context) (finished int) {
 // than the days of the undo, and drops their rows from the removed.
 func (m *Manager) expireBucketRemoved(ctx context.Context) {
 	now := m.opt.Now()
+	before := now.Add(-space.AttachmentRemovedFor)
 	for ctx.Err() == nil {
-		pairs, err := store.ExpiredBucketRemoved(ctx, m.opt.Store.Q(), now.Add(-space.AttachmentRemovedFor), 500)
+		pairs, err := store.ExpiredBucketRemoved(ctx, m.opt.Store.Q(), before, 500)
 		if err != nil || len(pairs) == 0 {
 			if err != nil && ctx.Err() == nil {
 				m.log.Warn("could not read the removed attachments of the bucket", "error", err)
@@ -636,23 +719,63 @@ func (m *Manager) expireBucketRemoved(ctx context.Context) {
 		for i, p := range pairs {
 			keys[i] = client.Key(p[0], p[1])
 		}
-		if err := m.opt.Store.Tx(ctx, func(q store.Q) error { return store.DropBucketRemoved(ctx, q, pairs, keys, now) }); err != nil {
+		if err := m.opt.Store.Tx(ctx, func(q store.Q) error { return store.DropBucketRemoved(ctx, q, pairs, keys, before, now) }); err != nil {
 			m.log.Warn("could not queue the deletes of expired removed attachments", "error", err)
 			return
 		}
 	}
 }
 
+var (
+	errObjectBusy    = errors.New("the object is being written")
+	errObjectUnknown = errors.New("whether the object is needed is not known")
+)
+
 // makeDelete does one delete; done is false for a prefix that still has objects
-// (a batch was deleted).
+// (a batch was deleted). An object the space has by now is left, and the delete is
+// done all the same; errObjectBusy when one is being uploaded: ask again later.
 func (m *Manager) makeDelete(ctx context.Context, client *assetbucket.Client, d store.BucketDelete) (done bool, err error) {
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	if d.Kind == "prefix" {
-		done, _, err = client.DeletePrefix(dctx, d.Key, bucketPrefixBatch)
+		busy := false
+		done, _, err = client.DeletePrefix(dctx, d.Key, bucketPrefixBatch, func(ctx context.Context, key string) (bool, error) {
+			gone, err := m.deleteUnneeded(ctx, client, key)
+			if errors.Is(err, errObjectBusy) {
+				busy = true // the others are deleted now
+				return false, nil
+			}
+			return gone, err
+		})
+		if done && busy {
+			return false, errObjectBusy
+		}
 		return done, err
 	}
-	return true, client.Delete(dctx, d.Key)
+	_, err = m.deleteUnneeded(dctx, client, d.Key)
+	return err == nil, err
+}
+
+// deleteUnneeded deletes the object at key unless the space has it (gone is false
+// then). What is owed was decided when it was queued, and the key of an object is
+// its path: the same file may have been uploaded or moved in since. The object is
+// held from the look to the end of the delete, so none can be written in between.
+func (m *Manager) deleteUnneeded(ctx context.Context, client *assetbucket.Client, key string) (gone bool, err error) {
+	if id, rel, ok := client.SplitKey(key); ok {
+		release, _ := m.bk.held.tryTake(id, []string{rel})
+		if release == nil {
+			return false, errObjectBusy
+		}
+		defer release()
+		needed, err := store.BucketObjectNeeded(ctx, m.opt.Store.Q(), id, rel)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", errObjectUnknown, err)
+		}
+		if needed {
+			return false, nil
+		}
+	}
+	return true, client.Delete(ctx, key)
 }
 
 // zipBucketAssets adds the files the space has in the bucket to an export,

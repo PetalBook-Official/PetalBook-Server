@@ -89,7 +89,9 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 		return nil, false, errors.New("the server runs no jobs")
 	}
 	id := h.Info.ID
-	if sb := m.bucketActive(ctx, id); sb != nil {
+	if sb, err := m.bucketActive(ctx, id); err != nil {
+		return nil, false, err
+	} else if sb != nil {
 		return m.startMoveBackBucket(ctx, h, sb, byID, byName, opts...)
 	}
 	if err := m.refuseWhileMoving(id); err != nil {
@@ -100,7 +102,9 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 	defer lk.Unlock()
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
-		if sb, _ := m.bucketPlacement(ctx, id); sb != nil {
+		if sb, err := m.bucketPlacement(ctx, id); err != nil {
+			return nil, false, err
+		} else if sb != nil {
 			return m.bucketView2(ctx, sb), false, nil // moved back from the bucket already
 		}
 		return nil, false, ErrNoAssets

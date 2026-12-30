@@ -466,7 +466,14 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 			return lacks, missing, err
 		}
 	}
-	bucket := src.Item == "" && assetsURL == "" && m.bucketActive(ctx, spaceID) != nil
+	bucket := false
+	if src.Item == "" && assetsURL == "" {
+		sb, err := m.bucketActive(ctx, spaceID)
+		if err != nil {
+			return lacks, missing, fmt.Errorf("%s: %w", name, err)
+		}
+		bucket = sb != nil
+	}
 	if src.Item == "" && (assetsURL != "" || bucket) {
 		// What is kept outside the commit is listed only now, with what was uploaded into a draft meanwhile.
 		ds, _, err := store.SpaceDrafts(ctx, q, spaceID)

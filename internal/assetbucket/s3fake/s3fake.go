@@ -45,6 +45,8 @@ type Server struct {
 	badTag  bool // answer a wrong ETag for a PUT
 	slowGet chan struct{}
 	files   *conntest.Files // serves the GETs once FailGets was called
+
+	stored, deleting func(key string)
 }
 
 // New starts a fake bucket named Bucket.
@@ -75,6 +77,14 @@ func (s *Server) IgnoreMD5(on bool) { s.mu.Lock(); s.ignore = on; s.mu.Unlock() 
 
 // WrongETag makes the PUT answers carry an ETag that is not the digest.
 func (s *Server) WrongETag(on bool) { s.mu.Lock(); s.badTag = on; s.mu.Unlock() }
+
+// OnStored is called with the key of each PUT once its object is stored, before
+// the answer (nil: no more).
+func (s *Server) OnStored(fn func(key string)) { s.mu.Lock(); s.stored = fn; s.mu.Unlock() }
+
+// OnDelete is called with the key of each DELETE before its object goes (nil:
+// no more).
+func (s *Server) OnDelete(fn func(key string)) { s.mu.Lock(); s.deleting = fn; s.mu.Unlock() }
 
 // Has reports whether an object is stored at key.
 func (s *Server) Has(key string) bool {
@@ -183,6 +193,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.Method == http.MethodDelete:
 		s.mu.Lock()
+		hook := s.deleting
+		s.mu.Unlock()
+		if hook != nil {
+			hook(key)
+		}
+		s.mu.Lock()
 		delete(s.objects, key)
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
@@ -217,7 +233,11 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, key string, cut int
 	}
 	s.mu.Lock()
 	s.objects[key] = body
+	hook := s.stored
 	s.mu.Unlock()
+	if hook != nil {
+		hook(key)
+	}
 	tag := hex.EncodeToString(sum[:])
 	if wrongTag {
 		tag = strings.Repeat("0", 32)
@@ -233,6 +253,7 @@ type listResult struct {
 	KeyCount    int      `xml:"KeyCount"`
 	MaxKeys     int      `xml:"MaxKeys"`
 	IsTruncated bool     `xml:"IsTruncated"`
+	Next        string   `xml:"NextContinuationToken,omitempty"`
 	Contents    []struct {
 		Key  string `xml:"Key"`
 		Size int    `xml:"Size"`
@@ -240,18 +261,18 @@ type listResult struct {
 }
 
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {
-	prefix := r.URL.Query().Get("prefix")
+	prefix, after := r.URL.Query().Get("prefix"), r.URL.Query().Get("continuation-token") // the last key of the page before
 	max := 1000
 	if n, err := strconv.Atoi(r.URL.Query().Get("max-keys")); err == nil && n > 0 && n < max {
 		max = n
 	}
 	res := listResult{Name: Bucket, Prefix: prefix, MaxKeys: max}
 	for _, k := range s.Keys() {
-		if !strings.HasPrefix(k, prefix) {
+		if !strings.HasPrefix(k, prefix) || k <= after {
 			continue
 		}
 		if len(res.Contents) == max {
-			res.IsTruncated = true
+			res.IsTruncated, res.Next = true, res.Contents[max-1].Key
 			break
 		}
 		b, _ := s.Object(k)

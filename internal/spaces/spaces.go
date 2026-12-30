@@ -697,7 +697,7 @@ func (m *Manager) List(ctx context.Context, userID string) ([]Info, error) {
 	if err != nil {
 		return nil, err
 	}
-	return m.withSync(ctx, l), nil
+	return m.withSync(ctx, l)
 }
 
 // ListWithPrefs is List with the user's own pin and last visit of each space
@@ -873,7 +873,9 @@ func (m *Manager) openFor(ctx context.Context, user store.User, access authz.Sub
 			return nil, err // withSync would show it as not switched off
 		}
 	}
-	in = m.withSync(ctx, []Info{in})[0]
+	if in, err = m.withSyncOne(ctx, in); err != nil {
+		return nil, err
+	}
 	if need == needInfo {
 		if in.Disabled {
 			return nil, ErrDisabled
@@ -904,7 +906,7 @@ func (m *Manager) OpenMembership(ctx context.Context, user store.User, spaceID s
 		if err != nil || len(l) == 0 || l[0].ID != spaceID {
 			return nil, ErrNotFound
 		}
-		return &Handle{Info: m.withSync(ctx, []Info{l[0]})[0]}, nil
+		return &Handle{Info: l[0]}, nil
 	}
 	in, found, err := m.infoOf(ctx, user.ID, spaceID)
 	if err != nil {
@@ -913,7 +915,10 @@ func (m *Manager) OpenMembership(ctx context.Context, user store.User, spaceID s
 	if !found {
 		return nil, ErrNotFound
 	}
-	return &Handle{Info: m.withSync(ctx, []Info{in})[0]}, nil
+	if in, err = m.withSyncOne(ctx, in); err != nil {
+		return nil, err
+	}
+	return &Handle{Info: in}, nil
 }
 
 // AdminManages says whether the person reaches the space as an administrator
@@ -1315,9 +1320,10 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	m.watchCommits(id, sp)
 	if rem != nil {
 		m.markCache(id, sp)
-		m.attachAssets(ctx, id, sp)
-	} else if m.bucketPlaced(ctx, id) {
-		m.attachAssets(ctx, id, sp) // the bucket takes a space with no remote too
+	}
+	if err := m.attachAssets(ctx, id, sp); err != nil { // the bucket takes a space with no remote too
+		sp.Close()
+		return nil, err
 	}
 	m.refreshIcon(ctx, id, sp)  // a clone that came from elsewhere may have an icon the row does not know
 	m.refreshName(ctx, id, sp)  // ... or a name

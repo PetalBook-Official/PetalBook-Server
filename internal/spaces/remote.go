@@ -366,10 +366,11 @@ func (m *Manager) setSync(id, state string) {
 }
 
 // withSync fills in Info.Sync. The list of spaces is cached; the sync state
-// changes by itself, so it is read at the end, not cached with it.
-func (m *Manager) withSync(ctx context.Context, in []Info) []Info {
+// changes by itself, so it is read at the end, not cached with it. An error when
+// where the attachments are cannot be read.
+func (m *Manager) withSync(ctx context.Context, in []Info) ([]Info, error) {
 	if m.single != nil {
-		return in
+		return in, nil
 	}
 	states := m.syncStates(ctx)
 	m.loadDisabled(ctx) // on failure nothing is shown as disabled here; Open still refuses
@@ -391,12 +392,24 @@ func (m *Manager) withSync(ctx context.Context, in []Info) []Info {
 		if out[i].Cache == "archived" || out[i].Cache == "restoring" {
 			out[i].ArchivedAt, out[i].Restore = m.archiveNotes(ctx, out[i].ID)
 		}
-		out[i].Assets = m.AssetsMode(ctx, out[i].ID)
+		var err error
+		if out[i].Assets, err = m.AssetsMode(ctx, out[i].ID); err != nil {
+			return nil, err
+		}
 		if n, err := m.Notice(ctx, out[i].ID); err == nil {
 			out[i].RemoteNotice = n
 		}
 	}
-	return out
+	return out, nil
+}
+
+// withSyncOne is withSync for one space.
+func (m *Manager) withSyncOne(ctx context.Context, in Info) (Info, error) {
+	out, err := m.withSync(ctx, []Info{in})
+	if err != nil {
+		return Info{}, err
+	}
+	return out[0], nil
 }
 
 // --- the owner's operations ------------------------------------------------------
@@ -960,7 +973,9 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err == nil && row.URL != "" {
 		return assetsConflict("The space has an attachment repository; disconnect that first.")
 	}
-	if m.bucketActive(ctx, id) != nil {
+	if sb, err := m.bucketActive(ctx, id); err != nil {
+		return err
+	} else if sb != nil {
 		return assetsConflict("The space keeps its attachments in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
 	}
 	// A local space is the complete copy: a partial clone is made whole first

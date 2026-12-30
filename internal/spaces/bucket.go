@@ -12,7 +12,8 @@ package spaces
 // whole, and the bucket is never listed to find out what a space has. Deleting
 // (a cleanup, a purge, a move back) removes the rows and queues the delete in
 // one transaction; the queue (bucket_deletes) is worked off until the bucket has
-// done every one.
+// done every one. An object that a row names when its delete comes to be made is
+// left (deleteUnneeded).
 
 import (
 	"context"
@@ -68,10 +69,14 @@ type bucketState struct {
 	clientFor string // what the client was made from
 	has       int8   // 0 unknown, 1 yes, -1 no
 	placed    map[string]bool
+	placings  int // counts the changes of what placed holds
 	tables    map[string]*bucketTable
 	wake      chan struct{}
 	started   bool
 	noted     map[string]time.Time // when a change of state was last recorded, by state
+
+	held     heldObjects
+	sweeping sync.Mutex // one RunBucketDeletes at a time
 }
 
 var bucketNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
@@ -399,49 +404,79 @@ func (m *Manager) bucketPlacement(ctx context.Context, id string) (*store.SpaceB
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}
-	return sb, err
+	if err != nil {
+		return nil, errPlaceUnknown(err)
+	}
+	return sb, nil
 }
 
-// bucketActive is the space's row when its attachments are in the bucket now.
-func (m *Manager) bucketActive(ctx context.Context, id string) *store.SpaceBucket {
-	if !m.bucketPlaced(ctx, id) {
-		return nil
+// errPlaceUnknown is the answer while the database does not say where a space
+// keeps its attachments (503): taken for one that keeps them itself, the space
+// would commit an upload to the repository of its pages.
+func errPlaceUnknown(err error) error {
+	return &space.UnavailableError{Msg: "Where the attachments of this space are kept could not be read; try again in a moment.", Err: err}
+}
+
+// bucketActive is the space's row when its attachments are in the bucket now, nil
+// when they are not; *space.UnavailableError when that cannot be read.
+func (m *Manager) bucketActive(ctx context.Context, id string) (*store.SpaceBucket, error) {
+	if placed, err := m.bucketPlaced(ctx, id); err != nil || !placed {
+		return nil, err
 	}
 	sb, err := m.bucketPlacement(ctx, id)
 	if err != nil || sb == nil || !sb.Active() {
-		return nil
+		return nil, err
 	}
-	return sb
+	return sb, nil
 }
+
+// refuseInBucket refuses what a space cannot do while its attachments are in the
+// bucket.
+func (m *Manager) refuseInBucket(ctx context.Context, id string) error {
+	if sb, err := m.bucketActive(ctx, id); err != nil {
+		return err
+	} else if sb != nil {
+		return assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
+	}
+	return nil
+}
+
+// testHookPlacesRead is called between reading the spaces placed and keeping them.
+var testHookPlacesRead func(*Manager)
 
 // bucketPlaced reports whether the space's attachments are in the bucket: from
 // memory, read from the database once (the spaces placed are few and the check
-// is made on every list of spaces).
-func (m *Manager) bucketPlaced(ctx context.Context, id string) bool {
+// is made on every list of spaces). *space.UnavailableError when it cannot be read.
+func (m *Manager) bucketPlaced(ctx context.Context, id string) (bool, error) {
 	if m.single != nil {
-		return false
+		return false, nil
 	}
 	m.bk.mu.Lock()
 	if p := m.bk.placed; p != nil {
 		defer m.bk.mu.Unlock()
-		return p[id]
+		return p[id], nil
 	}
+	placings := m.bk.placings
 	m.bk.mu.Unlock()
 	set, err := store.BucketSpaces(ctx, m.opt.Store.Q())
 	if err != nil {
-		return false
+		return false, errPlaceUnknown(err)
+	}
+	if testHookPlacesRead != nil {
+		testHookPlacesRead(m)
 	}
 	m.bk.mu.Lock()
 	defer m.bk.mu.Unlock()
-	if m.bk.placed == nil {
-		m.bk.placed = set
+	if m.bk.placed == nil && m.bk.placings == placings {
+		m.bk.placed = set // else a space was placed or taken out meanwhile: read again the next time
 	}
-	return m.bk.placed[id]
+	return set[id], nil
 }
 
 func (m *Manager) noteBucketPlaced(id string, on bool) {
 	m.bk.mu.Lock()
 	defer m.bk.mu.Unlock()
+	m.bk.placings++
 	if m.bk.placed == nil {
 		return // read from the database when first needed
 	}
@@ -457,6 +492,7 @@ func (m *Manager) noteBucketPlaced(id string, on bool) {
 func (m *Manager) forgetBucketPlaced(id string) {
 	m.bk.mu.Lock()
 	m.bk.placed = nil
+	m.bk.placings++
 	delete(m.bk.tables, id)
 	m.bk.mu.Unlock()
 }
@@ -470,8 +506,8 @@ func bucketRow(sb *store.SpaceBucket) *store.Remote {
 // bucketBytes is what the space's objects weigh, from the rows (0 for a space
 // that is not in the bucket).
 func (m *Manager) bucketBytes(ctx context.Context, id string) (int64, error) {
-	if !m.bucketPlaced(ctx, id) {
-		return 0, nil
+	if placed, err := m.bucketPlaced(ctx, id); err != nil || !placed {
+		return 0, err
 	}
 	return store.SpaceBucketBytes(ctx, m.opt.Store.Q(), id)
 }
@@ -499,6 +535,12 @@ func (m *Manager) PlaceInBucket(ctx context.Context, id string) error {
 	if _, err := m.needSpaceRemote(ctx, id); err != nil {
 		return err
 	}
+	// Read before the space is placed: one that is open and could not be given the
+	// bucket would go on committing its uploads.
+	b, err := m.bucketBackendOf(ctx, id)
+	if err != nil {
+		return errPlaceUnknown(err)
+	}
 	if err := m.placeInBucket(ctx, id); err != nil {
 		return err
 	}
@@ -513,9 +555,7 @@ func (m *Manager) PlaceInBucket(ctx context.Context, id string) error {
 	}
 	m.mu.Unlock()
 	if sp != nil {
-		if b, err := m.bucketBackendOf(ctx, id); err == nil {
-			sp.SetAssets(b)
-		}
+		sp.SetAssets(b)
 	}
 	return nil
 }

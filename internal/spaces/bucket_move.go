@@ -63,8 +63,8 @@ func (m *Manager) StartMove(ctx context.Context, h *Handle, byID, byName string)
 func (m *Manager) StartMoveTo(ctx context.Context, h *Handle, to, byID, byName string, opts ...MoveOption) (*AssetsView, bool, error) {
 	switch to {
 	case "", ToRepository:
-		if m.bucketActive(ctx, h.Info.ID) != nil {
-			return nil, false, assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
+		if err := m.refuseInBucket(ctx, h.Info.ID); err != nil {
+			return nil, false, err
 		}
 		return m.startMoveRepository(ctx, h, byID, byName, opts...)
 	case ToBucket:
@@ -142,6 +142,11 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 	if err != nil {
 		return nil, false, err
 	}
+	// Read before the space is placed: see PlaceInBucket.
+	bk, err := m.bucketBackendOf(ctx, id)
+	if err != nil {
+		return nil, false, errPlaceUnknown(err)
+	}
 	before, placed := cur, cur == nil || !cur.Active()
 	if err := m.placeInBucket(ctx, id); err != nil {
 		return nil, false, err
@@ -151,11 +156,6 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 	}
 	// The space's uploads go to the bucket from now on, except while copying.
 	m.setMoving(id, phaseOfLanding(landing))
-	bk, err := m.bucketBackendOf(ctx, id)
-	if err != nil {
-		m.clearMoving(id)
-		return nil, false, err
-	}
 	h.Space.SetAssets(bk)
 	files, err := h.Space.AssetsAtHead(ctx)
 	if err != nil {
@@ -262,7 +262,9 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 		if err := m.finishBucketBack(ctx, h.Space, id); err != nil {
 			return nil, false, err
 		}
-		sb, _ = m.bucketPlacement(ctx, id)
+		if sb, err = m.bucketPlacement(ctx, id); err != nil || sb == nil {
+			return nil, false, errors.Join(err, ErrNoAssets)
+		}
 		return m.bucketView2(ctx, sb), false, nil
 	}
 	var bytes int64

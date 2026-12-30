@@ -412,8 +412,12 @@ func (s *server) describeCopies(ctx context.Context, sts []copyState) ([]copyRes
 	out := make([]copyResp, len(sts))
 	for i, st := range sts {
 		in := st.info
+		assets, err := s.spaces.AssetsMode(ctx, in.ID)
+		if err != nil {
+			return nil, err
+		}
 		r := copyResp{ID: in.ID, Name: in.Name, Branch: branches[in.ID], Personal: in.Personal, Role: in.Role, State: st.state,
-			Permissions: copyPerms{in.Perms.Has(perm.Read), in.Perms.Has(perm.Write)}, Attachments: s.spaces.AssetsMode(ctx, in.ID)}
+			Permissions: copyPerms{in.Perms.Has(perm.Read), in.Perms.Has(perm.Write)}, Attachments: assets}
 		if !in.Personal {
 			r.Organization = in.TenantID
 		}

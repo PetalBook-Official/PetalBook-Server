@@ -53,7 +53,9 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 	below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/")
 	var repo *backend // the attachment repository, when the space has one
 	if isAsset {
-		if m.bucketActive(ctx, id) != nil {
+		if sb, err := m.bucketActive(ctx, id); err != nil {
+			return nil, 0, "", err
+		} else if sb != nil {
 			b, err := m.bucketBackendOf(ctx, id)
 			if err != nil {
 				return nil, 0, "", err
@@ -95,7 +97,9 @@ func (m *Manager) PublicAssetAtHand(ctx context.Context, id, rel string) bool {
 	if m.single != nil || !isAsset {
 		return true
 	}
-	if m.bucketActive(ctx, id) != nil {
+	if sb, err := m.bucketActive(ctx, id); err != nil {
+		return false
+	} else if sb != nil {
 		b, err := m.bucketBackendOf(ctx, id)
 		if err != nil {
 			return false
@@ -130,7 +134,9 @@ func (m *Manager) PublicAssetID(ctx context.Context, id, rel string) (blob strin
 	}
 	if below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/"); isAsset {
 		var backend space.AssetBackend
-		if m.bucketActive(ctx, id) != nil {
+		if sb, err := m.bucketActive(ctx, id); err != nil {
+			return "", 0, false
+		} else if sb != nil {
 			b, err := m.bucketBackendOf(ctx, id)
 			if err != nil {
 				return "", 0, false

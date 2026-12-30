@@ -214,10 +214,11 @@ func (m *Manager) AssetTotals() (total, budget int64) {
 }
 
 // AssetsMode is what the Space object's storage.assets says: "repository" when
-// the space has an attachment repository, else "space".
-func (m *Manager) AssetsMode(ctx context.Context, id string) string {
+// the space has an attachment repository, "bucket" when they are in the site's
+// bucket, else "space"; *space.UnavailableError when that cannot be read.
+func (m *Manager) AssetsMode(ctx context.Context, id string) (string, error) {
 	if m.single != nil {
-		return "space"
+		return "space", nil
 	}
 	m.AssetCache()
 	m.as.mu.Lock()
@@ -225,7 +226,7 @@ func (m *Manager) AssetsMode(ctx context.Context, id string) string {
 		m.as.mu.Unlock()
 		set, err := store.AssetRepositories(ctx, m.opt.Store.Q())
 		if err != nil {
-			return "space"
+			return "", errPlaceUnknown(err)
 		}
 		m.as.mu.Lock()
 		if m.as.connected == nil {
@@ -235,12 +236,14 @@ func (m *Manager) AssetsMode(ctx context.Context, id string) string {
 	_, ok := m.as.connected[id]
 	m.as.mu.Unlock()
 	if ok {
-		return "repository"
+		return "repository", nil
 	}
-	if m.bucketPlaced(ctx, id) {
-		return "bucket"
+	if placed, err := m.bucketPlaced(ctx, id); err != nil {
+		return "", err
+	} else if placed {
+		return "bucket", nil
 	}
-	return "space"
+	return "space", nil
 }
 
 func (m *Manager) noteConnected(id string, on bool) {
@@ -602,16 +605,24 @@ func (b backend) Restore(ctx context.Context, files []space.AssetRestore, messag
 // Nothing here touches the network: the table is what the last refresh left,
 // and a refresh follows in the background (on a restored site that is held only once a
 // person uses the space, see acquireAs).
-func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) {
-	if m.bucketActive(ctx, id) != nil {
+//
+// While the database does not say whether the attachments are in the bucket, and
+// which, the space must not be used: it would commit an upload to its own
+// repository.
+func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) error {
+	if sb, err := m.bucketActive(ctx, id); err != nil {
+		return err
+	} else if sb != nil {
 		bk, err := m.bucketBackendOf(ctx, id)
 		if err != nil {
-			m.log.Error("could not read the attachments of a space in the bucket; they are not available", "space", id, "error", err)
-			return
+			return errPlaceUnknown(err)
 		}
 		m.settleSwitch(ctx, id, sp)
 		sp.SetAssets(bk)
-		return
+		return nil
+	}
+	if _, follows := sp.Remote(); !follows {
+		return nil // an attachment repository is for a space that follows a remote
 	}
 	r, row, err := m.assetRepo(ctx, id)
 	if err != nil {
@@ -624,17 +635,18 @@ func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) 
 		if !errors.Is(err, assetrepo.ErrDamaged) {
 			m.log.Error("could not open the attachment repository of a space; its attachments are not available", "space", id, "error", err)
 		}
-		return
+		return nil
 	}
 	if r == nil || row.MovedBack() {
-		return // the attachments were moved back: the space keeps them in assets/ itself
+		return nil // the attachments were moved back: the space keeps them in assets/ itself
 	}
 	m.settleSwitch(ctx, id, sp)
 	sp.SetAssets(backend{m, id, r})
 	if _, held := m.opt.Store.Held(); held {
-		return
+		return nil
 	}
 	m.goBg(func() { m.refreshAssets(id, sp) })
+	return nil
 }
 
 // refreshAssets brings the table up to date with the remote (the fetch of a
@@ -714,7 +726,9 @@ func (m *Manager) AssetsRemote(ctx context.Context, h *Handle) (*AssetsView, err
 	}
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), h.Info.ID, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
-		if sb, berr := m.bucketPlacement(ctx, h.Info.ID); berr == nil && sb != nil {
+		if sb, err := m.bucketPlacement(ctx, h.Info.ID); err != nil {
+			return nil, err
+		} else if sb != nil {
 			_ = m.settleBucketMove(ctx, h.Space, sb)
 			return m.bucketView2(ctx, sb), nil // in the bucket (or moved back from it): the last move is shown
 		}
@@ -755,8 +769,8 @@ func (m *Manager) ConnectAssets(ctx context.Context, h *Handle, req ConnectReque
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, err
 	}
-	if m.bucketActive(ctx, id) != nil {
-		return nil, assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
+	if err := m.refuseInBucket(ctx, id); err != nil {
+		return nil, err
 	}
 	if _, err := m.needSpaceRemote(ctx, id); err != nil {
 		return nil, err
@@ -808,8 +822,8 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, err
 	}
-	if m.bucketActive(ctx, id) != nil {
-		return nil, assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
+	if err := m.refuseInBucket(ctx, id); err != nil {
+		return nil, err
 	}
 	spaceRow, err := m.needSpaceRemote(ctx, id)
 	if err != nil {
@@ -1255,7 +1269,9 @@ func (m *Manager) verifyAssets(ctx context.Context, id string) error {
 	if m.single != nil {
 		return nil
 	}
-	if sb := m.bucketActive(ctx, id); sb != nil {
+	if sb, err := m.bucketActive(ctx, id); err != nil {
+		return err
+	} else if sb != nil {
 		// The bucket takes writes before it answers them: nothing is pending. A move
 		// under way is not let go.
 		if m.moveActive(ctx, bucketRow(sb)) {
@@ -1306,8 +1322,8 @@ func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via 
 	if err := m.refuseWhileMoving(h.Info.ID); err != nil {
 		return nil, err
 	}
-	if m.bucketActive(ctx, h.Info.ID) != nil {
-		return nil, assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
+	if err := m.refuseInBucket(ctx, h.Info.ID); err != nil {
+		return nil, err
 	}
 	spaceRemote, err := m.needSpaceRemote(ctx, h.Info.ID)
 	if err != nil {

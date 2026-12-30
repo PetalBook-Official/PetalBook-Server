@@ -189,13 +189,13 @@ func TestAnAttachmentGoesToTheBucketAndIsServedThroughTheCache(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := newBucketFixture(t, st)
 		defer f.h.Release()
-		if got := f.m.AssetsMode(ctx, f.in.ID); got != "space" {
+		if got := f.assetsMode(); got != "space" {
 			t.Fatalf("assets %q", got)
 		}
 		if err := f.m.UseBucket(ctx, f.h); err != nil {
 			t.Fatal(err)
 		}
-		if got := f.m.AssetsMode(ctx, f.in.ID); got != "bucket" {
+		if got := f.assetsMode(); got != "bucket" {
 			t.Fatalf("assets %q", got)
 		}
 		spaceTip := runGit(t, f.remote, "rev-parse", "main")
@@ -431,7 +431,7 @@ func TestMovingAttachmentsIntoTheBucketAndBackLosesNothing(t *testing.T) {
 		if gi := runGit(t, f.remote, "cat-file", "-p", "main:.gitignore"); !strings.Contains(gi, "/assets/") {
 			t.Fatalf(".gitignore: %q", gi)
 		}
-		if f.m.AssetsMode(ctx, f.in.ID) != "bucket" {
+		if f.assetsMode() != "bucket" {
 			t.Fatal("the space's attachments are not in the bucket")
 		}
 		// Not a repository too, and not another place without going back.
@@ -456,7 +456,7 @@ func TestMovingAttachmentsIntoTheBucketAndBackLosesNothing(t *testing.T) {
 			t.Fatalf("%+v", mv)
 		}
 		everyAttachmentIsInTheSpace(t, f.assetFixture, want)
-		if f.h.Space.Assets() != nil || f.m.AssetsMode(ctx, f.in.ID) != "space" {
+		if f.h.Space.Assets() != nil || f.assetsMode() != "space" {
 			t.Fatal("the space still uses the bucket")
 		}
 		// Only now are the objects deleted, and the rows gone.
@@ -725,7 +725,7 @@ func TestRecycleKeepsTheObjectsUntilThePurgeDeletesThem(t *testing.T) {
 		if !f.fake.Has(f.key(as.Rel)) || len(f.fake.Keys()) != 4 {
 			t.Fatalf("the recycle bin did not keep the objects: %v", f.fake.Keys())
 		}
-		if f.m.AssetsMode(ctx, f.in.ID) == "bucket" {
+		if f.assetsMode() == "bucket" {
 			t.Fatal("a deleted space is placed in the bucket")
 		}
 		// Still in use: the bucket cannot be removed while a space in the bin keeps objects.
@@ -770,7 +770,7 @@ func TestARestoredSpaceHasItsAttachmentsInTheBucketAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.m.WaitPurges(ctx)
-		if f.m.AssetsMode(ctx, f.in.ID) != "bucket" {
+		if f.assetsMode() != "bucket" {
 			t.Fatal("not in the bucket after a restore")
 		}
 		h, err := f.m.Open(ctx, f.user, f.in.ID)

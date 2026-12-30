@@ -254,11 +254,15 @@ func BucketObjects(ctx context.Context, q Q, spaceID string) ([]BucketObject, er
 }
 
 // PutBucketObjects records objects that are in the bucket now, in the caller's
-// transaction. An object recorded already keeps its time.
+// transaction. An object recorded already keeps its time. A file that was removed
+// from the same path is not among the removed any more: its object is this one.
 func PutBucketObjects(ctx context.Context, q Q, spaceID string, objs []BucketObject, now time.Time) error {
 	for _, o := range objs {
 		if _, err := q.Exec(ctx, `INSERT INTO bucket_objects(space_id, path, bytes, blob_id, created) VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT (space_id, path) DO UPDATE SET bytes = excluded.bytes, blob_id = excluded.blob_id`, spaceID, o.Path, o.Bytes, o.BlobID, ms(now)); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM bucket_removed WHERE space_id = ? AND path = ?`, spaceID, o.Path); err != nil {
 			return err
 		}
 	}
@@ -278,6 +282,16 @@ func RemoveBucketObjects(ctx context.Context, q Q, spaceID string, paths, keys [
 		}
 	}
 	return nil
+}
+
+// BucketObjectNeeded reports whether the space has the object at the path: a file
+// of its table, or a removed one that can still be restored. A delete owed for its
+// key is not made then.
+func BucketObjectNeeded(ctx context.Context, q Q, spaceID, path string) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM bucket_objects WHERE space_id = ? AND path = ?) + (SELECT COUNT(*) FROM bucket_removed WHERE space_id = ? AND path = ?)`,
+		spaceID, path, spaceID, path).Scan(&n)
+	return n > 0, err
 }
 
 // SpaceBucketBytes is what the space's objects weigh, from the rows.
@@ -330,6 +344,12 @@ func BucketDeleteDone(ctx context.Context, q Q, key string) error {
 // BucketDeleteFailed records a failed try: it is due again at next.
 func BucketDeleteFailed(ctx context.Context, q Q, key, reason string, next time.Time) error {
 	_, err := q.Exec(ctx, `UPDATE bucket_deletes SET tries = tries + 1, next_at = ?, last_error = ? WHERE key = ?`, ms(next), reason, key)
+	return err
+}
+
+// PutOffBucketDelete makes a delete due at next without counting a failed try.
+func PutOffBucketDelete(ctx context.Context, q Q, key string, next time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE bucket_deletes SET next_at = ? WHERE key = ?`, ms(next), key)
 	return err
 }
 
@@ -476,12 +496,17 @@ func ExpiredBucketRemoved(ctx context.Context, q Q, before time.Time, limit int)
 	return out, rows.Err()
 }
 
-// DropBucketRemoved deletes the rows of removed attachments whose days are over
+// DropBucketRemoved deletes the rows of the attachments removed before the time
 // and queues the deletion of their objects (keys, in the order of the pairs), in
-// the caller's transaction.
-func DropBucketRemoved(ctx context.Context, q Q, pairs [][2]string, keys []string, now time.Time) error {
+// the caller's transaction. One that was restored, added again or removed again
+// since the pairs were read is left as it is.
+func DropBucketRemoved(ctx context.Context, q Q, pairs [][2]string, keys []string, before, now time.Time) error {
 	for i, sp := range pairs {
-		if _, err := q.Exec(ctx, `DELETE FROM bucket_removed WHERE space_id = ? AND path = ?`, sp[0], sp[1]); err != nil {
+		err := oneRow(q.Exec(ctx, `DELETE FROM bucket_removed WHERE space_id = ? AND path = ? AND removed_at < ?`, sp[0], sp[1], ms(before)))
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
 		if err := QueueBucketDelete(ctx, q, keys[i], "object", now); err != nil {

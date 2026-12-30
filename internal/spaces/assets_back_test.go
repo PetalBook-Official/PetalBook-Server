@@ -121,7 +121,7 @@ func TestMovingAttachmentsBackIntoTheSpace(t *testing.T) {
 		if a.m.AssetBytes(a.in.ID) != 0 {
 			t.Fatal("the attachment cache of the space was not dropped")
 		}
-		if a.m.AssetsMode(ctx, a.in.ID) != "space" {
+		if a.assetsMode() != "space" {
 			t.Fatal("the space's attachments are not its own")
 		}
 		// New uploads go into the space.
@@ -364,7 +364,7 @@ func TestAFailureBeforeTheSwitchLeavesReadsOnTheRepository(t *testing.T) {
 				t.Fatalf("%s: %v etag %q", rel, err, etag)
 			}
 		}
-		if a.m.AssetsMode(ctx, a.in.ID) != "repository" {
+		if a.assetsMode() != "repository" {
 			t.Fatal("the space does not count as on the repository")
 		}
 		if err := a.m.DisconnectAssets(ctx, a.h); !errors.Is(err, ErrAssetsConflict) {
