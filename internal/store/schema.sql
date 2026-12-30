@@ -1,10 +1,10 @@
 -- The schema of PetalBook's state database, for SQLite and PostgreSQL alike:
--- the baseline. Until the first release it is edited in place, and nothing
--- converts a database from one version of it to another: a database records
--- the hash of the baseline it was made from (schema_baseline), and one made from
--- another is refused at start and must be made again. After the first release,
--- upgrades are code of their own in internal/store/upgrade, never edits that
--- assume an old database (docs/design/database.md, "5.3 Database baseline (2026-11-24)").
+-- what a new database is made from. Until the first release it is edited in place:
+-- run "make schema-sample" after a change. A database records the hash of the
+-- schema it was made from (schema_baseline), and one made from another is
+-- refused at start and must be made again. After the first release, a change here
+-- comes with a step in internal/store/upgrade, which brings a database of the
+-- version before to the same (docs/design/database.md, "5.6 Upgrading the database").
 --
 -- One schema for both databases: TEXT and BIGINT columns only, times as Unix
 -- milliseconds, booleans as 0/1. Every TEXT column is COLLATE "C": text

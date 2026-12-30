@@ -7,45 +7,54 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
 	"petalbook.app/server/internal/store"
 )
 
-// Verify checks a backup file without unpacking anything: the structure, the
+// Verify checks that this build can restore a backup file, and the file itself, without
+// unpacking anything: the structure, the
 // SHA-256 of every entry, that every table's rows decode and add up to the
 // manifest's count, that every ref a repository records points at an object the
 // backup holds, and that the attachments are those of their rows, both ways. It
 // returns the manifest.
 func Verify(ctx context.Context, path string) (*Manifest, error) {
+	return verify(ctx, path, store.ThisSchema())
+}
+
+func verify(ctx context.Context, path string, schema *store.Schema) (*Manifest, error) {
 	a, err := openArchive(path)
 	if err != nil {
 		return nil, err
 	}
 	defer a.Close()
 	m := a.m
-	tables := map[string]TableInfo{}
-	for _, t := range m.Tables {
-		tables[t.Name] = t
-	}
-	want, err := store.DumpTables()
+	version, err := schemaOf(schema, m)
 	if err != nil {
 		return nil, err
 	}
-	for _, n := range want {
-		if _, ok := tables[n]; !ok {
-			if m.Baseline != store.BaselineHash() {
-				return nil, &otherBaseline{m}
+	want, err := schema.Tables(ctx, version)
+	if err != nil {
+		return nil, err
+	}
+	tables := map[string]TableInfo{}
+	for _, t := range m.Tables {
+		tables[t.Name] = t
+		for _, c := range t.Columns {
+			if !slices.Contains(want[t.Name], c) {
+				return nil, invalid("the table %s with the column %s is not one of its schema", t.Name, c)
 			}
+		}
+	}
+	for n := range want {
+		if _, ok := tables[n]; !ok {
 			return nil, invalid("the table %s is missing", n)
 		}
 	}
-	if len(tables) != len(want) {
-		if m.Baseline != store.BaselineHash() {
-			return nil, &otherBaseline{m}
-		}
-		return nil, invalid("%d tables, this build has %d", len(tables), len(want))
+	if len(tables) != len(want) || len(m.Tables) != len(want) {
+		return nil, invalid("%d tables, its schema has %d", len(m.Tables), len(want))
 	}
 
 	// What each repository must hold: its ref tips.

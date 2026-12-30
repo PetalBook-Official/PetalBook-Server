@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
 
@@ -438,7 +439,7 @@ func TestVacuumIntoOddPaths(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(s.data, "cache", "S2", "index.db"))
 	os.WriteFile(src, data, 0o600)
 	dst := filepath.Join(dir, "copy?.db")
-	if err := vacuumInto(src, dst); err != nil {
+	if err := store.VacuumInto(context.Background(), src, dst); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(dst); err != nil || fi.Size() == 0 {

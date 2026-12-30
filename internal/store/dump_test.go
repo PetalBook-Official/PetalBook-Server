@@ -430,3 +430,28 @@ func rowLen(all []byte, off, cols int) int {
 	}
 	return i
 }
+
+// sortedRows are the rows of a table of a dump as text, sorted: rows compare as a set.
+func sortedRows(t *testing.T, d *dumped, table string) string {
+	t.Helper()
+	for _, lt := range d.tables {
+		if lt.Name != table {
+			continue
+		}
+		rr := store.NewRowReader(bytes.NewReader(d.data[table]), len(lt.Columns))
+		var out []string
+		for {
+			row, err := rr.Next()
+			if err == io.EOF {
+				sort.Strings(out)
+				return strings.Join(append(out, lt.Columns...), "\n")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, fmt.Sprintf("%#v", row))
+		}
+	}
+	t.Fatalf("no table %s", table)
+	return ""
+}

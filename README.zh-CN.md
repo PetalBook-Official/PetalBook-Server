@@ -61,6 +61,22 @@ PETALBOOK_DATABASE='postgres://petalbook:…@db.example.com/petalbook' ./petalbo
 正式发布之前，状态库的结构只有一个基线（`internal/store/schema.sql`），改动直接改它，不写迁移；
 库里记着它是哪个基线建的，用别的基线建的开发库、演示库启动时会被拒绝，要删掉重建。
 
+**更新版本。** 从第一个正式版本起，新版本在启动时先升级旧版本的状态库，完成之后才开始服务；
+更新服务器就是停掉旧版本，再用同一份数据启动新版本。升级要么全部完成，要么完全不做：无论因为什么中断，数据库都保持原样。
+日志会写明正在升级、从哪个结构版本到哪个版本，以及副本在哪里。
+
+- *更新之前：* 用正在运行的版本做一份备份（`petalbook backup create`，见下）。备份里还有空间和文件，
+  恢复它就能回到那一刻。先停掉旧服务器；使用 PostgreSQL 时，也要停掉其他使用这个数据库的服务器。
+- *副本：* 服务器先把升级前的数据库写到数据目录的 `before-upgrade/schema-N.db.gz`（单用户模式下在状态目录里），7 天后删除。
+  它是压缩过的 SQLite 文件，使用 PostgreSQL 时也一样。升级期间磁盘上要有大约两倍于数据库大小、再加 64 MB 的空间，留下的副本则小得多。
+  空间不够时服务器不会启动，会说明需要多少，并且什么都没有改动。`--upgrade-copy=false` 不做副本。
+- *退回旧版本：* 旧版本会拒绝已经升级的数据库。停掉服务器，删除 `petalbook.db`、`petalbook.db-wal` 和 `petalbook.db-shm`，
+  用运行服务器的用户在数据目录里执行 `gunzip -c before-upgrade/schema-N.db.gz > petalbook.db`，再启动旧版本
+  （单用户模式下是状态目录里的 `state.db`）。使用 PostgreSQL 时做法相同，启动旧版本时不带 `--database`；要回到 PostgreSQL，请给它做一份备份，再恢复到一个空的数据库。
+  升级之后写入数据库的内容（草稿、账号、设置）会丢失；已保存的页面在各空间的仓库里。
+
+和服务器同时使用的命令（`user`、`token`、`draft`、`security reset`、`backup`）不会升级数据库：请先启动新版本的服务器。
+
 **容器镜像。** 镜像里有 `git` 和 `ssh`，以非 root 用户运行，数据放在卷 `/data`，
 默认命令是 `petalbook serve --data /data --listen :8080`（多用户模式）。
 `--public-url` 是人们在浏览器里打开的地址，必须给（可以用环境变量 `PETALBOOK_PUBLIC_URL`），
@@ -159,7 +175,8 @@ docker run -d --name petalbook -p 8080:8080 -v petalbook-data:/data \
 
 `petalbook backup verify site.zip` 不解包就检查文件（每个条目的 SHA-256、每张表的行数、每个引用指向的对象是否在文件里，
 以及附件与数据库记录是否双向一致），
-无效时退出码为 1。如果备份来自数据库结构不同的版本，会拒绝并说明原因：请使用制作该备份的版本。它不检查这些引用背后的历史，`create` 和 `restore` 会检查。`petalbook backup restore site.zip --data NEW_DIR` 在最终位置旁边建好目录，完整后才挪过去：
+无效时退出码为 1。它还会说明这个版本能否恢复该备份：旧版本的备份在恢复时会升级其中的数据库；
+更新的版本制作的备份会被拒绝，数据库结构不同的开发版本制作的备份也一样（请使用制作该备份的版本）。它不检查这些引用背后的历史，`create` 和 `restore` 会检查。`petalbook backup restore site.zip --data NEW_DIR` 在最终位置旁边建好目录，完整后才挪过去：
 目录必须不存在或为空，数据库必须是新的——SQLite 文件（默认 `NEW_DIR/petalbook.db`）或用 `--database` 给出的空 PostgreSQL 库。
 数据库的种类不必和备份时一样：SQLite 的备份可以恢复到 PostgreSQL，反过来也行。密钥与备份记录的指纹不符时会拒绝（`--ignore-key` 仍然恢复）。
 数据库装载完、所有内容都写到磁盘之前，目录里会留着 `.petalbook-restoring` 文件，`serve` 拒绝在那里启动；恢复命令最后会删掉它。

@@ -172,7 +172,10 @@ their rows agree, both ways. Nothing is unpacked, so
 the history behind those refs is not walked: that is done when the backup is made
 and again by the restore. What the backup lacks (spaces that were missing or
 damaged, the key) is printed to standard error, also with --quiet.
-Exit status 0 means valid and whole, 3 valid and incomplete, 1 invalid.`,
+A backup of an earlier version is checked as that version's, and the output says
+that a restore upgrades its database. One of a newer version is refused.
+Exit status 0 means valid and whole, 3 valid and incomplete, 1 invalid, or of a
+version that this one cannot restore.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := signalContext(cmd)
@@ -182,13 +185,22 @@ Exit status 0 means valid and whole, 3 valid and incomplete, 1 invalid.`,
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				fmt.Fprintln(cmd.ErrOrStderr(), "invalid:", err)
+				what := "invalid:"
+				if backup.Unreadable(err) {
+					what = "cannot be checked or restored by this version:"
+				}
+				fmt.Fprintln(cmd.ErrOrStderr(), what, err)
 				return exitError{1}
 			}
 			if !quiet {
 				t := m.Totals
 				fmt.Fprintf(cmd.OutOrStdout(), "ok: %s backup of %s, made %s by petalbook %s; %d tables (%d rows), %d spaces, %d recycled, %d evicted, %d on their remote only, %d files, %d attachments\n",
 					m.Mode, m.DB, m.Created, m.Petalbook, len(m.Tables), t.Rows, t.Spaces, t.Recycled, t.Evicted, t.Referenced, t.Files, m.Attachments.Files)
+				if now := store.ThisSchema().Version(); m.Schema == now {
+					fmt.Fprintf(cmd.OutOrStdout(), "this version can restore it: its database has schema %d, the one of this version\n", now)
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "this version can restore it: its database has schema %d, and the restore upgrades it to %d\n", m.Schema, now)
+				}
 				if n := len(m.Uncommitted); n > 0 {
 					fmt.Fprintf(cmd.OutOrStdout(), "note: %d spaces had changes that were not yet committed; those changes are not in the backup: %s\n", n, strings.Join(m.Uncommitted, ", "))
 				}
@@ -227,6 +239,9 @@ as it goes, and does not stop the others: it is named at the end, and the pages
 that are lost of it are not taken for deleted ones. Exit status 0 means that the
 site was restored whole, 3 that it was restored and something is missing or
 damaged, 1 that it was not restored.
+
+The database of a backup of an earlier version is upgraded as it is loaded. A
+backup of a newer version is refused: use that version, or a later one.
 
 If the backup was made with a key from PETALBOOK_SECRET_KEY, the key is not in
 it: set the variable to the same value. A key that does not match the backup's
