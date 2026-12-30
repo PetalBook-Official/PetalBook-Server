@@ -1131,6 +1131,9 @@ func (r *Repo) putOnce(ctx context.Context, files []File, author, committer gits
 	}
 	// What was uploaded is in the cache from the start.
 	for i, f := range todo {
+		if f.Data == nil {
+			r.Learn(ids[i], f.Size)
+		}
 		switch {
 		case f.Data != nil:
 			r.Learn(ids[i], int64(len(f.Data)))

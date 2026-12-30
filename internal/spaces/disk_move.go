@@ -28,6 +28,7 @@ package spaces
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -77,10 +78,6 @@ var errDiskChanged = errors.New("the attachments of the space changed while they
 // attachment repository row names. The caller holds the space's remote lock and has seen
 // that no move is under way.
 func (m *Manager) startDiskMove(ctx context.Context, row *store.Remote, byID, byName string, opts ...MoveOption) error {
-	r := m.runner()
-	if r == nil {
-		return errors.New("the server runs no jobs")
-	}
 	id, q := row.SpaceID, m.opt.Store.Q()
 	sp, err := store.GetSpace(ctx, q, store.AllTenants(), id) // the caller's space, by id
 	if err != nil {
@@ -94,11 +91,23 @@ func (m *Manager) startDiskMove(ctx context.Context, row *store.Remote, byID, by
 	if err != nil {
 		return err
 	}
+	return m.enqueueMove(ctx, sp.TenantID, row, params, files, bytes, byID, byName)
+}
+
+// enqueueMove adds the job of a move between the disk and the attachment repository row
+// names, which holds no uploads. The row names the job before it exists, so that the job is
+// never without it.
+func (m *Manager) enqueueMove(ctx context.Context, tenant string, row *store.Remote, params json.RawMessage, files, bytes int64, byID, byName string) error {
+	r := m.runner()
+	if r == nil {
+		return errors.New("the server runs no jobs")
+	}
+	id, q := row.SpaceID, m.opt.Store.Q()
 	jobID := store.NewJobID(m.opt.Now())
 	if err := store.SetAssetsMoveJob(ctx, q, id, jobID); err != nil {
 		return err
 	}
-	_, err = r.Enqueue(ctx, store.Job{ID: jobID, TenantID: sp.TenantID, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: params,
+	_, err := r.Enqueue(ctx, store.Job{ID: jobID, TenantID: tenant, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: params,
 		MadeBy: byID, MadeByName: byName, Total: files, BytesTotal: bytes})
 	if err != nil {
 		if rerr := store.SetAssetsMoveJob(context.WithoutCancel(ctx), q, id, row.JobID); rerr != nil {
@@ -150,6 +159,9 @@ func (m *Manager) startPendingIn(ctx context.Context, id, byID, byName string, a
 		}
 		if err != nil {
 			return err
+		}
+		if row.MovedBack() {
+			return nil // they came back from it, and stay
 		}
 		if j, err := m.readMoveJob(ctx, row); err != nil || j != nil && j.State != store.JobCancelled {
 			return err // under way, or ended: a person starts it again
@@ -637,7 +649,13 @@ func (m *Manager) withDiskRemovals(ctx context.Context, id string, rs []space.As
 	if err != nil || len(old) == 0 {
 		return rs, err
 	}
-	all := append(rs, old...)
+	return lastRemovals(rs, old), nil
+}
+
+// lastRemovals puts the removals of two places together, newest first, and of each path
+// only the last.
+func lastRemovals(rs, old []space.AssetRemoval) []space.AssetRemoval {
+	all := append(slices.Clip(rs), old...)
 	slices.SortStableFunc(all, func(a, b space.AssetRemoval) int { return b.Time.Compare(a.Time) })
 	seen, out := map[string]bool{}, all[:0]
 	for _, r := range all {
@@ -646,7 +664,7 @@ func (m *Manager) withDiskRemovals(ctx context.Context, id string, rs []space.As
 			out = append(out, r)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // restoreFromDisk puts files that were removed on the disk back into the repository the

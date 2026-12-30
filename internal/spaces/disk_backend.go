@@ -346,6 +346,20 @@ func (b diskBackend) giveUp(ctx context.Context, unused map[string]bool) {
 // Restore puts removed files back, all or none, when their files are there: they are
 // looked at first.
 func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, message string, author, committer gitstore.Identity) (string, error) {
+	// What was removed in the repository the attachments came back from has a commit. It
+	// goes first: the network can stop it, and what is on the disk stays there.
+	files, own, err := b.whichRemovals(ctx, files)
+	if err != nil {
+		return "", err
+	}
+	if len(own) > 0 {
+		if err := b.restoreRemoved(ctx, own); err != nil {
+			return "", err
+		}
+	}
+	if len(files) == 0 {
+		return "", nil
+	}
 	undo := undoOf(files)
 	rs, err := store.FindRemoved(ctx, b.m.opt.Store.Q(), b.id, undo)
 	if err != nil {

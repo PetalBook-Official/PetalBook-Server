@@ -26,6 +26,9 @@ package spaces
 //
 // The attachment repository is never written to by a move back, and kept
 // connected until DELETE …/remote/assets.
+//
+// Where new spaces keep their attachments on the server's disk (Manager.newPlace) they
+// come back to the disk instead, and never into the space's history: disk_back.go.
 
 import (
 	"context"
@@ -89,8 +92,14 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 		return nil, false, errors.New("the server runs no jobs")
 	}
 	id := h.Info.ID
-	if err := m.refuseOnDisk(ctx, id); err != nil {
+	if on, err := m.onDisk(ctx, id); err != nil {
 		return nil, false, err
+	} else if on {
+		// They came back already, or were never away.
+		if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err == nil && row.MovedBack() {
+			return m.assetsView(ctx, h, row), false, nil
+		}
+		return nil, false, m.refuseOnDisk(ctx, id)
 	}
 	if sb, err := m.bucketActive(ctx, id); err != nil {
 		return nil, false, err
@@ -148,6 +157,12 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 	}
 	if row.Used == store.AssetsUnused && repo.Count() == 0 {
 		return m.assetsView(ctx, h, row), false, nil
+	}
+	if m.backToDisk() {
+		if err := m.startMoveBackDisk(ctx, sp.TenantID, row, repo, byID, byName, opts...); err != nil {
+			return nil, false, err
+		}
+		return m.assetsView(ctx, h, row), true, nil
 	}
 	var bytes int64
 	for rel := range repo.Files() {

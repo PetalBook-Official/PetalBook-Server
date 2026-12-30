@@ -371,6 +371,75 @@ func TestASpaceLeavesTheDiskWithWhatItsRepositoryHas(t *testing.T) {
 	})
 }
 
+func TestASpaceEntersTheDiskWithWhatArrived(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		noErr(t, store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, attT0))
+		noErr(t, store.PutRemote(ctx, q, store.Remote{SpaceID: "S1", Role: store.RoleAssets, URL: "u", Branch: "main", State: store.RemoteOK, Updated: attT0}))
+		files := []store.Attachment{file(1, "a", "A"), file(2, "b", "B"), file(3, "c", "C"), file(4, "d", "D")}
+		noErr(t, store.WriteArrivals(ctx, q, "S1", files, attT0))
+		noErr(t, store.ArrivalsWritten(ctx, q, files[:3]))
+		there, err := store.Arrivals(ctx, q, "S1")
+		if err != nil || len(there) != 4 || there[0].SHA256 != files[0].SHA256 || there[0].Bytes != files[0].Bytes || there[3].SHA256 != "" {
+			t.Fatalf("%+v %v", there, err)
+		}
+		if live, err := store.LiveAttachments(ctx, q, "S1"); err != nil || len(live) != 0 {
+			t.Fatalf("they count before they are the space's: %+v %v", live, err)
+		}
+		noErr(t, store.KeepArrivals(ctx, q, "S1", attT0.Add(time.Hour)))
+		if due, err := store.DueAttachments(ctx, q, store.AttachmentsDisk, attT0.Add(store.AttachmentWriteFor), 10); err != nil || len(due) != 0 {
+			t.Fatalf("%+v %v", due, err)
+		}
+		both := map[string]bool{object(1): true, object(2): true}
+		for name, c := range map[string]struct {
+			url  string
+			had  map[string]bool
+			want error
+		}{
+			"another repository":      {"other", both, store.ErrPlaceLeft},
+			"one that is not whole":   {"u", map[string]bool{object(1): true, object(4): true}, store.ErrAttachmentState},
+			"one that is not there":   {"u", map[string]bool{object(1): true, object(9): true}, store.ErrAttachmentState},
+			"no repository is needed": {"", both, store.ErrPlaceLeft},
+		} {
+			if err := store.EnterDisk(ctx, q, "S1", c.url, c.had, false, attT0); !errors.Is(err, c.want) {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		if s := states(t, st); s != "1:writing 2:writing 3:writing 4:writing" {
+			t.Fatal(s)
+		}
+		noErr(t, store.EnterDisk(ctx, q, "S1", "u", both, false, attT0))
+		if s := states(t, st); s != "1:live 2:live 3:deleting 4:deleting" {
+			t.Fatal(s)
+		}
+		if p, err := store.SpaceAttachments(ctx, q, "S1"); err != nil || p != store.AttachmentsDisk {
+			t.Fatal(p, err)
+		}
+		if r, err := store.GetRemote(ctx, q, "S1", store.RoleAssets); err != nil || !r.MovedBack() {
+			t.Fatalf("%+v %v", r, err)
+		}
+		// It is not one to be moved there again.
+		if ids, err := store.PendingDiskMoves(ctx, q); err != nil || len(ids) != 0 {
+			t.Fatal(ids, err)
+		}
+		if err := store.EnterDisk(ctx, q, "S1", "u", both, false, attT0); !errors.Is(err, store.ErrPlaceLeft) {
+			t.Fatal(err)
+		}
+		if err := store.WriteArrivals(ctx, q, "S1", []store.Attachment{file(5, "e", "E")}, attT0); !errors.Is(err, store.ErrPlaceLeft) {
+			t.Fatal(err)
+		}
+
+		// The repository goes with it.
+		noErr(t, store.InsertSpace(ctx, q, store.DefaultTenantID, "S2", "S2", "", "", store.AttachmentsGit, attT0))
+		noErr(t, store.PutRemote(ctx, q, store.Remote{SpaceID: "S2", Role: store.RoleAssets, URL: "v", Branch: "main", State: store.RemoteOK, Updated: attT0}))
+		noErr(t, store.EnterDisk(ctx, q, "S2", "v", nil, true, attT0))
+		if _, err := store.GetRemote(ctx, q, "S2", store.RoleAssets); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+	})
+}
+
 // The same steps for files on the server's disk, and what only those have: a file that
 // is lost gives its path to the new one.
 func TestTheStepsOfAFileOnTheDisk(t *testing.T) {

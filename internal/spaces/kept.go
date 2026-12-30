@@ -58,10 +58,6 @@ type keptTable struct {
 	paths   int64                    // the bytes of the paths
 	flights map[string]*bucketFlight // by content id: the reads from the bucket in progress
 	stale   bool                     // a change may or may not have been made: read again first
-	puts    int                      // the uploads under way
-	closed  bool                     // the space is leaving the place: no upload starts
-	idle    chan struct{}            // closed when the last upload ends, while closed
-	opened  chan struct{}            // closed when uploads start again, while closed
 	// gone are the removed files on the server's disk, by their contents, for uploads of
 	// the same; nil until the first upload asks (sameAs). It is a hint: one that was
 	// deleted since is not found, and the upload is written.
@@ -74,6 +70,8 @@ type keptTable struct {
 	// asked for since the last look at those that none has (dropIdleTables).
 	users  int
 	unused bool
+
+	gate // shut while the space is leaving the place
 }
 
 // contents tells files with the same contents, as far as the table knows.
@@ -152,76 +150,6 @@ func (t *keptTable) doubted() bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.stale
-}
-
-// begin starts an upload; false when the space is leaving the place.
-func (t *keptTable) begin() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.closed {
-		return false
-	}
-	t.puts++
-	return true
-}
-
-func (t *keptTable) end() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.puts--
-	if t.puts == 0 && t.idle != nil {
-		close(t.idle)
-		t.idle = nil
-	}
-}
-
-// shut lets no upload start any more and waits for those under way: afterwards the
-// table has all that the space will ever have in the place, until open.
-func (t *keptTable) shut(ctx context.Context) error {
-	t.mu.Lock()
-	if !t.closed {
-		t.closed, t.opened = true, make(chan struct{})
-	}
-	if t.puts > 0 && t.idle == nil {
-		t.idle = make(chan struct{})
-	}
-	idle := t.idle
-	t.mu.Unlock()
-	if idle == nil {
-		return nil
-	}
-	select {
-	case <-idle:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (t *keptTable) open() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.closed {
-		t.closed = false
-		close(t.opened)
-	}
-}
-
-// waitOpen waits until uploads may start, at most for d.
-func (t *keptTable) waitOpen(ctx context.Context, d time.Duration) {
-	t.mu.RLock()
-	closed, opened := t.closed, t.opened
-	t.mu.RUnlock()
-	if !closed {
-		return
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-opened:
-	case <-timer.C:
-	case <-ctx.Done():
-	}
 }
 
 // --- the tables the manager has -------------------------------------------------------
@@ -361,8 +289,9 @@ func (m *Manager) dropIdleTables() {
 			continue
 		}
 		t.mu.RLock()
-		busy := t.puts > 0 || len(t.flights) > 0
+		busy := len(t.flights) > 0
 		t.mu.RUnlock()
+		busy = busy || t.busy()
 		if t.unused && !busy {
 			delete(m.bk.tables, id)
 		}

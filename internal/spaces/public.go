@@ -96,6 +96,9 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 	if err != nil {
 		// A name longer than a file's can be is the name of no file.
 		if errors.Is(err, space.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) {
+			if isAsset && m.cameToDiskNow(ctx, id) {
+				return m.OpenPublicAsset(ctx, id, rel) // in this very moment
+			}
 			if repo != nil && repo.Unknown(below) {
 				if r := repo.repo(); r != nil {
 					m.refreshUnknown(id, r)
@@ -225,6 +228,9 @@ func (m *Manager) PublicAssetID(ctx context.Context, id, rel string) (blob strin
 	root, _ := m.paths(id)
 	f, st, err := space.OpenFileIn(root, rel)
 	if err != nil {
+		if strings.HasPrefix(rel, space.AssetsDir+"/") && m.cameToDiskNow(ctx, id) {
+			return m.PublicAssetID(ctx, id, rel)
+		}
 		return "", 0, false
 	}
 	defer f.Close()

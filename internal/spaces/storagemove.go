@@ -404,7 +404,7 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, errPlaceUnknown(err)
 		} else if err == nil && a.URL != "" {
-			if a.Moved() {
+			if a.Moved() && !m.backToDisk() {
 				return nil, movedOutConflict()
 			}
 			if m.moveActive(ctx, a) {
@@ -753,7 +753,7 @@ func (r *moveRun) stillMay(ctx context.Context) error {
 
 // --- to "server" -----------------------------------------------------------------------
 
-func (r *moveRun) toServer(ctx context.Context) error {
+func (r *moveRun) toServer(ctx context.Context) (err error) {
 	m, id := r.m, r.pl.SpaceID
 	q := m.opt.Store.Q()
 	sp, release, err := m.Acquire(ctx, id) // an evicted or archived space is restored first
@@ -791,7 +791,18 @@ func (r *moveRun) toServer(ctx context.Context) error {
 		return err
 	}
 	var repo *assetrepo.Repo
-	if aRow != nil && !disk {
+	var come *diskArrival // the attachments come to the disk
+	if aRow != nil && !disk && m.backToDisk() {
+		if come, err = r.attachmentsToDisk(ctx, aRow); err != nil {
+			return err
+		}
+		defer func() {
+			os.RemoveAll(come.scratch)
+			if noRoom(err) || errors.Is(err, ErrAttachmentsFull) {
+				m.dropArrivals(ctx, id)
+			}
+		}()
+	} else if aRow != nil && !disk {
 		if err := m.settleMove(ctx, sp, aRow); err != nil {
 			return err
 		}
@@ -879,13 +890,26 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	if err := m.pullOld(ctx, id, sp); err != nil {
 		return err
 	}
-	if aRow != nil && !disk {
+	if aRow != nil && !disk && come == nil {
 		// The pull may have brought the switch of a move whose answer was lost.
 		if err := m.settleMove(ctx, sp, aRow); err != nil {
 			return err
 		}
 		if aRow.Moved() {
 			return movedOutConflict()
+		}
+	}
+	var had map[string]bool
+	if come != nil {
+		// The space's changes of its attachments wait from here to the end; what came
+		// since is copied while its remotes are still there to ask.
+		g := m.repoGate(id)
+		defer g.open()
+		if err := g.shut(ctx); err != nil {
+			return err
+		}
+		if had, err = come.whole(ctx); err != nil {
+			return err
 		}
 	}
 	var files map[string]string
@@ -922,7 +946,11 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	r.at("switch", 3)
 	dctx := context.WithoutCancel(ctx)
 	err = m.opt.Store.Tx(dctx, func(q store.Q) error {
-		if aRow != nil {
+		if come != nil {
+			if err := store.EnterDisk(dctx, q, id, aRow.URL, had, true, m.opt.Now()); err != nil {
+				return err
+			}
+		} else if aRow != nil {
 			if err := store.DeleteRemote(dctx, q, id, store.RoleAssets); err != nil {
 				return err
 			}
@@ -936,6 +964,9 @@ func (r *moveRun) toServer(ctx context.Context) error {
 		return err
 	})
 	if err != nil {
+		if come != nil {
+			m.doubtPlace(id)
+		}
 		// The rows still say the old remote: the engine follows it again.
 		return rollback(err)
 	}
@@ -943,6 +974,9 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	m.setSync(id, "")
 	m.dropFacts(id)
 	m.markCache(id, sp)
+	if come != nil {
+		m.cameToDisk(ctx, id, sp)
+	}
 	if aRow != nil {
 		m.removeAssetsDir(id)
 		m.noteConnected(id, false)
@@ -952,6 +986,38 @@ func (r *moveRun) toServer(ctx context.Context) error {
 	}
 	r.at("verify", moveSteps)
 	return nil
+}
+
+// attachmentsToDisk copies the attachments of the space's repository to the server's disk,
+// where they are none of the space's until the move is recorded. The room and the quota
+// are looked at first.
+func (r *moveRun) attachmentsToDisk(ctx context.Context, row *store.Remote) (*diskArrival, error) {
+	m, id := r.m, r.pl.SpaceID
+	repo, _, err := m.moveRepo(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if repo == nil {
+		return nil, moveConflict("its attachment repository could not be opened")
+	}
+	d := m.newArrival(id, row, repo)
+	d.refuse = func(ctx context.Context, bytes int64) error {
+		sp, err := store.GetAdminSpace(ctx, m.opt.Store.Q(), store.AllTenants(), id)
+		if err != nil {
+			return err
+		}
+		return m.checkRoomOnServer(ctx, id, sp, bytes)
+	}
+	d.hook = func(string) error { return m.moveHook(ctx, id, "attachments-copied") }
+	if err := d.ahead(ctx); err != nil {
+		os.RemoveAll(d.scratch)
+		if noRoom(err) || errors.Is(err, ErrAttachmentsFull) {
+			m.dropArrivals(ctx, id)
+			err = fmt.Errorf("%w: %w", ErrAttachmentsFull, err)
+		}
+		return nil, err
+	}
+	return d, nil
 }
 
 // removeAssetsDir closes the space's attachment repository and removes what the server has

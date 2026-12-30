@@ -195,6 +195,18 @@ func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64,
 	if err != nil {
 		return nil, err
 	}
+	return s.over(ctx, spaceID, extra, percent)
+}
+
+// RoomOnDisk is Room for attachments that come to the server's disk, where they count
+// wherever the space's text is.
+func (s *Service) RoomOnDisk(ctx context.Context, spaceID string, extra int64) (*spaces.ReadOnly, error) {
+	return s.over(ctx, spaceID, extra, 100)
+}
+
+// over is the limit that extra bytes more in the space would go over.
+func (s *Service) over(ctx context.Context, spaceID string, extra, percent int64) (*spaces.ReadOnly, error) {
+	q := s.st.Q()
 	t, err := store.SpaceCountedFor(ctx, q, spaceID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

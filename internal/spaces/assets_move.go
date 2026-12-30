@@ -72,8 +72,8 @@ const (
 type assetMoveParams struct {
 	Direction string `json:"direction"`
 	// Via is "bucket" for a move to or from the site's bucket (bucket_move.go),
-	// "disk" for one from the server's disk into an attachment repository
-	// (disk_move.go); empty for one between the space and its attachment repository.
+	// "disk" for one from the server's disk into an attachment repository, or back
+	// (disk_move.go, disk_back.go); empty for one between the space and its attachment repository.
 	Via string `json:"via,omitempty"`
 	// Exempt and CooldownHours: see CooldownError.
 	Exempt        bool  `json:"exempt,omitempty"`
@@ -519,9 +519,9 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 	prog.kept = prog.landing
 	err := m.assetsHook("started")
 	var refused error
-	// A move in asks for itself, once it knows its switch has not landed: what
-	// has landed is finished, whoever may do what by now.
-	if err == nil && !switched && back {
+	// A move in, or one to the disk, asks for itself, once it knows its switch has not
+	// landed: what has landed is finished, whoever may do what by now.
+	if err == nil && !switched && back && !viaDisk(j) {
 		refused = m.stillMayMove(ctx, j)
 	}
 	switch {
@@ -531,6 +531,8 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 		err = refused
 	case back && viaBucket(j):
 		err = m.doMoveBackBucket(ctx, id, j, p)
+	case back && viaDisk(j):
+		err = m.doMoveBackDisk(ctx, id, j, prog)
 	case back:
 		err = m.doMoveBack(ctx, id, j, p)
 	case viaBucket(j):
@@ -542,6 +544,9 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 	}
 	var crash errCrash
 	switch {
+	case err == nil && back && viaDisk(j):
+		m.log.Info("moved the attachments of a space back to the server's disk", "space", id)
+		return nil
 	case err == nil && back:
 		m.log.Info("moved the attachments of a space back into the space", "space", id)
 		return nil
@@ -565,7 +570,7 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 	case ctx.Err() != nil:
 		m.log.Warn("moving the attachments of a space was cut short; it goes on at the next start", "space", id, "error", err)
 		return ctx.Err()
-	case !back && attachmentsAway(err):
+	case (!back || viaDisk(j)) && attachmentsAway(err):
 		later, ok := tryAgain(p.Now(), j, prog.advanced, err, err)
 		if !ok {
 			m.log.Warn("moving the attachments of a space was given up", "space", id, "attempt", j.Attempt, "error", gitstore.Scrub(err.Error()))

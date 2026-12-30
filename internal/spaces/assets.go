@@ -69,6 +69,8 @@ type assetState struct {
 	// row and to replace or remove its directory: an open in the middle of a
 	// swap would make the directory again, from the row before it.
 	opening map[string]*waitLock
+	// gates count what each space changes in its repository (disk_back.go).
+	gates map[string]*gate
 	// heals is what is known of the rebuilding of a damaged clone, per space,
 	// and looks bounds how many clones are looked at for damage at once.
 	heals map[string]*assetHeal
@@ -457,11 +459,17 @@ func (b backend) none() error {
 
 // Unknown: a file the table does not have may well be there.
 func (b backend) Unknown(string) bool {
+	if d := b.cameNow(); d != nil {
+		return d.t.doubted()
+	}
 	r := b.repo()
 	return r == nil || !r.Known() || b.m.assetsDamaged(b.id)
 }
 
 func (b backend) Lookup(rel string) (space.AssetInfo, bool) {
+	if d := b.cameNow(); d != nil {
+		return d.Lookup(rel)
+	}
 	if r := b.repo(); r != nil {
 		return r.Lookup(rel)
 	}
@@ -469,6 +477,11 @@ func (b backend) Lookup(rel string) (space.AssetInfo, bool) {
 }
 
 func (b backend) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo, error) {
+	if d, err := b.came(ctx); err != nil {
+		return nil, space.AssetInfo{}, err
+	} else if d != nil {
+		return d.Open(ctx, rel)
+	}
 	r := b.repo()
 	if r == nil {
 		return nil, space.AssetInfo{}, b.none()
@@ -538,6 +551,13 @@ func (b backend) Direct() bool {
 }
 
 func (b backend) Put(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity) error {
+	done, disk, err := b.change(ctx)
+	if err != nil {
+		return err
+	} else if disk != nil {
+		return disk.Put(ctx, files, author, committer)
+	}
+	defer done()
 	fs := make([]assetrepo.File, len(files))
 	for i, f := range files {
 		fs[i] = assetrepo.File{Rel: f.Rel, Data: f.Data, Path: f.Path, ID: f.ID, Size: f.Size, Upload: f.Path != ""}
@@ -562,6 +582,9 @@ func (b backend) Put(ctx context.Context, files []space.AssetFile, author, commi
 var _ space.AssetCleaner = backend{}
 
 func (b backend) Files() []space.AssetListing {
+	if d := b.cameNow(); d != nil {
+		return d.Files()
+	}
 	r := b.repo()
 	if !b.idle() || r == nil {
 		return nil
@@ -570,6 +593,11 @@ func (b backend) Files() []space.AssetListing {
 }
 
 func (b backend) Added(ctx context.Context) (map[string]time.Time, error) {
+	if d, err := b.came(ctx); err != nil {
+		return nil, err
+	} else if d != nil {
+		return d.Added(ctx)
+	}
 	r := b.repo()
 	if r == nil {
 		return nil, b.none()
@@ -596,6 +624,13 @@ func (b backend) Remove(ctx context.Context, rels []string, message string, auth
 	if err := b.copying(); err != nil {
 		return "", err
 	}
+	done, disk, err := b.change(ctx)
+	if err != nil {
+		return "", err
+	} else if disk != nil {
+		return disk.Remove(ctx, rels, message, author, committer)
+	}
+	defer done()
 	r := b.repo()
 	if r == nil {
 		return "", b.none()
@@ -604,6 +639,11 @@ func (b backend) Remove(ctx context.Context, rels []string, message string, auth
 }
 
 func (b backend) Removals(ctx context.Context) ([]space.AssetRemoval, error) {
+	if d, err := b.came(ctx); err != nil {
+		return nil, err
+	} else if d != nil {
+		return d.Removals(ctx)
+	}
 	r := b.repo()
 	if r == nil {
 		return nil, b.none()
@@ -619,6 +659,13 @@ func (b backend) Restore(ctx context.Context, files []space.AssetRestore, messag
 	if err := b.copying(); err != nil {
 		return "", err
 	}
+	done, disk, err := b.change(ctx)
+	if err != nil {
+		return "", err
+	} else if disk != nil {
+		return disk.Restore(ctx, files, message, author, committer)
+	}
+	defer done()
 	r := b.repo()
 	if r == nil {
 		return "", b.none()
@@ -626,7 +673,7 @@ func (b backend) Restore(ctx context.Context, files []space.AssetRestore, messag
 	// What was removed while the space was on the server's disk has no commit, and is
 	// there still. It goes first: the network can stop either, and of the other the
 	// repository keeps the contents.
-	var disk, own []space.AssetRestore
+	var kept, own []space.AssetRestore
 	var last map[string]string // the last removal of each path, asked for when one names none
 	for _, f := range files {
 		if f.Commit == "" && f.Removal == "" {
@@ -643,13 +690,13 @@ func (b backend) Restore(ctx context.Context, files []space.AssetRestore, messag
 			f.Removal = last[f.Rel]
 		}
 		if f.Commit == "" && f.Removal != "" {
-			disk = append(disk, f)
+			kept = append(kept, f)
 		} else {
 			own = append(own, f)
 		}
 	}
-	if len(disk) > 0 {
-		if err := b.m.restoreFromDisk(ctx, b.id, r, disk, message, author, committer); err != nil {
+	if len(kept) > 0 {
+		if err := b.m.restoreFromDisk(ctx, b.id, r, kept, message, author, committer); err != nil {
 			return "", err
 		}
 	}
@@ -1389,9 +1436,13 @@ func (m *Manager) assetsGone(id string) {
 	l.Lock()
 	m.forgetAssetRepo(id)
 	os.RemoveAll(m.assetsDir(id))
+	os.RemoveAll(m.assetsDir(id) + ".back")
 	os.RemoveAll(m.assetsDir(id) + ".old")
 	os.RemoveAll(m.assetsDir(id) + ".heal")
 	l.Unlock()
+	m.as.mu.Lock()
+	delete(m.as.gates, id)
+	m.as.mu.Unlock()
 	if c := m.AssetCache(); c != nil {
 		c.DropSpace(id)
 	}

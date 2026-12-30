@@ -30,6 +30,13 @@ type moveNet struct {
 	mu     sync.Mutex
 	on     func(dir string, push int) (before, after string) // what Git says instead, before or after the push was made
 	pushes int
+	fetch  func(dir string, args []string) string // what Git says instead of fetching
+}
+
+func (n *moveNet) setFetch(fetch func(dir string, args []string) string) {
+	n.mu.Lock()
+	n.fetch = fetch
+	n.mu.Unlock()
 }
 
 func (n *moveNet) set(on func(dir string, push int) (string, string)) {
@@ -40,10 +47,17 @@ func (n *moveNet) set(on func(dir string, push int) (string, string)) {
 
 func (n *moveNet) Run(cx context.Context, cmd gitstore.Cmd) (string, string, error) {
 	var before, after string
-	if sub, _ := gitstore.Subcommand(cmd.Args); sub == "push" {
+	switch sub, _ := gitstore.Subcommand(cmd.Args); sub {
+	case "push":
 		n.mu.Lock()
 		if n.pushes++; n.on != nil {
 			before, after = n.on(cmd.Dir, n.pushes)
+		}
+		n.mu.Unlock()
+	case "fetch":
+		n.mu.Lock()
+		if n.fetch != nil {
+			before = n.fetch(cmd.Dir, cmd.Args)
 		}
 		n.mu.Unlock()
 	}

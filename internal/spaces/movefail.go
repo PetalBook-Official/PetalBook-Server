@@ -92,6 +92,8 @@ func MoveFailure(err error) *ConnectError {
 		return of("move_cooldown", waiting.Error())
 	case errors.As(err, &quota):
 		return of("quota_exceeded", quota.Error())
+	case errors.Is(err, ErrAttachmentsFull):
+		return of("insufficient_storage", "The server's disk has no room for the attachments. They stay where they are.")
 	case errors.As(err, &full):
 		return of("space_full", full.Error())
 	case errors.As(err, &limit):

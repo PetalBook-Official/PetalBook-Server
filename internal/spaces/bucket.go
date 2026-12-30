@@ -540,6 +540,15 @@ func (m *Manager) notePlace(id, place string) {
 	m.bk.places[id] = place
 }
 
+// doubtPlace has the database asked again where the space keeps its attachments: a change of
+// that may have been made, or not.
+func (m *Manager) doubtPlace(id string) {
+	m.bk.mu.Lock()
+	defer m.bk.mu.Unlock()
+	m.bk.placings++
+	delete(m.bk.places, id)
+}
+
 // forgetPlace drops what is remembered of where the space keeps its attachments,
 // and of what it has there (it went to the recycle bin or came back).
 func (m *Manager) forgetPlace(id string) {

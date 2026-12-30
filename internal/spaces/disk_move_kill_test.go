@@ -27,6 +27,7 @@ type killedMove struct {
 	Remote, ARemote    string
 	At                 string
 	Undo               string // put this back instead of moving
+	Back               bool   // it moves back to the disk
 	Now                time.Time
 }
 
@@ -36,6 +37,7 @@ func TestDiskMoveKillHelper(t *testing.T) {
 		t.Skip("only run by TestAKilledDiskMoveLosesNothing")
 	}
 	defer assetrepoChunk(4)()
+	defer smallBackGroups(2)()
 	var k killedMove
 	if err := json.Unmarshal([]byte(os.Getenv(killMoveHelper)), &k); err != nil {
 		t.Fatal(err)
@@ -63,6 +65,13 @@ func TestDiskMoveKillHelper(t *testing.T) {
 	if k.Undo != "" {
 		_, err = h.Space.Assets().(backend).Restore(ctx, []space.AssetRestore{{Rel: k.Undo}}, "", gitstore.Identity{Name: "Bo"}, gitstore.Identity{Name: "Bo"})
 		t.Fatalf("not stopped at %q: %v", k.At, err)
+	}
+	if k.Back {
+		if _, started, err := f.m.StartMoveBack(ctx, h, f.user.ID, ""); err != nil || !started {
+			t.Fatal(started, err)
+		}
+		time.Sleep(2 * time.Minute)
+		t.Fatalf("not stopped at %q", k.At)
 	}
 	req := fileTokenReq(k.Remote)
 	req.UserID, req.Attachments = f.user.ID, &ConnectAttachments{URL: "file://" + k.ARemote}
@@ -100,14 +109,7 @@ func TestAKilledDiskMoveLosesNothing(t *testing.T) {
 				f.h.Release()
 				f.m.Close()
 
-				b, _ := json.Marshal(k)
-				cmd := exec.Command(os.Args[0], "-test.run=^TestDiskMoveKillHelper$")
-				cmd.Env = append(os.Environ(), killMoveHelper+"="+string(b))
-				out, err := cmd.CombinedOutput()
-				var ee *exec.ExitError
-				if !errors.As(err, &ee) || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-					t.Fatalf("the process was not killed: %v\n%s", err, out)
-				}
+				k.run(t)
 				checkDisk(t, st, f.dir, false)
 				if at == "restored-from-disk" {
 					f.want[f.removed] = "REMOVED"
@@ -124,6 +126,48 @@ func TestAKilledDiskMoveLosesNothing(t *testing.T) {
 				}
 				f.want[f.removed] = "REMOVED"
 				f.readsAll()
+			})
+		}
+	}
+}
+
+func (k killedMove) run(t *testing.T) {
+	t.Helper()
+	b, _ := json.Marshal(k)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestDiskMoveKillHelper$")
+	cmd.Env = append(os.Environ(), killMoveHelper+"="+string(b))
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		t.Fatalf("the process was not killed: %v\n%s", err, out)
+	}
+}
+
+// The same for a move back to the disk.
+func TestAKilledMoveBackLosesNothing(t *testing.T) {
+	for _, db := range storetest.Backends() {
+		for _, at := range []string{"started", "back-rows", "back-files", "back-copied", "back-copied-all", "back-switching", "back-checked", "back-switched"} {
+			t.Run(db+"/"+at, func(t *testing.T) {
+				target := storetest.Target(t, db, true)
+				st, err := store.Open(ctx, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { st.Close() })
+				f := newDiskBack(t, st)
+				k := killedMove{Target: target, Dir: f.dir, Space: f.in.ID, At: at, Back: true, Now: f.clk.Now()}
+				f.h.Release()
+				f.m.Close()
+				k.run(t)
+				checkDisk(t, st, f.dir, false)
+				f.restart()
+				f.readsAll()
+				f.back()
+				if err := f.undo(below(f.removed), "", ""); err != nil {
+					t.Fatal(err)
+				}
+				f.want[f.removed] = "REMOVED"
+				f.onTheDisk()
 			})
 		}
 	}
