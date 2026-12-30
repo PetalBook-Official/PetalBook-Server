@@ -318,6 +318,7 @@ type Runner struct {
 	handlers map[string]Handler
 	closed   bool
 	started  bool
+	begun    chan struct{} // closed once started
 	live     map[string]*Progress
 	// mine are the jobs this runner enqueued that it has not seen claimed: at
 	// Close the ones still queued get their kind's restart outcome.
@@ -381,7 +382,7 @@ func New(opt Options) *Runner {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	r := &Runner{opt: opt, log: log, wakeup: make(chan struct{}, 1), handlers: map[string]Handler{}, live: map[string]*Progress{},
-		mine: map[string]bool{}, server: map[string]int{}, tenant: map[string]map[string]int{}, claiming: map[string]*claim{}, watch: map[string]chan Result{}, idle: make(chan struct{}), served: map[string]uint64{}}
+		mine: map[string]bool{}, server: map[string]int{}, tenant: map[string]map[string]int{}, claiming: map[string]*claim{}, watch: map[string]chan Result{}, idle: make(chan struct{}), begun: make(chan struct{}), served: map[string]uint64{}}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	return r
 }
@@ -410,6 +411,7 @@ func (r *Runner) Start() {
 		return
 	}
 	r.started = true
+	close(r.begun)
 	r.wg.Add(1)
 	r.mu.Unlock()
 	h, held := r.opt.Store.Held()
@@ -432,6 +434,17 @@ func (r *Runner) Start() {
 	}
 	go r.loop()
 	r.Wake()
+}
+
+// WaitStarted waits until the runner was started: a job added before would be one of a
+// server that is not ready. false when ctx ended first.
+func (r *Runner) WaitStarted(ctx context.Context) bool {
+	select {
+	case <-r.begun:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // recover settles the jobs a stop left that which names.
