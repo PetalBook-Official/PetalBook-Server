@@ -399,6 +399,79 @@ func TestProgressWritesAreThrottled(t *testing.T) {
 	}
 }
 
+// A database that is away for longer than the tries of one write keeps no job running
+// for good: its end is written once the database is back, and only then is it told.
+func TestTheEndIsWrittenOnceTheDatabaseIsBack(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var tries atomic.Int32
+		f := newFix(t, st, Bulk, func(o *Options) {
+			o.After = func(time.Duration) <-chan time.Time { return time.After(0) }
+			o.WriteFault = func(_ *store.Job, state string, _ int) error {
+				if state == store.JobDone && tries.Add(1) <= 2*writeTries {
+					return errors.New("the database is away")
+				}
+				return nil
+			}
+		})
+		f.enqueue("A", "")
+		f.r.dispatch()
+		close(f.k.gate("A"))
+		if j := waitEnded(t, f.k); j.State != store.JobDone {
+			t.Fatalf("%+v", j)
+		}
+		if j := f.state("A"); j.State != store.JobDone {
+			t.Fatalf("the job has ended and its row says %s", j.State)
+		}
+	})
+}
+
+// An end that the database never takes (a text it refuses, say) becomes a plain failure:
+// the job neither stays running nor keeps its slot.
+func TestAnEndThatCannotBeWrittenIsAPlainFailure(t *testing.T) {
+	t.Parallel()
+	f := newFix(t, storetest.Open(t, "sqlite"), Bulk, func(o *Options) {
+		o.After = func(time.Duration) <-chan time.Time { return time.After(0) }
+		o.WriteFault = func(_ *store.Job, state string, _ int) error {
+			if state == store.JobDone {
+				return errors.New("invalid byte sequence")
+			}
+			return nil
+		}
+	})
+	f.enqueue("A", "")
+	f.r.dispatch()
+	close(f.k.gate("A"))
+	if j := waitEnded(t, f.k); j.State != store.JobFailed || j.Error == "" {
+		t.Fatalf("%+v", j)
+	}
+	if j := f.state("A"); j.State != store.JobFailed || j.Error == "" {
+		t.Fatalf("%+v", j)
+	}
+}
+
+// A wait that could not be recorded at first is recorded once the database is back.
+func TestAWaitIsRecordedOnceTheDatabaseIsBack(t *testing.T) {
+	t.Parallel()
+	var tries atomic.Int32
+	f := newFix(t, storetest.Open(t, "sqlite"), Bulk, func(o *Options) {
+		o.After = func(time.Duration) <-chan time.Time { return time.After(0) }
+		o.WriteFault = func(_ *store.Job, state string, _ int) error {
+			if state == store.JobQueued && tries.Add(1) <= 2*writeTries {
+				return errors.New("the database is away")
+			}
+			return nil
+		}
+	})
+	f.k.step = func(context.Context, *store.Job, *Progress) error { return Later{At: f.clk.Now().Add(time.Hour)} }
+	f.enqueue("W", "")
+	f.r.dispatch()
+	f.settled("W")
+	if j := f.state("W"); j.State != store.JobQueued {
+		t.Fatalf("the job waits and its row says %s", j.State)
+	}
+}
+
 // The end of a job is written though one try of it fails; a job whose progress
 // could never be written ends failed, not done; a panic ends it failed with the
 // item it was on.
