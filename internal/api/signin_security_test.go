@@ -21,7 +21,7 @@ func TestSecuritySettingsAreValidatedBeforeAnythingIsStored(t *testing.T) {
 		// (the mode in effect, whether single sign-on is there) is GET /api/admin/security.
 		for key, want := range map[string]any{
 			"signin.mode": "dual", "signin.lockout.minutes": float64(15), "signin.lockout.scope": "ip_account", "signin.lockout.enabled": false,
-			"signin.maxFailures": float64(10), "signin.windowMinutes": float64(15), "sessions.idleDays": float64(30), "sessions.maxDays": float64(90),
+			"signin.maxFailures": float64(10), "signin.maxAddressFailures": float64(50), "signin.windowMinutes": float64(15), "sessions.idleDays": float64(30), "sessions.maxDays": float64(90),
 		} {
 			if got := admin.siteValue(key); got != want {
 				t.Errorf("%s: %v, want %v", key, got, want)
@@ -41,7 +41,7 @@ func TestSecuritySettingsAreValidatedBeforeAnythingIsStored(t *testing.T) {
 			value any
 		}{
 			{"signin.mode", "magic"}, {"signin.lockout.scope", "world"}, {"signin.lockout.minutes", 0}, {"signin.lockout.minutes", 10081},
-			{"signin.maxFailures", 0}, {"signin.perMinute", -1}, {"signin.windowMinutes", 99999}, {"sessions.idleDays", 366},
+			{"signin.maxFailures", 0}, {"signin.maxAddressFailures", 0}, {"signin.perMinute", -1}, {"signin.windowMinutes", 99999}, {"sessions.idleDays", 366},
 			{"sessions.idleDays", 100}, // above the longest a session lasts (90)
 			{"captcha.contexts", map[string]any{"nowhere": map[string]any{"on": true}}},
 			{"captcha.contexts", map[string]any{"reset": map[string]any{"on": true}}},

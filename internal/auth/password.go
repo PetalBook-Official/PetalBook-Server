@@ -6,8 +6,10 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
@@ -53,11 +55,14 @@ func CheckPassword(pw string) error {
 }
 
 // hasher computes and checks hashes, a few at a time: each one needs tens of
-// megabytes, and a burst of sign-ins must queue rather than exhaust memory.
+// megabytes and a core for a tenth of a second, so a burst of sign-ins, from
+// however many addresses, queues for half of the cores, and past the length of
+// the queue it is refused (errHashBusy).
 type hasher struct {
-	params PasswordParams
-	sem    chan struct{}
-	dummy  string // a hash of nothing anyone knows, for users that do not exist
+	params  PasswordParams
+	sem     chan struct{}
+	waiting atomic.Int64 // those that queue
+	dummy   string       // a hash of nothing anyone knows, for users that do not exist
 
 	// Counters for tests: hashes started, running now, and the most at once.
 	ops, running, peak atomic.Int64
@@ -71,7 +76,7 @@ func newHasher(p PasswordParams, concurrent int) (*hasher, error) {
 		return nil, fmt.Errorf("invalid password hashing parameters")
 	}
 	if concurrent <= 0 {
-		concurrent = 4
+		concurrent = min(max(1, runtime.GOMAXPROCS(0)/2), maxHashesAtOnce)
 	}
 	h := &hasher{params: p, sem: make(chan struct{}, concurrent)}
 	var junk [16]byte
@@ -84,17 +89,35 @@ func newHasher(p PasswordParams, concurrent int) (*hasher, error) {
 	return h, nil
 }
 
+const (
+	// maxHashesAtOnce bounds the memory of the hashes on a machine of many cores.
+	maxHashesAtOnce = 8
+	// hashQueue is how many may wait for each that runs: about four seconds.
+	hashQueue = 32
+)
+
+// errHashBusy is what a sign-in (or a new password) gets while too many wait.
+func errHashBusy() *Error { return retryAfter(5 * time.Second) }
+
 func (h *hasher) acquire(ctx context.Context) error {
 	select {
 	case h.sem <- struct{}{}:
-		h.ops.Add(1)
-		n := h.running.Add(1)
-		for p := h.peak.Load(); n > p && !h.peak.CompareAndSwap(p, n); p = h.peak.Load() {
+	default:
+		defer h.waiting.Add(-1)
+		if h.waiting.Add(1) > int64(hashQueue*cap(h.sem)) {
+			return errHashBusy()
 		}
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+		select {
+		case h.sem <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+	h.ops.Add(1)
+	n := h.running.Add(1)
+	for p := h.peak.Load(); n > p && !h.peak.CompareAndSwap(p, n); p = h.peak.Load() {
+	}
+	return nil
 }
 
 func (h *hasher) release() {

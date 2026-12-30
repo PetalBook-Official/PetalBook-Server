@@ -983,6 +983,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		if !s.featureGate(c, rt) {
 			return
 		}
+		if !s.costGate(c, rt) {
+			return
+		}
 		s.consoleOpened(c)
 		if rt.access.kind != kindPublic {
 			times := s.opt.BodyTimes

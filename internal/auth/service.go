@@ -90,7 +90,7 @@ type Config struct {
 	ServesHost     func(host string) bool
 	TrustedProxies []netip.Prefix
 	Password       PasswordParams // zero: DefaultPasswordParams
-	// HashConcurrency is how many password hashes may run at once (default 4).
+	// HashConcurrency is how many password hashes may run at once (0: half of the cores, 1 to 8).
 	HashConcurrency int
 	SessionIdle     time.Duration
 	SessionMax      time.Duration
@@ -178,8 +178,16 @@ type Service struct {
 	// failures by address, by the username or email address typed and by the pair; the starts of single
 	// sign-on have their own allowance.
 	perMin                     *ratelimit.Window
+	proxyUnnamed               sync.Once         // ClientAddr has warned
 	auditIP                    *ratelimit.Window // auditThrottled: one row per address, reason and minute
 	failIP, failUser, failPair *ratelimit.Lockout
+	// tryPair holds the passwords being tried for a name from an address, and those that were wrong (gatePair).
+	tryPair *ratelimit.Lockout
+	// trying counts the passwords being tried now, by address and by pair (a key of failIP or tryPair).
+	trying struct {
+		sync.Mutex
+		n map[string]int
+	}
 	// failTyped counts failed sign-ins by what was typed as failUser does, those with a mailed
 	// code too, for the captcha that asks after failures: a wrong code is no reason to lock a password.
 	failTyped *ratelimit.Lockout
@@ -592,7 +600,18 @@ func (s *Service) markUsersExist() {
 }
 
 // ClientAddr is the client address used for rate limits.
-func (s *Service) ClientAddr(r *http.Request) string { return ClientAddr(r, s.cfg.TrustedProxies) }
+//
+// A proxy nobody named makes one address of everybody behind it, who then share the limits of one: said once in the log.
+func (s *Service) ClientAddr(r *http.Request) string {
+	if len(s.cfg.TrustedProxies) == 0 && r.Header.Get("X-Forwarded-For") != "" {
+		if peer := parseHost(r.RemoteAddr); peer.IsLoopback() || peer.IsPrivate() {
+			s.proxyUnnamed.Do(func() {
+				s.log.Warn("requests seem to come through a proxy that --trusted-proxy does not name: everybody behind it shares the limits of one address", "proxy", peer.String())
+			})
+		}
+	}
+	return ClientAddr(r, s.cfg.TrustedProxies)
+}
 
 // --- cookies -----------------------------------------------------------------
 

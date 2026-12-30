@@ -562,8 +562,17 @@ func TestRegModeCreatingManyAccountsNeverHangsOnThePool(t *testing.T) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					_, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: fmt.Sprintf("pool%d", i), Role: "member", Password: pw})
+					create := func() error {
+						_, err := a.auth.CreateUser(context.Background(), auth.CreateParams{Username: fmt.Sprintf("pool%d", i), Role: "member", Password: pw})
+						return err
+					}
+					err := create()
 					var ae *auth.Error
+					// Only so many wait for a password to be hashed; the others are asked to come again, and do.
+					for errors.As(err, &ae) && ae.Kind == auth.RateLimited {
+						time.Sleep(20 * time.Millisecond)
+						ae, err = nil, create()
+					}
 					switch {
 					case err == nil:
 						made.Add(1)
