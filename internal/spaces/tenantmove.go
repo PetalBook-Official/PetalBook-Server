@@ -66,12 +66,17 @@ type TenantAttachments struct {
 	Blocked, Unreachable bool
 }
 
+const (
+	codeAttachmentsNotAllowed  = "attachments_not_allowed"
+	codeAttachmentsUnreachable = "attachments_unreachable"
+)
+
 // Code is what the refusal is called.
 func (e *AttachmentsNotAllowedError) Code() string {
 	if e.Unreachable {
-		return "attachments_unreachable"
+		return codeAttachmentsUnreachable
 	}
-	return "attachments_not_allowed"
+	return codeAttachmentsNotAllowed
 }
 
 // AttachmentsNotAllowedError refuses a move to an organisation whose rule does not allow
