@@ -98,6 +98,31 @@ func TestAnAppThatIsTooOld(t *testing.T) {
 	})
 }
 
+// The lowest versions are the site's alone: no organization has them, neither of its own
+// nor by a rule the site makes for it.
+func TestTheLowestAppVersionIsTheSitesAlone(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newDomFx(t, a)
+		org := "/api/admin/tenants/" + f.tenB + "/settings"
+		for _, c := range []*client{f.root, f.admB} {
+			if r := c.do("GET", org, nil).want(t, 200, ""); strings.Contains(r.raw, "apps.minVersion") {
+				t.Errorf("%s", r.raw)
+			}
+			for _, platform := range []string{"desktop", "ios", "android"} {
+				for _, b := range []obj{{"value": "9.0.0"}, {"lower": obj{"mode": "lock"}}} {
+					c.do("PUT", org+"/apps.minVersion."+platform, b).want(t, 404, "not_found")
+				}
+			}
+		}
+		f.root.do("PUT", org+"/apps.minVersion.ios", obj{"siteRule": obj{"value": "9.0.0"}}).want(t, 404, "not_found")
+		f.admB.putSetting("apps.minVersion.ios", "9.0.0").want(t, 403, "")
+		if r := f.admB.do("GET", "/api/meta", nil, clientHeader, oldApp).want(t, 200, ""); r.body["clients"] != nil {
+			t.Errorf("%s", r.raw)
+		}
+	})
+}
+
 // A shared page is read by an app of any version. One of a newer format is read only
 // for whoever may edit it, and a save is refused.
 func TestASharedPageOfANewerFormat(t *testing.T) {
