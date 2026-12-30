@@ -42,6 +42,7 @@ import (
 	"petalbook.app/server/internal/hostname"
 	"petalbook.app/server/internal/ipplaces"
 	"petalbook.app/server/internal/oauth"
+	"petalbook.app/server/internal/push"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/secrets"
 	"petalbook.app/server/internal/settings"
@@ -660,6 +661,15 @@ func runServe(ctx context.Context, c serveConfig) error {
 		todoSched = todos.New(todos.Config{Store: st, Spaces: mgr, Mail: todos.FromAuth(svc), Critical: mgr.Critical, Log: log})
 		mgr.SetTodosWake(func() { todoSched.Wake(time.Time{}) })
 	}
+	// Notices to closed apps and browsers.
+	var pusher *push.Service
+	if cfg.accounts && svc != nil {
+		subject := "mailto:admin@localhost"
+		if strings.HasPrefix(cfg.publicURL, "https://") {
+			subject = cfg.publicURL
+		}
+		pusher = push.New(push.Config{Store: st, Box: mgr.Secrets(), People: svc, Spaces: mgr, Subject: subject, Log: log})
+	}
 	// The places of addresses: a database in the data directory, fetched in the
 	// background. Without it the server serves, only without places.
 	var places *ipplaces.Service
@@ -671,7 +681,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 			places = nil
 		}
 	}
-	handler := api.New(api.Options{Places: places, RemoteUnsafe: c.remoteUnsafe, Todos: todoSched, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, Apps: cfg.apps, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
+	handler := api.New(api.Options{Places: places, RemoteUnsafe: c.remoteUnsafe, Todos: todoSched, Push: pusher, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, Apps: cfg.apps, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
 		RestrictHost: loopback, AllowOrigins: cfg.origins, Logger: log, Domains: dom, Avatars: avatar.NewFetcher(c.remoteUnsafe)})
 	var webOpts []webui.Option
 	if svc != nil {
@@ -786,6 +796,9 @@ func runServe(ctx context.Context, c serveConfig) error {
 		run(svc.WarmProviders)
 		if todoSched != nil {
 			runReleased(todoSched.Run)
+		}
+		if pusher != nil {
+			runReleased(pusher.Run)
 		}
 	}
 

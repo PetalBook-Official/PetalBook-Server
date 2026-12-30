@@ -842,6 +842,7 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM space_invites WHERE invited_by = ?`,
 		`DELETE FROM notifications WHERE user_id = ?`,
 		`DELETE FROM notification_seen WHERE user_id = ?`,
+		`DELETE FROM push_targets WHERE user_id = ?`,
 		`DELETE FROM drafts WHERE user_id = ?`,
 		`DELETE FROM feedback WHERE user_id = ?`,
 		// Their reports stay, with no name on what they said.

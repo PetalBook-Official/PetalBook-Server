@@ -229,9 +229,19 @@ type isoEntry struct {
 // A route added to the API without an entry here fails
 // TestEveryRouteIsInTheIsolationTable.
 var isolationRoutes = map[string]isoEntry{
-	"GET /api/meta":    {kind: isoList},
-	"GET /api/session": {kind: isoExempt, reason: "the caller's own user"},
-	"GET /api/ping":    {kind: isoExempt, reason: "says only that the server is there"},
+	// Push: the caller's own address and choice, by their session or device; a notice by id is read with the caller's own id
+	// and tenant (push_test.go).
+	"PUT /api/app/push":                {kind: isoExempt, reason: "the caller's own device only: push_test.go"},
+	"DELETE /api/app/push":             {kind: isoExempt, reason: "the caller's own device only: push_test.go"},
+	"GET /api/notifications/push":      {kind: isoExempt, reason: "the server's public key"},
+	"PUT /api/notifications/push":      {kind: isoExempt, reason: "the caller's own session only: push_test.go"},
+	"DELETE /api/notifications/push":   {kind: isoExempt, reason: "the caller's own session only: push_test.go"},
+	"GET /api/notifications/{id}":      {kind: isoExempt, reason: "the caller's own rows, of their home and of organizations the session reaches: push_test.go"},
+	"GET /api/account/notifications":   {kind: isoExempt, reason: "the caller's own choice"},
+	"PATCH /api/account/notifications": {kind: isoExempt, reason: "the caller's own choice"},
+	"GET /api/meta":                    {kind: isoList},
+	"GET /api/session":                 {kind: isoExempt, reason: "the caller's own user"},
+	"GET /api/ping":                    {kind: isoExempt, reason: "says only that the server is there"},
 	// To-dos: every route reads or writes the caller's own rows (user_id of the session); another person's id is not found (todos_test.go).
 	"GET /api/todos":                             {kind: isoExempt, reason: "the caller's own rows only: todos_test.go"},
 	"GET /api/todos/due":                         {kind: isoExempt, reason: "the caller's own rows only: todos_test.go"},

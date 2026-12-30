@@ -410,6 +410,8 @@ var scopedAllowed = map[string]bool{
 	// An app signs in with it, and is for that organisation too (appproofs_test.go).
 	"POST /api/app/signin": true, "POST /api/app/signin/finish": true,
 	"GET /api/announcements/{id}": true, "POST /api/announcements/{id}/close": true,
+	// A browser registers for, and opens, the organisation's notices (push_test.go); the choice of groups is the account's.
+	"GET /api/notifications/push": true, "PUT /api/notifications/push": true, "DELETE /api/notifications/push": true, "GET /api/notifications/{id}": true,
 }
 
 // scopedMayUse is whether a scoped session may use the route: the space routes
