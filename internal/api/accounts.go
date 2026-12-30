@@ -95,7 +95,8 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 			out[i].StoreAfter = linkStoreAfter
 		}
 		if s.LinkOnly {
-			s.RemoteNotice = nil // the space's own affair
+			// Where the space is kept is its own affair: they are told only that it is away, or being brought back.
+			out[i].Sync, s.RemoteNotice, s.Assets, s.ArchivedAt = "local", nil, "", time.Time{}
 		}
 		if s.Cache != "" {
 			assets := s.Assets

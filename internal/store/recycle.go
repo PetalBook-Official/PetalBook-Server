@@ -351,6 +351,9 @@ type recycledTable struct {
 	// person keeps in the space themselves, also one of any tenant who came by a
 	// link or by name; those rows are before these.
 	outside, own bool
+	// text: what a person typed and had not saved, which comes back for everybody
+	// who still has an account, whatever became of their way into the space.
+	text bool
 	// where keeps only these rows ("" for all of the space).
 	where string
 }
@@ -371,7 +374,7 @@ var recycledTables = []recycledTable{
 	{name: "page_shares", user: "user_id", outside: true},
 	{name: "favorites", user: "user_id", own: true},
 	{name: "space_prefs", user: "user_id", own: true},
-	{name: "drafts", user: "user_id", own: true},
+	{name: "drafts", user: "user_id", text: true},
 	{name: "todos", user: "user_id", own: true},
 	{name: "share_invites", where: `page_id <> ''`}, // a restored space invites again
 }
@@ -777,7 +780,7 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 			wargs := []any{item.SpaceID}
 			if userCol >= 0 {
 				switch {
-				case t.outside:
+				case t.outside, t.text:
 					from += ` JOIN users u ON u.id <> ''`
 				case t.own:
 					from += ` JOIN users u ON (` + inSpaceTenantSQL("u", "s") + `

@@ -869,7 +869,6 @@ func (m *Manager) openFor(ctx context.Context, user store.User, access authz.Sub
 	}
 	// An administrator who is not a member keeps their way in on a space open to
 	// their organisation too, and has what it gives everyone besides.
-	byLink := in
 	if m.single == nil && viaAdmin && (!found || in.orgOnly || in.LinkOnly) && page.ValidID(spaceID) {
 		adm, ok, err := m.adminInfo(ctx, user, access, haveAccess, spaceID, in)
 		if err != nil {
@@ -884,10 +883,7 @@ func (m *Manager) openFor(ctx context.Context, user store.User, access authz.Sub
 	}
 	// What the space's organisation asks of its people is not asked of who came by the link.
 	if admit != nil && !in.LinkOnly && !admit(in.TenantID) {
-		if !byLink.LinkOnly {
-			return nil, ErrRefused
-		}
-		in = byLink
+		return nil, ErrRefused
 	}
 	if need == needInfo {
 		if err := m.loadDisabled(ctx); err != nil {

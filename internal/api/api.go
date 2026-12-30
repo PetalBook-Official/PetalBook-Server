@@ -872,6 +872,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var efe *exportForbiddenError
 	var ale *spaces.AccountExportLimitError
 	var lle *linkLimitError
+	var lpe *linkPagesError
 	var word *moderation.Refused
 	var stay *spaces.AttachmentsStayError
 	var notHere *spaces.AttachmentsNotAllowedError
@@ -886,6 +887,8 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	case errors.As(err, &lle):
 		w.Header().Set("Retry-After", retrySeconds(lle.wait))
 		writeError(w, http.StatusTooManyRequests, "link_limit", "This page takes no more changes from you for now; try again later.")
+	case errors.As(err, &lpe):
+		writeJSON(w, http.StatusConflict, errorBody{Error: "link_pages_limit", Message: lpe.Error(), Current: map[string]int{"max": lpe.most}})
 	case errors.Is(err, export.ErrReference):
 		writeError(w, http.StatusConflict, "share_reference", "The text refers to something that is not in this page.")
 	case errors.As(err, &efe):

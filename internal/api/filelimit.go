@@ -71,7 +71,7 @@ func (s *server) fileLimit(c *call) int64 {
 		u = &c.p.User
 	}
 	limit := s.fileLimitFor(c.r.Context(), c.tenant(), u)
-	if c.sp != nil && c.sp.Info.LinkWrite {
+	if c.sp != nil && (c.sp.Info.LinkOnly || c.sp.Info.LinkWrite) {
 		limit = min(limit, s.fileLimitFor(c.r.Context(), c.sp.Info.TenantID, nil)) // as in pageFileLimit
 	}
 	return limit

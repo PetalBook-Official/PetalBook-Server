@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -377,6 +378,123 @@ func TestAWarmCheckByTheLinkRunsNoQuery(t *testing.T) {
 		cancel()
 		if in, ok, err := f.m.infoOf(dead, otto.ID, f.space); err != nil || !ok || !slices.Equal(in.Perms.Names(), readOnlyPerms.Names()) {
 			t.Fatalf("warm: %+v %v %v", in, ok, err)
+		}
+	})
+}
+
+// Who is suspended in the organisation has nothing by the link, also when they opened it before they joined.
+func TestWhoIsSuspendedHasNothingByALinkOpenedBefore(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		otto := personIn(t, st, "U-otto", "otto", store.DefaultTenantID, "member")
+		f.set(f.space, settings.AccessLinkEdit)
+		id, key := f.linkOfSpace()
+		if _, err := f.m.OpenLink(ctx, reads(otto), id, key); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.byLink(otto); got != editPerms {
+			t.Fatalf("before they joined: %v", got.Names())
+		}
+		if _, err := store.AddMembership(ctx, st.Q(), store.NewMembership{Tenant: orgA, User: otto.ID, Role: "member", Via: "admin", Now: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetMembershipState(ctx, st.Q(), orgA, otto.ID, store.MemberSuspended); err != nil {
+			t.Fatal(err)
+		}
+		f.m.MembershipChanged(otto.ID)
+		if got := f.byLink(otto); got != 0 {
+			t.Fatalf("suspended: %v", got.Names())
+		}
+	})
+}
+
+// Once the way in was refused, and the refusal written, nothing is opened by another.
+func TestARefusedWayInIsNotFollowedByTheLink(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		boss := personIn(t, st, "U-boss", "boss", store.DefaultTenantID, "admin")
+		f.set(f.space, settings.AccessLinkRead)
+		id, key := f.linkOfSpace()
+		if _, err := f.m.OpenLink(ctx, reads(boss), id, key); err != nil {
+			t.Fatal(err)
+		}
+		keys, _ := authz.RoleSet(authz.RoleSiteAdmin)
+		access := authz.Subject{Site: keys, Tenant: map[string]authz.Set{orgA: keys}}
+		asked := 0
+		h, err := f.m.OpenInfoAs(WithLink(ctx), boss, access, f.space, func(string) bool { asked++; return asked > 1 })
+		if h != nil {
+			h.Release()
+		}
+		if !errors.Is(err, ErrRefused) || asked != 1 {
+			t.Fatalf("%v after %d questions", err, asked)
+		}
+		h, err = f.m.OpenInfoAs(WithLink(ctx), boss, access, f.space, func(string) bool { return true })
+		if err != nil || !h.Info.ViaAdmin || !h.Info.ViaLink {
+			t.Fatalf("%+v %v", h, err)
+		}
+		h.Release()
+	})
+}
+
+// Text that was not saved comes back with the space for everybody who still has an account, whatever became of their
+// way in; the rest of what a person keeps in a space needs one.
+func TestARestoredSpaceHasEverybodysUnsavedText(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		f.set(f.space, settings.AccessLinkEdit)
+		id, key := f.linkOfSpace()
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, err := st.Q().Exec(ctx, q, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		names := []string{"has", "blocked", "left", "swept", "gone"}
+		for _, name := range names {
+			u := personIn(t, st, "U-"+name, name, store.DefaultTenantID, "member")
+			if _, err := f.m.OpenLink(ctx, reads(u), id, key); err != nil {
+				t.Fatal(err)
+			}
+			exec(`INSERT INTO drafts (space_id, page_id, user_id, base_rev, created, updated, due, meta, body) VALUES (?, 'P', ?, '', 1, 1, 1, '{}', ?)`, f.space, u.ID, "text of "+name)
+			exec(`INSERT INTO favorites (user_id, space_id, kind, target, position, created) VALUES (?, ?, 'page', 'P', 1, 1)`, u.ID, f.space)
+		}
+		h, err := f.m.Open(ctx, f.owner, f.space)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.m.BlockPageOpener(ctx, h, "", "U-blocked", true)
+		h.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.m.LeaveSpaceLink(ctx, "U-left", f.space); err != nil {
+			t.Fatal(err)
+		}
+		exec(`DELETE FROM page_openers WHERE user_id = 'U-swept'`)
+		item, err := f.m.RecycleSpace(ctx, store.AllTenants(), f.space, RecycleOptions{By: f.owner.ID, ByName: "own"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`UPDATE users SET deleted_at = 1 WHERE id = 'U-gone'`)
+		if _, err := f.m.RestoreSpace(ctx, store.AllTenants(), item.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			var drafts, favorites int
+			if err := st.Q().QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM drafts WHERE space_id = ? AND user_id = ? AND body = ?), (SELECT COUNT(*) FROM favorites WHERE space_id = ? AND user_id = ?)`,
+				f.space, "U-"+name, "text of "+name, f.space, "U-"+name).Scan(&drafts, &favorites); err != nil {
+				t.Fatal(err)
+			}
+			wantDraft, wantFav := 1, 0
+			switch name {
+			case "gone":
+				wantDraft = 0
+			case "has":
+				wantFav = 1
+			}
+			if drafts != wantDraft || favorites != wantFav {
+				t.Errorf("%s: %d drafts and %d favorites, want %d and %d", name, drafts, favorites, wantDraft, wantFav)
+			}
 		}
 	})
 }

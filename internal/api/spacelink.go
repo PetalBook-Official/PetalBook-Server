@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -28,19 +29,24 @@ func (s *server) countsLink(c *call) bool {
 	return !s.single && c.p != nil && c.p.Grant == nil && !c.p.Restricted && c.viewAs == nil && auth.ScopedTo(c.p) == ""
 }
 
-// linkCost is what a request costs who writes by the link: drafts and changes. The
-// body is as it was sent.
-type linkCost func(c *call, body []byte) (drafts, changes int)
+// linkPrice is what a request costs who writes by the link: drafts, and changes for
+// each of the pages it is of.
+type linkPrice struct{ drafts, each, pages int }
+
+func (p linkPrice) changes() int { return p.each * max(1, p.pages) }
+
+// linkCost says what a request costs. The body is as it was sent.
+type linkCost func(c *call, body []byte) linkPrice
 
 // heavyChange is what deleting or moving one page counts as.
 const heavyChange = 5
 
-func oneChange(*call, []byte) (int, int) { return 0, 1 }
-func heavy(*call, []byte) (int, int)     { return 0, heavyChange }
+func oneChange(*call, []byte) linkPrice { return linkPrice{each: 1} }
+func heavy(*call, []byte) linkPrice     { return linkPrice{each: heavyChange} }
 
 // countedLater is for a change that is charged where its size is known: a commit by
 // guardDraft, an upload by serverHost.Room.
-func countedLater(*call, []byte) (int, int) { return 0, 0 }
+func countedLater(*call, []byte) linkPrice { return linkPrice{} }
 
 // linkCosts has every route open by the link that is not a read, but for those of
 // what is the person's own (linkFree); a test holds the two to it.
@@ -48,20 +54,20 @@ var linkCosts = map[string]linkCost{
 	"POST /api/spaces/{space}/pages":             oneChange,
 	"PUT /api/spaces/{space}/pages/{id}":         oneChange,
 	"DELETE /api/spaces/{space}/pages/{id}":      heavy,
-	"PUT /api/spaces/{space}/pages/{id}/draft":   func(*call, []byte) (int, int) { return 1, 0 },
+	"PUT /api/spaces/{space}/pages/{id}/draft":   func(*call, []byte) linkPrice { return linkPrice{drafts: 1} },
 	"POST /api/spaces/{space}/pages/{id}/commit": countedLater,
 	"PATCH /api/spaces/{space}/pages/{id}/props": oneChange,
 	"POST /api/spaces/{space}/pages/{id}/move":   heavy,
 	"POST /api/spaces/{space}/pages/{id}/assets": countedLater,
 	"POST /api/spaces/{space}/pages/batch":       batchCost,
 	"POST /api/spaces/{space}/folders":           oneChange,
-	"DELETE /api/spaces/{space}/folders": func(c *call, _ []byte) (int, int) {
-		return 0, max(1, heavyChange*pagesUnder(c, c.r.URL.Query().Get("path")))
+	"DELETE /api/spaces/{space}/folders": func(c *call, _ []byte) linkPrice {
+		return folderCost(c, c.r.URL.Query().Get("path"))
 	},
-	"POST /api/spaces/{space}/folders/move": func(c *call, body []byte) (int, int) {
+	"POST /api/spaces/{space}/folders/move": func(c *call, body []byte) linkPrice {
 		var req struct{ From string }
 		_ = json.Unmarshal(body, &req) // refused by the handler
-		return 0, max(1, heavyChange*pagesUnder(c, req.From))
+		return folderCost(c, req.From)
 	},
 	"POST /api/spaces/{space}/folders/pins": oneChange,
 	"PUT /api/spaces/{space}/folders/pins":  oneChange,
@@ -69,14 +75,14 @@ var linkCosts = map[string]linkCost{
 	"PUT /api/spaces/{space}/views":         oneChange,
 	"PUT /api/spaces/{space}/tags/{tag}":    oneChange,
 	// The number of pages is what the request says: the engine refuses another one than the tag has.
-	"POST /api/spaces/{space}/tags/rename": func(_ *call, body []byte) (int, int) {
+	"POST /api/spaces/{space}/tags/rename": func(_ *call, body []byte) linkPrice {
 		var req struct{ Pages int }
 		_ = json.Unmarshal(body, &req)
-		return 0, max(1, req.Pages)
+		return linkPrice{each: 1, pages: req.Pages}
 	},
-	"DELETE /api/spaces/{space}/tags": func(c *call, _ []byte) (int, int) {
+	"DELETE /api/spaces/{space}/tags": func(c *call, _ []byte) linkPrice {
 		n, _ := strconv.Atoi(c.r.URL.Query().Get("pages"))
-		return 0, max(1, n)
+		return linkPrice{each: 1, pages: n}
 	},
 }
 
@@ -94,17 +100,32 @@ var linkFree = map[string]bool{
 	"DELETE /api/spaces/{space}/pages/{id}/draft": true,
 }
 
-func batchCost(_ *call, body []byte) (int, int) {
+func batchCost(_ *call, body []byte) linkPrice {
 	var req struct {
 		Op  string
 		IDs []string
 	}
 	_ = json.Unmarshal(body, &req)
-	n := max(1, len(req.IDs))
 	if req.Op == "delete" || req.Op == "move" {
-		n *= heavyChange
+		return linkPrice{each: heavyChange, pages: len(req.IDs)}
 	}
-	return 0, n
+	return linkPrice{each: 1, pages: len(req.IDs)}
+}
+
+// folderCost is of deleting or moving a folder: of an empty one it is one change.
+func folderCost(c *call, folder string) linkPrice {
+	if n := pagesUnder(c, folder); n > 0 {
+		return linkPrice{each: heavyChange, pages: n}
+	}
+	return linkPrice{each: 1}
+}
+
+// linkPagesError refuses a change of more pages than the whole budget of an hour is
+// for: it would be refused for ever.
+type linkPagesError struct{ most int }
+
+func (e *linkPagesError) Error() string {
+	return fmt.Sprintf("Somebody who edits a space by its link can do that to at most %d pages at once.", e.most)
 }
 
 // pagesUnder is how many pages a folder and those in it have.
@@ -151,8 +172,12 @@ func (s *server) linkGate(c *call, rt route) bool {
 		}
 		c.r.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	drafts, changes := cost(c, body)
+	price := cost(c, body)
+	drafts, changes := price.drafts, price.changes()
 	err := s.stillByLink(c)
+	if err == nil && changes > linkPageChanges {
+		err = &linkPagesError{linkPageChanges / price.each}
+	}
 	if err == nil && drafts+changes > 0 {
 		freesRoom := allowedOverQuota[name] || rt.pattern == "/api/spaces/{space}/pages/batch" && batchOnlyDeletes(c.r)
 		err = s.spendByLink(c.r.Context(), c.user().ID, c.sp.Info.ID, c.sp.Info.TenantID, drafts, changes, int64(len(body)), freesRoom)

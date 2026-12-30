@@ -95,8 +95,8 @@ func (h *Handler) SweepPages() {
 // PublicPages marks the public pages in the answers of a space's pages.
 func (h serverHost) PublicPages(c *localapi.Call) func(id string) *localapi.PublicResp {
 	s := h.s
-	if s.pub == nil || c.Space == nil {
-		return nil
+	if s.pub == nil || c.Space == nil || callOf(c).sp.Info.LinkOnly {
+		return nil // how the space publishes is not told to who has it by its link
 	}
 	look := s.pub.Lookup(c.R.Context(), c.Space.Tenant, c.Space.ID)
 	if look == nil {

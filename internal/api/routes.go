@@ -74,6 +74,9 @@ func (a access) byLink() access {
 	if a.kind != kindSpace {
 		panic("api: only a route of a space is open by its link")
 	}
+	if a.device {
+		panic("api: a device keeps a copy, which no end of a link takes back")
+	}
 	a.link = true
 	return a
 }

@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -151,6 +152,23 @@ func TestEveryRouteOfASpaceOpenByItsLink(t *testing.T) {
 		is("edit", "a token of the editor", tok, func(string) string { return "403 token_scope" })
 		f.otto.reverify(t)
 		f.otto.do("POST", "/api/account/tokens", map[string]any{"name": "t", "access": "read", "spaces": []string{f.sid}}).want(t, 404, "not_found")
+
+		view := f.root.do("POST", "/api/admin/users/"+ottoID+"/view-as", map[string]any{"reason": "looking"}).want(t, 200, "").body["id"].(string)
+		f.root.headers[viewAsHeader] = view
+		for _, rt := range routes {
+			w := "403 view_as_read_only"
+			if rt.Viewable {
+				w = "404 not_found"
+			}
+			checks++
+			if got := fx.decide(t, f.root, rt); got != w {
+				t.Errorf("an administrator's view as the editor, %s %s: %s, want %s", rt.Method, rt.Pattern, got, w)
+			}
+		}
+		if l := f.root.do("GET", "/api/spaces", nil).want(t, 200, ""); strings.Contains(l.raw, f.sid) {
+			t.Error("the view lists the space")
+		}
+		delete(f.root.headers, viewAsHeader)
 
 		// Another link, and an end.
 		f.mem.do("POST", f.path("/sharing/link/renew"), nil).want(t, 200, "")
@@ -598,6 +616,218 @@ func TestASessionThatIsNotFullHasNoSpaceByALink(t *testing.T) {
 	for _, p := range []string{"", "/pages", "/tree"} {
 		if r := scoped.do("GET", "/api/spaces/"+sid+p, nil); r.code != 404 && r.code != 403 || strings.Contains(r.raw, "Holiday") {
 			t.Fatal(p, r.code, r.raw)
+		}
+	}
+}
+
+// onRead does something once the body is asked for, and then gives it.
+type onRead struct {
+	io.Reader
+	do func()
+}
+
+func (r *onRead) Read(p []byte) (int, error) {
+	if r.do != nil {
+		r.do()
+		r.do = nil
+	}
+	return r.Reader.Read(p)
+}
+
+// Whether the link still lets them is asked again once the body is here: it may be
+// long in coming.
+func TestAChangeByTheLinkAsksAgainOnceItsBodyIsHere(t *testing.T) {
+	t.Parallel()
+	a := newAcc(t, storetest.Open(t, "sqlite"), pubOpts())
+	f := newSharedFx(t, a)
+	ottoID := mustUserID(t, a, "otto")
+	link, key := f.openByLink(t, "edit")
+	f.otto.openLink(link, key).want(t, 200, "")
+	pages := func() int { return listLen(t, f.mem, f.path("/pages"), "items") }
+	was := pages()
+	for name, c := range map[string]struct {
+		end, back func()
+		code      int
+		err       string
+	}{
+		"blocked": {func() { f.mem.do("PUT", f.path("/sharing/blocked/"+ottoID), nil).want(t, 204, "") },
+			func() { f.mem.do("DELETE", f.path("/sharing/blocked/"+ottoID), nil).want(t, 204, "") }, 404, "not_found"},
+		"only reading": {func() { f.openByLink(t, "read") }, func() { f.openByLink(t, "edit") }, 403, "no_permission"},
+	} {
+		body := &onRead{strings.NewReader(`{"folder":"","meta":{"title":"Late"},"body":"x"}`), c.end}
+		f.otto.do("POST", f.path("/pages"), body).want(t, c.code, c.err)
+		if body.do != nil {
+			t.Errorf("%s: the body was not read", name)
+		}
+		c.back()
+		body = &onRead{strings.NewReader("bytes"), c.end}
+		f.otto.do("POST", f.path("/pages/"+f.id+"/assets?name=late.png"), body, "Content-Type", "application/octet-stream").want(t, c.code, c.err)
+		c.back()
+	}
+	if n := pages(); n != was {
+		t.Fatalf("%d pages, and %d before", n, was)
+	}
+	f.otto.do("POST", f.path("/pages"), map[string]any{"folder": "", "meta": map[string]any{"title": "Now"}, "body": "x"}).want(t, 201, "")
+}
+
+// A change that an hour's budget never holds is refused as that, with the most that is possible, and costs nothing.
+func TestAChangeByTheLinkThatNeverFits(t *testing.T) {
+	t.Parallel()
+	a := newAcc(t, storetest.Open(t, "sqlite"), accOpts{})
+	f := newSharedFx(t, a)
+	link, key := f.openByLink(t, "edit")
+	f.otto.openLink(link, key).want(t, 200, "")
+	var ids []string
+	for i := range 13 {
+		ids = append(ids, f.mem.do("POST", f.path("/pages"), map[string]any{"folder": "Many", "meta": map[string]any{"title": fmt.Sprint("P", i)}, "body": "x"}).want(t, 201, "").body["id"].(string))
+	}
+	many := make([]string, 61)
+	for i := range many {
+		many[i] = fmt.Sprintf("%010d", i)
+	}
+	never := func(r result, most int) {
+		t.Helper()
+		if cur, _ := r.want(t, 409, "link_pages_limit").body["current"].(map[string]any); cur["max"] != float64(most) || r.resp.Header.Get("Retry-After") != "" {
+			t.Fatal(r.raw)
+		}
+	}
+	never(f.otto.do("DELETE", f.path("/folders?path=Many&recursive=true"), nil), 12)
+	never(f.otto.do("POST", f.path("/folders/move"), map[string]any{"from": "Many", "to": "More"}), 12)
+	never(f.otto.do("POST", f.path("/pages/batch"), map[string]any{"op": "delete", "ids": ids}), 12)
+	never(f.otto.do("POST", f.path("/pages/batch"), map[string]any{"op": "move", "ids": ids, "folder": ""}), 12)
+	never(f.otto.do("POST", f.path("/pages/batch"), map[string]any{"op": "set", "ids": many, "key": "a", "value": "b"}), 60)
+	never(f.otto.do("POST", f.path("/tags/rename"), map[string]any{"from": "a", "to": "b", "pages": 61}), 60)
+	never(f.otto.do("DELETE", f.path("/tags?tag=a&pages=61"), nil), 60)
+	// The most that is possible is.
+	f.otto.do("POST", f.path("/pages/batch"), map[string]any{"op": "delete", "ids": ids[:12]}).want(t, 200, "")
+	f.otto.do("DELETE", f.path("/pages/"+ids[12]), nil).want(t, 429, "link_limit")
+	a.clock.Advance(61 * time.Minute)
+	f.otto.do("DELETE", f.path("/folders?path=Many&recursive=true"), nil).want(t, 204, "")
+}
+
+// What a member had not saved of a page that somebody else deletes is kept for them,
+// and nobody is told: neither who deletes, nor by the link nor as a member.
+func TestADeletedPageLeavesWhatOthersHadNotSaved(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		link, key := f.openByLink(t, "edit")
+		f.otto.openLink(link, key).want(t, 200, "")
+		f.mem.adds(t, f.sid, "mate", "editor")
+		typed := func(c *client, folder string) (id string) {
+			t.Helper()
+			p := f.mem.do("POST", f.path("/pages"), map[string]any{"folder": folder, "meta": map[string]any{"title": "Mine"}, "body": "x"}).want(t, 201, "").body
+			id = p["id"].(string)
+			c.do("PUT", f.path("/pages/"+id+"/draft"), map[string]any{"baseRev": p["rev"], "meta": map[string]any{"title": "Mine"}, "body": "only here\n"}).want(t, 200, "")
+			return id
+		}
+		for i, del := range []func(c *client, id string) result{
+			func(c *client, id string) result { return c.do("DELETE", f.path("/pages/"+id), nil) },
+			func(c *client, id string) result {
+				return c.do("POST", f.path("/pages/batch"), map[string]any{"op": "delete", "ids": []string{id}})
+			},
+			func(c *client, id string) result {
+				return c.do("DELETE", f.path("/folders?path=Away&recursive=true"), nil)
+			},
+		} {
+			for who, c := range map[string]*client{"by the link": f.otto, "a member": f.mate} {
+				a.clock.Advance(61 * time.Minute)
+				id := typed(f.mem, "Away")
+				if r := del(c, id); r.code >= 300 || strings.Contains(r.raw, "draft") {
+					t.Fatalf("%d %s: %d %s", i, who, r.code, r.raw)
+				}
+				if r := c.do("GET", f.path("/pages/"+id), nil).want(t, 404, "not_found"); strings.Contains(r.raw, "draft") {
+					t.Fatalf("%d %s is told: %s", i, who, r.raw)
+				}
+				d, _ := f.mem.do("GET", f.path("/pages/"+id), nil).want(t, 404, "not_found").body["draft"].(map[string]any)
+				if d == nil || d["body"] != "only here\n" {
+					t.Fatalf("%d %s: the author has %v", i, who, d)
+				}
+				f.mem.do("POST", f.path("/pages"), map[string]any{"folder": "", "meta": d["meta"], "body": d["body"]})
+				f.mem.do("DELETE", f.path("/pages/"+id+"/draft?version="+d["version"].(string)), nil).want(t, 204, "")
+				if r := f.mem.do("GET", f.path("/pages/"+id), nil).want(t, 404, "not_found"); strings.Contains(r.raw, "draft") {
+					t.Fatal(r.raw)
+				}
+			}
+		}
+		// One's own goes with the page.
+		id := typed(f.otto, "Away")
+		f.otto.do("DELETE", f.path("/pages/"+id), nil).want(t, 204, "")
+		if r := f.otto.do("GET", f.path("/pages/"+id), nil).want(t, 404, "not_found"); strings.Contains(r.raw, "draft") {
+			t.Fatal(r.raw)
+		}
+		// And who has the space no more gets nothing, their own text included.
+		a.clock.Advance(61 * time.Minute)
+		id = typed(f.otto, "Away")
+		f.mem.do("DELETE", f.path("/pages/"+id), nil).want(t, 204, "")
+		if r := f.otto.do("GET", f.path("/pages/"+id), nil).want(t, 404, "not_found"); !strings.Contains(r.raw, "only here") {
+			t.Fatal(r.raw)
+		}
+		f.openByLink(t, "read")
+		f.open(t, "none")
+		if r := f.otto.do("GET", f.path("/pages/"+id), nil).want(t, 404, "not_found"); strings.Contains(r.raw, "draft") {
+			t.Fatal(r.raw)
+		}
+	})
+}
+
+// Whoever reads the space by its link is not told what of it is public, and the largest file of who edits one page of it
+// is the organisation's.
+func TestAReaderOfTheSpaceByItsLinkWhoEditsOnePage(t *testing.T) {
+	t.Parallel()
+	a := newAcc(t, storetest.Open(t, "sqlite"), pubOpts())
+	a.setSetting(t, "attachments.types", []string{"*"})
+	f := newSharedFx(t, a)
+	nina := f.editors(t)
+	link, key := f.openByLink(t, "read")
+	nina.openLink(link, key).want(t, 200, "")
+	setFileLimit(t, f.root, f.id0(), 3000).want(t, 200, "")
+	// A larger one of their own is for their own spaces.
+	f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "nina"), map[string]any{"quota": map[string]any{"fileBytes": 6000}}).want(t, 200, "")
+	up := f.path("/pages/" + f.id + "/assets?name=")
+	if r := nina.do("POST", up+"a.bin", strings.Repeat("x", 3001), "Content-Type", "application/octet-stream").want(t, 413, "file_too_large"); r.body["limit"] != float64(3000) {
+		t.Fatal(r.raw)
+	}
+	nina.do("POST", up+"b.bin", strings.Repeat("x", 3000), "Content-Type", "application/octet-stream").want(t, 201, "")
+
+	f.mem.do("PUT", f.path("/publishing"), map[string]any{"site": true, "slug": "handbook", "fields": []string{}}).want(t, 200, "")
+	f.mem.do("PUT", f.path("/pages/"+f.id+"/publish"), map[string]any{"publish": true}).want(t, 200, "")
+	a.h.WaitPublic()
+	if p := f.mem.do("GET", f.path("/pages/"+f.id), nil).want(t, 200, ""); p.body["public"] == nil {
+		t.Fatalf("not published: %s", p.raw)
+	}
+	for _, tail := range []string{"/pages/" + f.id, "/pages?folder=Personnel/Layoffs"} {
+		if r := nina.do("GET", f.path(tail), nil).want(t, 200, ""); strings.Contains(r.raw, "/p/handbook") {
+			t.Errorf("%s says what is public: %s", tail, r.raw)
+		}
+	}
+}
+
+// The data of an account counts no link: what it says of a space is what the person has without it.
+func TestTheDataOfAnAccountCountsNoLink(t *testing.T) {
+	t.Parallel()
+	a := newAcc(t, storetest.Open(t, "sqlite"), accOpts{})
+	// Of the personal home: a space of an organisation is left out for another reason already.
+	root := a.setup("root", pw)
+	otto := a.addUser("otto", pw, "member")
+	sid := root.do("POST", "/api/spaces", map[string]any{"name": "Reorganisation"}).want(t, 201, "").body["id"].(string)
+	page := newPage(t, root, sid, "Whom")["id"].(string)
+	link, key := linkOf(t, root.do("PUT", spacePath(sid)+"/sharing", byLinkPair("edit")).want(t, 200, ""))
+	otto.openLink(link, key).want(t, 200, "")
+	otto.do("PUT", spacePath(sid)+"/added", nil).want(t, 204, "")
+	otto.do("PUT", spacePath(sid)+"/pages/"+page+"/todo", map[string]any{"remindAt": nil}).want(t, 200, "")
+	otto.reverify(t)
+	id := jobIDOf(otto.do("POST", "/api/account/export", nil).want(t, 202, ""))
+	if done := waitMine(t, otto, id); done["state"] != "ready" {
+		t.Fatalf("%v", done)
+	}
+	files := unzipped(t, []byte(otto.do("GET", "/api/exports/"+id+"/download", nil).want(t, 200, "").raw))
+	if !strings.Contains(files["todos.json"], `"lost"`) {
+		t.Errorf("the to-do: %s", files["todos.json"])
+	}
+	for name, text := range files {
+		if strings.Contains(text, "Reorganisation") || strings.Contains(text, sid) {
+			t.Errorf("%s names the space: %s", name, text)
 		}
 	}
 }
