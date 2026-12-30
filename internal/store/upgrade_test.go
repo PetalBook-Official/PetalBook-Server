@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -69,7 +70,33 @@ func openUp(c *store.Schema, target, copies string) (*store.Store, error) {
 }
 
 // copyOfThis is the name of the copy of a database of this build.
-var copyOfThis = fmt.Sprintf("schema-%d.db", store.ThisSchema().Version())
+var copyOfThis = fmt.Sprintf("schema-%d.db.gz", store.ThisSchema().Version())
+
+// unpacked is what gunzip makes of a copy.
+func unpacked(t *testing.T, copy string) string {
+	t.Helper()
+	f, err := os.Open(copy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := f.Stat(); err != nil || fi.Size() > int64(len(raw))/2 {
+		t.Errorf("the copy has %d bytes, unpacked %d (%v)", fi.Size(), len(raw), err)
+	}
+	p := filepath.Join(t.TempDir(), "petalbook.db")
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
 
 func mustOpen(t *testing.T, c *store.Schema, target, copies string) *store.Store {
 	t.Helper()
@@ -305,16 +332,17 @@ func TestAnOlderDatabaseIsUpgradedAtTheStartOfAServer(t *testing.T) {
 		if fi, err := os.Stat(kept); err != nil || fi.Mode().Perm() != 0o600 {
 			t.Errorf("%v %v", fi, err)
 		}
+		db := unpacked(t, kept)
 		if backend == "sqlite" {
-			unchanged(t, kept, was)
+			unchanged(t, db, was)
 		} else {
-			now := dumpAll(t, kept)
+			now := dumpAll(t, db)
 			for name := range was.data {
 				if sortedRows(t, was, name) != sortedRows(t, now, name) {
 					t.Errorf("table %s of the copy is another", name)
 				}
 			}
-			old, err := store.Open(ctx, kept)
+			old, err := store.Open(ctx, db)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -596,38 +624,30 @@ func TestADumpOfAnEarlierVersionIsLoadedAndUpgraded(t *testing.T) {
 	})
 }
 
-// A server may have been started on the copy itself, to go back: it is the database then,
-// and neither the next upgrade nor the end of its time takes it away.
+// The copy may have been unpacked where it is and the server started on that, to go
+// back: it is the database then, and neither the next upgrade nor time takes it away.
 func TestACopyInUseIsNotRemoved(t *testing.T) {
 	t.Parallel()
 	target, was := older(t, "sqlite")
 	copies := t.TempDir()
-	used := filepath.Join(copies, copyOfThis)
+	used := filepath.Join(copies, strings.TrimSuffix(copyOfThis, ".gz"))
 	if err := store.VacuumInto(ctx, target, used); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openUp(storetest.Later(t), used, copies); err == nil || !strings.Contains(err.Error(), "move it") {
-		t.Errorf("an upgrade of the copy: %v", err)
+	if err := store.RemoveOldCopies(copies, time.Now().Add(2*store.CopyAge)); err != nil {
+		t.Error(err)
 	}
 	unchanged(t, used, was)
-	st, err := store.Open(ctx, used)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if err := st.RemoveOldCopies(copies, time.Now().Add(2*store.CopyAge)); err != nil {
-		t.Error(err)
-	}
-	if _, err := os.Stat(used); err != nil {
-		t.Error(err)
-	}
+	checkLater(t, mustOpen(t, storetest.Later(t), used, copies))
+	unchanged(t, unpacked(t, filepath.Join(copies, copyOfThis)), was)
 }
 
 func TestOldCopiesAreRemoved(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	now := time.Now()
-	for name, age := range map[string]time.Duration{"schema-1.db": store.CopyAge + time.Hour, "schema-2.db": store.CopyAge - time.Hour, "mine.db": 2 * store.CopyAge} {
+	for name, age := range map[string]time.Duration{"schema-1.db.gz": store.CopyAge + time.Hour, "schema-1.db.partial": store.CopyAge + time.Hour,
+		"schema-1.db.partial-wal": store.CopyAge + time.Hour, "schema-1.db.gz.partial": store.CopyAge + time.Hour, "schema-2.db.gz": store.CopyAge - time.Hour, "mine.db": 2 * store.CopyAge} {
 		p := filepath.Join(dir, name)
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -636,15 +656,17 @@ func TestOldCopiesAreRemoved(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	st := mustOpen(t, store.ThisSchema(), storetest.Target(t, "sqlite", true), "")
-	if err := st.RemoveOldCopies(dir, now); err != nil {
+	if store.CopyAge != 7*24*time.Hour {
+		t.Error("the copies are kept for", store.CopyAge)
+	}
+	if err := store.RemoveOldCopies(dir, now); err != nil {
 		t.Fatal(err)
 	}
 	ents, _ := os.ReadDir(dir)
-	if len(ents) != 2 || ents[0].Name() != "mine.db" || ents[1].Name() != "schema-2.db" {
+	if len(ents) != 2 || ents[0].Name() != "mine.db" || ents[1].Name() != "schema-2.db.gz" {
 		t.Errorf("%v", ents)
 	}
-	if err := st.RemoveOldCopies(filepath.Join(dir, "none"), now); err != nil {
+	if err := store.RemoveOldCopies(filepath.Join(dir, "none"), now); err != nil {
 		t.Error(err)
 	}
 }

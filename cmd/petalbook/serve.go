@@ -198,7 +198,7 @@ a newer version is refused and left as it is.`,
 	f.StringVar(&c.data, "data", "", "accounts mode: data directory (created if missing)")
 	f.StringVar(&c.listen, "listen", "127.0.0.1:8080", "address to listen on")
 	f.StringVar(&c.database, "database", "", "state database: a SQLite file path or a postgres:// URL (default: DATA/petalbook.db, or state.db in the state directory)")
-	f.BoolVar(&c.upgradeCopy, "upgrade-copy", true, "keep a copy of the state database, for 30 days, before a new version upgrades it; without it, have a backup of your own")
+	f.BoolVar(&c.upgradeCopy, "upgrade-copy", true, "keep a copy of the state database, for 7 days, before a new version upgrades it; without it, have a backup of your own")
 	f.StringVar(&c.profile, "profile", "", "accounts mode: site defaults to seed on the first start, when the database is empty ("+strings.Join(settings.ProfileNames(), " or ")+"); later starts ignore the same profile and refuse a different one")
 	f.StringVar(&c.publicURL, "public-url", "", "accounts mode: the address people use, e.g. https://notes.example.com (decides whether cookies are Secure, and is accepted as the server's own origin; required for providers)")
 	f.StringVar(&c.publishURL, "publish-url", "", "accounts mode: serve public pages only on this host, e.g. https://pub.example.com (the app's host then sends /p/ there, and the app's cookies never go with a public page; needs --public-url)")
@@ -456,9 +456,9 @@ func (c *serveConfig) openStore(ctx context.Context, target, copies string) (*st
 
 // removeOldCopies removes the copies of the database from before an upgrade when their
 // time is over, now and every day.
-func (c *serveConfig) removeOldCopies(ctx context.Context, st *store.Store) {
+func (c *serveConfig) removeOldCopies(ctx context.Context) {
 	for {
-		if err := st.RemoveOldCopies(c.upgradeCopies, time.Now()); err != nil && c.logger != nil {
+		if err := store.RemoveOldCopies(c.upgradeCopies, time.Now()); err != nil && c.logger != nil {
 			c.logger.Warn("an old copy of the database from before an upgrade could not be removed", "error", err)
 		}
 		select {
@@ -804,7 +804,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	}
 	runReleased(drf.Run) // the drafts of a backup are all due: they would be saved, and pushed, over what came after them
 	run(tokenSvc.Run)
-	run(func(ctx context.Context) { c.removeOldCopies(ctx, st) })
+	run(c.removeOldCopies)
 	if oauthSvc != nil {
 		run(oauthSvc.Run)
 	}

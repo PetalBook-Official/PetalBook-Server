@@ -1,6 +1,7 @@
 package store
 
 import (
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"errors"
@@ -22,22 +23,23 @@ import (
 // UpgradeOptions are for a start of the server (Schema.Open).
 type UpgradeOptions struct {
 	// CopyDir is where a copy of the database as it was is kept, for going back to the
-	// version before; "" makes none. It is a SQLite file for a PostgreSQL database too:
-	// the version before runs on it, or moves it back with a backup and a restore.
+	// version before; "" makes none. It is a SQLite file, in gzip, for a PostgreSQL
+	// database too: the version before runs on it when it is unpacked, or moves it back
+	// with a backup and a restore.
 	CopyDir string
 	// Free is the room on the disk of a directory; false where it cannot be said.
 	Free   func(dir string) (uint64, bool)
 	Logger *slog.Logger
 }
 
-// CopyAge is how long the copies are kept: as long as a site's backups, since people
-// who are deleted are still in them.
-const CopyAge = 30 * 24 * time.Hour
+// CopyAge is how long the copies are kept: they are for going back soon after an
+// upgrade, take room, and people who are deleted are still in them.
+const CopyAge = 7 * 24 * time.Hour
 
 // copyRoom is what has to be free beside the copy itself.
 const copyRoom = 64 << 20
 
-func copyName(version int) string { return fmt.Sprintf("schema-%d.db", version) }
+func copyName(version int) string { return fmt.Sprintf("schema-%d.db.gz", version) }
 
 func (s *Store) upgrade(ctx context.Context, o UpgradeOptions) error {
 	log := o.Logger
@@ -233,13 +235,10 @@ func (s *Store) keepCopy(ctx context.Context, version int, o UpgradeOptions) (pa
 		return "", err
 	}
 	path = filepath.Join(o.CopyDir, copyName(version))
-	tmp := path + ".partial"
-	if s.isFile(path) {
-		return "", fmt.Errorf("the server runs on %s, which is the copy kept at an earlier upgrade, and the new copy would replace it: move it out of that folder, and start with --database and its new path", path)
-	}
+	plain, packed := strings.TrimSuffix(path, ".gz")+".partial", path+".partial"
 	// What an earlier start left: of a database that this one has replaced, or of the
 	// same one before a stop. The database itself is whole.
-	if err := errors.Join(removeDatabase(tmp), removeDatabase(path)); err != nil {
+	if err := errors.Join(removeDatabase(plain), removeDatabase(packed), removeDatabase(path)); err != nil {
 		return "", err
 	}
 	if err := s.roomForCopy(ctx, o); err != nil {
@@ -247,30 +246,35 @@ func (s *Store) keepCopy(ctx context.Context, version int, o UpgradeOptions) (pa
 	}
 	defer func() {
 		if err != nil {
-			removeDatabase(tmp)
+			removeDatabase(plain)
+			removeDatabase(packed)
 			err = fmt.Errorf("the copy of the database that is kept: %w", err)
 		}
 	}()
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // it holds what the database does
+	f, err := os.OpenFile(plain, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600) // it holds what the database does
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	if s.dialect == SQLite {
-		err = VacuumInto(ctx, s.file, tmp)
+		err = VacuumInto(ctx, s.file, plain)
 	} else {
-		err = s.copyToSQLite(ctx, version, tmp)
+		err = s.copyToSQLite(ctx, version, plain)
 	}
-	if fi, serr := os.Stat(tmp + "-wal"); err == nil && serr == nil && fi.Size() > 0 {
+	if fi, serr := os.Stat(plain + "-wal"); err == nil && serr == nil && fi.Size() > 0 {
 		err = errors.New("SQLite could not write all of it into the file") // and closing it does not say so
+	}
+	if err == nil {
+		err = pack(ctx, f, packed)
 	}
 	if err != nil {
 		return "", err
 	}
-	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+	// The room of the unpacked one is needed for the upgrade.
+	if err := errors.Join(f.Close(), removeDatabase(plain)); err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := os.Rename(packed, path); err != nil {
 		return "", err
 	}
 	if d, err := os.Open(o.CopyDir); err == nil {
@@ -280,8 +284,29 @@ func (s *Store) keepCopy(ctx context.Context, version int, o UpgradeOptions) (pa
 	return path, nil
 }
 
-// roomForCopy refuses to begin where the disk would be full in the middle. On SQLite
-// the upgrade itself may write as much again, beside the copy.
+// pack writes a file in gzip to dst, which must not exist, and has it on the disk.
+func pack(ctx context.Context, from io.Reader, dst string) error {
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	z, err := gzip.NewWriterLevel(f, gzip.BestSpeed)
+	if err != nil {
+		return err
+	}
+	for err == nil && ctx.Err() == nil {
+		_, err = io.CopyN(z, from, 16<<20)
+	}
+	if err != nil && err != io.EOF {
+		return err
+	}
+	return errors.Join(ctx.Err(), z.Close(), f.Sync(), f.Close())
+}
+
+// roomForCopy refuses to begin where the disk would be full in the middle. For a while
+// the copy is there twice, unpacked and packed, which may be no smaller; after that, on
+// SQLite, the upgrade itself may write as much as the database again.
 func (s *Store) roomForCopy(ctx context.Context, o UpgradeOptions) error {
 	if o.Free == nil {
 		return nil
@@ -290,15 +315,15 @@ func (s *Store) roomForCopy(ctx context.Context, o UpgradeOptions) error {
 	if !ok {
 		return nil
 	}
-	query, times := `SELECT pg_database_size(current_database())`, uint64(1)
+	query := `SELECT pg_database_size(current_database())`
 	if s.dialect == SQLite {
-		query, times = `SELECT page_count * page_size FROM pragma_page_count, pragma_page_size`, 2
+		query = `SELECT page_count * page_size FROM pragma_page_count, pragma_page_size`
 	}
 	var size uint64
 	if err := s.Q().QueryRow(ctx, query).Scan(&size); err != nil {
 		return err
 	}
-	if need := size*times + copyRoom; free < need {
+	if need := 2*size + copyRoom; free < need {
 		return fmt.Errorf("a copy of the database is kept before it is upgraded, and there is no room for it: %s has %d MB free, and %d MB are needed. Make room, or make a copy or a backup of your own and start with --upgrade-copy=false", o.CopyDir, free>>20, need>>20)
 	}
 	return nil
@@ -394,30 +419,19 @@ func removeDatabase(path string) error {
 	return errors.Join(errs...)
 }
 
-// isFile says whether path is the database itself.
-func (s *Store) isFile(path string) bool {
-	if s.file == "" {
-		return false
-	}
-	a, err := os.Stat(s.file)
-	if err != nil {
-		return false
-	}
-	b, err := os.Stat(path)
-	return err == nil && os.SameFile(a, b)
-}
-
-// RemoveOldCopies removes the copies in dir that are older than CopyAge, but not one that
-// this database is.
-func (s *Store) RemoveOldCopies(dir string, now time.Time) error {
-	files, err := filepath.Glob(filepath.Join(dir, "schema-*.db"))
-	if err != nil {
-		return err
-	}
+// RemoveOldCopies removes the copies in dir that are older than CopyAge, and what is left
+// of unfinished ones. A copy that was unpacked there has another name, and stays.
+func RemoveOldCopies(dir string, now time.Time) error {
 	var errs []error
-	for _, f := range files {
-		if fi, err := os.Stat(f); err == nil && now.Sub(fi.ModTime()) > CopyAge && !s.isFile(f) {
-			errs = append(errs, removeDatabase(f))
+	for _, pattern := range []string{"schema-*.db.gz", "schema-*.partial*"} {
+		files, err := filepath.Glob(filepath.Join(dir, pattern))
+		if err != nil {
+			return err
+		}
+		for _, f := range files {
+			if fi, err := os.Stat(f); err == nil && now.Sub(fi.ModTime()) > CopyAge {
+				errs = append(errs, removeDatabase(f))
+			}
 		}
 	}
 	return errors.Join(errs...)

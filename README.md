@@ -84,16 +84,17 @@ to which, and where the copy is.
   also holds the spaces and the files; restoring it is the way back to that moment. Stop
   the old server; with PostgreSQL, also any other that uses the database.
 - *The copy:* the server first writes the database as it was to
-  `before-upgrade/schema-N.db` in the data directory (in single-user mode, in the state
-  directory), and removes it after 30 days. It needs room for it: about twice the size
-  of the database and 64 MB (once for PostgreSQL, whose copy is a SQLite file too). Without
-  the room it does not start, says how much is needed, and has changed nothing.
+  `before-upgrade/schema-N.db.gz` in the data directory (in single-user mode, in the state
+  directory), and removes it after 7 days. It is a compressed SQLite file, for PostgreSQL
+  too. While it upgrades it needs room for about twice the size of the database and 64 MB;
+  what stays is much smaller. Without the room it does not start, says how much is needed, and has changed nothing.
   `--upgrade-copy=false` makes no copy.
-- *Going back:* the version before refuses an upgraded database. Stop the server, put the
-  copy in the place of `petalbook.db` and remove `petalbook.db-wal` and `petalbook.db-shm`,
-  then start the version before. With PostgreSQL, copy it to `petalbook.db` in the data
-  directory and start the version before without `--database`; to return to PostgreSQL,
-  back that up and restore it into an empty database.
+- *Going back:* the version before refuses an upgraded database. Stop the server, remove
+  `petalbook.db`, `petalbook.db-wal` and `petalbook.db-shm`, unpack the copy with
+  `gunzip -c before-upgrade/schema-N.db.gz > petalbook.db` in the data directory, as the
+  user the server runs as, and start the version before. (In single-user mode the file is
+  `state.db`, in the state directory.) With PostgreSQL, do the same and start it without
+  `--database`; to return to PostgreSQL, back that up and restore it into an empty database.
   What the database took in since the upgrade (drafts, accounts, settings) is lost; pages
   that were saved are in the repositories of their spaces.
 

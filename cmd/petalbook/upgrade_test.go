@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,8 +20,11 @@ import (
 // and serves what was there; this one is then refused on it, the server and the commands.
 func TestServeUpgradesTheDatabaseOfAnEarlierVersion(t *testing.T) {
 	needGit(t)
+	if _, err := exec.LookPath("gunzip"); err != nil {
+		t.Skip("gunzip is not installed")
+	}
 	t.Parallel()
-	copyName := fmt.Sprintf("schema-%d.db", store.ThisSchema().Version())
+	copyName := fmt.Sprintf("schema-%d.db.gz", store.ThisSchema().Version())
 	for _, backend := range storetest.Backends() {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
@@ -69,7 +73,11 @@ func TestServeUpgradesTheDatabaseOfAnEarlierVersion(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := os.Rename(kept, db); err != nil {
+			raw, err := exec.Command("gunzip", "-c", kept).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(db, raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			back := start(t, serveConfig{data: s.data})
