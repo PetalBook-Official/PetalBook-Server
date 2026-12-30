@@ -111,6 +111,9 @@ func (m *Manager) claimedByConnection(ctx context.Context, spaceID, provider str
 		}
 		var p connectParams
 		var cp connectCheckpoint
+		if json.Unmarshal(j.Params, &p) == nil && p.Assets.is(provider, repoID, url) {
+			return true, nil // looked at and taken for it when it was asked for
+		}
 		if json.Unmarshal(j.Params, &p) != nil || json.Unmarshal(j.Result, &cp) != nil || cp.Pushing == "" {
 			continue
 		}

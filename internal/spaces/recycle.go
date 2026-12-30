@@ -594,6 +594,12 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 	m.restoreCacheState(it.SpaceID, out.Cache)
 	m.usageAdded(ctx, out.Counted)
 	m.wakeTodos()
+	if out.AssetsRemote {
+		// Attachments that were on their way into the repository go on (their job was
+		// cancelled when the space was deleted).
+		by, name := m.lastConnector(ctx, it.SpaceID)
+		m.goBg(func() { m.startPendingMove(m.closedCtx(), it.SpaceID, by, name) })
+	}
 	m.log.Info("space restored", "space", it.SpaceID, "item", it.ID)
 	p.Return(&RestoreResult{SpaceID: it.SpaceID, Name: it.Name, Skipped: out.Skipped})
 	p.Step(1, it.Bytes)

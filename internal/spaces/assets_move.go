@@ -71,8 +71,9 @@ const (
 // assetMoveParams are the Params of a move's job.
 type assetMoveParams struct {
 	Direction string `json:"direction"`
-	// Via is "bucket" for a move to or from the site's bucket (bucket_move.go);
-	// empty for an attachment repository.
+	// Via is "bucket" for a move to or from the site's bucket (bucket_move.go),
+	// "disk" for one from the server's disk into an attachment repository
+	// (disk_move.go); empty for one between the space and its attachment repository.
 	Via string `json:"via,omitempty"`
 	// Exempt and CooldownHours: see CooldownError.
 	Exempt        bool  `json:"exempt,omitempty"`
@@ -160,6 +161,14 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	}
 	if row.MovedBack() {
 		return nil, false, assetsConflict("The attachments were moved back into the space; disconnect the attachment repository and connect it again to use it.")
+	}
+	if on, err := m.onDisk(ctx, id); err != nil {
+		return nil, false, err
+	} else if on {
+		if err := m.startDiskMove(ctx, row, byID, byName, opts...); err != nil {
+			return nil, false, err
+		}
+		return m.assetsView(ctx, h, row), true, nil
 	}
 	_ = m.settleMove(ctx, h.Space, row)
 	files, err := h.Space.AssetsAtHead(ctx)
@@ -313,6 +322,9 @@ func (m *Manager) moveView(ctx context.Context, row *store.Remote) *MoveView {
 		if v.State == "" {
 			v.State = MoveCopying // queued, or running elsewhere
 		}
+		if j.State == store.JobQueued {
+			v.NotBefore = j.NotBefore
+		}
 	case landed || j.State == store.JobDone:
 		v.State, v.FilesDone, v.BytesDone = MoveDone, v.Files, v.Bytes
 	default:
@@ -338,6 +350,10 @@ func (m *Manager) settleMove(ctx context.Context, sp *space.Space, row *store.Re
 	// Moved back, the space has left the place whatever an earlier move says.
 	if row.JobID == "" || row.Moved() || row.MovedBack() || m.moveRunning(row.SpaceID) {
 		return nil
+	}
+	// A move from the disk has landed when its transaction has, which row says itself.
+	if on, err := m.onDisk(ctx, row.SpaceID); err != nil || on {
+		return err
 	}
 	failed := func(err error) error {
 		m.log.Warn("could not settle a move of attachments that ended without being done", "space", row.SpaceID, "job", row.JobID, "error", err)
@@ -458,7 +474,7 @@ func (k moveKind) Ended(ctx context.Context, j *store.Job) {
 }
 
 func (k moveKind) Recover(_ context.Context, j *store.Job) jobs.Outcome {
-	if !k.m.isClosed() {
+	if !k.m.isClosed() && !viaDisk(j) { // one from the disk holds no uploads
 		if directionOf(j) == MoveBack {
 			k.m.setBacking(j.Subject, MoveCopying)
 		} else {
@@ -518,6 +534,8 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 		err = m.doMoveBack(ctx, id, j, p)
 	case viaBucket(j):
 		err = m.doMoveBucket(ctx, id, j, prog)
+	case viaDisk(j):
+		err = m.doMoveDisk(ctx, id, j, prog)
 	default:
 		err = m.doMove(ctx, id, j, prog)
 	}
@@ -528,6 +546,9 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 		return nil
 	case err == nil:
 		m.log.Info("moved the attachments of a space into its attachment repository", "space", id)
+		if viaDisk(j) {
+			return nil // they were never in its clone
+		}
 		// Step 3: the clone is replaced by a partial one. When the space is
 		// in use it stays as it is; eviction does the same later.
 		if eerr := m.Evict(context.WithoutCancel(ctx), id, EvictOptions{AdminRequest: true}); eerr != nil {
@@ -551,7 +572,9 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 		}
 		m.log.Warn("moving the attachments of a space is tried again", "space", id, "attempt", j.Attempt, "at", later.At, "error", gitstore.Scrub(err.Error()))
 		waits = true
-		m.awaitRetry(id, prog)
+		if !viaDisk(j) {
+			m.awaitRetry(id, prog)
+		}
 		return later
 	default:
 		m.log.Warn("moving the attachments of a space failed", "space", id, "error", gitstore.Scrub(err.Error()))

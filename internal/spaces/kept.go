@@ -61,6 +61,7 @@ type keptTable struct {
 	puts    int                      // the uploads under way
 	closed  bool                     // the space is leaving the place: no upload starts
 	idle    chan struct{}            // closed when the last upload ends, while closed
+	opened  chan struct{}            // closed when uploads start again, while closed
 
 	// change is held from a change in the database until files has it.
 	change sync.Mutex
@@ -162,7 +163,9 @@ func (t *keptTable) end() {
 // table has all that the space will ever have in the place, until open.
 func (t *keptTable) shut(ctx context.Context) error {
 	t.mu.Lock()
-	t.closed = true
+	if !t.closed {
+		t.closed, t.opened = true, make(chan struct{})
+	}
 	if t.puts > 0 && t.idle == nil {
 		t.idle = make(chan struct{})
 	}
@@ -181,8 +184,28 @@ func (t *keptTable) shut(ctx context.Context) error {
 
 func (t *keptTable) open() {
 	t.mu.Lock()
-	t.closed = false
-	t.mu.Unlock()
+	defer t.mu.Unlock()
+	if t.closed {
+		t.closed = false
+		close(t.opened)
+	}
+}
+
+// waitOpen waits until uploads may start, at most for d.
+func (t *keptTable) waitOpen(ctx context.Context, d time.Duration) {
+	t.mu.RLock()
+	closed, opened := t.closed, t.opened
+	t.mu.RUnlock()
+	if !closed {
+		return
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-opened:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }
 
 // --- the tables the manager has -------------------------------------------------------
@@ -462,10 +485,10 @@ func undoOf(files []space.AssetRestore) []store.AttachmentUndo {
 
 // restore puts removed files back: their rows say live again. space.ErrExists when
 // one has a file again, space.ErrNotFound for one that is not among the removed.
-func (b keptFiles) restore(ctx context.Context, undo []store.AttachmentUndo) error {
+func (b keptFiles) restore(ctx context.Context, place string, undo []store.AttachmentUndo) error {
 	var back []store.Attachment
 	err := b.changing(ctx, func() (err error) {
-		back, err = store.RestoreAttachments(ctx, b.m.opt.Store.Q(), b.id, undo)
+		back, err = store.RestoreAttachments(ctx, b.m.opt.Store.Q(), b.id, place, undo)
 		b.m.at("kept-restored")
 		return err
 	}, func() { b.t.set(back) })
@@ -478,6 +501,8 @@ func restoreFailed(err error) error {
 		return space.ErrExists
 	case errors.Is(err, store.ErrNotFound):
 		return space.ErrNotFound
+	case errors.Is(err, store.ErrPlaceLeft):
+		return putFailed(err)
 	}
 	return err
 }

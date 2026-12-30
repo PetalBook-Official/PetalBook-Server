@@ -439,11 +439,8 @@ func (m *Manager) bucketActive(ctx context.Context, id string) (*store.SpaceBuck
 }
 
 // refuseInBucket refuses what a space cannot do while its attachments are in the
-// bucket, or on the server's disk.
+// bucket.
 func (m *Manager) refuseInBucket(ctx context.Context, id string) error {
-	if err := m.refuseOnDisk(ctx, id); err != nil {
-		return err
-	}
 	if sb, err := m.bucketActive(ctx, id); err != nil {
 		return err
 	} else if sb != nil {

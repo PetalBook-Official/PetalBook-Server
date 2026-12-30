@@ -52,17 +52,46 @@ func (b diskBackend) Open(ctx context.Context, rel string) (*os.File, space.Asse
 			return nil, space.AssetInfo{}, err
 		}
 		if o, ok = b.t.lookup(rel); !ok {
-			return nil, space.AssetInfo{}, space.ErrNotFound
+			return b.elsewhere(ctx, rel)
 		}
 	}
 	f, now, err := b.m.openAttachment(ctx, o)
 	if now.Object != o.Object {
 		b.t.doubt() // it was replaced, or removed, and the table has not heard of it
 	}
+	if errors.Is(err, space.ErrNotFound) {
+		return b.elsewhere(ctx, rel)
+	}
 	if err != nil {
 		return nil, space.AssetInfo{}, err
 	}
 	return f, space.AssetInfo{ID: now.BlobID, Size: now.Bytes}, nil
+}
+
+// elsewhere answers for a file that is not on the disk: a request that was given the disk
+// before the attachments went to the space's repository finds it there.
+func (b diskBackend) elsewhere(ctx context.Context, rel string) (*os.File, space.AssetInfo, error) {
+	r, err := b.repository(ctx)
+	if err != nil {
+		return nil, space.AssetInfo{}, err
+	}
+	if r == nil {
+		return nil, space.AssetInfo{}, space.ErrNotFound
+	}
+	return r.Open(ctx, rel)
+}
+
+// repository is where the attachments are once they have left the disk, nil while they are
+// on it.
+func (b diskBackend) repository(ctx context.Context) (*backend, error) {
+	if on, err := b.m.onDisk(ctx, b.id); err != nil || on {
+		return nil, err
+	}
+	r, row, err := b.m.assetRepo(ctx, b.id)
+	if err != nil || r == nil || row.MovedBack() {
+		return nil, err
+	}
+	return &backend{b.m, b.id, r}, nil
 }
 
 // openAttachment opens the file of a row that was live. Where it is missing the row is
@@ -147,12 +176,28 @@ func (b diskBackend) Lost(rel string) bool {
 // then all of the rows become the space's attachments in one step. space.ErrExists when a
 // path has other contents already; ErrAttachmentsFull when the disk has no room. A file
 // that is there already is not written again, and one that is missing is replaced. What a
-// failure leaves is deleted by the sweeper.
-func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity) (err error) {
+// failure leaves is deleted by the sweeper. While the space is leaving the disk it waits a
+// while, and then goes where the attachments are.
+func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity) error {
 	if !b.t.begin() {
-		return &space.UnavailableError{Msg: "The attachments of this space are being moved; try again in a moment."}
+		b.t.waitOpen(ctx, switchWait)
+		if r, err := b.repository(ctx); err != nil {
+			return err
+		} else if r != nil {
+			return r.Put(ctx, files, author, committer)
+		}
+		if !b.t.begin() {
+			return &space.UnavailableError{Msg: "The attachments of this space are being moved; try again in a moment."}
+		}
 	}
 	defer b.t.end()
+	return b.put(ctx, files)
+}
+
+// switchWait is how long an upload waits for the end of a move's switch.
+const switchWait = 30 * time.Second
+
+func (b diskBackend) put(ctx context.Context, files []space.AssetFile) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
 	if err := b.fresh(ctx); err != nil {
@@ -307,5 +352,5 @@ func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, me
 		f.Close()
 		undo[i].Object = r.Object
 	}
-	return "", b.restore(ctx, undo)
+	return "", b.restore(ctx, store.AttachmentsDisk, undo)
 }

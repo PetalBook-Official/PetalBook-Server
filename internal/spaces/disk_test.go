@@ -907,27 +907,20 @@ func TestWhatASpaceOnTheDiskCannotDoYet(t *testing.T) {
 		noCooldown(t, st)
 		rel := f.put("a.png", "AAA")
 		remote := filterBare(t)
-		if _, _, err := f.m.StartConnect(ctx, f.h, fileTokenReq(remote)); !errors.Is(err, ErrAssetsConflict) {
+		var stay *AttachmentsStayError
+		if _, _, err := f.m.StartConnect(ctx, f.h, fileTokenReq(remote)); !errors.As(err, &stay) || stay.Files != 1 || stay.Bytes != 3 {
 			t.Errorf("connect: %v", err)
 		}
-		if _, err := f.m.ConnectAssets(ctx, f.h, fileTokenReq(remote)); !errors.Is(err, ErrAssetsConflict) {
-			t.Errorf("an attachment repository: %v", err)
-		}
-		if _, err := f.m.ConnectAssetsSync(ctx, f.h, f.user.ID, "", SyncCreate{}); !errors.Is(err, ErrAssetsConflict) {
-			t.Errorf("an attachment repository at a provider: %v", err)
+		if _, err := f.m.ConnectAssets(ctx, f.h, fileTokenReq(remote)); err == nil {
+			t.Error("an attachment repository beside no repository")
 		}
 		for _, to := range []string{ToRepository, ToBucket} {
-			if _, _, err := f.m.StartMoveTo(ctx, f.h, to, "", ""); !errors.Is(err, ErrAssetsConflict) {
+			if _, _, err := f.m.StartMoveTo(ctx, f.h, to, "", ""); err == nil {
 				t.Errorf("a move to the %s: %v", to, err)
 			}
 		}
 		if _, _, err := f.m.StartMoveBack(ctx, f.h, "", ""); !errors.Is(err, ErrAssetsConflict) {
 			t.Errorf("a move back: %v", err)
-		}
-		for _, to := range []string{ModeServer, ModeOwn, ModeTenant, ModeSite} {
-			if _, err := f.m.PlanMove(ctx, f.in.ID, to); err == nil {
-				t.Errorf("a move to %s was planned", to)
-			}
 		}
 		if err := f.m.refuseExportOfDisk(ctx, f.in.ID); err == nil {
 			t.Error("an export without its attachments")

@@ -357,7 +357,7 @@ func (b bucketBackend) Restore(ctx context.Context, files []space.AssetRestore, 
 	if err := b.copying(); err != nil {
 		return "", err
 	}
-	return "", b.restore(ctx, undoOf(files))
+	return "", b.restore(ctx, store.AttachmentsBucket, undoOf(files))
 }
 
 // zipBucketAssets adds the files the space has in the bucket to an export,

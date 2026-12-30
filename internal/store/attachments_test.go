@@ -104,7 +104,10 @@ func TestEachStepOfAnAttachmentIsMadeOnce(t *testing.T) {
 			t.Fatalf("removed %d times", n)
 		}
 		undo := []store.AttachmentUndo{{Path: "p/a", Removal: "R1"}}
-		if n := twice(t, func() error { _, err := store.RestoreAttachments(ctx, q, "S1", undo); return err }, store.ErrNotFound); n != 1 || states(t, st) != "1:live" {
+		if n := twice(t, func() error {
+			_, err := store.RestoreAttachments(ctx, q, "S1", store.AttachmentsBucket, undo)
+			return err
+		}, store.ErrNotFound); n != 1 || states(t, st) != "1:live" {
 			t.Fatalf("brought back %d times, %s", n, states(t, st))
 		}
 		noErr(t, store.RemoveAttachments(ctx, q, "S1", []string{object(1)}, "Bo", "R2", at))
@@ -120,7 +123,7 @@ func TestEachStepOfAnAttachmentIsMadeOnce(t *testing.T) {
 			if first() {
 				return store.GiveUpAttachment(ctx, q, due[0], end)
 			}
-			_, err := store.RestoreAttachments(ctx, q, "S1", []store.AttachmentUndo{{Path: "p/a"}})
+			_, err := store.RestoreAttachments(ctx, q, "S1", store.AttachmentsBucket, []store.AttachmentUndo{{Path: "p/a"}})
 			return err
 		}, store.ErrNotFound, store.ErrAttachmentState)
 		if s := states(t, st); n != 1 || s != "1:live" && s != "1:deleting" {
@@ -133,7 +136,7 @@ func TestEachStepOfAnAttachmentIsMadeOnce(t *testing.T) {
 			}
 		}
 		// Nothing comes back from there, and nothing but it is dropped.
-		if _, err := store.RestoreAttachments(ctx, q, "S1", []store.AttachmentUndo{{Path: "p/a"}}); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.RestoreAttachments(ctx, q, "S1", store.AttachmentsBucket, []store.AttachmentUndo{{Path: "p/a"}}); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
 		if _, err := store.FinishAttachments(ctx, q, "S1", store.AttachmentsBucket, f, nil, attT0); !errors.Is(err, store.ErrAttachmentState) {
@@ -228,7 +231,7 @@ func TestEachRemovalHasItsOwnDays(t *testing.T) {
 		addFiles(t, st, "S1", file(1, "a", "A"))
 		noErr(t, store.RemoveAttachments(ctx, q, "S1", []string{object(1)}, "Bo", "R1", attT0))
 		addFiles(t, st, "S1", file(2, "a", "B"))
-		if _, err := store.RestoreAttachments(ctx, q, "S1", []store.AttachmentUndo{{Path: "a", Removal: "R1"}}); !errors.Is(err, store.ErrAttachmentExists) {
+		if _, err := store.RestoreAttachments(ctx, q, "S1", store.AttachmentsBucket, []store.AttachmentUndo{{Path: "a", Removal: "R1"}}); !errors.Is(err, store.ErrAttachmentExists) {
 			t.Fatalf("%v", err)
 		}
 		later := attT0.Add(20 * 24 * time.Hour)
@@ -241,7 +244,7 @@ func TestEachRemovalHasItsOwnDays(t *testing.T) {
 		if err != nil || len(due) != 1 || due[0].Object != object(1) {
 			t.Fatalf("%+v %v", due, err)
 		}
-		back, err := store.RestoreAttachments(ctx, q, "S1", []store.AttachmentUndo{{Path: "a"}})
+		back, err := store.RestoreAttachments(ctx, q, "S1", store.AttachmentsBucket, []store.AttachmentUndo{{Path: "a"}})
 		if err != nil || len(back) != 1 || back[0].Object != object(2) || back[0].BlobID != "B" || back[0].SHA256 != "sum-B" {
 			t.Fatalf("%+v %v", back, err)
 		}
@@ -293,6 +296,77 @@ func TestASpaceLeavesTheBucketWithNothingInIt(t *testing.T) {
 		}
 		if held, err := store.BucketHeld(ctx, q); err != nil || !held {
 			t.Fatal(held, err)
+		}
+	})
+}
+
+// A space leaves the disk only with the files that were seen in its repository, and only
+// for the repository it has.
+func TestASpaceLeavesTheDiskWithWhatItsRepositoryHas(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		noErr(t, store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsDisk, attT0))
+		put := func(files ...store.Attachment) {
+			t.Helper()
+			noErr(t, store.WriteAttachments(ctx, q, "S1", store.AttachmentsDisk, files, attT0))
+			_, err := store.FinishAttachments(ctx, q, "S1", store.AttachmentsDisk, files, nil, attT0)
+			noErr(t, err)
+		}
+		put(file(1, "a", "A"), file(2, "b", "B"), file(3, "c", "C"))
+		noErr(t, store.RemoveAttachments(ctx, q, "S1", []string{object(3)}, "Bo", "R1", attT0))
+		both, due := map[string]bool{object(1): true, object(2): true}, attT0.Add(time.Minute)
+		if err := store.LeaveDisk(ctx, q, "S1", "u", both, due); !errors.Is(err, store.ErrPlaceLeft) {
+			t.Fatalf("without a repository: %v", err)
+		}
+		noErr(t, store.PutRemote(ctx, q, store.Remote{SpaceID: "S1", Role: store.RoleAssets, URL: "u", Branch: "main", State: store.RemoteOK, Updated: attT0}))
+		if ids, err := store.PendingDiskMoves(ctx, q); err != nil || len(ids) != 1 || ids[0] != "S1" {
+			t.Fatal(ids, err)
+		}
+		for name, had := range map[string]map[string]bool{"one fewer": {object(1): true}, "another": {object(1): true, object(3): true}, "one more": {object(1): true, object(2): true, object(3): true}} {
+			if err := store.LeaveDisk(ctx, q, "S1", "u", had, due); !errors.Is(err, store.ErrAttachmentState) {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		if err := store.LeaveDisk(ctx, q, "S1", "other", both, due); !errors.Is(err, store.ErrPlaceLeft) {
+			t.Fatalf("for another repository: %v", err)
+		}
+		if s := states(t, st); s != "1:live 2:live 3:removed" {
+			t.Fatal(s)
+		}
+		// With a removal at the same time, one of the two is refused or both agree.
+		removed := make(chan error, 1)
+		go func() { removed <- store.RemoveAttachments(ctx, q, "S1", []string{object(2)}, "Bo", "R2", attT0) }()
+		err, rerr := store.LeaveDisk(ctx, q, "S1", "u", both, due), <-removed
+		if (err == nil) == (rerr == nil) {
+			t.Fatalf("%v %v", err, rerr)
+		}
+		if err != nil {
+			noErr(t, store.LeaveDisk(ctx, q, "S1", "u", map[string]bool{object(1): true}, due))
+		}
+		if p, err := store.SpaceAttachments(ctx, q, "S1"); err != nil || p != store.AttachmentsGit {
+			t.Fatal(p, err)
+		}
+		if r, err := store.GetRemote(ctx, q, "S1", store.RoleAssets); err != nil || !r.Moved() {
+			t.Fatalf("%+v %v", r, err)
+		}
+		if due, err := store.DueAttachments(ctx, q, store.AttachmentsDisk, attT0, 10); err != nil || len(due) != 0 {
+			t.Fatalf("deleted at once: %+v %v", due, err)
+		}
+		// The undo is not made live on a disk the space has left, and its file can be given up.
+		undo := []store.AttachmentUndo{{Path: "c", Removal: "R1"}}
+		if _, err := store.RestoreAttachments(ctx, q, "S1", store.AttachmentsDisk, undo); !errors.Is(err, store.ErrPlaceLeft) {
+			t.Fatal(err)
+		}
+		if rs, err := store.FindRemoved(ctx, q, "S1", undo); err != nil || len(rs) != 1 {
+			t.Fatal(rs, err)
+		}
+		noErr(t, store.GiveUpRemoved(ctx, q, []string{object(3), object(1)}, attT0))
+		if due, err := store.DueAttachments(ctx, q, store.AttachmentsDisk, attT0, 10); err != nil || len(due) != 1 || due[0].Object != object(3) {
+			t.Fatalf("%+v %v", due, err)
+		}
+		if ids, err := store.PendingDiskMoves(ctx, q); err != nil || len(ids) != 0 {
+			t.Fatal(ids, err)
 		}
 	})
 }
@@ -377,7 +451,7 @@ func TestTheStepsOfAFileOnTheDisk(t *testing.T) {
 		if err != nil || len(rs) != 1 || rs[0].Object != b.Object {
 			t.Fatalf("%+v %v", rs, err)
 		}
-		if _, err := store.RestoreAttachments(ctx, q, "D1", []store.AttachmentUndo{{Path: "b", Object: object(77)}}); !errors.Is(err, store.ErrNotFound) {
+		if _, err := store.RestoreAttachments(ctx, q, "D1", store.AttachmentsBucket, []store.AttachmentUndo{{Path: "b", Object: object(77)}}); !errors.Is(err, store.ErrNotFound) {
 			t.Fatal(err)
 		}
 
@@ -552,7 +626,7 @@ func TestTheStatementsOnAttachmentsUseTheirIndexes(t *testing.T) {
 			noErr(t, store.RemoveAttachments(ctx, e, "S001", []string{object(1)}, "", "R", attT0))
 			_, err = store.RemovedAttachments(ctx, e, "S001", attT0)
 			noErr(t, err)
-			_, err = store.RestoreAttachments(ctx, e, "S001", []store.AttachmentUndo{{Path: "x"}})
+			_, err = store.RestoreAttachments(ctx, e, "S001", store.AttachmentsBucket, []store.AttachmentUndo{{Path: "x"}})
 			noErr(t, err)
 			_, err = store.SpaceAttachmentBytes(ctx, e, "S001")
 			noErr(t, err)
