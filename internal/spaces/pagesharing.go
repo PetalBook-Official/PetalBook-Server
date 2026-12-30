@@ -986,3 +986,17 @@ func (m *Manager) pagesThere(ctx context.Context, id string) (there func(page st
 		return err == nil, err
 	}, release, nil
 }
+
+// PageReadableBy says whether the person reads the page by what is theirs now: the space,
+// their name on the page, their organization, or an invitation to it that is still open.
+// For what the server sends by itself; the caller has asked the organization's gate.
+func (m *Manager) PageReadableBy(ctx context.Context, userID, spaceID, pageID string) (bool, error) {
+	_, err := m.PageAccess(ctx, func(string) (string, bool) { return userID, true }, "", spaceID, pageID)
+	if errors.Is(err, ErrNotFound) {
+		_, err = m.InviteToPage(ctx, userID, spaceID, pageID)
+	}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -157,7 +158,7 @@ func TestFullTablesOfLocksDoNotBlockACorrectSignIn(t *testing.T) {
 	s := &Service{}
 	s.initLimits(clk.now)
 	st := &secState{window: 15 * time.Minute, lock: 15 * time.Minute}
-	st.Limits.PerMinute, st.Limits.MaxFailures = 10, 10
+	st.Limits.PerMinute, st.Limits.MaxFailures, st.Limits.MaxAddressFailures = 10, 10, 10
 	for i := range maxLimitKeys {
 		k := strconv.Itoa(i)
 		s.perMin.Take("ip:x"+k, 10, 10)
@@ -200,5 +201,40 @@ func TestFullTablesOfLocksDoNotBlockACorrectSignIn(t *testing.T) {
 	}
 	if !capped {
 		t.Fatal("failures of new names are never held back")
+	}
+}
+
+// Passwords that are being tried fill a cap for a moment, not for the window; wrong ones for the window.
+func TestAttemptsInProgressRefuseOnlyForAMoment(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_000_000, 0)}
+	s := &Service{}
+	s.initLimits(clk.now)
+	st := &secState{window: 15 * time.Minute}
+	st.Limits.MaxFailures = 2
+	wait := func() time.Duration {
+		var e *Error
+		if err := s.gatePair(st, "k"); !errors.As(err, &e) {
+			t.Fatalf("not refused: %v", err)
+		}
+		return e.RetryAfter
+	}
+	var over []func()
+	for range 2 {
+		if err := s.gatePair(st, "k"); err != nil {
+			t.Fatal(err)
+		}
+		over = append(over, s.try("k"))
+	}
+	if d := wait(); d != 5*time.Second {
+		t.Fatal(d)
+	}
+	for _, f := range over {
+		f()
+	}
+	if d := wait(); d != 15*time.Minute {
+		t.Fatal(d)
+	}
+	if len(s.trying.n) != 0 {
+		t.Fatal("a try is kept")
 	}
 }

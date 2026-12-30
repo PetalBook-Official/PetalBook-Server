@@ -39,10 +39,10 @@ import (
 // the title and the cover, no name of a person.
 
 const (
-	linkOpensPerMinute  = 120 // for one address (an IPv6 /64), right or wrong
-	sharedPerMinute     = 600 // requests without a full session, for one address
-	sharedFilesAtOnce   = 8   // the same, files being sent
-	maxSharedLinks      = 200 // links of one page looked up for whether the reader can open them
+	linkOpensPerMinute  = 120  // for one address (an IPv6 /64), right or wrong
+	sharedPerMinute     = 3000 // requests without a full session, for one address
+	sharedFilesAtOnce   = 8    // the same, files being sent
+	maxSharedLinks      = 200  // links of one page looked up for whether the reader can open them
 	maxSharedFileLists  = 2000
 	sharedPollSeconds   = 30
 	sharedListSize      = 50

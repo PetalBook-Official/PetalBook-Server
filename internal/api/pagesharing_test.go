@@ -903,7 +903,7 @@ func TestGuestsAreLimitedByAddress(t *testing.T) {
 	if code != 429 {
 		t.Fatal("guessing is not limited")
 	}
-	for range 600 {
+	for range 3000 {
 		if code = g.do("GET", f.shared("/state"), nil).code; code == 429 {
 			break
 		}

@@ -32,6 +32,7 @@ import (
 	"petalbook.app/server/internal/moderation"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/pubsite"
+	"petalbook.app/server/internal/push"
 	"petalbook.app/server/internal/quota"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secret"
@@ -61,7 +62,10 @@ const authBodyLimit = 64 << 10
 // Options configures the handler.
 type Options struct {
 	// Todos is the scheduler of to-do reminders, woken when a write brings a firing forward (nil: none).
-	Todos   *todos.Scheduler
+	Todos *todos.Scheduler
+	// Push sends to closed apps and browsers (accounts mode). The caller runs its Run; one
+	// that sends nothing is made when nil.
+	Push    *push.Service
 	Version string
 	// BuildTime is when the binary was built, injected at build time
 	// (-X main.buildTime=...); empty when it was not. The admin status then
@@ -243,6 +247,8 @@ type server struct {
 	detailsGate *ratelimit.Bucket
 	// vault is the secrets of the site and of tenants.
 	vault *secrets.Service
+	// push is nil in single-user mode.
+	push *push.Service
 	// quota knows which limits apply and notices crossings (accounts mode).
 	quota *quota.Service
 	// localAccess is what the built-in user of single-user mode holds.
@@ -321,6 +327,8 @@ type server struct {
 	signIns *appAttempts // the sign-ins that apps began (appsignin.go)
 	// credGate holds each API token and OAuth grant to limits.credentialPerMinute (limits.go).
 	credGate *ratelimit.Bucket
+	// costs are the allowances of a person for the routes that cost the most (costly.go).
+	costs costGates
 	// Background work (the bulk jobs) is started with goBg: it runs with bgCtx,
 	// which Close cancels, and Close waits for it on bg.
 	bgCtx    context.Context
@@ -544,6 +552,7 @@ func New(opt Options) *Handler {
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.avatarGate = ratelimit.NewBucket(maxGateKeys, avatarPerMinute, avatarPerWindow, now)
 	s.todoWrites = ratelimit.NewBucket(maxGateKeys, todoWritesPerMinute, todoWritesPerMinute, now)
+	s.costs = newCostGates(now)
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.pingGate = ratelimit.NewBucket(maxGateKeys, pingPerMinute, pingPerMinute, now).OnFull(ratelimit.Overflow)
 	s.device = newDeviceState(now)
@@ -618,6 +627,14 @@ func New(opt Options) *Handler {
 		})
 	}
 	s.vault = secrets.Of(opt.Store, boxOf(opt))
+	if !s.single && opt.Auth != nil {
+		if s.push = opt.Push; s.push == nil {
+			s.push = push.New(push.Config{Store: opt.Store, Box: boxOf(opt), People: opt.Auth, Spaces: opt.Spaces, Log: s.log})
+		}
+		if s.announced != nil {
+			s.push.SetAnnouncements(s.announced.Items)
+		}
+	}
 	s.settings.SetDefault(settings.FilesMaxBytes, opt.MaxUpload)
 	s.bindRecycle()
 	s.bindDraftFileLimit()

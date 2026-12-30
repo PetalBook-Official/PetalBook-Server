@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/client/todos/repeat"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
@@ -80,7 +81,7 @@ type todoJSON struct {
 	Email        bool           `json:"email"`
 	EmailAllowed bool           `json:"emailAllowed"`
 	EmailOffBy   string         `json:"emailOffBy,omitempty"`
-	Repeat       any            `json:"repeat"`
+	Repeat       *repeat.Rule   `json:"repeat"`
 	Done         *string        `json:"done"`
 	FiredAt      *string        `json:"firedAt"`
 	Late         bool           `json:"late"`
@@ -157,7 +158,7 @@ func (s *server) todoViews(c *call, rows []store.Todo) []todoJSON {
 	now := s.now().UTC()
 	out := make([]todoJSON, len(rows))
 	for i, r := range rows {
-		v := todoJSON{ID: r.ID, Title: r.Title, Access: "ok", TZ: r.TZ, Email: r.Email(), Repeat: nil,
+		v := todoJSON{ID: r.ID, Title: r.Title, Access: "ok", TZ: r.TZ, Email: r.Email(), Repeat: repeat.Parse(r.RRule),
 			RemindAt: timePtr(r.RemindAt), Done: timePtr(r.DoneAt), FiredAt: timePtr(r.FiredAt), Late: r.Late, Rev: r.Rev,
 			Created: rfc3339(r.Created), Updated: rfc3339(r.Updated)}
 		tenant := store.DefaultTenantID
@@ -292,9 +293,10 @@ func (s *server) listTodos(c *call) {
 		return
 	}
 	if empty {
-		writeJSON(c.w, http.StatusOK, withFields(map[string]any{"items": []todoJSON{}, "next": nil}, s.siteTodoEmail(c)))
+		writeJSON(c.w, http.StatusOK, withFields(map[string]any{"items": []todoJSON{}, "next": nil, "asOf": todoAsOf(s.now())}, s.siteTodoEmail(c)))
 		return
 	}
+	asOf := s.now()
 	rows, err := store.ListTodos(c.r.Context(), s.opt.Store.Q(), c.user().ID, done, q.Get("cursor"), limit+1, tenant)
 	if err != nil {
 		s.todoFail(c, err)
@@ -305,8 +307,12 @@ func (s *server) listTodos(c *call) {
 		rows = rows[:limit]
 		next = store.TodoCursor(rows[len(rows)-1], done)
 	}
-	writeJSON(c.w, http.StatusOK, withFields(map[string]any{"items": s.todoViews(c, rows), "next": next}, s.siteTodoEmail(c)))
+	writeJSON(c.w, http.StatusOK, withFields(map[string]any{"items": s.todoViews(c, rows), "next": next, "asOf": todoAsOf(asOf)}, s.siteTodoEmail(c)))
 }
+
+// todoAsOf is the time a list was read, to the millisecond, as the rows have their changes: a phone says later which list
+// it has, and what changed since is told by it.
+func todoAsOf(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
 
 // siteTodoEmail is todos.email in effect for the site, which judges a to-do with no page.
 func (s *server) siteTodoEmail(c *call) map[string]any {
@@ -386,9 +392,11 @@ type todoReq struct {
 	Email    *bool           `json:"email"`
 	Done     *bool           `json:"done"`
 	Rev      *int64          `json:"rev"`
-	// Repeat and RRule are reserved: any value but null is refused.
-	Repeat json.RawMessage `json:"repeat"`
-	RRule  json.RawMessage `json:"rrule"`
+	Repeat   json.RawMessage `json:"repeat"`
+	// Passed says that the time is known to have passed: an earlier state is put back, and does not fire.
+	Passed bool `json:"passed"`
+	// RRule is refused: a rule is given as Repeat.
+	RRule json.RawMessage `json:"rrule"`
 }
 
 func (s *server) readTodoReq(c *call) (todoReq, bool) {
@@ -402,11 +410,9 @@ func (s *server) readTodoBody(c *call, v any, req *todoReq) bool {
 	if !s.readJSONMax(c.w, c.r, v, false, todoBodyLimit) {
 		return false
 	}
-	for _, raw := range []json.RawMessage{req.Repeat, req.RRule} {
-		if len(raw) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			writeError(c.w, http.StatusBadRequest, "invalid", "Repeats are not available yet: leave repeat out.")
-			return false
-		}
+	if len(req.RRule) > 0 {
+		writeError(c.w, http.StatusBadRequest, "invalid", "A rule is given as repeat.")
+		return false
 	}
 	return true
 }
@@ -439,7 +445,8 @@ func remindAtOf(raw json.RawMessage) (at time.Time, set bool, err error) {
 // applyTodoReq makes the row that results from a change to cur (whose fields are all the row's now): it validates the
 // body (an error is for a 400) and keeps the row's next firing true to its time and its state: a time set (or one that is
 // not done and in the future again) fires at that minute; done and no time fire nothing; setting a time on a done row
-// reopens it. noPage says the to-do has no page (a title is then required).
+// reopens it. One that repeats goes on to its next time when it is finished, and while it is overdue it fires at the later
+// times of its rule. A to-do with no page has a title.
 func (s *server) applyTodoReq(req todoReq, cur store.Todo, now time.Time) (store.Todo, error) {
 	next := cur
 	next.Updated = now
@@ -466,18 +473,38 @@ func (s *server) applyTodoReq(req todoReq, cur store.Todo, now time.Time) (store
 	reopen := false
 	switch {
 	case set && at.IsZero():
-		next.RemindAt, next.NextFire, next.MailAt = time.Time{}, time.Time{}, time.Time{}
+		next.RemindAt, next.NextFire, next.MailAt, next.RRule = time.Time{}, time.Time{}, time.Time{}, ""
 	case set:
 		if req.TZ == nil || *req.TZ == "" {
 			return cur, errors.New("tz is required with remindAt.")
 		}
-		if at.Before(now.Add(-time.Minute)) || at.After(now.AddDate(todoMaxAheadYears, 0, 0)) {
+		from := now.Add(-time.Minute)
+		if req.Passed {
+			from = now.AddDate(-todoMaxAheadYears, 0, 0)
+		}
+		if at.Before(from) || at.After(now.AddDate(todoMaxAheadYears, 0, 0)) {
 			return cur, errors.New("remindAt is from one minute ago to five years ahead.")
 		}
 		next.RemindAt = at.UTC().Truncate(time.Minute)
 		next.NextFire, next.MailAt = next.RemindAt, time.Time{} // a new time takes a pending email of the old one away
+		if req.Passed && next.RemindAt.Before(now) {
+			next.NextFire = time.Time{}
+		}
 		reopen = true
 	}
+	zone := todos.Zone(next.TZ)
+	if set && len(req.Repeat) == 0 {
+		// A time alone is for this one time of the rule.
+		next.RRule = repeat.Stored(repeat.Parse(next.RRule).Move(todos.Zone(cur.TZ), cur.RemindAt, zone, next.RemindAt))
+	}
+	if len(req.Repeat) > 0 {
+		rule, err := repeat.Read(req.Repeat, next.RemindAt, zone, req.Passed)
+		if err != nil {
+			return cur, err
+		}
+		next.RRule = repeat.Stored(rule)
+	}
+	rule := repeat.Parse(next.RRule)
 	if req.Email != nil {
 		if *req.Email {
 			next.Channels |= store.TodoChannelEmail
@@ -488,12 +515,22 @@ func (s *server) applyTodoReq(req todoReq, cur store.Todo, now time.Time) (store
 	switch {
 	case req.Done != nil && *req.Done:
 		next.DoneAt, next.NextFire, next.MailAt = now, time.Time{}, time.Time{}
+		if onward, at, ok := rule.Finish(zone, next.RemindAt, now); ok && cur.DoneAt.IsZero() {
+			rule = onward
+			next.DoneAt, next.RemindAt, next.RRule = time.Time{}, at.UTC(), repeat.Stored(rule)
+			next.NextFire = next.RemindAt
+		}
 	case req.Done != nil && !*req.Done, reopen && !cur.DoneAt.IsZero() && req.Done == nil:
 		next.DoneAt = time.Time{}
 		if !set && !next.RemindAt.IsZero() && next.RemindAt.After(now) {
 			// Reopened with its time still ahead: it fires then (its earlier firing was before it was done, or never was).
 			next.NextFire = next.RemindAt
 		}
+	}
+	if (set || req.TZ != nil || len(req.Repeat) > 0 || req.Done != nil) && !next.NextFire.Equal(next.RemindAt) {
+		// Its own time has fired, or does not: what is left is the later times of the rule.
+		at, _ := rule.After(zone, next.RemindAt, now)
+		next.NextFire = at.UTC()
 	}
 	if !next.DoneAt.IsZero() {
 		next.NextFire = time.Time{}
@@ -545,8 +582,8 @@ func (s *server) createTodo(c *call) {
 		s.todoFail(c, store.ErrTodoID)
 		return
 	}
-	if req.Done != nil || req.Rev != nil {
-		writeError(c.w, http.StatusBadRequest, "invalid", "A new to-do has a title, a time and an email choice.")
+	if req.Rev != nil {
+		writeError(c.w, http.StatusBadRequest, "invalid", "A new to-do has no revision.")
 		return
 	}
 	row := store.Todo{ID: id, UserID: c.user().ID, Channels: store.TodoChannelApp | store.TodoChannelEmail, Rev: 1, Created: now, Updated: now}

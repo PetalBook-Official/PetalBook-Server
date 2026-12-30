@@ -353,6 +353,7 @@ with the reason given in the registry.
 | `security.captcha.provider` | `captcha.provider` | choice, S! |
 | `security.lockout.*` | `signin.lockout.enabled`, `.minutes`, `.scope` | bool / limit / choice, S! |
 | `security.limits.perMinute`, `.maxFailures`, `.windowMinutes` | `signin.perMinute`, `signin.maxFailures`, `signin.windowMinutes` | limits, S! |
+| (new, 2026-12-30) | `signin.maxAddressFailures` | limit, S!: the failures of an address, apart from those of a name |
 | `security.limits.sessionIdleDays`, `.sessionMaxDays` | `sessions.idleDays`, `sessions.maxDays` | limits, S, T (2026-11-28; `lower`, default rule `tighten`; the person's own tenant's lifetimes apply) |
 | `storage.remotes.require`, `.scope`, `.graceDays` | the same keys | S+T, site lower lock; a tenant may only tighten (the registry's reserved note, `registry.go:62`) |
 | `storage.localSpaces.maxBytes` | the same key | limit, S+T, lock |

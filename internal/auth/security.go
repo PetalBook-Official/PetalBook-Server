@@ -73,11 +73,12 @@ type Security struct {
 		Scope   string `json:"scope"`
 	} `json:"lockout"`
 	Limits struct {
-		PerMinute       int `json:"perMinute"`
-		MaxFailures     int `json:"maxFailures"`
-		WindowMinutes   int `json:"windowMinutes"`
-		SessionIdleDays int `json:"sessionIdleDays"`
-		SessionMaxDays  int `json:"sessionMaxDays"`
+		PerMinute          int `json:"perMinute"`
+		MaxFailures        int `json:"maxFailures"`
+		MaxAddressFailures int `json:"maxAddressFailures"`
+		WindowMinutes      int `json:"windowMinutes"`
+		SessionIdleDays    int `json:"sessionIdleDays"`
+		SessionMaxDays     int `json:"sessionMaxDays"`
 	} `json:"limits"`
 }
 
@@ -92,7 +93,7 @@ func (c Config) defaultSecurity() Security {
 		sec.Captcha.Contexts[k] = CaptchaCtx{When: "after_failures", Failures: 3}
 	}
 	sec.Lockout.Minutes, sec.Lockout.Scope = 15, "ip_account"
-	sec.Limits.PerMinute, sec.Limits.MaxFailures, sec.Limits.WindowMinutes = 10, 10, 15
+	sec.Limits.PerMinute, sec.Limits.MaxFailures, sec.Limits.MaxAddressFailures, sec.Limits.WindowMinutes = 60, 10, 50, 15
 	sec.Limits.SessionIdleDays, sec.Limits.SessionMaxDays = int(c.SessionIdle/(24*time.Hour)), int(c.SessionMax/(24*time.Hour))
 	return sec
 }
@@ -280,6 +281,7 @@ func (s *Service) buildSecurity(ctx context.Context, m map[string]*settings.Effe
 	sec.Lockout.Enabled, sec.Lockout.Minutes, sec.Lockout.Scope = effBool(m, settings.SigninLockoutEnabled), effInt(m, settings.SigninLockoutMinutes), effStr(m, settings.SigninLockoutScope)
 	l := &sec.Limits
 	l.PerMinute, l.MaxFailures, l.WindowMinutes = effInt(m, settings.SigninPerMinute), effInt(m, settings.SigninMaxFailures), effInt(m, settings.SigninWindowMinutes)
+	l.MaxAddressFailures = effInt(m, settings.SigninMaxAddressFailures)
 	l.SessionIdleDays, l.SessionMaxDays = effInt(m, settings.SessionsIdleDays), effInt(m, settings.SessionsMaxDays)
 	sec.Captcha.Provider = effStr(m, settings.CaptchaProvider)
 	ctxs, err := contextsOf(m[settings.CaptchaContexts].Value, nil)
