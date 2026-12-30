@@ -51,9 +51,8 @@ type SpaceStorage struct {
 	RestoreBytes int64
 	// SizeBytes is the stored size of the space, its clone (0 for one that is
 	// gone) and DiskBytes: the attachments on the server's disk, which no eviction
-	// or archive takes away. Attachments is where the space keeps them.
+	// or archive takes away.
 	SizeBytes, DiskBytes int64
-	Attachments          string
 }
 
 // GetSpaceStorage reads the storage columns of a space.
@@ -62,8 +61,8 @@ func GetSpaceStorage(ctx context.Context, q Q, id string) (SpaceStorage, error) 
 	var used, pinned, exempt, assets, kept, archivedAt, restoredAt int64
 	err := q.QueryRow(ctx, `SELECT last_used, cache_state, pinned, exempt, index_bytes,
 		(SELECT COUNT(*) FROM remotes ar WHERE ar.space_id = spaces.id AND ar.role = 'assets' AND ar.url <> ''),
-		kept, archived_at, restored_at, restore_bytes, COALESCE(size_bytes, 0), disk_bytes, attachments FROM spaces WHERE id = ?`, id).
-		Scan(&used, &s.Cache, &pinned, &exempt, &s.IndexBytes, &assets, &kept, &archivedAt, &restoredAt, &s.RestoreBytes, &s.SizeBytes, &s.DiskBytes, &s.Attachments)
+		kept, archived_at, restored_at, restore_bytes, COALESCE(size_bytes, 0), disk_bytes FROM spaces WHERE id = ?`, id).
+		Scan(&used, &s.Cache, &pinned, &exempt, &s.IndexBytes, &assets, &kept, &archivedAt, &restoredAt, &s.RestoreBytes, &s.SizeBytes, &s.DiskBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, ErrNotFound
 	}

@@ -119,9 +119,6 @@ func (s *server) adminStorageOf(ctx context.Context, r store.AdminSpace) *adminS
 		Remote: toNote(s.spaces.NoticeOfRow(r)),
 		Mode:   r.StorageMode, Target: r.StorageTarget,
 	}
-	if at := r.Storage.Attachments; at == store.AttachmentsDisk || at == store.AttachmentsBucket {
-		out.Assets = at
-	}
 	if r.Storage.AssetsRepo {
 		out.Assets = "repository"
 	}
