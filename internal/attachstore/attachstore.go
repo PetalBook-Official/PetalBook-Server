@@ -65,6 +65,7 @@ var (
 const (
 	idFile   = "store-id"
 	lockFile = "deletes.lock"
+	turnFile = "deletes.next" // who takes lockFile next (lock.go)
 
 	dirMode  fs.FileMode = 0o700
 	fileMode fs.FileMode = 0o600

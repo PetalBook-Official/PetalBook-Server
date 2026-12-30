@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -124,6 +125,62 @@ func TestTheLockInOneProcess(t *testing.T) {
 	}
 	if fi, err := os.Lstat(filepath.Join(s.dir, "deletes.lock")); err != nil || fi.Mode() != 0o600 {
 		t.Fatal(fi.Mode(), err)
+	}
+}
+
+// Backups that overlap, one after another, do not hold a delete off: it is next once
+// the one that runs has ended.
+func TestADeleteComesBetweenBackups(t *testing.T) {
+	t.Parallel()
+	s := newStore(t, nil)
+	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
+	first, err := s.ShareDeletes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var had atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		l, err := s.LockDeletes(ctx)
+		if err == nil {
+			had.Store(true)
+			err = l.Release()
+		}
+		done <- err
+	}()
+	// Once the delete waits nobody else gets in.
+	for {
+		short, cancel := context.WithTimeout(ctx, 2*lockEvery)
+		l, err := s.ShareDeletes(short)
+		cancel()
+		if err != nil {
+			is(t, err, ErrLocked)
+			break
+		}
+		l.Release()
+	}
+	if had.Load() {
+		t.Fatal("a delete ran during a backup")
+	}
+	next := make(chan bool, 1)
+	go func() {
+		l, err := s.ShareDeletes(ctx)
+		if err == nil {
+			l.Release()
+		}
+		next <- had.Load()
+	}()
+	time.Sleep(2 * lockEvery)
+	first.Release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !<-next {
+		t.Fatal("the next backup came before the delete that waited")
+	}
+	if err := s.List(ctx, func(e Entry) error { t.Errorf("listed: %+v", e); return nil }); err != nil {
+		t.Fatal(err)
 	}
 }
 

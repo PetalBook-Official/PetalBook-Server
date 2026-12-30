@@ -215,7 +215,7 @@ func (s *Store) List(ctx context.Context, fn func(Entry) error) error {
 	return eachName(ctx, s.dir, func(e fs.DirEntry) error {
 		name := e.Name()
 		switch {
-		case name == idFile, name == lockFile, isIDLeftover(name), name == "lost+found" && e.IsDir():
+		case name == idFile, name == lockFile, name == turnFile, isIDLeftover(name), name == "lost+found" && e.IsDir():
 			return nil
 		}
 		dir, err := s.spaceDir(name)
