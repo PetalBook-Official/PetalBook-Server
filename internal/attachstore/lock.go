@@ -60,6 +60,16 @@ func (s *Store) lock(ctx context.Context, alone bool) (*Lock, error) {
 	return s.wait(ctx, lockFile, alone)
 }
 
+// makeLockFiles makes the files of the lock with the folder. Where that fails they are
+// made when the lock is first taken.
+func (s *Store) makeLockFiles() {
+	for _, name := range []string{turnFile, lockFile} {
+		if f, err := openLockFile(filepath.Join(s.dir, name)); err == nil {
+			f.Close()
+		}
+	}
+}
+
 // wait takes the lock of one file.
 func (s *Store) wait(ctx context.Context, name string, alone bool) (*Lock, error) {
 	// Its own open file each time: the lock belongs to that, so two callers in

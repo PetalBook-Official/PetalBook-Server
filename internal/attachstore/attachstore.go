@@ -193,6 +193,7 @@ func MakeRestored(dir, storeID string) (*Store, error) {
 		os.RemoveAll(dir)
 		return nil, err
 	}
+	s.makeLockFiles()
 	return s, nil
 }
 
@@ -308,6 +309,7 @@ func (s *Store) make() error {
 			return err
 		}
 	}
+	s.makeLockFiles()
 	return nil
 }
 
