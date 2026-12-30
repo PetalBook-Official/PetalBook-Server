@@ -408,9 +408,8 @@ Only where the build differs from §5.
 - **Holders** are listed in the editor of an organisation role (people, groups), with a search of the organisation's
   members (`GET …/members?q=`) and groups (`GET /api/admin/groups?q=`) to give it to more, and "take back".
 - **A person and a group.** An organisation's console has no page of a person (the account is theirs), so a member's
-  roles open from the "Roles" item of the row menu of the members list; the page of a person, where the console is the
-  person's own organisation's, has a Roles tab. A group's dialog has a Roles section. Both read the organisation roles
-  they hold, and add or take back with `tenant.roles.manage`.
+  roles open from the "Roles" item of the row menu of the members list. A group's dialog has a Roles section. Both read
+  the organisation roles they hold, and add or take back with `tenant.roles.manage`.
 - **Deleting** asks with how many hold the role; a space role that members or groups of spaces hold needs the choice of
   viewer or editor before the button works. If the server says `role_in_use` (the role was taken up since the list was
   read) the choice appears with the counts it sent.

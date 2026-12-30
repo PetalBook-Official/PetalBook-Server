@@ -29,6 +29,7 @@ const (
 	maxLinkURL    = 500
 	linkHelp      = "help"
 	linkRules     = "rules"
+	linkApps      = "apps"
 	linkOwn       = "own"
 	lookLabel     = "label"
 	lookIcon      = "icon"
@@ -103,11 +104,18 @@ func defaultLinks() Links {
 	return Links{Rev: 1, Links: []SiteLink{
 		{ID: linkHelp, Kind: linkHelp, On: true, Places: SitePlaces{placeMenu: lookLabel, placeSidebar: lookIcon, placeSignIn: lookIcon}},
 		{ID: linkRules, Kind: linkRules, On: true, Places: SitePlaces{placeMenu: lookLabel, placeAbout: lookLabel}},
+		appsLink(),
 	}}
 }
 
+// appsLink is where the apps are downloaded, as it begins: without an address, so that nobody is shown it.
+func appsLink() SiteLink {
+	return SiteLink{ID: linkApps, Kind: linkApps, On: true, Places: SitePlaces{placeMenu: lookLabel, placeSignIn: lookIcon}}
+}
+
 // readLinks is the list as stored, and the stored text ("" for no row). Without a row, or with one that cannot be read
-// (the next write replaces it), it is the two built-in links.
+// (the next write replaces it), it is the built-in links. A list stored without the apps' link has it after the content
+// rules.
 func readLinks(ctx context.Context, q store.Q) (Links, string, error) {
 	raw, ok, err := store.GetSiteRecord(ctx, q, linksRecord)
 	if err != nil || !ok {
@@ -121,6 +129,10 @@ func readLinks(ctx context.Context, q store.Q) (Links, string, error) {
 		if doc.Links[i].Places == nil {
 			doc.Links[i].Places = SitePlaces{}
 		}
+	}
+	if !slices.ContainsFunc(doc.Links, func(l SiteLink) bool { return l.ID == linkApps }) {
+		at := slices.IndexFunc(doc.Links, func(l SiteLink) bool { return l.ID == linkRules }) + 1
+		doc.Links = slices.Insert(doc.Links, at, appsLink())
 	}
 	return doc, raw, nil
 }
@@ -144,8 +156,8 @@ func (s *Service) PublicLinks(ctx context.Context, signedIn bool) ([]PublicLink,
 	return p.publicLinks, nil
 }
 
-// publicLinks is the list cut to what one reader has: the content rules, the help center while it has an address, and
-// the own links that are on and have one of the reader's places.
+// publicLinks is the list cut to what one reader has: the content rules, the help center while it has an address, the
+// apps' link while it has an address and one of the reader's places, and the own links that are on and have one.
 func publicLinks(doc Links, signedIn bool) []PublicLink {
 	out := []PublicLink{}
 	for _, l := range doc.Links {
@@ -155,7 +167,8 @@ func publicLinks(doc Links, signedIn bool) []PublicLink {
 				places[place] = look
 			}
 		}
-		if l.Kind == linkHelp && l.URL == "" || l.Kind == linkOwn && (!l.On || len(places) == 0) {
+		if l.Kind == linkHelp && l.URL == "" || l.Kind == linkApps && (l.URL == "" || len(places) == 0) ||
+			l.Kind == linkOwn && (!l.On || len(places) == 0) {
 			continue
 		}
 		out = append(out, PublicLink{l.ID, l.Kind, l.Names, l.Icon, l.URL, places})
@@ -237,7 +250,7 @@ func (s *Service) checkLinks(cur, next []SiteLink) ([]SiteLink, error) {
 			own++
 		}
 	}
-	if !seen[linkHelp] || !seen[linkRules] || own > MaxOwnLinks {
+	if !seen[linkHelp] || !seen[linkRules] || !seen[linkApps] || own > MaxOwnLinks {
 		return nil, whole
 	}
 	out := slices.Clone(next)
@@ -266,8 +279,8 @@ func checkLink(l *SiteLink) string {
 	if space.CheckIcon(l.Icon) != nil {
 		return "icon"
 	}
-	// The content rules' address is a page, as /rules forwards to it; theirs and the help center's may be none.
-	if (l.URL != "" || l.Kind == linkOwn) && !linkAddress(l.URL, l.Kind != linkRules) {
+	// The content rules' address is a page, as /rules forwards to it, and so is the apps'. A built-in one may have none.
+	if (l.URL != "" || l.Kind == linkOwn) && !linkAddress(l.URL, l.Kind == linkHelp || l.Kind == linkOwn) {
 		return "url"
 	}
 	places := SitePlaces{}

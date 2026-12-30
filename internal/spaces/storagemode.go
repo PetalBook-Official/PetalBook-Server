@@ -10,8 +10,10 @@ import (
 
 	"golang.org/x/net/idna"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
+	"petalbook.app/server/internal/remotehosts"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -51,7 +53,7 @@ var ErrTargetBound = errors.New("the space was made at the organization's storag
 type PartialUnsupportedError struct{ Host, Provider string }
 
 func (e *PartialUnsupportedError) Error() string {
-	return "The host " + e.Host + " cannot sync a part of a repository, and the administrators do not allow a space on a host that cannot."
+	return "The host " + e.Host + " cannot send file contents on demand (partial sync), so a space cannot be kept on it. An administrator can allow it."
 }
 
 // ModeRule is what a person making a space may pick: the modes the layers of
@@ -224,16 +226,16 @@ func (m *Manager) CheckPartial(ctx context.Context, tenantID, provider string) e
 	return m.checkPartialOf(ctx, tenantID, p.Descriptor())
 }
 
-// CheckPartialHost is CheckPartial for a remote given as a plain address: when
-// its host is one of a provider's (compared as host names, in lower case, without
-// a trailing dot and in the form of IDNA's ASCII), that provider's detection
-// applies, so an address cannot get round the policy. A host that no provider
-// has is let through, nothing being known of it.
-func (m *Manager) CheckPartialHost(ctx context.Context, tenantID, host string) error {
-	if m.single != nil || host == "" {
+// CheckPartialHost is CheckPartial for a remote given as a plain address: what
+// is remembered of its host applies (remote_hosts), and, when the host is one of
+// a provider's (compared as host names, in lower case, without a trailing dot
+// and in the form of IDNA's ASCII), that provider's detection, so an address
+// cannot get round the policy.
+func (m *Manager) CheckPartialHost(ctx context.Context, tenantID string, remote gitstore.Remote) error {
+	if m.single != nil || remote.Host == "" {
 		return nil
 	}
-	want := normHost(host)
+	want := normHost(remote.Host)
 	for _, p := range m.opt.Connections.List() {
 		if d := p.Descriptor(); d.Host != "" && d.ID != connections.GitID && normHost(d.Host) == want {
 			if err := m.checkPartialOf(ctx, tenantID, d); err != nil {
@@ -241,7 +243,26 @@ func (m *Manager) CheckPartialHost(ctx context.Context, tenantID, host string) e
 			}
 		}
 	}
-	return nil
+	key := remotehosts.Key(remote.URL)
+	if m.hostBook().State(ctx, key) != remotehosts.No {
+		return nil
+	}
+	if refuses, err := m.refusesPartial(ctx, tenantID); err != nil || !refuses {
+		return err
+	}
+	return &PartialUnsupportedError{Host: key, Provider: store.ProviderGit}
+}
+
+// refusesPartial is whether the tenant's storage.partial.unsupported forbids
+// keeping a whole copy of a repository on a host that cannot filter.
+func (m *Manager) refusesPartial(ctx context.Context, tenantID string) (bool, error) {
+	m.initStorage(ctx)
+	e, err := m.st.set.Get(ctx, tenantID, settings.StoragePartialUnsupported)
+	if err != nil {
+		return false, err
+	}
+	v, _ := e.Value.(string)
+	return v == "refuse", nil
 }
 
 // normHost is a host name in one form for comparing: no port, lower case, no
@@ -261,13 +282,8 @@ func (m *Manager) checkPartialOf(ctx context.Context, tenantID string, d connect
 	if d.Capabilities.PartialSync != "no" {
 		return nil
 	}
-	m.initStorage(ctx)
-	e, err := m.st.set.Get(ctx, tenantID, settings.StoragePartialUnsupported)
-	if err != nil {
+	if refuses, err := m.refusesPartial(ctx, tenantID); err != nil || !refuses {
 		return err
-	}
-	if v, _ := e.Value.(string); v != "refuse" {
-		return nil
 	}
 	return &PartialUnsupportedError{Host: d.Host, Provider: d.ID}
 }

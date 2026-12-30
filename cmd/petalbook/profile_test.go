@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -33,6 +34,9 @@ func TestServeProfileSeedsOnTheFirstStartOnly(t *testing.T) {
 	st.Close()
 	if err != nil || m[settings.FeatureMCP].Value != false {
 		t.Fatal(err, m[settings.FeatureMCP].Value)
+	}
+	if !ratelimit.Forgetting() {
+		t.Error("the server keeps the keys of its rate limits")
 	}
 	// The same profile again starts, and says it is ignored.
 	srv = start(t, c)

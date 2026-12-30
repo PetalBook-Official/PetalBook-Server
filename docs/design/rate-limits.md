@@ -96,6 +96,10 @@ database: feedback and reports of a day, invitations sent again and those mailed
 address in a day, account exports.
 
 - **A restart** starts the counts in memory again.
+- **A key goes when it no longer counts.** About a minute after its window or its lock is
+  over, or its allowance is full again, the address or the name is dropped, on an idle
+  server too. A limit per minute remembers an address for a few minutes at most; the
+  failures at sign-in for `signin.windowMinutes`, or for as long as a lock lasts.
 - **Several processes** on one database count each for itself. With *n* processes
   behind a balancer that spreads requests evenly, a limit is in effect *n* times
   its number; one that sends an address always to the same process keeps the limits
