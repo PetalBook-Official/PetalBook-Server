@@ -60,7 +60,7 @@ type Todo struct {
 	// NextFire is when the scheduler fires the row next (zero: nothing to fire).
 	NextFire time.Time
 	TZ       string
-	RRule    string
+	RRule    string // how it repeats (Core's client/todos/repeat), "" for once
 	Channels int64
 	DoneAt   time.Time
 	FiredAt  time.Time
@@ -208,7 +208,7 @@ func trimDoneTodos(ctx context.Context, q Q, user string) error {
 }
 
 // SaveTodo writes the changed fields of a row that was read as prev: the title, the page title, the time, the next
-// firing, the zone, the channels, done, fired, lost and late, with rev one more. It is one step under the person's
+// firing, the zone, the rule, the channels, done, fired, lost and late, with rev one more. It is one step under the person's
 // lock: ErrTodoChanged when the row is no longer at prev.Rev (or is gone), ErrTodosFull when it was done and is open
 // now and the person holds TodoMaxOpen open ones; a row made done deletes the oldest done ones past TodoMaxDone. The
 // row as it is now is returned.
@@ -227,9 +227,9 @@ func SaveTodo(ctx context.Context, q Q, prev, next Todo) (Todo, error) {
 				return ErrTodosFull
 			}
 		}
-		res, err := q.Exec(ctx, `UPDATE todos SET title = ?, page_title = ?, remind_at = ?, next_fire = ?, sort_key = ?, tz = ?, channels = ?, done_at = ?, fired_at = ?, lost_at = ?, mail_at = ?, late = ?, rev = rev + 1, updated = ?
+		res, err := q.Exec(ctx, `UPDATE todos SET title = ?, page_title = ?, remind_at = ?, next_fire = ?, sort_key = ?, tz = ?, rrule = ?, channels = ?, done_at = ?, fired_at = ?, lost_at = ?, mail_at = ?, late = ?, rev = rev + 1, updated = ?
 			WHERE id = ? AND user_id = ? AND rev = ?`,
-			next.Title, next.PageTitle, nullMS(next.RemindAt), nullMS(next.NextFire), next.SortKey(), next.TZ, next.Channels, nullMS(next.DoneAt), nullMS(next.FiredAt), nullMS(next.LostAt), nullMS(next.MailAt), b2i(next.Late), ms(next.Updated),
+			next.Title, next.PageTitle, nullMS(next.RemindAt), nullMS(next.NextFire), next.SortKey(), next.TZ, next.RRule, next.Channels, nullMS(next.DoneAt), nullMS(next.FiredAt), nullMS(next.LostAt), nullMS(next.MailAt), b2i(next.Late), ms(next.Updated),
 			prev.ID, prev.UserID, prev.Rev)
 		if err != nil {
 			return err
@@ -562,20 +562,22 @@ type TodoClaim struct {
 	// MailAt, when set, leaves the firing's email pending from that time (the mail queue was busy): the notice is
 	// written with the claim and only the email waits (DueTodoMails).
 	MailAt time.Time
+	// Next is the next firing of one that repeats (zero: none).
+	Next time.Time
 }
 
-// ClaimTodo is the firing of a row, as a compare-and-set: it takes the row's next firing (next_fire becomes empty, rev
+// ClaimTodo is the firing of a row, as a compare-and-set: it takes the row's next firing (next_fire becomes c.Next, rev
 // one more, and what c says) only if next_fire is still the time it was read at. Of two claimers, or a firing and an
 // edit, only one gets true; the one that did writes what the firing makes (the notice) in the same transaction.
 func ClaimTodo(ctx context.Context, q Q, id string, seen, now time.Time, c TodoClaim) (bool, error) {
-	res, err := q.Exec(ctx, `UPDATE todos SET next_fire = NULL,
+	res, err := q.Exec(ctx, `UPDATE todos SET next_fire = ?,
 		fired_at = CASE WHEN ? = 1 THEN ? ELSE fired_at END,
 		late = CASE WHEN ? = 1 THEN ? ELSE late END,
 		lost_at = CASE WHEN ? = 1 AND lost_at IS NULL THEN ? ELSE lost_at END,
 		page_title = CASE WHEN ? = 1 THEN '' ELSE page_title END,
 		mail_at = ?,
 		rev = rev + 1 WHERE id = ? AND next_fire = ?`,
-		b2i(c.Fired), ms(now), b2i(c.Fired), b2i(c.Late), b2i(c.Lost), ms(now), b2i(c.Lost), nullMS(c.MailAt), id, ms(seen))
+		nullMS(c.Next), b2i(c.Fired), ms(now), b2i(c.Fired), b2i(c.Late), b2i(c.Lost), ms(now), b2i(c.Lost), nullMS(c.MailAt), id, ms(seen))
 	if err != nil {
 		return false, err
 	}

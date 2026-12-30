@@ -2541,7 +2541,7 @@ CREATE INDEX account_deletions_next ON account_deletions(next);
 -- remind_at is the reminder's time (NULL: none); next_fire is when the
 -- scheduler fires next (NULL: nothing to fire); sort_key orders the open list
 -- the same on both databases (remind_at, or 8e15 for "no time"). tz is the IANA
--- zone the time was chosen in. rrule is reserved for repeats ('' in step 1).
+-- zone the time was chosen in. rrule is how it repeats ('': once).
 -- channels: 1 in-app (always), 2 email, 4 phone push (reserved). rev counts
 -- changes, for clients that edit offline. late is 1 when the last firing was
 -- more than an hour late (so it went in-app only); lost_at is when the person
