@@ -199,14 +199,7 @@ func (s *Store) lockSchema(ctx context.Context, q Q, log *slog.Logger) error {
 		return nil
 	}
 	const lock = 727274001
-	rows, err := q.Query(ctx, `SELECT set_config(name, '0', true) FROM pg_settings
-		WHERE name IN ('statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout', 'transaction_timeout')`)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+	if err := liftLimits(ctx, q.Query); err != nil {
 		return err
 	}
 	var got bool
@@ -221,8 +214,21 @@ func (s *Store) lockSchema(ctx context.Context, q Q, log *slog.Logger) error {
 			return err
 		}
 	}
-	_, err = q.Exec(ctx, `SET LOCAL lock_timeout = '60s'`)
+	_, err := q.Exec(ctx, `SET LOCAL lock_timeout = '60s'`)
 	return err
+}
+
+// liftLimits takes the limits on the time of a statement off the PostgreSQL transaction that
+// query is of.
+func liftLimits(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error)) error {
+	rows, err := query(ctx, `SELECT set_config(name, '0', true) FROM pg_settings
+		WHERE name IN ('statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout', 'transaction_timeout')`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+	}
+	return errors.Join(rows.Err(), rows.Close())
 }
 
 // --- the copy --------------------------------------------------------------------------
@@ -315,18 +321,43 @@ func (s *Store) roomForCopy(ctx context.Context, o UpgradeOptions) error {
 	if !ok {
 		return nil
 	}
-	query := `SELECT pg_database_size(current_database())`
-	if s.dialect == SQLite {
-		query = `SELECT page_count * page_size FROM pragma_page_count, pragma_page_size`
-	}
 	var size uint64
-	if err := s.Q().QueryRow(ctx, query).Scan(&size); err != nil {
+	var err error
+	if s.dialect == SQLite {
+		err = s.Q().QueryRow(ctx, `SELECT page_count * page_size FROM pragma_page_count, pragma_page_size`).Scan(&size)
+	} else {
+		size, err = s.unpackedSize(ctx)
+	}
+	if err != nil {
 		return err
 	}
 	if need := 2*size + copyRoom; free < need {
 		return fmt.Errorf("a copy of the database is kept before it is upgraded, and there is no room for it: %s has %d MB free, and %d MB are needed. Make room, or make a copy or a backup of your own and start with --upgrade-copy=false", o.CopyDir, free>>20, need>>20)
 	}
 	return nil
+}
+
+// unpackedSize is about what the rows and indexes of a PostgreSQL database take in a SQLite
+// file. PostgreSQL keeps long texts compressed, SQLite does not: its own size says too little.
+func (s *Store) unpackedSize(ctx context.Context) (size uint64, err error) {
+	err = s.Tx(ctx, func(q Q) error {
+		if err := liftLimits(ctx, q.Query); err != nil {
+			return err
+		}
+		tables, err := s.tableNames(ctx, q)
+		if err != nil {
+			return err
+		}
+		for name := range tables {
+			var n uint64
+			if err := q.QueryRow(ctx, `SELECT COALESCE(SUM(octet_length(t::text)), 0)::bigint + pg_indexes_size('`+name+`'::regclass) FROM `+name+` t`).Scan(&n); err != nil {
+				return err
+			}
+			size += n
+		}
+		return nil
+	})
+	return size, err
 }
 
 // VacuumInto writes a consistent copy of the SQLite database src, which may be in use,
@@ -358,6 +389,9 @@ func (s *Store) copyToSQLite(ctx context.Context, version int, dst string) error
 		return err
 	}
 	defer tx.Rollback()
+	if err := liftLimits(ctx, tx.QueryContext); err != nil {
+		return err
+	}
 	snap := &Snapshot{tx: tx, dialect: Postgres}
 	to, err := s.schema.connect(dst)
 	if err != nil {

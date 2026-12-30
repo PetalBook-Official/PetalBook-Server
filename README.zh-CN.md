@@ -69,11 +69,15 @@ PETALBOOK_DATABASE='postgres://petalbook:…@db.example.com/petalbook' ./petalbo
   恢复它就能回到那一刻。先停掉旧服务器；使用 PostgreSQL 时，也要停掉其他使用这个数据库的服务器。
 - *副本：* 服务器先把升级前的数据库写到数据目录的 `before-upgrade/schema-N.db.gz`（单用户模式下在状态目录里），7 天后删除。
   它是压缩过的 SQLite 文件，使用 PostgreSQL 时也一样。升级期间磁盘上要有大约两倍于数据库大小、再加 64 MB 的空间，留下的副本则小得多。
+  PostgreSQL 会压缩较长的文本，所以按未压缩的大小计算，可能是 PostgreSQL 所报大小的几倍。
   空间不够时服务器不会启动，会说明需要多少，并且什么都没有改动。`--upgrade-copy=false` 不做副本。
 - *退回旧版本：* 旧版本会拒绝已经升级的数据库。停掉服务器，删除 `petalbook.db`、`petalbook.db-wal` 和 `petalbook.db-shm`，
   用运行服务器的用户在数据目录里执行 `gunzip -c before-upgrade/schema-N.db.gz > petalbook.db`，再启动旧版本
   （单用户模式下是状态目录里的 `state.db`）。使用 PostgreSQL 时做法相同，启动旧版本时不带 `--database`；要回到 PostgreSQL，请给它做一份备份，再恢复到一个空的数据库。
   升级之后写入数据库的内容（草稿、账号、设置）会丢失；已保存的页面在各空间的仓库里。
+  服务器磁盘上的附件不在副本里：升级之后上传或迁移到磁盘上的文件仍在磁盘上，但数据库里没有它们的记录；
+  升级之后附件迁离磁盘的空间，则会到磁盘上寻找已经不在那里的文件。请运行 `petalbook attachments check`（见下），它会列出这两种情况；
+  也可以改为恢复升级之前制作的完整备份。
 
 和服务器同时使用的命令（`user`、`token`、`draft`、`security reset`、`backup`）不会升级数据库：请先启动新版本的服务器。
 

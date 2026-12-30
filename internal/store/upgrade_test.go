@@ -670,3 +670,96 @@ func TestOldCopiesAreRemoved(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// olderWith is older on PostgreSQL, with rows made by the statement; it skips without one.
+func olderWith(t *testing.T, insert string) (target string, size uint64) {
+	t.Helper()
+	for _, backend := range storetest.Backends() {
+		if backend == "sqlite" {
+			continue
+		}
+		target, _ = older(t, backend)
+		st, err := store.Open(ctx, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		if _, err := st.Q().Exec(ctx, insert); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Q().QueryRow(ctx, `SELECT pg_database_size(current_database())`).Scan(&size); err != nil {
+			t.Fatal(err)
+		}
+		return target, size
+	}
+	t.Skip("no PostgreSQL")
+	return "", 0
+}
+
+// A limit that the role or the address sets on the time of a statement stops neither the
+// upgrade nor the copy before it.
+func TestAnUpgradeIsNotStoppedByAStatementTimeout(t *testing.T) {
+	for _, copies := range []string{"", t.TempDir()} {
+		target, _ := olderWith(t, `INSERT INTO audit_log(id, at, kind, detail) SELECT 'z'||i, 1, 'x', repeat(md5(i::text), 20) FROM generate_series(1, 80000) i`)
+		sep := "?"
+		if strings.Contains(target, "?") {
+			sep = "&"
+		}
+		st, err := openUp(storetest.Later(t), target+sep+"statement_timeout=200", copies)
+		if err != nil {
+			t.Errorf("with a copy: %v: %v", copies != "", err)
+			continue
+		}
+		st.Close()
+	}
+}
+
+// PostgreSQL keeps long texts compressed and the copy does not: the room that is asked for is
+// enough for what the copy takes at its largest.
+func TestTheRoomForACopyOfCompressedTextsIsEnough(t *testing.T) {
+	target, size := olderWith(t, `INSERT INTO audit_log(id, at, kind, detail) SELECT 'z'||i, 1, 'x', b FROM generate_series(1, 8000) i,
+		LATERAL (SELECT string_agg((ARRAY['the','page','says','that','a','garden','needs','water','every','other','morning','before','eight'])[1+floor(random()*13)::int], ' ') b FROM generate_series(1, 2000+i%2)) x`)
+	open := func(free uint64, dir string) (*store.Store, error) {
+		return storetest.Later(t).Open(ctx, target, &store.UpgradeOptions{CopyDir: dir, Free: func(string) (uint64, bool) { return free, true }})
+	}
+	_, err := open(2*size+64<<20, t.TempDir())
+	var free, need uint64
+	if err == nil {
+		t.Fatal("the size PostgreSQL has was thought to be enough")
+	}
+	if _, serr := fmt.Sscanf(err.Error()[strings.Index(err.Error(), " has ")+1:], "has %d MB free, and %d MB are needed", &free, &need); serr != nil {
+		t.Fatal(err, serr)
+	}
+	dir := t.TempDir()
+	stop, done := make(chan struct{}), make(chan uint64)
+	go func() {
+		var peak uint64
+		for {
+			var sum uint64
+			files, _ := filepath.Glob(filepath.Join(dir, "*"))
+			for _, f := range files {
+				if fi, err := os.Stat(f); err == nil {
+					sum += uint64(fi.Size())
+				}
+			}
+			peak = max(peak, sum)
+			select {
+			case <-stop:
+				done <- peak
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	st, err := open((need+1)<<20, dir)
+	close(stop)
+	peak := <-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	t.Logf("PostgreSQL has %d MB; %d MB were asked for, up to %d MB taken", size>>20, need, peak>>20)
+	if peak > need<<20 {
+		t.Errorf("the copy took %d MB, %d MB were asked for", peak>>20, need)
+	}
+}

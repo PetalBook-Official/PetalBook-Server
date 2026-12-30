@@ -86,8 +86,9 @@ to which, and where the copy is.
 - *The copy:* the server first writes the database as it was to
   `before-upgrade/schema-N.db.gz` in the data directory (in single-user mode, in the state
   directory), and removes it after 7 days. It is a compressed SQLite file, for PostgreSQL
-  too. While it upgrades it needs room for about twice the size of the database and 64 MB;
-  what stays is much smaller. Without the room it does not start, says how much is needed, and has changed nothing.
+  too. While it upgrades it needs room for about twice the size of the database and 64 MB
+  (for PostgreSQL, which keeps long texts compressed, twice what they take uncompressed: that
+  can be several times the size PostgreSQL gives); what stays is much smaller. Without the room it does not start, says how much is needed, and has changed nothing.
   `--upgrade-copy=false` makes no copy.
 - *Going back:* the version before refuses an upgraded database. Stop the server, remove
   `petalbook.db`, `petalbook.db-wal` and `petalbook.db-shm`, unpack the copy with
@@ -96,7 +97,11 @@ to which, and where the copy is.
   `state.db`, in the state directory.) With PostgreSQL, do the same and start it without
   `--database`; to return to PostgreSQL, back that up and restore it into an empty database.
   What the database took in since the upgrade (drafts, accounts, settings) is lost; pages
-  that were saved are in the repositories of their spaces.
+  that were saved are in the repositories of their spaces. Attachments on the server's disk
+  are not in the copy: files uploaded since, or moved to the disk since, are still there but
+  have no entry in the database, and spaces whose attachments left the disk since look for
+  them there. Run `petalbook attachments check` (below), which lists both, or restore the
+  full backup made before the upgrade instead.
 
 The commands that work beside a server (`user`, `token`, `draft`, `security reset`,
 `backup`) do not upgrade a database: start the server of the new version first.

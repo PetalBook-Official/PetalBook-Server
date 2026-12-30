@@ -408,13 +408,20 @@ back. So the server first writes a copy of the database to `before-upgrade/schem
 in the data directory. It is a SQLite file for a PostgreSQL database too: every version
 runs on either, so the version before starts on the copy once it is unpacked. It is on
 the disk before the first step. Before that the room is checked: twice the size of the
-database and 64 MB, since the copy is written unpacked and then packed, and after the
+database and 64 MB (of PostgreSQL the rows as text, read once for it, and the indexes: it
+keeps long texts compressed, and SQLite does not), since the copy is written unpacked and then packed, and after the
 unpacked one is gone the upgrade of a SQLite file may write as much again; without it the server
 does not start, and says how much is needed. `--upgrade-copy=false` is for those who
 have a backup of their own. A copy is removed after 7 days: it is for going back soon
 after an upgrade, takes room, and deleted people are still in it; one of an upgrade that failed is removed at once,
 so that a container that starts again and again does not fill the disk. A copy that was
 unpacked in that folder, and may be the database now, is never removed or replaced.
+
+The copy has the rows of the attachments and not the files. Who goes back with it has files
+on the disk without a row (uploaded, or moved to the disk, since) and rows whose files are
+gone (moved to a repository since, and deleted from the disk). Nothing puts that right by
+itself: `petalbook attachments check` lists both, and the full backup that is made before
+an upgrade has the files with their rows.
 
 **Backups.** A backup names the schema of its database. A restore makes the tables of
 that version (the first schema and the steps up to it), loads the rows, runs the
