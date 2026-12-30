@@ -1,11 +1,9 @@
 package api
 
 import (
-	"database/sql"
 	"errors"
 	"net/http"
 	"path/filepath"
-	"time"
 
 	"petalbook.app/server/internal/attachstore"
 	"petalbook.app/server/internal/authz"
@@ -80,34 +78,15 @@ func (s *server) diskAttachments(c *call) (*diskAttachmentsResp, error) {
 		}
 	}
 
-	for _, of := range []struct {
-		stmt         string
-		files, bytes *int64
-	}{
-		{`SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM attachments WHERE place = 'disk' AND state = 'live'`, &resp.Files, &resp.Bytes},
-		{`SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM attachments WHERE place = 'disk' AND state = 'removed'`, &resp.RemovedFiles, &resp.RemovedBytes},
-	} {
-		if err := q.QueryRow(ctx, of.stmt).Scan(of.files, of.bytes); err != nil {
-			return nil, err
-		}
-	}
-
-	if resp.Owed, err = store.AttachmentDeletesOwed(ctx, q, store.AttachmentsDisk); err != nil {
+	d, err := store.LookAtDiskAttachments(ctx, q)
+	if err != nil {
 		return nil, err
 	}
-	// The error of the delete that is due latest: the table has no time of failure.
-	err = q.QueryRow(ctx, `SELECT last_error FROM attachments WHERE state <> 'live' AND state = 'deleting' AND place = 'disk' AND last_error <> '' ORDER BY due DESC LIMIT 1`).Scan(&resp.OwedError)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-
-	var until int64
-	err = q.QueryRow(ctx, `SELECT hold_until FROM attachment_sweep WHERE id = 1`).Scan(&until)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	if until > s.now().UnixMilli() {
-		at := rfc3339(time.UnixMilli(until))
+	resp.Files, resp.Bytes = d.Files, d.Bytes
+	resp.RemovedFiles, resp.RemovedBytes = d.RemovedFiles, d.RemovedBytes
+	resp.Owed, resp.OwedError = d.Owed, d.OwedError
+	if d.HoldUntil.After(s.now()) {
+		at := rfc3339(d.HoldUntil)
 		resp.HoldUntil = &at
 	}
 	return resp, nil

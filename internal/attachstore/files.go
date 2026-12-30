@@ -181,11 +181,13 @@ func (s *Store) SpaceSize(ctx context.Context, space string) (files int, size in
 type Entry struct {
 	// Space is the folder, or for something odd beside the folders its name.
 	Space string
-	// Name is the object id, or the name of something odd in the folder.
+	// Name is the object id, or the name of something odd in the folder; "" when the
+	// entry is Space itself.
 	Name string
 	Size int64
 	// Problem is nil for a file of the store, ErrName for a name that is none
-	// of the store's, and ErrNotRegular for a link or a special file.
+	// of the store's, and ErrNotRegular for a link or a special file. For the folder of a
+	// space that could not be read, all of it or the rest of it, it is why (List).
 	Problem error
 }
 
@@ -208,7 +210,8 @@ func (s *Store) ListSpace(ctx context.Context, space string, fn func(Entry) erro
 }
 
 // List is ListSpace for every folder. Names are read a few at a time, so it
-// takes no more memory for many files.
+// takes no more memory for many files. A folder that cannot be read is an entry with the
+// error as its problem, and the listing goes on with the others.
 func (s *Store) List(ctx context.Context, fn func(Entry) error) error {
 	if err := s.Check(); err != nil {
 		return err
@@ -226,7 +229,18 @@ func (s *Store) List(ctx context.Context, fn func(Entry) error) error {
 		if !e.IsDir() {
 			return fn(Entry{Space: name, Problem: ErrNotRegular})
 		}
-		return s.listFolder(ctx, name, dir, fn)
+		var stop error
+		err = s.listFolder(ctx, name, dir, func(e Entry) error {
+			stop = fn(e)
+			return stop
+		})
+		switch {
+		case err == nil, stop != nil, ctx.Err() != nil:
+			return err
+		case errors.Is(err, fs.ErrNotExist):
+			return nil // of a purged space, removed meanwhile
+		}
+		return fn(Entry{Space: name, Problem: err})
 	})
 }
 

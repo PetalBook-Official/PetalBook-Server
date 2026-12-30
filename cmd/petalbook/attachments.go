@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -238,11 +237,11 @@ func (c *attachmentCheck) knownSpace(ctx context.Context, dir string) error {
 		return err
 	}
 	// One that is in the recycle bin or purged has no row of its own.
-	var n int
-	if err := c.q.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM attachments WHERE space_id = ? LIMIT 1) a`, c.space).Scan(&n); err != nil {
+	known, err := store.AnyAttachmentOf(ctx, c.q, c.space)
+	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(filepath.Join(dir, c.space)); n == 0 && err != nil {
+	if _, err := os.Lstat(filepath.Join(dir, c.space)); !known && err != nil {
 		return fmt.Errorf("no space %s is in use, and no attachment of it is known", c.space)
 	}
 	return nil
@@ -302,103 +301,25 @@ func hasFolders(dir string) (bool, error) {
 
 // --- every row has its file -------------------------------------------------------------
 
-type checkRow struct {
-	object, space, path, state, sha256 string
-	bytes                              int64
-}
-
-const checkCols = `SELECT object_id, space_id, path, state, sha256, bytes FROM attachments WHERE place = 'disk' AND `
-
 func (c *attachmentCheck) rows(ctx context.Context) error {
-	if c.space == "" {
-		return c.pages(ctx, func(last checkRow) (string, []any) {
-			return checkCols + `state IN ('live', 'removed') AND object_id > ? ORDER BY object_id LIMIT ?`, []any{last.object, c.pageSize}
-		})
-	}
-	// One space is read by the indexes of its live and its removed files.
-	if err := c.pages(ctx, func(last checkRow) (string, []any) {
-		return checkCols + `space_id = ? AND state = 'live' AND path > ? ORDER BY path LIMIT ?`, []any{c.space, last.path, c.pageSize}
-	}); err != nil {
-		return err
-	}
-	// The removed ones are read in one pass: their index does not give an order to page by
-	// (many are removed at one moment), and each page would sort all of them again. So a
-	// query is open while their files are looked at, for this one space.
-	n := 0
-	return c.query(ctx, checkCols+`space_id = ? AND state = 'removed'`, []any{c.space}, func(rows *sql.Rows) error {
-		r, err := scanCheckRow(rows)
-		if err != nil {
-			return err
-		}
-		if n++; n%c.pageSize == 0 {
-			c.at("batch", "")
-		}
-		return c.row(ctx, r)
-	})
+	return store.EachDiskFile(ctx, c.q, c.space, c.pageSize, func(f store.DiskFile) error { return c.row(ctx, f) }, func() { c.at("batch", "") })
 }
 
-func scanCheckRow(rows *sql.Rows) (r checkRow, err error) {
-	err = rows.Scan(&r.object, &r.space, &r.path, &r.state, &r.sha256, &r.bytes)
-	return r, err
-}
-
-// pages checks the rows a query gives, page after page: next makes the query from the
-// last row of the page before. No query is open while files are read.
-func (c *attachmentCheck) pages(ctx context.Context, next func(last checkRow) (string, []any)) error {
-	var last checkRow
-	list := make([]checkRow, 0, c.pageSize)
-	for {
-		list = list[:0]
-		stmt, args := next(last)
-		if err := c.query(ctx, stmt, args, func(rows *sql.Rows) error {
-			r, err := scanCheckRow(rows)
-			list = append(list, r)
-			return err
-		}); err != nil {
-			return err
-		}
-		for _, r := range list {
-			if err := c.row(ctx, r); err != nil {
-				return err
-			}
-		}
-		if len(list) < c.pageSize {
-			return nil
-		}
-		last = list[len(list)-1]
-		c.at("batch", "")
-	}
-}
-
-func (c *attachmentCheck) query(ctx context.Context, stmt string, args []any, scan func(*sql.Rows) error) error {
-	rows, err := c.q.Query(ctx, stmt, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
-}
-
-func (c *attachmentCheck) row(ctx context.Context, r checkRow) error {
+func (c *attachmentCheck) row(ctx context.Context, r store.DiskFile) error {
 	c.sums.files++
-	c.sums.bytes += r.bytes
+	c.sums.bytes += r.Bytes
 	f, err := c.examine(ctx, r)
 	if err != nil || f == nil {
 		return err
 	}
-	c.at("row", r.object)
+	c.at("row", r.Object)
 	if f, err = c.examine(ctx, r); err != nil || f == nil {
 		return err
 	}
 	// A file is deleted only after its row has left these states, and none comes back:
 	// a row that is still in one now had no right to lack its file a moment ago.
-	err = c.q.QueryRow(ctx, `SELECT state FROM attachments WHERE object_id = ?`, r.object).Scan(&f.State)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && f.State != store.AttachmentLive && f.State != store.AttachmentRemoved {
+	f.State, err = store.AttachmentStateOf(ctx, c.q, r.Object)
+	if errors.Is(err, store.ErrNotFound) || err == nil && f.State != store.AttachmentLive && f.State != store.AttachmentRemoved {
 		return nil
 	}
 	if err != nil {
@@ -408,16 +329,16 @@ func (c *attachmentCheck) row(ctx context.Context, r checkRow) error {
 }
 
 // examine looks at the file of a row: nil when it is as the row says.
-func (c *attachmentCheck) examine(ctx context.Context, r checkRow) (*attachmentFinding, error) {
+func (c *attachmentCheck) examine(ctx context.Context, r store.DiskFile) (*attachmentFinding, error) {
 	found := func(problem string) *attachmentFinding {
-		return &attachmentFinding{Problem: problem, Space: r.space, Path: r.path, Object: r.object, Bytes: &r.bytes}
+		return &attachmentFinding{Problem: problem, Space: r.SpaceID, Path: r.Path, Object: r.Object, Bytes: &r.Bytes}
 	}
 	unreadable := func(err error) *attachmentFinding {
 		f := found(findingUnreadable)
 		f.Reason = c.clean(err)
 		return f
 	}
-	file, fi, err := c.st.Open(r.space, r.object)
+	file, fi, err := c.st.Open(r.SpaceID, r.Object)
 	switch {
 	case errors.Is(err, attachstore.ErrWrongStore):
 		return nil, err
@@ -429,7 +350,7 @@ func (c *attachmentCheck) examine(ctx context.Context, r checkRow) (*attachmentF
 		return unreadable(err), nil
 	}
 	defer file.Close()
-	if size := fi.Size(); size != r.bytes {
+	if size := fi.Size(); size != r.Bytes {
 		f := found(findingSize)
 		f.Found = &size
 		return f, nil
@@ -443,9 +364,9 @@ func (c *attachmentCheck) examine(ctx context.Context, r checkRow) (*attachmentF
 		return nil, ctx.Err()
 	case err != nil:
 		return unreadable(err), nil
-	case sum != r.sha256:
+	case sum != r.SHA256:
 		f := found(findingContents)
-		f.SHA256, f.Expected = sum, r.sha256
+		f.SHA256, f.Expected = sum, r.SHA256
 		return f, nil
 	}
 	return nil, nil
@@ -503,49 +424,31 @@ func (c *attachmentCheck) files(ctx context.Context) error {
 	return flush()
 }
 
-// folders goes through the folder of the attachments itself, one space's folder after
-// the other, so that one that cannot be read does not end the walk.
+// folders goes through the folder of the attachments itself. A space's folder that cannot
+// be read is reported and does not end the walk.
 func (c *attachmentCheck) folders(ctx context.Context, take func(attachstore.Entry) error) error {
-	d, err := os.Open(filepath.Join(c.data, "attachments"))
-	if err != nil {
+	var failed error
+	err := c.st.List(ctx, func(e attachstore.Entry) error {
+		switch {
+		case e.Name != "" || errors.Is(e.Problem, attachstore.ErrName):
+			failed = take(e)
+		case errors.Is(e.Problem, attachstore.ErrNotRegular):
+			failed = c.report(attachmentFinding{Problem: findingIrregular, Space: e.Space})
+		default:
+			failed = c.unreadable(e.Space, e.Problem)
+		}
+		return failed
+	})
+	if err != nil && failed == nil && ctx.Err() == nil && !errors.Is(err, attachstore.ErrWrongStore) {
 		return fmt.Errorf("reading the folder of attachments: %w", err)
 	}
-	defer d.Close()
-	for {
-		list, err := d.ReadDir(c.pageSize)
-		for _, e := range list {
-			switch {
-			case page.ValidID(e.Name()):
-				if ferr := c.folder(ctx, e.Name(), take); ferr != nil {
-					return ferr
-				}
-			case !storesOwn(e):
-				if ferr := take(attachstore.Entry{Space: e.Name()}); ferr != nil {
-					return ferr
-				}
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			return ctx.Err()
-		}
-		if err != nil {
-			return fmt.Errorf("reading the folder of attachments: %w", err)
-		}
-	}
+	return err
 }
 
-// storesOwn says whether e, beside the folders of the spaces, is the store's: what
-// attachstore.List passes over.
-func storesOwn(e fs.DirEntry) bool {
-	switch name := e.Name(); name {
-	case "store-id", "deletes.lock", "deletes.next":
-		return true
-	case "lost+found":
-		return e.IsDir()
-	default:
-		left, _ := filepath.Match("store-id.*.tmp", name)
-		return left
-	}
+// unreadable reports the folder of a space that could not be read.
+func (c *attachmentCheck) unreadable(space string, err error) error {
+	c.unread++
+	return c.report(attachmentFinding{Problem: findingUnreadable, Space: space, Reason: c.clean(err)})
 }
 
 // folder lists the folder of one space. What is wrong with that one folder is reported.
@@ -567,8 +470,7 @@ func (c *attachmentCheck) folder(ctx context.Context, space string, take func(at
 	case errors.Is(err, fs.ErrNotExist):
 		return nil // a purged space's, removed meanwhile
 	}
-	c.unread++
-	return c.report(attachmentFinding{Problem: findingUnreadable, Space: space, Reason: c.clean(err)})
+	return c.unreadable(space, err)
 }
 
 // entries reports those of the batch that no row names.
@@ -579,7 +481,7 @@ func (c *attachmentCheck) entries(ctx context.Context, batch []attachstore.Entry
 			objects = append(objects, e.Name)
 		}
 	}
-	known, err := c.spacesOf(ctx, objects)
+	known, err := store.SpacesOfDiskObjects(ctx, c.q, objects)
 	if err != nil {
 		return err
 	}
@@ -591,7 +493,7 @@ func (c *attachmentCheck) entries(ctx context.Context, batch []attachstore.Entry
 		if attachstore.ValidObjectID(e.Name) {
 			// The row is there before the file and goes after it: a file that is
 			// there after this and had no row has none.
-			again, err := c.spacesOf(ctx, []string{e.Name})
+			again, err := store.SpacesOfDiskObjects(ctx, c.q, []string{e.Name})
 			if err != nil {
 				return err
 			}
@@ -611,26 +513,6 @@ func (c *attachmentCheck) entries(ctx context.Context, batch []attachstore.Entry
 		}
 	}
 	return nil
-}
-
-// spacesOf is the space of the row of each of these objects that has one.
-func (c *attachmentCheck) spacesOf(ctx context.Context, objects []string) (map[string]string, error) {
-	out := make(map[string]string, len(objects))
-	if len(objects) == 0 {
-		return out, nil
-	}
-	args := make([]any, len(objects))
-	for i, o := range objects {
-		args[i] = o
-	}
-	stmt := `SELECT object_id, space_id FROM attachments WHERE place = 'disk' AND object_id IN (?` + strings.Repeat(", ?", len(objects)-1) + `)`
-	err := c.query(ctx, stmt, args, func(rows *sql.Rows) error {
-		var object, space string
-		err := rows.Scan(&object, &space)
-		out[object] = space
-		return err
-	})
-	return out, err
 }
 
 // stray describes something in the folder that no row names, nil when it has gone. An

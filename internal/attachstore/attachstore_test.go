@@ -784,6 +784,39 @@ func TestList(t *testing.T) {
 	is(t, s.List(cancelled, func(Entry) error { return nil }), context.Canceled)
 }
 
+// One folder that cannot be read does not hide the others.
+func TestListGoesOnPastAFolderItCannotRead(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	s := newStore(t, nil)
+	put(t, s, spaceA, data("x"))
+	put(t, s, spaceB, data("y"))
+	locked := filepath.Join(s.dir, spaceA)
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	files, unread := 0, 0
+	if err := s.List(context.Background(), func(e Entry) error {
+		switch {
+		case e.Space == spaceB && e.Name != "" && e.Problem == nil:
+			files++
+		case e.Space == spaceA && e.Name == "" && errors.Is(e.Problem, fs.ErrPermission):
+			unread++
+		default:
+			t.Errorf("%+v", e)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if files != 1 || unread != 1 {
+		t.Fatalf("%d files, %d folders that could not be read", files, unread)
+	}
+}
+
 var aFolder = strings.Repeat("a", 32)
 
 // The folder for a restored database has its id, and never replaces one.
