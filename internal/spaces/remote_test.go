@@ -165,6 +165,8 @@ func remoteManager(t *testing.T, st *store.Store, mod ...func(*Options)) *rm {
 	t.Cleanup(func() { os.RemoveAll(base) })
 	f := &rm{t: t, st: st, r: &runner{}, clk: &fakeClock{t: time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)}, dir: filepath.Join(base, "data")}
 	f.m = f.open(mod...)
+	// Most remotes here are bare repositories that do not filter; what the default refuses is partial_policy_test.go's.
+	partialPolicy(t, st, "allow")
 	f.user = addUser(t, st, "U1", "kazuha")
 	return f
 }

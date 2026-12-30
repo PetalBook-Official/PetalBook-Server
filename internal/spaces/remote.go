@@ -29,6 +29,7 @@ import (
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/connections"
+	"petalbook.app/server/internal/remotehosts"
 	"petalbook.app/server/internal/store"
 )
 
@@ -607,9 +608,17 @@ func (m *Manager) connectPolicy(ctx context.Context, id string, req ConnectReque
 	if err != nil {
 		return none, err
 	}
+	old, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
+	if errors.Is(err, store.ErrNotFound) {
+		old = nil
+	} else if err != nil {
+		return none, err
+	}
 	if req.CredType == CredConnection {
-		if err := m.CheckPartial(ctx, tenant, req.Provider); err != nil {
-			return none, err
+		if !m.staysOnProvider(old, req.Provider) {
+			if err := m.CheckPartial(ctx, tenant, req.Provider); err != nil {
+				return none, err
+			}
 		}
 		if req.Via == connections.ViaUser {
 			return none, m.sameTenant(ctx, req.Provider, tenant, req.UserID)
@@ -620,7 +629,24 @@ func (m *Manager) connectPolicy(ctx context.Context, id string, req ConnectReque
 	if err != nil {
 		return none, err
 	}
-	return remote, m.CheckPartialHost(ctx, tenant, remote.Host)
+	if staysOnHost(old, remote.URL) {
+		return remote, nil
+	}
+	return remote, m.CheckPartialHost(ctx, tenant, remote)
+}
+
+// staysOnProvider is staysOnHost for a request that names a provider and no
+// address yet.
+func (m *Manager) staysOnProvider(old *store.Remote, id string) bool {
+	if old == nil || !old.Connected() {
+		return false
+	}
+	p, err := m.provider(id)
+	if err != nil {
+		return false
+	}
+	d := p.Descriptor()
+	return old.Provider == d.ID || d.Host != "" && remotehosts.Key(old.URL) == remotehosts.ProviderKey("", d.Host)
 }
 
 // connectTarget checks that the credential and the address may be used for the
@@ -872,13 +898,22 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 		}
 		return h.Space.Connect(ctx, ro)
 	}
-	if err := m.connectRemote(ctx, id, &row, uploaded == "", connect); err != nil {
+	tenant, err := m.spaceTenant(ctx, id)
+	if err != nil {
+		restoreHosts()
+		return nil, err
+	}
+	filtered, err := m.requireFilter(ctx, tenant, old, &row, m.credential(id, &row))
+	if err == nil {
+		err = m.connectRemote(ctx, id, &row, uploaded == "", filtered, connect)
+	}
+	if err != nil {
 		restoreHosts()
 		return nil, m.plainConnectError(id, err)
 	}
 	st, _ := h.Space.Remote()
 	row.State, row.LastGood, row.LastSync = st.State, st.LastGood, st.LastSync
-	err := m.moveHook(ctx, id, "connect:switched")
+	err = m.moveHook(ctx, id, "connect:switched")
 	if errors.Is(err, ErrMoveCrash) {
 		<-ctx.Done()
 		return nil, ctx.Err()

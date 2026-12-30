@@ -123,6 +123,7 @@ func newGHEnv(t *testing.T, st *store.Store, mod ...func(*Options)) *ghEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { e.m.Close() })
+	partialPolicy(t, st, "allow") // as remoteManager does
 	svc.OnChange(e.m.ConnectionFixed)
 	id := f.ClientID
 	if _, err := svc.Save(ctx, github.SaveRequest{AppID: "424242", PrivateKey: f.KeyPEM(), ClientID: &id, ClientSecret: f.ClientSecret, WebhookSecret: f.WebhookSecret}); err != nil {

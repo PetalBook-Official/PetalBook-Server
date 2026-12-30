@@ -381,6 +381,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 				m.log.Warn("could not remember a repository left empty by a failed space", "repo", r.FullName, "error", rerr)
 			}
 		}
+		// The server's own rule is passed on as it is (409 partial_unsupported).
+		var part *PartialUnsupportedError
+		if errors.As(err, &part) {
+			return err
+		}
 		// The provider's own refusal (with its code and its wait) is passed on
 		// as it is; anything else is the step's failure.
 		var ge *connections.Error
@@ -502,7 +507,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 			return Info{}, err
 		}
 	}
-	if err := m.connectRemote(ctx, id, &row, !g.Create, func(ro space.RemoteOptions) error { return m.connectRetry(ctx, stg.sp, ro) }); err != nil {
+	filtered, err := m.requireFilter(ctx, tenantID, nil, &row, m.credential(id, &row))
+	if err == nil {
+		err = m.connectRemote(ctx, id, &row, !g.Create, filtered, func(ro space.RemoteOptions) error { return m.connectRetry(ctx, stg.sp, ro) })
+	}
+	if err != nil {
 		return Info{}, failed(connections.CodePushFailed, http.StatusBadGateway, err)
 	}
 	m.hook("connected")
@@ -767,7 +776,7 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 	if err := m.CheckNewSpace(ctx, userID, CredToken, store.ProviderGit); err != nil {
 		return Info{}, err
 	}
-	if err := m.CheckPartialHost(ctx, creator, remote.Host); err != nil {
+	if err := m.CheckPartialHost(ctx, creator, remote); err != nil {
 		return Info{}, err
 	}
 	if err := m.checkRepoFree(ctx, "", store.RoleContent, store.ProviderGit, 0, remote.URL); err != nil {
@@ -834,7 +843,11 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		return Info{}, err
 	}
 	row := store.Remote{SpaceID: id, URL: remote.URL, Branch: branch, CredType: CredToken, Provider: store.ProviderGit, Username: user, TokenEnc: enc, State: store.RemoteOK, Updated: m.opt.Now()}
-	if err := m.connectRemote(ctx, id, &row, true, func(ro space.RemoteOptions) error { return stg.sp.Connect(ctx, ro) }); err != nil {
+	filtered, err := m.requireFilter(ctx, creator, nil, &row, m.credential(id, &row))
+	if err != nil {
+		return Info{}, err
+	}
+	if err := m.connectRemote(ctx, id, &row, true, filtered, func(ro space.RemoteOptions) error { return stg.sp.Connect(ctx, ro) }); err != nil {
 		return Info{}, err
 	}
 	st, _ := stg.sp.Remote()
