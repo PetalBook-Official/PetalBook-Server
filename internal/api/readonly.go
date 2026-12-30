@@ -98,6 +98,10 @@ var allowedOverQuota = map[string]bool{
 	"POST /api/spaces/{space}/reindex":                                        true, // the index is a cache
 	"POST /api/spaces/{space}/attachments/cleanup":                            true,
 	"PUT /api/spaces/{space}/attachments/auto-cleanup":                        true, // the space's own values are a row of the state database
+	"PATCH /api/spaces/{space}/sharing/link":                                  true, // rows of the state database
+	"POST /api/spaces/{space}/sharing/link/renew":                             true,
+	"PUT /api/spaces/{space}/sharing/blocked/{user}":                          true,
+	"DELETE /api/spaces/{space}/sharing/blocked/{user}":                       true,
 	"POST /api/spaces/{space}/groups":                                         true,
 	"PATCH /api/spaces/{space}/groups/{group}":                                true,
 	"DELETE /api/spaces/{space}/groups/{group}":                               true,

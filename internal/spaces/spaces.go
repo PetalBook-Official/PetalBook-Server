@@ -28,6 +28,7 @@ import (
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/secret"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -145,13 +146,18 @@ type Info struct {
 	// that read it (withPrefs); nil when never measured. The API shows it to a caller with manage.
 	SizeBytes *int64
 	// ViaOrg: what the space gives its organisation is part of Perms. Added:
-	// the person is not a member and put the space in their list. OpenTo is
-	// what everyone in the organisation has now ("read", "edit", "" for none).
-	// See sharing.go.
+	// the person is not a member and put the space in their list. OpenTo is the
+	// general access in effect. See sharing.go.
 	ViaOrg, Added bool
-	OpenTo        string
+	OpenTo        settings.Access
 	// orgOnly: the organisation's part is all there is, there is no membership.
 	orgOnly bool
+	// ViaLink: what the space's link gives who opened it is part of Perms.
+	// LinkOnly: it is all they have, so everything of the space's people, of its
+	// organisation and of its settings is as if it were not there. LinkWrite: they
+	// write by the link and by nothing else. Only where it was asked for
+	// (WithLink); see spacelink.go.
+	ViaLink, LinkOnly, LinkWrite bool
 }
 
 // RestoreNote is where the restore of a space stands: its phase, and the
@@ -863,7 +869,8 @@ func (m *Manager) openFor(ctx context.Context, user store.User, access authz.Sub
 	}
 	// An administrator who is not a member keeps their way in on a space open to
 	// their organisation too, and has what it gives everyone besides.
-	if m.single == nil && viaAdmin && (!found || in.orgOnly) && page.ValidID(spaceID) {
+	byLink := in
+	if m.single == nil && viaAdmin && (!found || in.orgOnly || in.LinkOnly) && page.ValidID(spaceID) {
 		adm, ok, err := m.adminInfo(ctx, user, access, haveAccess, spaceID, in)
 		if err != nil {
 			return nil, err
@@ -875,8 +882,12 @@ func (m *Manager) openFor(ctx context.Context, user store.User, access authz.Sub
 	if !found {
 		return nil, ErrNotFound
 	}
-	if admit != nil && !admit(in.TenantID) {
-		return nil, ErrRefused
+	// What the space's organisation asks of its people is not asked of who came by the link.
+	if admit != nil && !in.LinkOnly && !admit(in.TenantID) {
+		if !byLink.LinkOnly {
+			return nil, ErrRefused
+		}
+		in = byLink
 	}
 	if need == needInfo {
 		if err := m.loadDisabled(ctx); err != nil {
@@ -942,8 +953,8 @@ func (m *Manager) AdminManages(ctx context.Context, user store.User, access auth
 }
 
 // adminInfo is the way into a space of an administrator who is not a member;
-// org is what the space gives them as a person of its organisation (the zero
-// Info: nothing). ok is false for one who does not manage spaces there.
+// org is what the space gives them as a person of its organisation, or by its link
+// (the zero Info: nothing). ok is false for one who does not manage spaces there.
 func (m *Manager) adminInfo(ctx context.Context, user store.User, access authz.Subject, haveAccess bool, spaceID string, org Info) (Info, bool, error) {
 	// Who may manage a space they are not a member of holds
 	// tenant.spaces.manage there: asked first in their own tenant (no query
@@ -988,7 +999,7 @@ func (m *Manager) adminInfo(ctx context.Context, user store.User, access authz.S
 	if err != nil {
 		return Info{}, false, err
 	}
-	return Info{ID: sp.ID, Name: sp.Name, Perms: AdminPerms | org.Perms, ViaAdmin: true, ViaOrg: org.ViaOrg, Added: org.Added, OpenTo: openTo,
+	return Info{ID: sp.ID, Name: sp.Name, Perms: AdminPerms | org.Perms, ViaAdmin: true, ViaOrg: org.ViaOrg, ViaLink: org.ViaLink, LinkWrite: org.LinkWrite, Added: org.Added, OpenTo: openTo,
 		Personal: sp.Personal, Inbox: sp.Inbox, TenantID: sp.TenantID}, true, nil
 }
 
@@ -1686,7 +1697,7 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 		return Info{}, err
 	}
 	now := m.opt.Now()
-	orgRole, err := m.newSpaceRole(ctx, tenantID)
+	open, err := m.newSpaceAccess(ctx, tenantID)
 	if err != nil {
 		stg.Abort()
 		return Info{}, err
@@ -1704,7 +1715,7 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 		if err := store.InsertSpace(ctx, q, tenantID, stg.ID(), stg.Name(), "", inbox, place, now); err != nil {
 			return err
 		}
-		if err := storeNewRole(ctx, q, stg.ID(), orgRole); err != nil {
+		if err := storeNewAccess(ctx, q, stg.ID(), open); err != nil {
 			return err
 		}
 		return store.AddMember(ctx, q, stg.ID(), userID, perm.Owner, now)

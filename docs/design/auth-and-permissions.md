@@ -69,12 +69,11 @@ unused. See docs/api.md, "More than one email address".
 - **Shared space**: members can be users or groups.
 - **Open to an organisation** (sharing, first part): a space of an organisation
   may be open to everyone who stands in that organisation, for reading or for
-  editing (`spaces.org_role`: empty, `viewer` or `editor`). It only adds to
+  editing (`spaces.open_to`, for whom, and `open_role`, empty, `viewer` or `editor`). It only adds to
   what a person holds directly or through a group, and never gives `members` or
   `manage`. Standing means an active membership of an organisation other than
   the default tenant; an organisation viewer reads at most. Personal spaces and
-  spaces of the default tenant are never open, and there is no "everyone on
-  this server" level.
+  spaces of the default tenant are never open to an organisation.
   - Changing it takes `members` on the space (giving or taking editing also
     takes holding `write` as a member). An administrator of the organisation
     who is not a member may only narrow; widening is a takeover first.
@@ -90,7 +89,27 @@ unused. See docs/api.md, "More than one email address".
     person's organisations and added spaces are cached with their memberships. A
     warm permission check makes no query.
   - Moving a space to another organisation ends its sharing. A space restored
-    from the recycle bin has the same choice again but is on nobody's list.
+    from the recycle bin has the same choice again, and those who had added it
+    have it in their list again.
+- **A whole space by its link** (the contract is "A whole space by its link" in
+  Core's docs/api.md): `spaces.open_to = 'signedIn'` lets in everyone with an
+  account who opened the space's link (`share_links` and `page_openers` with
+  `page_id` empty). Never without an account.
+  - It is no part of what a person has in a space. Whoever asks for a person's
+    permissions gets them without the link; a caller that lets such a person in
+    says so (`spaces.WithLink`). Of the routes only those marked `byLink` do, and
+    for the others there is no such space: a route added later is closed until it
+    is marked, and entered in the table of `TestEveryRouteOfASpaceOpenByItsLink`.
+  - The organisation's own people have the general access and nothing more by the
+    link; who is suspended there has nothing.
+  - The settings' limits, the link's end, a takedown and a disabled space are
+    applied when it is asked, from memory. A new link, a block or another choice
+    refreshes one entry of the map of open spaces or one person's; nobody else's
+    is dropped.
+  - A change by the link costs from a budget (`linkCosts`) where the space takes
+    the place of the page, and stops at 90 % of a quota.
+  - Not by link: tokens, OAuth grants, MCP, device copies, views as a person, and
+    sessions for one organisation only.
 - **One page, to read** (sharing, second part; the contract is "Sharing one
   page, and links" in Core's docs/api.md): a page may be open to its
   organisation, to people with an account who have its link, or to anyone who

@@ -59,6 +59,9 @@ func (s *server) getSpaceAvatar(c *call) {
 		none()
 		return
 	}
+	if s.countsLink(c) {
+		ctx = spaces.WithLink(ctx)
+	}
 	m, err := s.spaces.OpenMembership(ctx, c.user(), id)
 	if errors.Is(err, spaces.ErrNotFound) {
 		none()
@@ -81,7 +84,7 @@ func (s *server) getSpaceAvatar(c *call) {
 		none()
 		return
 	}
-	if !s.single && info.TenantID != c.entered && !s.enter(c, info.TenantID) {
+	if !s.single && !info.LinkOnly && info.TenantID != c.entered && !s.enter(c, info.TenantID) {
 		return
 	}
 	if !s.single {

@@ -186,11 +186,11 @@ func (m *Manager) reachable(ctx context.Context, u *userCells, with string) (map
 		out[c.id] = true
 	}
 	for _, id := range u.added {
-		_, _, viaOrg, err := m.effective(ctx, u, id)
+		_, open, err := m.reaches(ctx, u, id)
 		if err != nil {
 			return nil, err
 		}
-		if viaOrg {
+		if open {
 			out[id] = true
 		}
 	}
@@ -217,11 +217,11 @@ func (m *Manager) Pin(ctx context.Context, userID, spaceID string) error {
 		if err != nil {
 			return err
 		}
-		_, member, viaOrg, err := m.effective(ctx, u, spaceID)
+		member, open, err := m.reaches(ctx, u, spaceID)
 		if err != nil {
 			return err
 		}
-		if !member && !viaOrg {
+		if !member && !open {
 			return ErrNotFound
 		}
 		add = !member && !slices.Contains(u.added, spaceID)

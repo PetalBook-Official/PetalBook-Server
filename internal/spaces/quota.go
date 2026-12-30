@@ -109,17 +109,21 @@ const OutsideQuotaPercent = 90
 // CheckOutsideRoom is CheckQuotaRoom for somebody from outside the space's
 // organisation, and refuses while the space is read only.
 func (m *Manager) CheckOutsideRoom(ctx context.Context, spaceID, tenant string, extra int64, attachment bool) error {
-	ro := m.ReadOnlyOf(spaceID, tenant)
-	if ro == nil && m.single == nil && m.readOnlyHooks.Room != nil {
-		var err error
-		if ro, err = m.readOnlyHooks.Room(ctx, spaceID, tenant, extra, attachment, OutsideQuotaPercent, nil); err != nil {
-			return err
-		}
-	}
-	if ro == nil {
-		return nil
+	ro, err := m.OutsideReadOnly(ctx, spaceID, tenant, extra, attachment)
+	if err != nil || ro == nil {
+		return err
 	}
 	return ReadOnlyError(ro)
+}
+
+// OutsideReadOnly is what keeps somebody from outside from adding extra bytes, nil
+// for nothing.
+func (m *Manager) OutsideReadOnly(ctx context.Context, spaceID, tenant string, extra int64, attachment bool) (*ReadOnly, error) {
+	ro := m.ReadOnlyOf(spaceID, tenant)
+	if ro != nil || m.single != nil || m.readOnlyHooks.Room == nil {
+		return ro, nil
+	}
+	return m.readOnlyHooks.Room(ctx, spaceID, tenant, extra, attachment, OutsideQuotaPercent, nil)
 }
 
 // ReadOnlyOf says whether a space is read only over a quota, from the marks in

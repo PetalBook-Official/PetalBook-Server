@@ -280,7 +280,7 @@ func (s *server) openPageLink(c *call) {
 			e := auth.Gate{Code: auth.GateScoped}.Error()
 			writeError(c.w, e.Status, e.Code, e.Msg)
 		default:
-			writeError(c.w, http.StatusUnauthorized, "sign_in_required", "This page is for people with an account: sign in to open it.")
+			writeError(c.w, http.StatusUnauthorized, "sign_in_required", "This link is for people with an account: sign in to open it.")
 		}
 		return
 	}
@@ -291,8 +291,11 @@ func (s *server) openPageLink(c *call) {
 	if l.Guest {
 		http.SetCookie(c.w, s.guestPass(l))
 	}
-	access := "read"
-	if !l.Guest {
+	kind, access := "page", "read"
+	switch {
+	case l.PageID == "":
+		kind, access = "space", accessWord(l.Edit)
+	case !l.Guest:
 		g, err := s.spaces.PageAccess(c.r.Context(), s.readerOf(c), "", l.SpaceID, l.PageID)
 		if err != nil {
 			s.failShared(c, err)
@@ -306,7 +309,7 @@ func (s *server) openPageLink(c *call) {
 		Page   string `json:"page"`
 		Access string `json:"access"`
 		Guest  bool   `json:"guest"`
-	}{"page", l.SpaceID, l.PageID, access, l.Guest})
+	}{kind, l.SpaceID, l.PageID, access, l.Guest})
 }
 
 // A pass is what a browser without an account keeps of a link it opened: the
@@ -750,6 +753,20 @@ func (s *server) listShared(c *call) {
 	items := []sharedItemResp{}
 	who := s.readerOf(c)
 	for _, r := range rows {
+		if r.PageID == "" {
+			if !s.countsLink(c) {
+				continue
+			}
+			in, ok, err := s.spaces.ReadableSpace(spaces.WithLink(ctx), c.user().ID, r.SpaceID)
+			if err != nil {
+				s.fail(c.w, err)
+				return
+			}
+			if ok && in.ViaLink {
+				items = append(items, sharedItemResp{"space", r.SpaceID, "", in.Name, rfc3339(time.UnixMilli(r.Opened)), accessWord(in.Perms.Has(perm.Write)), ""})
+			}
+			continue
+		}
 		g, err := s.spaces.PageAccess(ctx, who, "", r.SpaceID, r.PageID)
 		if errors.Is(err, spaces.ErrNotFound) || err == nil && g.NeedsProof() && !g.Entered { // its title waits for the organisation's proof
 			continue
@@ -772,6 +789,15 @@ func (s *server) listShared(c *call) {
 		}
 	}
 	writeJSON(c.w, http.StatusOK, out)
+}
+
+// leaveSharedSpace is DELETE /api/shared/{space}/me.
+func (s *server) leaveSharedSpace(c *call) {
+	if err := s.spaces.LeaveSpaceLink(c.r.Context(), c.user().ID, c.r.PathValue("space")); err != nil {
+		s.failShared(c, err)
+		return
+	}
+	c.w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) leaveSharedPage(c *call) {

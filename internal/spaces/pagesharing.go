@@ -294,7 +294,7 @@ type Reader func(tenant string) (userID string, entered bool)
 // Link and Guest is set), and what more they may do.
 type PageGrounds struct {
 	Tenant string // the space's
-	Space  bool   // they can read the space itself
+	Space  bool   // they can read the space itself, as its people or by its link
 	Write  bool   // and write in it
 	Named  bool   // the page is shared with them by name
 	Org    bool   // they stand in the space's organisation, which the page is open to
@@ -308,7 +308,9 @@ type PageGrounds struct {
 	// Outside: they are not of the space's organisation. Budget: from outside, and
 	// editing by a link only.
 	Outside, Budget bool
-	st              store.PageStanding
+	// LinkWrite: Write is by the link of the whole space and by nothing else.
+	LinkWrite bool
+	st        store.PageStanding
 }
 
 // NeedsProof says that the organisation's own proof is asked before the page is
@@ -339,6 +341,12 @@ func (m *Manager) PageAccess(ctx context.Context, who Reader, passLink, spaceID,
 		if err != nil {
 			return PageGrounds{}, err
 		}
+		linked, err := m.linked(ctx, u, spaceID)
+		if err != nil {
+			return PageGrounds{}, err
+		}
+		out.LinkWrite = linked.Has(perm.Write) && !ps.Has(perm.Write)
+		ps |= linked
 		out.Space, out.Write = ps.Has(perm.Read), ps.Has(perm.Write)
 	}
 	step, rule, err := m.stepNow(ctx, k, st)
@@ -444,9 +452,11 @@ func (m *Manager) newLink(by, spaceID, pageID string, ends int64) (store.ShareLi
 	return store.ShareLink{ID: string(id), SpaceID: spaceID, PageID: pageID, KeyHash: hashKey(key), KeySealed: sealed, Ends: ends, CreatedBy: by}, nil
 }
 
-// OpenedLink is what a link opened.
+// OpenedLink is what a link opened: a page, or a whole space (PageID "").
 type OpenedLink struct {
 	SpaceID, PageID, LinkID string
+	// Edit: they can write in the space (a whole space only).
+	Edit bool
 	// Guest: nobody is signed in; the caller gives a pass.
 	Guest  bool
 	Tenant string
@@ -470,6 +480,9 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 	right := subtle.ConstantTimeCompare([]byte(hashKey(key)), []byte(l.KeyHash)) == 1
 	if err != nil || !right {
 		return OpenedLink{}, ErrNotFound
+	}
+	if l.PageID == "" {
+		return m.openSpaceLink(ctx, who, l)
 	}
 	k := pageKey{l.SpaceID, l.PageID}
 	st, err := m.pageStanding(ctx, k)
@@ -532,12 +545,16 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 			return OpenedLink{}, ErrNotFound
 		}
 	}
+	m.linkUsed(ctx, l)
+	return out, nil
+}
+
+func (m *Manager) linkUsed(ctx context.Context, l store.ShareLink) {
 	if m.opt.Now().UnixMilli()-l.Used > (24 * time.Hour).Milliseconds() {
-		if err := store.UseLink(ctx, q, id, m.opt.Now()); err != nil {
+		if err := store.UseLink(ctx, m.opt.Store.Q(), l.ID, m.opt.Now()); err != nil {
 			m.log.Warn("could not note the use of a link", "error", err)
 		}
 	}
-	return out, nil
 }
 
 // --- changing it -----------------------------------------------------------------
@@ -597,23 +614,40 @@ func (m *Manager) PageSharingOf(ctx context.Context, h *Handle, pageID string, p
 			out.OrgName = ref.Name
 		}
 	}
-	l, err := store.PageLink(ctx, q, h.Info.ID, pageID)
+	l, key, err := m.linkOf(ctx, q, h.Info.ID, pageID, withKey)
 	if errors.Is(err, store.ErrNotFound) {
 		return out, nil
 	}
 	if err != nil {
 		return PageSharing{}, err
 	}
-	out.Link = &l
-	if withKey {
-		key, err := m.opt.Secrets.Open(l.SpaceID, linkPurpose+l.ID, l.KeySealed)
-		if err != nil {
-			m.log.Warn("the key of a link cannot be shown: the server's secret key is not the one it was sealed with", "space", l.SpaceID)
-		}
-		out.LinkKey = string(key)
-	}
+	out.Link, out.LinkKey = &l, key
 	out.Opened, err = store.CountOpeners(ctx, q, l.SpaceID, pageID, l.ID, MaxOpenersCounted)
 	return out, err
+}
+
+// linkOf is the link of a page, or of the whole space (page ""), with its key when
+// asked for; store.ErrNotFound for none.
+func (m *Manager) linkOf(ctx context.Context, q store.Q, spaceID, pageID string, withKey bool) (l store.ShareLink, key string, err error) {
+	l, err = store.PageLink(ctx, q, spaceID, pageID)
+	if err != nil || !withKey {
+		return l, "", err
+	}
+	raw, err := m.opt.Secrets.Open(l.SpaceID, linkPurpose+l.ID, l.KeySealed)
+	if err != nil {
+		m.log.Warn("the key of a link cannot be shown: the server's secret key is not the one it was sealed with", "space", l.SpaceID)
+	}
+	return l, string(raw), nil
+}
+
+// linkChanged is called after the commit of a change of the link of a page, or of
+// the whole space (page "").
+func (m *Manager) linkChanged(ctx context.Context, spaceID, pageID string) {
+	if pageID == "" {
+		m.refreshOpen(ctx, spaceID)
+		return
+	}
+	m.PageSharingChanged(spaceID)
 }
 
 // PageOpen is a page's general access: who, and whether they may edit it.
@@ -746,7 +780,7 @@ func (m *Manager) UndoPageSharing(ctx context.Context, h *Handle, c PageChange, 
 	return err
 }
 
-// RenewPageLink replaces the link of a page: the old one, and who came by it, is
+// RenewPageLink replaces the link of a page, or of the whole space (page ""): the old one, and who came by it, is
 // out. It keeps an end that is still to come. ErrTakeover for an administrator
 // who is not a member; store.ErrNotFound for a page without a link.
 func (m *Manager) RenewPageLink(ctx context.Context, actorID string, h *Handle, pageID string) (old, now string, err error) {
@@ -777,11 +811,11 @@ func (m *Manager) RenewPageLink(ctx context.Context, actorID string, h *Handle, 
 	if err != nil {
 		return "", "", err
 	}
-	m.PageSharingChanged(h.Info.ID)
+	m.linkChanged(ctx, h.Info.ID, pageID)
 	return old, link.ID, nil
 }
 
-// SetPageLinkEnds sets when a page's link ends (0: never). An administrator who
+// SetPageLinkEnds sets when the link of a page, or of the whole space (page ""), ends (0: never). An administrator who
 // is not a member can only bring it forward (ErrTakeover).
 func (m *Manager) SetPageLinkEnds(ctx context.Context, h *Handle, pageID string, ends int64) (id string, changed bool, err error) {
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
@@ -805,11 +839,12 @@ func (m *Manager) SetPageLinkEnds(ctx context.Context, h *Handle, pageID string,
 	if err != nil {
 		return "", false, err
 	}
-	m.PageSharingChanged(h.Info.ID)
+	m.linkChanged(ctx, h.Info.ID, pageID)
 	return id, changed, nil
 }
 
-// BlockPageOpener keeps a person who opened the page by a link from its links,
+// BlockPageOpener keeps a person who opened the page, or the whole space (page
+// ""), by a link from its links,
 // or lets them in again (not by an administrator who is not a member). It
 // reports whether that changed anything; ErrUserNotFound for a person who is not
 // in the page's list.
@@ -818,7 +853,11 @@ func (m *Manager) BlockPageOpener(ctx context.Context, h *Handle, pageID, userID
 		return false, ErrTakeover
 	}
 	changed, err := store.BlockOpener(ctx, m.opt.Store.Q(), h.Info.ID, pageID, userID, on)
-	m.pages.dropUser(userID)
+	if pageID == "" {
+		m.dropUser(userID)
+	} else {
+		m.pages.dropUser(userID)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		if !on {
 			return false, nil

@@ -70,8 +70,8 @@ const (
 	PublishingSite        = "publishing.site"
 	PublishingGithubPages = "publishing.githubPages"
 
-	// SharingMaxOpen is the widest step a page may be opened to (for a space every
-	// value but members is the same), SharingMaxEdit who may be given
+	// SharingMaxOpen is the widest step a page may be opened to (a space goes to
+	// signedIn at most), SharingMaxEdit who may be given
 	// more than reading (in a space and on a page), and SharingSpaceDefault what a space of an organisation is open to
 	// when it is made (Core's docs/api.md, "Sharing"). See sharing.go.
 	SharingMaxOpen      = "sharing.maxOpen"

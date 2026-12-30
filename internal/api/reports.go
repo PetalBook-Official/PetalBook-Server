@@ -404,14 +404,18 @@ func (s *server) publicTarget(c *call, kind, addr string) (*reported, error) {
 // reportable checks the caller reads the space by their own membership (an administrator's view is none), and that
 // the gate of its organisation is open to them; it answers what a space route answers when it is not.
 func (s *server) reportable(c *call, spaceID string) (*spaces.Handle, error) {
-	m, err := s.spaces.OpenMembership(c.r.Context(), c.user(), spaceID)
+	ctx := c.r.Context()
+	if s.countsLink(c) {
+		ctx = spaces.WithLink(ctx)
+	}
+	m, err := s.spaces.OpenMembership(ctx, c.user(), spaceID)
 	if err != nil {
 		return nil, err
 	}
 	if !m.Info.Perms.Has(perm.Read) || m.Info.Disabled {
 		return nil, errReportTarget
 	}
-	if !s.enter(c, m.Info.TenantID) {
+	if !m.Info.LinkOnly && !s.enter(c, m.Info.TenantID) {
 		return nil, errAnswered
 	}
 	return m, nil
@@ -432,7 +436,11 @@ func (s *server) spaceTarget(c *call, req *reportTargetReq) (*reported, error) {
 	if m.Info.Personal {
 		return nil, personalRefused(c)
 	}
-	h, err := s.spaces.OpenMember(ctx, c.user(), m.Info.ID)
+	open := ctx
+	if m.Info.ViaLink {
+		open = spaces.WithLink(ctx)
+	}
+	h, err := s.spaces.OpenMember(open, c.user(), m.Info.ID)
 	if err != nil {
 		return nil, err
 	}

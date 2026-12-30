@@ -53,7 +53,7 @@ func GetPageStanding(ctx context.Context, q Q, spaceID, pageID string) (PageStan
 		LEFT JOIN page_sharing p ON p.space_id = s.id AND p.page_id = ?
 		LEFT JOIN share_links l ON l.space_id = s.id AND l.page_id = ?
 		WHERE s.id = ?`, pageID, pageID, pageID, pageID, spaceID).Scan(&out.TenantID, &out.Personal, &down, &out.Kept, &out.Gone, &out.Title, &out.OpenTo, &out.LinkID, &out.KeyHash, &out.Ends, &role, &out.Named, &out.Invited)
-	out.TakenDown, out.Edit = down > 0, role == OrgRoleEditor
+	out.TakenDown, out.Edit = down > 0, role == OpenRoleEditor
 	return out, mapNoRows(err)
 }
 

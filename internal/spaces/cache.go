@@ -12,6 +12,7 @@ import (
 
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -135,6 +136,8 @@ type userCells struct {
 	// changed once stored.
 	orgs  []orgStanding
 	added []string
+	// opened are the whole spaces the person opened by a link, by id (spacelink.go).
+	opened []store.SpaceOpening
 	// suspended are the organisations the person is suspended in, and shut the spaces
 	// there that they, or a group of theirs, are members of.
 	suspended, shut []string
@@ -142,7 +145,7 @@ type userCells struct {
 }
 
 // size is what the entry counts in the cache's bound.
-func (u *userCells) size() int { return len(u.cells) + len(u.orgs) + len(u.added) }
+func (u *userCells) size() int { return len(u.cells) + len(u.orgs) + len(u.added) + len(u.opened) }
 
 // accessCache is guarded by Manager.mu.
 type accessCache struct {
@@ -246,7 +249,7 @@ func (m *Manager) cellsOf(ctx context.Context, userID string) ([]spaceCell, erro
 
 // userOf returns what is kept of a person, from the cache or, on a miss, from
 // three queries: the one that reads their direct memberships and their groups'
-// together, their organisations, and the open spaces they added.
+// together, their organisations, and the open spaces they added or opened by a link.
 func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error) {
 	m.mu.Lock()
 	if u := m.cache.get(userID); u != nil {
@@ -264,13 +267,12 @@ func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error)
 	if err != nil {
 		return nil, err
 	}
-	var added []string
-	if len(orgs) > 0 {
-		if added, err = store.UserAddedSpaces(ctx, m.opt.Store.Q(), userID); err != nil {
-			return nil, err
-		}
-		slices.Sort(added)
+	added, opened, err := store.UserOwnSpaces(ctx, m.opt.Store.Q(), userID)
+	if err != nil {
+		return nil, err
 	}
+	slices.Sort(added)
+	slices.SortFunc(opened, func(a, b store.SpaceOpening) int { return strings.Compare(a.SpaceID, b.SpaceID) })
 	// Whether the organisation of each custom role held has the feature custom roles: asked before the lock is
 	// taken (the settings may be read from the database), once for each organisation.
 	var gates map[string]bool
@@ -397,7 +399,7 @@ func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error)
 		}
 	}
 	sort.Slice(cells, func(i, j int) bool { return cells[i].id < cells[j].id })
-	u := &userCells{user: userID, cells: cells, orgs: orgs, added: added, suspended: suspended, shut: shut}
+	u := &userCells{user: userID, cells: cells, orgs: orgs, added: added, opened: opened, suspended: suspended, shut: shut}
 	if cur {
 		m.cache.put(u)
 	}
@@ -441,7 +443,8 @@ func (m *Manager) spaceChanged(id string) {
 }
 
 // infoOf returns the caller's view of a space: the cell and what the space
-// gives its organisation, with the name table.
+// gives its organisation, with the name table, and under WithLink what its link
+// gives them.
 func (m *Manager) infoOf(ctx context.Context, userID, spaceID string) (Info, bool, error) {
 	u, err := m.userOf(ctx, userID)
 	if err != nil {
@@ -452,7 +455,11 @@ func (m *Manager) infoOf(ctx context.Context, userID, spaceID string) (Info, boo
 
 func (m *Manager) infoFor(ctx context.Context, u *userCells, spaceID string) (Info, bool, error) {
 	ps, member, viaOrg, err := m.effective(ctx, u, spaceID)
-	if err != nil || !member && !viaOrg {
+	if err != nil {
+		return Info{}, false, err
+	}
+	linked, err := m.linkedIn(ctx, u, spaceID)
+	if err != nil || !member && !viaOrg && linked == 0 {
 		return Info{}, false, err
 	}
 	mt, err := m.metaFor(ctx, spaceID)
@@ -463,13 +470,14 @@ func (m *Manager) infoFor(ctx context.Context, u *userCells, spaceID string) (In
 	if member {
 		cl, _ := findCell(u.cells, spaceID)
 		in = m.cellInfo(cl, mt)
-		in.Perms = ps
+		in.Perms = ps | linked
 	} else {
-		in = Info{ID: mt.id, Name: mt.name, Perms: ps, Personal: mt.personal, Inbox: mt.inbox, TenantID: mt.tenant, orgOnly: true}
-		in.Role = perm.RoleFor(ps)
+		in = Info{ID: mt.id, Name: mt.name, Perms: ps | linked, Personal: mt.personal, Inbox: mt.inbox, TenantID: mt.tenant, orgOnly: viaOrg, LinkOnly: !viaOrg}
+		in.Role = perm.RoleFor(in.Perms)
 		_, in.Added = slices.BinarySearch(u.added, spaceID)
 	}
 	in.ViaOrg = viaOrg
+	in.ViaLink, in.LinkWrite = linked != 0, linked.Has(perm.Write) && !ps.Has(perm.Write)
 	if in.OpenTo, err = m.openTo(ctx, mt); err != nil {
 		return Info{}, false, err
 	}
@@ -483,7 +491,11 @@ func (m *Manager) permsOf(ctx context.Context, userID, spaceID string) (perm.Set
 		return 0, false, err
 	}
 	ps, member, viaOrg, err := m.effective(ctx, u, spaceID)
-	return ps, member || viaOrg, err
+	if err != nil {
+		return 0, false, err
+	}
+	linked, err := m.linkedIn(ctx, u, spaceID)
+	return ps | linked, member || viaOrg || linked != 0, err
 }
 
 // sortedInfos builds the list shown to a person: the personal space first,
@@ -554,5 +566,5 @@ func (m *Manager) SuspendedFrom(ctx context.Context, userID, spaceID string) (te
 	}
 	// Or it is open to everybody of the organisation.
 	open, err := m.openTo(ctx, mt)
-	return mt.tenant, open != "" && err == nil, err
+	return mt.tenant, open != settings.AccessNone && err == nil, err
 }

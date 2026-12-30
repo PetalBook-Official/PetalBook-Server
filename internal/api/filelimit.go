@@ -70,7 +70,11 @@ func (s *server) fileLimit(c *call) int64 {
 	if c.p != nil {
 		u = &c.p.User
 	}
-	return s.fileLimitFor(c.r.Context(), c.tenant(), u)
+	limit := s.fileLimitFor(c.r.Context(), c.tenant(), u)
+	if c.sp != nil && c.sp.Info.LinkWrite {
+		limit = min(limit, s.fileLimitFor(c.r.Context(), c.sp.Info.TenantID, nil)) // as in pageFileLimit
+	}
+	return limit
 }
 
 // checkSize refuses a file of size bytes over the caller's limit, answering

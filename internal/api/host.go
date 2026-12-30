@@ -53,7 +53,7 @@ func (s *server) localCall(c *call) *localapi.Call {
 	}
 	if sp := c.sp; sp != nil {
 		lc.Space = &localapi.Opened{Space: sp.Space, ID: sp.Info.ID, Name: sp.Info.Name, Inbox: sp.Info.Inbox, Tenant: sp.Info.TenantID,
-			CanManage: sp.Info.Perms.Has(perm.Manage), ViaAdmin: sp.Info.ViaAdmin && !sp.Info.ViaOrg, IndexOnly: sp.IndexOnly}
+			CanManage: sp.Info.Perms.Has(perm.Manage), ViaAdmin: sp.Info.ViaAdmin && !sp.Info.ViaOrg && !sp.Info.ViaLink, IndexOnly: sp.IndexOnly}
 	}
 	return lc
 }
@@ -92,6 +92,11 @@ func (h serverHost) Room(c *localapi.Call, extra int64) error {
 			return err
 		}
 		if err := h.s.mayAdd(sc.r.Context(), *sc.pageEdit, sc.user().ID, sc.sp.Info.ID, sc.r.PathValue("id"), extra, true); err != nil {
+			return err
+		}
+	}
+	if sc.sp.Info.LinkWrite && strings.HasSuffix(sc.r.URL.Path, "/assets") {
+		if err := h.s.addByLink(sc, extra); err != nil {
 			return err
 		}
 	}

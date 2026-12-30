@@ -266,6 +266,7 @@ var isolationRoutes = map[string]isoEntry{
 	"POST /api/shared/{space}/{id}/accept":         {kind: isoExempt, reason: "an invitation of an address the caller holds: pagepeople_test.go"},
 	"DELETE /api/shared/{space}/{id}/accept":       {kind: isoExempt, reason: "an invitation of an address the caller holds: pagepeople_test.go"},
 	"DELETE /api/shared/{space}/{id}/me":           {kind: isoExempt, reason: "the caller's own row: pagesharing_test.go"},
+	"DELETE /api/shared/{space}/me":                {kind: isoExempt, reason: "the caller's own row: spacelink_test.go"},
 	// The drop area: every route reads or writes the caller's own rows (user_id of the session), takes no person or organisation, and does not act in one.
 	"GET /api/drop":                         {kind: isoExempt, reason: "lists the caller's own items only: drop_test.go"},
 	"POST /api/drop":                        {kind: isoExempt, reason: "makes an item of the caller: drop_test.go"},
