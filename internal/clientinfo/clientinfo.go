@@ -67,6 +67,17 @@ func FromHeader(h http.Header) Client {
 	return c
 }
 
+// ClaimsApp is the platform of the app a request says it comes from, "" for none:
+// also when the rest of what it says is malformed, and Parse knows nothing of it.
+func ClaimsApp(h http.Header) string {
+	platform, _, _ := strings.Cut(h.Get(Header), "/")
+	switch platform {
+	case "desktop", "ios", "android":
+		return platform
+	}
+	return ""
+}
+
 // Parse reads the values of the header: exactly one, well formed, or nothing.
 // The parts of the list come in any order, each at most once; parts that are
 // not known are ignored; a version "unknown" reads as "".

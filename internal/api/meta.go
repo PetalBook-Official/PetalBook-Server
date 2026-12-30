@@ -12,7 +12,8 @@ import (
 )
 
 // meta is GET /api/meta: what the shared handler answers, with the address
-// people reach the server at (publicUrl, when there is one) added and the build
+// people reach the server at (publicUrl, when there is one) and the lowest version of
+// each app (clients, for those that have one) added, and the build
 // version left out unless the caller may read the server's status (a site
 // administrator, as for GET /api/admin/status). A version tells an attacker
 // which known bugs apply, so a visitor who is not signed in and every other
@@ -21,7 +22,8 @@ import (
 func (s *server) meta(c *call) {
 	full := s.auth == nil || (c.p != nil && c.p.Access.Can(authz.SiteStatusRead, ""))
 	public := s.publicURL(c.r.Context())
-	if full && public == "" {
+	lowest := s.lowestVersions(c.r)
+	if full && public == "" && lowest == nil {
 		s.shared.Meta(s.localCall(c))
 		return
 	}
@@ -40,6 +42,9 @@ func (s *server) meta(c *call) {
 	}
 	if err == nil && public != "" {
 		body, err = metaWithPublicURL(body, public)
+	}
+	if err == nil && lowest != nil {
+		body, err = metaWithClients(body, lowest)
 	}
 	if err != nil {
 		// Fail closed: an answer that cannot be read could carry the version.
