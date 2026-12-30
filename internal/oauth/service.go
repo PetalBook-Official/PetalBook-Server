@@ -149,8 +149,10 @@ type Service struct {
 	// Of the sign-ins of apps (app.go).
 	apps         map[string]*appEntry // guarded by gmu
 	appRefreshes *ratelimit.Bucket    // per device
-	revokes      *ratelimit.Bucket    // per address
-	onAppEnded   atomic.Pointer[func(AppEnded)]
+	// grantRefreshes is per grant, tokenReads per refresh token (refreshToken.reads).
+	grantRefreshes, tokenReads *ratelimit.Bucket
+	revokes                    *ratelimit.Bucket // per address
+	onAppEnded                 atomic.Pointer[func(AppEnded)]
 }
 
 // GrantCreated is what is told of a grant when it is made, at the exchange of
@@ -196,6 +198,8 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		pending: map[string]*pendingAuth{}, pendingOf: map[string]int{}, codes: map[string]*authCode{}, used: map[string]*usedCode{}, replay: map[string]replayEntry{},
 		grants: map[string]*grantEntry{}, gone: map[string]time.Time{}, verified: map[[32]byte]verifiedToken{}, apps: map[string]*appEntry{},
 		appRefreshes: ratelimit.NewBucket(maxCached, appRefreshPerMinute, appRefreshPerMinute, cfg.Now), revokes: ratelimit.NewBucket(maxCached, revokePerMinute, revokePerMinute, cfg.Now)}
+	s.tokenReads = ratelimit.NewBucket(maxCached, tokenReadsPerMinute, tokenReadsPerMinute, func() time.Time { return s.now() })
+	s.grantRefreshes = ratelimit.NewBucket(maxCached, grantRefreshPerMinute, grantRefreshPerMinute, func() time.Time { return s.now() })
 	if s.genKey, err = genKeyFrom(key); err != nil {
 		return nil, err
 	}
@@ -366,6 +370,9 @@ func (s *Service) genTag(gid string, gen int64) string {
 func (s *Service) tagOK(t refreshToken) bool {
 	return hmac.Equal([]byte(t.tag), []byte(s.genTag(t.gid, t.gen)))
 }
+
+// reads is the key a refresh token is looked up under (tokenReads).
+func (t refreshToken) reads() string { return t.gid + "." + strconv.FormatInt(t.gen, 10) }
 
 func splitRefresh(raw string) (t refreshToken, ok bool) {
 	raw, ok = strings.CutPrefix(raw, RefreshPrefix)

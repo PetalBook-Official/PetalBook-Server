@@ -444,6 +444,9 @@ func addToolWith[In any](t *mcpTools, name, desc string, write bool, hints toolH
 			return t.errorResult(mcpErr("internal", "the request has no credential")), nil, nil
 		}
 		c := &mcpCall{t: t, s: t.s, ctx: space.ContextWithMaxFile(space.ContextWithVia(ctx, space.ViaMCP), t.s.fileLimitFor(ctx, boundTenant(p), &p.User)), p: p, req: req}
+		if e := t.s.toolCost(name, p); e != nil {
+			return t.errorResult(e), nil, nil
+		}
 		out, err := fn(c, in)
 		if err != nil {
 			return t.errorResult(t.s.toolError(err)), nil, nil
