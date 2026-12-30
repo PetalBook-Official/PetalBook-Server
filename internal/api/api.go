@@ -857,7 +857,11 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var lle *linkLimitError
 	var word *moderation.Refused
 	var stay *spaces.AttachmentsStayError
+	var notHere *spaces.AttachmentsNotAllowedError
 	switch {
+	case errors.As(err, &notHere):
+		body := map[string]any{"error": notHere.Code(), "message": notHere.Error(), "spaces": notHere.Spaces}
+		writeJSON(w, http.StatusConflict, attachmentsPlan(body, notHere.TenantAttachments))
 	case errors.As(err, &stay):
 		writeJSON(w, http.StatusConflict, attachmentsStayBody{errorBody{Error: "attachments_stay", Message: "The space has attachments on the server, and they would stay there: send the request again with \"attachments\": \"stay\" to go on."}, stay.Files, stay.Bytes})
 	case errors.As(err, &word):
