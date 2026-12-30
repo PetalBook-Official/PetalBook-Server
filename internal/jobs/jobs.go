@@ -12,8 +12,8 @@
 // Progress is kept in memory, where Get reads it while the job runs, and
 // written at most once a second or every 100 items (the first step, a new step
 // name and real progress at once); that write changes no indexed column, so on
-// PostgreSQL it is a HOT update. The end of a job is always written, tried three
-// times.
+// PostgreSQL it is a HOT update. The end of a job is always written: a database
+// that is away is asked again until it is back (writeEnd).
 //
 // A job may ask to wait (Later): it goes back to the queue with a time it is not
 // started before, and holds no slot meanwhile; one timer wakes the runner for
@@ -279,6 +279,9 @@ const (
 	flushEvery = time.Second
 	flushItems = 100
 	writeTries = 3
+	// An end that is still not written after endRounds rounds of those tries is
+	// written as a plain failure instead.
+	endRounds = 5
 	// A scan or claim that failed is tried again after minBackoff, doubled at
 	// each failure up to maxBackoff, and back to minBackoff after a pass that
 	// worked: nothing else would wake the runner for a job already accepted.
@@ -1262,9 +1265,11 @@ func (r *Runner) run(ctx context.Context, h Handler, j *store.Job, p *Progress) 
 	if waited {
 		from = store.JobQueued
 	}
-	if werr := r.write(&end, end.State, func() error {
-		return store.EndJob(context.Background(), r.opt.Store.Q(), end, from, r.opt.Now())
-	}); werr != nil {
+	plain, werr := r.writeEnd(&end, from)
+	if plain {
+		err = errors.New(end.Error)
+	}
+	if werr != nil {
 		r.log.Error("a job ended and its end could not be recorded; the next start recovers it", "job", j.ID, "kind", j.Kind, "state", end.State, "error", werr)
 	}
 	end.Updated = r.opt.Now()
@@ -1283,9 +1288,9 @@ func (r *Runner) run(ctx context.Context, h Handler, j *store.Job, p *Progress) 
 // wait records that a job waits and lets it go. It reports true when the job
 // was cancelled meanwhile: it is queued, and the caller ends it.
 func (r *Runner) wait(j *store.Job, p *Progress, later Later) (cancelled bool) {
-	if err := r.write(j, store.JobQueued, func() error {
+	if err := r.writeUntil(j, store.JobQueued, func() error {
 		return store.DeferJob(context.Background(), r.opt.Store.Q(), *j, later.At, later.Counted, r.opt.Now())
-	}); err != nil {
+	}, nil); err != nil {
 		r.log.Error("a job's wait could not be recorded; the next start recovers it", "job", j.ID, "kind", j.Kind, "error", err)
 	}
 	r.mu.Lock()
@@ -1333,6 +1338,46 @@ func (r *Runner) write(j *store.Job, state string, f func() error) error {
 	}
 	r.log.Warn("could not record how far a job is", "job", j.ID, "kind", j.Kind, "state", state, "error", err)
 	return err
+}
+
+// writeUntil is write for what must not be lost: while it fails it is tried again after
+// a backoff, for as long as the runner is open (the job would stay running until the next
+// start otherwise). instead, when set, is tried too once endRounds rounds have failed.
+func (r *Runner) writeUntil(j *store.Job, state string, f, instead func() error) error {
+	var wait time.Duration
+	for round := 1; ; round++ {
+		err := r.write(j, state, f)
+		if err == nil || errors.Is(err, store.ErrNotFound) || r.ctx.Err() != nil {
+			return err
+		}
+		if instead != nil && round >= endRounds && instead() == nil {
+			return nil
+		}
+		wait = backoffAfter(wait)
+		select {
+		case <-r.opt.After(wait):
+		case <-r.ctx.Done(): // once more, and that is all
+		}
+	}
+}
+
+// writeEnd writes the end of a job (writeUntil). One that the database does not take,
+// though it takes a plain failure, is that failure from then on: end says so, and plain.
+func (r *Runner) writeEnd(end *store.Job, from string) (plain bool, err error) {
+	put := func(j *store.Job) func() error {
+		return func() error { return store.EndJob(context.Background(), r.opt.Store.Q(), *j, from, r.opt.Now()) }
+	}
+	err = r.writeUntil(end, end.State, put(end), func() error {
+		failed := *end
+		failed.State, failed.Error, failed.Failed, failed.Result = store.JobFailed, "an internal error stopped the job", nil, nil
+		if err := r.write(&failed, failed.State, put(&failed)); err != nil {
+			return err
+		}
+		r.log.Error("the end of a job could not be recorded; it ended failed instead", "job", end.ID, "kind", end.Kind, "state", end.State)
+		*end, plain = failed, true
+		return nil
+	})
+	return plain, err
 }
 
 // Progress is how far a running job is. Its methods are safe to call from the
