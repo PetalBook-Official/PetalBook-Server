@@ -207,6 +207,23 @@ func TestTheRefreshOfAnApp(t *testing.T) {
 		a.clock.Advance(2 * time.Minute)
 		p.renew(t)
 
+		// Tokens nobody made, from the address of the app, do not turn its own away.
+		for range 12 {
+			p.refreshWith("pbr_x")
+		}
+		p.refreshWith("pbr_x").want(t, 429, "temporarily_unavailable")
+		p.renew(t)
+		a.clock.Advance(2 * time.Minute)
+
+		// One token is looked up sixty times a minute, whatever comes of it, and the device goes on.
+		cut := strings.LastIndex(p.refresh, ".")
+		for range 60 {
+			p.refreshWith(p.refresh[:cut] + ".wrong")
+		}
+		p.refreshWith(p.refresh[:cut]+".wrong").want(t, 429, "temporarily_unavailable")
+		a.clock.Advance(2 * time.Minute)
+		p.renew(t)
+
 		// Guesses change nothing, and are told nothing.
 		i := strings.LastIndex(p.refresh, ".")
 		for _, tok := range []string{"pbr_x", p.refresh[:i] + ".wrong", "pbr_nothing.0.x.y", ""} {

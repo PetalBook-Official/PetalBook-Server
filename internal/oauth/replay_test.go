@@ -114,13 +114,14 @@ func TestRacingExchangesOfOneCodeGiveAtMostOneGrant(t *testing.T) {
 	})
 }
 
-// rotate refreshes tok n times, a second apart on the clock now points to,
+// rotate refreshes tok n times, ten seconds apart on the clock now points to
+// (a grant is refreshed ten times a minute at most),
 // and returns every token it was given, the first one included.
 func rotate(t *testing.T, s *Service, now *time.Time, tok string, n int) []string {
 	t.Helper()
 	all := []string{tok}
 	for i := 0; i < n; i++ {
-		*now = now.Add(time.Second)
+		*now = now.Add(10 * time.Second)
 		rec := doRefresh(s, all[len(all)-1])
 		if rec.Code != http.StatusOK {
 			t.Fatalf("refresh %d: %d %s", i, rec.Code, rec.Body)
