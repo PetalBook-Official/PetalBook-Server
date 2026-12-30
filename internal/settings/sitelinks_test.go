@@ -2,6 +2,7 @@ package settings_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -67,5 +68,44 @@ func TestTheSitesLinksAreCachedWithTheSettings(t *testing.T) {
 		}
 		read(s) // no query: a closed database would fail it
 		read(other)
+	})
+}
+
+// A list stored before the apps' link was built in gets it when it is read, after the content rules, without an
+// address; reading it writes nothing and the next change is made to it.
+func TestAStoredListWithoutTheAppsLink(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		s := setup(t, st)
+		old := `{"rev":7,"links":[` +
+			`{"id":"help","kind":"help","names":{"zh-CN":"","en-US":""},"icon":"","url":"https://help.example/","on":true,"places":{"menu":"label"}},` +
+			`{"id":"rules","kind":"rules","names":{"zh-CN":"","en-US":""},"icon":"","url":"","on":true,"places":{}},` +
+			`{"id":"01OWN","kind":"own","names":{"zh-CN":"","en-US":"A"},"icon":"","url":"https://a.example/","on":true,"places":{"menu":"label"}}]}`
+		if ok, err := store.InsertSiteRecord(ctx, st.Q(), "links", old, time.Now()); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		cur, err := s.Links(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := []string{}
+		for _, l := range cur.Links {
+			ids = append(ids, l.ID)
+		}
+		if cur.Rev != 7 || !slices.Equal(ids, []string{"help", "rules", "apps", "01OWN"}) || cur.Links[2].URL != "" {
+			t.Fatal(cur)
+		}
+		if got, err := s.PublicLinks(ctx, false); err != nil || len(got) != 2 {
+			t.Fatal(got, err)
+		}
+		if _, now, err := s.ChangeLinks(ctx, 7, cur.Links); err != nil || now.Rev != 7 {
+			t.Fatal(now.Rev, err)
+		}
+		cur.Links[2].URL = "https://example.test/download/"
+		if _, now, err := s.ChangeLinks(ctx, 7, cur.Links); err != nil || now.Rev != 8 {
+			t.Fatal(now.Rev, err)
+		}
+		if got, err := s.PublicLinks(ctx, false); err != nil || len(got) != 3 || got[2].ID != "apps" {
+			t.Fatal(got, err)
+		}
 	})
 }
