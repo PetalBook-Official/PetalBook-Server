@@ -96,7 +96,10 @@ func TestOwnerHelper(t *testing.T) {
 // A backup that root makes before the first delete leaves a lock the server can take.
 func TestALockRootTookFirst(t *testing.T) {
 	t.Parallel()
-	if err := exec.Command("unshare", "-r", "--map-auto", "true").Run(); err != nil {
+	// (Some systems, those of GitHub's checks among them, make the namespace and give no rights in it.)
+	probe := exec.Command("unshare", "-r", "--map-auto", "sh", "-c", "chown 7:7 . && chown 0:0 .")
+	probe.Dir = t.TempDir()
+	if err := probe.Run(); err != nil {
 		t.Skip("needs a user namespace with several users: ", err)
 	}
 	dir := t.TempDir()
