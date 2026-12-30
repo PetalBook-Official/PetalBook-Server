@@ -11,6 +11,7 @@ import (
 
 	"petalbook.app/core/engine/filetypes"
 	"petalbook.app/core/engine/locale"
+	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/store"
 )
 
@@ -228,6 +229,8 @@ const (
 	AppsPlatforms = "apps.platforms"
 	AppsIdleDays  = "apps.idleDays"
 	AppsMaxDays   = "apps.maxDays"
+	// AppsMinVersion and a platform is the lowest version of that app the server talks to ("": any).
+	AppsMinVersion = "apps.minVersion."
 	// FeedbackPublicURL is the address of the project's public discussion site,
 	// which the feedback dialog offers for ideas and votes ("" for none).
 	FeedbackPublicURL = "feedback.publicUrl"
@@ -408,9 +411,9 @@ const (
 	ConnectionsUseSiteApps = "connections.useSiteApps"
 
 	// StoragePartialUnsupported is what happens when a space is connected to a
-	// remote that cannot sync partially: "allow" clones it in full, "refuse"
-	// answers 409 partial_unsupported. Site and tenant; refuse is the
-	// stricter. Reserved: nothing reads it yet.
+	// remote that cannot sync partially: "refuse" (the default) answers 409
+	// partial_unsupported, "allow" clones it in full. Site and tenant; refuse
+	// is the stricter.
 	StoragePartialUnsupported = "storage.partial.unsupported"
 
 	// The outgoing calls made for tenants' own configuration (docs/api.md,
@@ -634,6 +637,9 @@ func baseDefinitions() []*Def {
 		{Key: AppsPlatforms, Kind: List, Layers: []Layer{Site, Tenant}, Default: []string{"*"}, Lower: Lower{Mode: Allow}, Check: checkPlatforms, Strict: StrictSubset},
 		{Key: AppsIdleDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(90), Min: 1, Max: 90, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: AppsMaxDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: nil, Min: 1, Max: 3650, Nullable: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: AppsMinVersion + "desktop", Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkAppVersion, ServerWide: appVersionWhy},
+		{Key: AppsMinVersion + "ios", Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkAppVersion, ServerWide: appVersionWhy},
+		{Key: AppsMinVersion + "android", Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkAppVersion, ServerWide: appVersionWhy},
 		{Key: CaptchaProvider, Kind: Choice, Layers: []Layer{Site}, Default: "image", Choices: []string{"image", "turnstile", "recaptcha", "hcaptcha"}, Lower: Lower{Mode: Allow}, ServerWide: signinWhy},
 		// Validated and made whole by internal/auth (see its BindSettings).
 		// A tenant holds the forms the request is scoped to a tenant for (login,
@@ -681,7 +687,7 @@ func baseDefinitions() []*Def {
 		{Key: MailUseSite, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: DailyUseSiteAPIs, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: ConnectionsUseSiteApps, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
-		{Key: StoragePartialUnsupported, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "allow", Choices: []string{"allow", "refuse"}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
+		{Key: StoragePartialUnsupported, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "refuse", Choices: []string{"allow", "refuse"}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
 
 		// The outgoing calls made for tenants' configuration (reserved).
 		{Key: OutboundPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(600), Min: 1, Max: 1 << 30, Lower: Lower{Mode: Allow},
@@ -813,6 +819,17 @@ func checkPlatforms(v any) (any, error) {
 		}
 	}
 	return out, nil
+}
+
+const appVersionWhy = "the oldest app the server still understands is the same for all its organizations"
+
+// checkAppVersion is a version an app can say it has, or "".
+func checkAppVersion(v any) (any, error) {
+	s := strings.TrimSpace(v.(string))
+	if _, ok := clientinfo.ParseVersion(s); s != "" && !ok {
+		return nil, bad("%q is not a version such as 1.2.0", s)
+	}
+	return s, nil
 }
 
 // checkTypes is the list of attachments.types.
