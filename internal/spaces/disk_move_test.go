@@ -531,7 +531,7 @@ func TestAFileTheHostRefusesEndsADiskMove(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.connect(f.request())
-		f.failed(codeFileTooLarge)
+		f.failed(codeAttachmentTooLarge)
 		f.stays()
 		f.restart()
 		f.stays()
@@ -650,7 +650,7 @@ func TestADisconnectedSpaceKeepsItsAttachmentsOnTheDisk(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.connect(f.request())
-		f.failed(codeFileTooLarge)
+		f.failed(codeAttachmentTooLarge)
 		if err := f.m.Disconnect(ctx, f.h); err != nil {
 			t.Fatal(err)
 		}

@@ -63,8 +63,8 @@ const (
 
 // The codes only a move from the disk ends with.
 const (
-	codeAttachmentMissing = "attachment_missing"
-	codeFileTooLarge      = "file_too_large"
+	codeAttachmentMissing  = "attachment_missing"
+	codeAttachmentTooLarge = "attachment_too_large"
 )
 
 // errDiskChanged: the space's files are not those that were compared.
@@ -395,7 +395,7 @@ func (d *diskMove) push(ctx context.Context, files []store.Attachment) (int, err
 		case errors.Is(err, assetrepo.ErrNameTaken):
 			return 0, errDiskChanged // somebody pushed: looked at again
 		case tooLarge(err) || refusedLarge(err):
-			return 0, said(codeFileTooLarge, err, "The attachment repository refused a file for its size; the largest one sent was %s (%d MB). The attachments stay on the server.", todo[largest].Path, todo[largest].Bytes/1_000_000)
+			return 0, said(codeAttachmentTooLarge, err, "The attachment repository refused a file for its size; the largest one sent was %s (%d MB). The attachments stay on the server.", todo[largest].Path, todo[largest].Bytes/1_000_000)
 		case err != nil:
 			return 0, err
 		}
