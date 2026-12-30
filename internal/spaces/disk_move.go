@@ -167,7 +167,7 @@ func (m *Manager) startPendingIn(ctx context.Context, id, byID, byName string, a
 			return err // under way, or ended: a person starts it again
 		}
 		m.at("move-pending")
-		return m.startDiskMove(ctx, row, byID, byName, ExemptFromCooldown)
+		return m.startDiskMove(ctx, row, byID, byName, ExemptFromCooldown, followsStorage)
 	}()
 	if err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrNotFound) {
 		return // started, not to be started, or the space is gone

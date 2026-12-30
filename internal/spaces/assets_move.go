@@ -81,6 +81,9 @@ type assetMoveParams struct {
 	// Landing: the move before this one ended with its switch sent and no answer
 	// seen (attachmentsCheckpoint).
 	Landing bool `json:"landing,omitempty"`
+	// Follows: the attachments of a space that was given a repository go after it. It is
+	// the rest of that, so who could do that may see it to its end.
+	Follows bool `json:"follows,omitempty"`
 }
 
 // assetMoveParamsOf are the params of a new move; via is ViaBucket or "".
@@ -89,7 +92,8 @@ func (m *Manager) assetMoveParamsOf(ctx context.Context, direction, via string, 
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(assetMoveParams{Direction: direction, Via: via, Exempt: slices.Contains(opts, ExemptFromCooldown), CooldownHours: hours, Landing: landing})
+	return json.Marshal(assetMoveParams{Direction: direction, Via: via, Exempt: slices.Contains(opts, ExemptFromCooldown), CooldownHours: hours, Landing: landing,
+		Follows: slices.Contains(opts, followsStorage)})
 }
 
 func paramsOf(j *store.Job) (p assetMoveParams) {

@@ -414,6 +414,7 @@ func TestWhoMayMoveASpace(t *testing.T) {
 		if st := f.memB.do("GET", status, nil).want(t, 200, "").body["job"].(map[string]any); st["state"] != "done" {
 			t.Fatalf("the owner follows a move an administrator made: %v", st)
 		}
+		attachmentsFollowed(t, f.memB, sid)
 		if j := moved(t, f.root, f.root, sid, "server"); j["state"] != "done" {
 			t.Fatalf("%v", j)
 		}
