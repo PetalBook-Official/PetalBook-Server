@@ -42,6 +42,12 @@ const (
 	IPDataKey              = "ipdata.key"
 	IPPlacesOnlineSecret   = "ipPlaces.onlineSecret"
 	IPPlacesDatabaseSecret = "ipPlaces.databaseSecret"
+	// The keys of the push services (internal/push): Apple's for the store's and for the
+	// development environment, Google's service account, and the server's own for browsers.
+	PushAPNsKey        = "push.apnsKey"
+	PushAPNsSandboxKey = "push.apnsSandboxKey"
+	PushFCMAccount     = "push.fcmAccount"
+	PushVAPIDKey       = "push.vapidKey"
 )
 
 // MaxBytes is the longest secret (a private key in PEM form is the largest).
@@ -63,6 +69,8 @@ type Spec struct {
 
 const placesRoute = "/api/admin/ip-places"
 
+const pushRoute = "/api/admin/push"
+
 // Known are the secrets that exist. A tenant's own sender and captcha provider are the only secrets a
 // tenant holds yet; its sign-in and App secrets come with their features.
 var Known = []Spec{
@@ -80,6 +88,10 @@ var Known = []Spec{
 	{Name: IPDataKey, Site: true, ManagedBy: placesRoute},
 	{Name: IPPlacesOnlineSecret, Site: true, ManagedBy: placesRoute},
 	{Name: IPPlacesDatabaseSecret, Site: true, ManagedBy: placesRoute},
+	{Name: PushAPNsKey, Site: true, ManagedBy: pushRoute},
+	{Name: PushAPNsSandboxKey, Site: true, ManagedBy: pushRoute},
+	{Name: PushFCMAccount, Site: true, ManagedBy: pushRoute},
+	{Name: PushVAPIDKey, Site: true, ManagedBy: pushRoute},
 }
 
 // GitHubName is the name of one of a GitHub provider's secrets (base is
