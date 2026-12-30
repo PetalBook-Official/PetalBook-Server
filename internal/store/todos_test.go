@@ -56,8 +56,9 @@ func TestTodoCreateChangeDoneAndReopen(t *testing.T) {
 		// A change moves rev on and keeps the sort key in step with the time.
 		next := got
 		next.Title, next.Channels, next.RemindAt, next.NextFire = "renamed", store.TodoChannelApp|store.TodoChannelEmail, todoBase.Add(2*time.Hour), todoBase.Add(2*time.Hour)
+		next.RRule = "DTSTART=2026-12-21T01:00;FREQ=DAILY;INTERVAL=1"
 		saved, err := store.SaveTodo(ctx, st.Q(), got, next)
-		if err != nil || saved.Rev != 2 || saved.Title != "renamed" || !saved.Email() || !saved.NextFire.Equal(next.NextFire) {
+		if err != nil || saved.Rev != 2 || saved.Title != "renamed" || !saved.Email() || !saved.NextFire.Equal(next.NextFire) || saved.RRule != next.RRule {
 			t.Fatalf("%+v %v", saved, err)
 		}
 		// A change made from a revision that is gone is refused.
