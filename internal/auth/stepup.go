@@ -370,7 +370,8 @@ type reverifyTry struct {
 	kind     tryKind
 	ukey     string
 	pkey     string
-	reserved bool
+	reserved bool // the failure of the address
+	tried    bool // and that of the pair (gatePair)
 }
 
 // tryKind is what an attempt to verify again is held to (reverifyTry).
@@ -421,14 +422,23 @@ func (s *Service) beginTry(ctx context.Context, p *Principal, ip string, kind tr
 			}
 		}
 	}
+	if err := s.gatePair(st, t.pkey); err != nil {
+		t.release()
+		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", User: p.User.ID, Username: p.User.Username, IP: ip, Detail: map[string]any{"method": "reverify", "reason": "rate_limited"}}), "rate_limited")
+		return nil, err
+	}
+	t.tried = true
 	return t, nil
 }
 
-// release gives back the address's reservation of a try that was not a failure.
+// release gives back what was reserved for a try that was not a failure.
 func (t *reverifyTry) release() {
 	if t.reserved {
 		t.reserved = false
 		t.s.refundIP(t.ip)
+		if t.tried {
+			t.s.tryPair.Refund(t.pkey)
+		}
 	}
 }
 
@@ -463,6 +473,8 @@ func (t *reverifyTry) ok() {
 		t.s.failUser.Reset(t.ukey)
 		t.s.failTyped.Reset(t.ukey)
 		t.s.failPair.Reset(t.pkey)
+		t.s.tryPair.Reset(t.pkey)
+		t.tried = false
 	}
 	t.release()
 }
@@ -500,6 +512,8 @@ func (s *Service) ReverifyPassword(ctx context.Context, p *Principal, password, 
 	if err != nil {
 		return err
 	}
+	defer s.try("ip:" + ip)()
+	defer s.try(t.pkey)()
 	defer t.release()
 	hash, err := store.GetPasswordHash(ctx, s.st.Q(), p.User.ID)
 	if errors.Is(err, store.ErrNotFound) {

@@ -1459,6 +1459,7 @@ func (s *Service) SetTemporaryPassword(ctx context.Context, actor store.User, ac
 		return err
 	}
 	s.evictUser(u.ID, "")
+	s.forgetFailures(ctx, u)
 	return nil
 }
 

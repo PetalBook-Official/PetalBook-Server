@@ -37,6 +37,11 @@ const (
 
 	appRefreshPerMinute = 10 // of a device
 	revokePerMinute     = 30 // of an address
+	// grantRefreshPerMinute is of a grant: an MCP client asks for a token about once an hour.
+	grantRefreshPerMinute = 10
+	// tokenReadsPerMinute is how often a refresh token (a generation of one sign-in or grant,
+	// so that an old one takes nothing from the live one) is looked up, whatever comes of it: above what a client that asks again needs.
+	tokenReadsPerMinute = 60
 	// appProofIdle: a longer pause between two refreshes is asked against the idle times
 	// of the organizations, which are whole days.
 	appProofIdle = 24 * time.Hour
@@ -217,18 +222,11 @@ func (s *Service) SignInApp(ctx context.Context, d *store.AppDevice, was, sessio
 // one of an MCP client. A sign-in that has ended is refused with whose it was (Of) and
 // what becomes of its copies.
 func (s *Service) AuthenticateApp(ctx context.Context, raw, ip string) (*auth.Principal, error) {
-	if blocked, wait := s.failLimit.Blocked(ip); blocked {
-		return nil, &tokens.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "Too many failed tokens from this address; wait before trying again.",
-			RetryAfter: time.Duration(wait) * time.Second}
-	}
 	now := s.now()
 	v, bad := s.verify(raw, now)
 	switch {
-	case bad != nil && bad.Code != "token_expired":
-		s.failLimit.Fail(ip)
-		return nil, bad
 	case bad != nil:
-		return nil, bad // an app that slept has one, and asks for the next
+		return nil, s.refusedToken(ip, bad)
 	case !v.app:
 		return nil, refuse(http.StatusForbidden, "token_scope", "An OAuth access token of an MCP client can only be used on /mcp.")
 	}
@@ -266,12 +264,11 @@ func (e *appEntry) over(err *tokens.Error, copies string) *tokens.Error {
 // KnownApp is whose sign-in a refresh token is of, for a device that has only that left:
 // the live one, or the one before it. nil for any other.
 func (s *Service) KnownApp(ctx context.Context, raw, ip string) (*auth.Principal, error) {
-	if blocked, wait := s.failLimit.Blocked(ip); blocked {
-		return nil, &tokens.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "Too many failed tokens from this address; wait before trying again.",
-			RetryAfter: time.Duration(wait) * time.Second}
-	}
 	t, ok := splitRefresh(raw)
 	if ok && s.tagOK(t) {
+		if wait, ok := s.tokenReads.Take(t.reads()); !ok {
+			return nil, &tokens.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "Asking too often; wait a moment.", RetryAfter: wait}
+		}
 		d, err := store.GetAppDevice(ctx, s.st.Q(), t.gid)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
@@ -280,7 +277,9 @@ func (s *Service) KnownApp(ctx context.Context, raw, ip string) (*auth.Principal
 			return &auth.Principal{User: store.User{ID: d.UserID}, Grant: auth.AppGrant(d.ID, d.Name, d.Platform, d.RefreshFloor)}, nil
 		}
 	}
-	s.failLimit.Fail(ip)
+	if err := s.refusedToken(ip, refuse(http.StatusUnauthorized, "token_invalid", "This is not a token this server issued.")); err.(*tokens.Error).Code == "rate_limited" {
+		return nil, err
+	}
 	return nil, nil
 }
 
@@ -446,27 +445,33 @@ func (s *Service) refuseApp(w http.ResponseWriter, r *http.Request, d *store.App
 	writeJSON(w, http.StatusBadRequest, body)
 }
 
+// tooOften is the refusal of these endpoints over a limit.
+func tooOften(w http.ResponseWriter, wait time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(max(1, int((wait+time.Second-1)/time.Second))))
+	oauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "too many requests; wait before trying again")
+}
+
 // refreshApp answers the refresh token of an app. It is the refresh of a grant but for
 // this: the token that was replaced last stays good until the one that replaced it is
 // presented. A phone loses answers, and one it never got must not sign it out. Whoever
 // presents a token older than that has a copy of it, and the sign-in ends.
 func (s *Service) refreshApp(w http.ResponseWriter, r *http.Request, platform string) {
 	ctx, ip := r.Context(), s.cfg.ClientIP(r)
-	tooOften := func(wait time.Duration) {
-		w.Header().Set("Retry-After", strconv.Itoa(max(1, int((wait+time.Second-1)/time.Second))))
-		oauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "too many requests; wait before trying again")
-	}
-	if blocked, wait := s.failLimit.Blocked(ip); blocked {
-		tooOften(time.Duration(wait) * time.Second)
-		return
-	}
 	unknown := func() {
+		if blocked, wait := s.failLimit.Blocked(ip); blocked {
+			tooOften(w, time.Duration(wait)*time.Second)
+			return
+		}
 		s.failLimit.Fail(ip)
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is not valid")
 	}
 	t, ok := splitRefresh(r.PostForm.Get("refresh_token"))
 	if !ok || !s.tagOK(t) {
 		unknown()
+		return
+	}
+	if wait, ok := s.tokenReads.Take(t.reads()); !ok {
+		tooOften(w, wait)
 		return
 	}
 	defer s.refreshLocks.lock(t.gid)()
@@ -533,7 +538,7 @@ func (s *Service) refreshApp(w http.ResponseWriter, r *http.Request, platform st
 		return
 	}
 	if wait, ok := s.appRefreshes.Take(d.ID); !ok {
-		tooOften(wait)
+		tooOften(w, wait)
 		return
 	}
 	var gone map[string]store.Proof
@@ -572,7 +577,7 @@ func (s *Service) refreshApp(w http.ResponseWriter, r *http.Request, platform st
 	}
 	if !won {
 		// Another process answered at the same moment: the same token is good again.
-		tooOften(time.Second)
+		tooOften(w, time.Second)
 		return
 	}
 	s.rememberReplay(h, d.ID, body, now.Add(RefreshGrace))

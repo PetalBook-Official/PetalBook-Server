@@ -327,6 +327,8 @@ type server struct {
 	signIns *appAttempts // the sign-ins that apps began (appsignin.go)
 	// credGate holds each API token and OAuth grant to limits.credentialPerMinute (limits.go).
 	credGate *ratelimit.Bucket
+	// costs are the allowances of a person for the routes that cost the most (costly.go).
+	costs costGates
 	// Background work (the bulk jobs) is started with goBg: it runs with bgCtx,
 	// which Close cancels, and Close waits for it on bg.
 	bgCtx    context.Context
@@ -550,6 +552,7 @@ func New(opt Options) *Handler {
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.avatarGate = ratelimit.NewBucket(maxGateKeys, avatarPerMinute, avatarPerWindow, now)
 	s.todoWrites = ratelimit.NewBucket(maxGateKeys, todoWritesPerMinute, todoWritesPerMinute, now)
+	s.costs = newCostGates(now)
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.pingGate = ratelimit.NewBucket(maxGateKeys, pingPerMinute, pingPerMinute, now).OnFull(ratelimit.Overflow)
 	s.device = newDeviceState(now)

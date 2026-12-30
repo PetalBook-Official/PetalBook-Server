@@ -160,7 +160,9 @@ func (s *Service) Now() time.Time { return s.now() }
 // A token in memory costs no query; the owner comes from the user cache, and
 // what the owner may do in a space is the caller's to decide from the grant.
 func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Principal, error) {
-	if blocked, wait := s.limiter.Blocked(ip); blocked {
+	key := sha256.Sum256([]byte(secret))
+	// A token that is in memory was good a moment ago: what others behind the same address send does not turn it away.
+	if blocked, wait := s.limiter.Blocked(ip); blocked && !s.remembers(key) {
 		return nil, &Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "Too many failed tokens from this address; wait before trying again.",
 			RetryAfter: time.Duration(wait) * time.Second}
 	}
@@ -169,7 +171,7 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 		return nil, refuse(http.StatusUnauthorized, "token_invalid", "This is not a token this server issued.")
 	}
 	now := s.now()
-	e, err := s.lookup(ctx, sha256.Sum256([]byte(secret)), now)
+	e, err := s.lookup(ctx, key, now)
 	if err != nil {
 		return nil, err
 	}
@@ -218,6 +220,13 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 	return &auth.Principal{User: *u, Grant: e.grant}, nil
 }
 
+// remembers says whether the token of a hash is in memory, also one that is due to be read again.
+func (s *Service) remembers(key [32]byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.byKey[key] != nil
+}
+
 // lookup finds the entry of a token hash in memory, else reads it once. nil
 // means no such token. The entry returned must not be changed.
 func (s *Service) lookup(ctx context.Context, key [32]byte, now time.Time) (*entry, error) {
@@ -235,13 +244,18 @@ func (s *Service) lookup(ctx context.Context, key [32]byte, now time.Time) (*ent
 			s.mu.Unlock()
 			return &snap, nil
 		}
-		s.dropLocked(e)
+		// It stays until it has been read again (remembers), and is not used before that.
 	}
 	gen := s.gen
 	s.mu.Unlock()
 
 	row, err := store.GetAPITokenByHash(ctx, s.st.Q(), hexOf(key))
 	if errors.Is(err, store.ErrNotFound) {
+		s.mu.Lock()
+		if e := s.byKey[key]; e != nil {
+			s.dropLocked(e)
+		}
+		s.mu.Unlock()
 		end, err := store.GetCredentialEnd(ctx, s.st.Q(), hexOf(key))
 		if err == nil {
 			return &entry{key: key, id: end.Credential, userID: end.UserID, tenant: end.TenantID, grant: auth.NewGrant("token", end.Credential, "", false, nil).BoundTo(end.TenantID),
@@ -272,7 +286,7 @@ func (s *Service) lookup(ctx context.Context, key [32]byte, now time.Time) (*ent
 		expires: row.Expires, revoked: !row.Revoked.IsZero(), reason: row.EndReason, copies: row.EndCopies, loaded: now, persisted: row.LastUsed}
 	s.mu.Lock()
 	if s.gen == gen { // nothing was revoked while we read
-		if len(s.byKey) >= maxCached {
+		if len(s.byKey) >= maxCached && s.byKey[key] == nil {
 			for _, old := range s.byKey {
 				s.dropLocked(old)
 				break
