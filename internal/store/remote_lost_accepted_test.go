@@ -62,7 +62,7 @@ func TestALossOfARemoteTheRequirementDoesNotAcceptKeepsTheSpaceOverdue(t *testin
 			t.Parallel()
 			storetest.Each(t, func(t *testing.T, st *store.Store) {
 				mkUser(t, st, "U1", "u1", "member")
-				if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "old", "", "", made); err != nil {
+				if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "old", "", "", store.AttachmentsGit, made); err != nil {
 					t.Fatal(err)
 				}
 				c.remote(t, st)

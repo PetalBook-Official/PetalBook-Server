@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
@@ -29,7 +30,8 @@ import (
 // and finish turns it into the sign-in of a device (oauth.SignInApp). A session of a
 // browser is never turned into one: a script in a page could do it.
 //
-// Attempts are in memory: after a restart the app begins again.
+// Attempts are in memory: after a restart the app begins again. One that is over is
+// forgotten within about a minute, with the address that began it.
 
 func init() { routeTable = append(routeTable, appSignInRoutes...) }
 
@@ -143,13 +145,18 @@ type appAttempts struct {
 	of     map[string]int // how many of m each address has
 	byID   map[string]attemptKey
 	links  map[string]*appLink // by device, the last link its page asked for
+
+	now     ratelimit.Clock
+	forgets func() bool // whether what is over goes by itself (ratelimit.ForgetIdle)
+	planned bool        // a round of forgetting is due
 }
 
 type attemptKey = [sha256.Size]byte
 
 func newAppAttempts(now ratelimit.Clock) *appAttempts {
 	return &appAttempts{begins: ratelimit.NewBucket(maxGateKeys, signInsPerMinute, signInsPerMinute, now),
-		pages: ratelimit.NewBucket(maxGateKeys, pageSessionsPerMinute, pageSessionsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}, byID: map[string]attemptKey{}, links: map[string]*appLink{}}
+		pages: ratelimit.NewBucket(maxGateKeys, pageSessionsPerMinute, pageSessionsPerMinute, now), m: map[attemptKey]*appAttempt{}, of: map[string]int{}, byID: map[string]attemptKey{}, links: map[string]*appLink{},
+		now: now, forgets: ratelimit.Forgetting}
 }
 
 // put keeps an attempt. Anybody may begin one, so where there are too many, of its address
@@ -159,11 +166,7 @@ func (l *appAttempts) put(secret string, a *appAttempt, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.of[a.addr] >= signInsOfAnAddress || len(l.m) >= maxSignIns {
-		for k, o := range l.m {
-			if now.After(o.expires) {
-				l.drop(k)
-			}
-		}
+		l.dropOver(now)
 		own := l.of[a.addr] >= signInsOfAnAddress
 		if own || len(l.m) >= maxSignIns {
 			var last attemptKey
@@ -185,7 +188,51 @@ func (l *appAttempts) put(secret string, a *appAttempt, now time.Time) bool {
 	k := sha256.Sum256([]byte(secret))
 	l.m[k], l.byID[a.id] = a, k
 	l.of[a.addr]++
+	l.plan()
 	return true
+}
+
+// dropOver drops the attempts and the links that are over. The caller holds the lock.
+func (l *appAttempts) dropOver(now time.Time) {
+	for k, a := range l.m {
+		if now.After(a.expires) {
+			l.drop(k)
+		}
+	}
+	for d, k := range l.links {
+		if now.After(k.expires) {
+			delete(l.links, d)
+		}
+	}
+}
+
+// plan sees to it that what was just kept, an attempt with the address that began it among
+// it, goes within about a minute of its end though nobody asks for it: one timer, for as
+// long as anything is kept, and it does not keep l alive. The caller holds the lock.
+func (l *appAttempts) plan() {
+	if l.planned || !l.forgets() {
+		return
+	}
+	l.planned = true
+	w := weak.Make(l)
+	time.AfterFunc(time.Minute, func() {
+		if l := w.Value(); l != nil {
+			l.forget()
+		}
+	})
+}
+
+func (l *appAttempts) forget() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.planned = false
+	l.dropOver(l.now())
+	if len(l.m)+len(l.links) > 0 {
+		l.plan()
+		return
+	}
+	// A map keeps the room it once took.
+	l.m, l.of, l.byID, l.links = map[attemptKey]*appAttempt{}, map[string]int{}, map[string]attemptKey{}, map[string]*appLink{}
 }
 
 func (l *appAttempts) drop(k attemptKey) {

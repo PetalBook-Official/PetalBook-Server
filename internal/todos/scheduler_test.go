@@ -262,7 +262,7 @@ func (e *env) space(id, tenant string, readers ...string) {
 			}
 		}
 	}
-	if err := store.InsertSpace(ctx, e.st.Q(), tenant, id, "Space "+id, "", "", t0); err != nil {
+	if err := store.InsertSpace(ctx, e.st.Q(), tenant, id, "Space "+id, "", "", store.AttachmentsGit, t0); err != nil {
 		e.t.Fatal(err)
 	}
 	for _, u := range readers {

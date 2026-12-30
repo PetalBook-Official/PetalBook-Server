@@ -299,7 +299,7 @@ func TestUsageIsChargedToTheSpacesTenantForADualMember(t *testing.T) {
 		if _, err := add(st, tenB, "Ua", "member", "admin", nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, st.Q(), tenA, "Sa2", "Second", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), tenA, "Sa2", "Second", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		for _, sp := range []string{"Sa", "Sa2", "Sb"} {

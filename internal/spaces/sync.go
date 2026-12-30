@@ -105,7 +105,7 @@ type SyncCreate struct {
 	Assets *SyncAssets
 	// Bucket says the new space's attachments go to the site's bucket (the request
 	// asked for it, or the settings' default is it): no attachment repository is
-	// made, and the caller places the space in the bucket once it is made.
+	// made, and the space is in the bucket from its first moment.
 	Bucket bool
 	// Mode is the storage mode asked for; "" for none.
 	Mode string
@@ -329,8 +329,13 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	defer func() {
 		if !committed {
 			stg.Abort()
+			m.forgetPlace(stg.ID())
 		}
 	}()
+	attachments, inBucket, err := m.newInBucket(ctx, stg.ID(), g.Bucket)
+	if err != nil {
+		return Info{}, err
+	}
 
 	created := false
 	contentSuffixed := false
@@ -550,7 +555,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		if err := store.LockProvider(ctx, q, g.Provider); err != nil {
 			return err
 		}
-		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, attachments, now); err != nil {
 			return err
 		}
 		if err := storeNewRole(ctx, q, id, orgRole); err != nil {
@@ -591,6 +596,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	m.createMu.Unlock()
 	endStaging() // the space has its member now: the checks apply from here on
 	committed = true
+	m.madeInBucket(stg.sp, inBucket)
 	stg.Commit(userID)
 	m.refreshOpen(ctx, id)
 	m.usageAdded(ctx, store.Touched{UserID: userID, TenantID: tenantID})
@@ -603,7 +609,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		}
 	}
 	m.schedulePull(id)
-	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: id, Name: stg.Name(), Role: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State, Assets: m.assetsModeOf(arow != nil)}), nil
+	mode := m.assetsModeOf(arow != nil)
+	if inBucket != nil {
+		mode = "bucket"
+	}
+	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: id, Name: stg.Name(), Role: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State, Assets: mode}), nil
 }
 
 func (m *Manager) hook(step string) {
@@ -827,13 +837,18 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 	if err != nil {
 		return Info{}, err
 	}
+	id := stg.ID()
 	committed := false
 	defer func() {
 		if !committed {
 			stg.Abort()
+			m.forgetPlace(id)
 		}
 	}()
-	id := stg.ID()
+	attachments, inBucket, err := m.newInBucket(ctx, id, req.Bucket)
+	if err != nil {
+		return Info{}, err
+	}
 	defer m.releaseRepos(id)
 	if err := m.claim(ctx, id, store.RoleContent, store.ProviderGit, 0, remote.URL); err != nil {
 		return Info{}, err
@@ -864,7 +879,7 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 	m.createMu.Lock()
 	unreserve() // the row below takes the place
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
-		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, attachments, now); err != nil {
 			return err
 		}
 		if err := storeNewRole(ctx, q, id, orgRole); err != nil {
@@ -880,13 +895,18 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		return Info{}, err
 	}
 	committed = true
+	m.madeInBucket(stg.sp, inBucket)
 	stg.Commit(userID)
 	m.refreshOpen(ctx, id)
 	m.usageAdded(ctx, store.Touched{UserID: userID, TenantID: tenantID})
 	m.setSync(id, row.State)
 	m.markCache(id, stg.sp)
 	m.schedulePull(id)
-	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: id, Name: stg.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State}), nil
+	mode := ""
+	if inBucket != nil {
+		mode = "bucket"
+	}
+	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: id, Name: stg.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State, Assets: mode}), nil
 }
 
 // planCreate and resolveExisting ask a provider for a space of the scope: one

@@ -184,7 +184,7 @@ func (s *Service) LoadMarks(ctx context.Context) error {
 // It answers the one that would go over, the person's first; nil when there is
 // room or no limit. used is the stored bytes. Only percent of a limit may be
 // filled.
-func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64, attachment bool, percent int64) (*spaces.ReadOnly, error) {
+func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64, attachment bool, percent int64, under func(userID string) (person, total int64)) (*spaces.ReadOnly, error) {
 	q := s.st.Q()
 	// What is stored where bytes are not counted (a space, or attachments, in storage of the person's own or the
 	// tenant's) adds nothing to a limit.
@@ -195,12 +195,29 @@ func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64,
 	if err != nil {
 		return nil, err
 	}
+	return s.over(ctx, spaceID, extra, percent, under)
+}
+
+// RoomOnDisk is Room for attachments that come to the server's disk, where they count
+// wherever the space's text is.
+func (s *Service) RoomOnDisk(ctx context.Context, spaceID string, extra int64, under func(userID string) (person, total int64)) (*spaces.ReadOnly, error) {
+	return s.over(ctx, spaceID, extra, 100, under)
+}
+
+// over is the limit that extra bytes more in the space, and what is under way (under), would
+// go over.
+func (s *Service) over(ctx context.Context, spaceID string, extra, percent int64, under func(userID string) (person, total int64)) (*spaces.ReadOnly, error) {
+	q := s.st.Q()
 	t, err := store.SpaceCountedFor(ctx, q, spaceID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	var mine, all int64
+	if under != nil {
+		mine, all = under(t.UserID)
 	}
 	if t.UserID != "" {
 		raw, err := store.UserQuota(ctx, q, store.AllTenants(), t.UserID)
@@ -216,7 +233,7 @@ func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64,
 			if err != nil {
 				return nil, err
 			}
-			if u.Bytes+extra > part(*l.Bytes, percent) {
+			if u.Bytes+mine+extra > part(*l.Bytes, percent) {
 				return &spaces.ReadOnly{Quota: Bytes, Scope: "person", Limit: *l.Bytes, Used: u.Bytes}, nil
 			}
 		}
@@ -226,7 +243,7 @@ func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64,
 		if err != nil {
 			return nil, err
 		}
-		if u.Bytes+extra > part(*tl.Bytes, percent) {
+		if u.Bytes+all+extra > part(*tl.Bytes, percent) {
 			return &spaces.ReadOnly{Quota: Bytes, Scope: "tenant", Limit: *tl.Bytes, Used: u.Bytes}, nil
 		}
 	}

@@ -77,6 +77,12 @@ type ContentReader interface {
 	ContentSize(ctx context.Context, r *store.Remote, ref FileRef) (int64, RateState, error)
 }
 
+// SizeLister is a provider that can say how large the files at a commit are without
+// sending them: by blob id, as many as its host lists at once.
+type SizeLister interface {
+	ContentSizes(ctx context.Context, r *store.Remote, commit string) (map[string]int64, error)
+}
+
 // IsBlobID reports whether id is a SHA-1 or SHA-256 object id.
 func IsBlobID(id string) bool {
 	if len(id) != 40 && len(id) != 64 {

@@ -322,12 +322,14 @@ type spaceUsageRow struct {
 }
 
 // heldSQL is the SQL of what the server holds for a space (3.1): the clone
-// (nothing once it is evicted or archived) and the index (nothing once it is
+// (nothing once it is evicted or archived), the attachments on the disk (which
+// stay), and the index (nothing once it is
 // archived), from the stored measurements. col adds a table alias to the
 // columns.
 func heldSQL(alias string) string {
 	cs, sz, ix := alias+"cache_state", alias+"size_bytes", alias+"index_bytes"
-	return `(CASE WHEN ` + cs + ` IN ('evicted', 'archived') THEN 0 ELSE COALESCE(` + sz + `, 0) END + CASE WHEN ` + cs + ` = 'archived' THEN 0 ELSE ` + ix + ` END)`
+	disk := alias + "disk_bytes"
+	return `(CASE WHEN ` + cs + ` IN ('evicted', 'archived') THEN ` + disk + ` ELSE COALESCE(` + sz + `, ` + disk + `) END + CASE WHEN ` + cs + ` = 'archived' THEN 0 ELSE ` + ix + ` END)`
 }
 
 // flagSQL is the SQL of a 0/1 number a usage row counts, for a space.
@@ -535,22 +537,32 @@ func (s *Store) RecordMeasurement(ctx context.Context, spaceID string, m Measure
 		if err := stampMeasured(ctx, q, spaceID, m.At); err != nil {
 			return err
 		}
+		// The files on the disk are counted from their rows, and wherever the text is.
+		disk, err := AttachmentDiskBytes(ctx, q, spaceID)
+		if err != nil {
+			return err
+		}
+		var was int64
+		if err := q.QueryRow(ctx, `SELECT disk_bytes FROM spaces WHERE id = ?`, spaceID).Scan(&was); err != nil {
+			return err
+		}
+		size, assetSize := m.Bytes+disk, m.AssetBytes+disk
 		pages := before.pages
 		if m.HavePages {
 			pages = m.Pages
 		}
-		counted, countedAssets := int64(0), int64(0)
+		counted, countedAssets := disk, disk
 		switch before.location {
 		case LocationServer:
-			counted, countedAssets = m.Bytes, m.AssetBytes
+			counted, countedAssets = size, assetSize
 		case LocationSite:
 			// What the provider reports for the repositories (SetSiteSpaceSize), not
 			// what the server's clone weighs; it does not say which part is attachments.
-			counted, countedAssets = before.bytes, before.assets
+			counted, countedAssets = before.bytes+disk-was, before.assets+disk-was
 		}
-		res, err := q.Exec(ctx, `UPDATE spaces SET size_bytes = ?, asset_size = ?, usage_bytes = ?, usage_assets = ?, page_count = ?
-			WHERE id = ? AND (size_bytes IS NULL OR size_bytes <> ? OR asset_size <> ? OR usage_bytes <> ? OR usage_assets <> ? OR page_count <> ?)`,
-			m.Bytes, m.AssetBytes, counted, countedAssets, pages, spaceID, m.Bytes, m.AssetBytes, counted, countedAssets, pages)
+		res, err := q.Exec(ctx, `UPDATE spaces SET disk_bytes = ?, size_bytes = ?, asset_size = ?, usage_bytes = ?, usage_assets = ?, page_count = ?
+			WHERE id = ? AND (size_bytes IS NULL OR disk_bytes <> ? OR size_bytes <> ? OR asset_size <> ? OR usage_bytes <> ? OR usage_assets <> ? OR page_count <> ?)`,
+			disk, size, assetSize, counted, countedAssets, pages, spaceID, disk, size, assetSize, counted, countedAssets, pages)
 		if err != nil {
 			return err
 		}

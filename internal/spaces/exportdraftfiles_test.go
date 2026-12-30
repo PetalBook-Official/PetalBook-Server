@@ -106,9 +106,9 @@ func TestTheTextOfACommitSaysWhichFilesAreNamed(t *testing.T) {
 	if err != nil || len(w) != 1 || !w.has("assets/p/lost.png") {
 		t.Fatalf("%v %v", w, err)
 	}
-	// What cannot be read leaves nothing out.
+	// What cannot be read says of no file that it was saved.
 	for _, commit := range []string{"", strings.Repeat("0", 40)} {
-		if w, err := m.withhold(ctx, nil, repo, commit, ask, nil); err != nil || w.has("assets/p/lost.png") {
+		if w, err := m.withhold(ctx, nil, repo, commit, ask, nil); err != nil || len(w) != len(ask) {
 			t.Fatalf("%q: %v %v", commit, w, err)
 		}
 	}
@@ -116,7 +116,7 @@ func TestTheTextOfACommitSaysWhichFilesAreNamed(t *testing.T) {
 	if err := os.Remove(filepath.Join(repo.Dir(), ".git", "objects", id[:2], id[2:])); err != nil {
 		t.Fatal(err)
 	}
-	if w, err := m.withhold(ctx, nil, repo, head, ask, nil); err != nil || len(w) != 0 {
+	if w, err := m.withhold(ctx, nil, repo, head, ask, nil); err != nil || len(w) != len(ask) {
 		t.Fatalf("a page that is lost: %v %v", w, err)
 	}
 }

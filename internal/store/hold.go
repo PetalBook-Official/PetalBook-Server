@@ -15,7 +15,7 @@ import (
 // starts nothing outward by itself: no mail that waited, no reminder, no
 // publishing, no move or other job from before the restore, no sync of a remote,
 // no saving of a draft that was left (which would push it),
-// no delete in a bucket or at a provider, no deletion of an account that came due,
+// no delete of an attachment file, on the disk or in a bucket, or at a provider, no deletion of an account that came due,
 // no purge of the recycle bin. What a person does on the restored
 // server works as always. An administrator ends the hold (petalbook backup
 // release).
@@ -160,7 +160,10 @@ func (s *Store) WatchHold(ctx context.Context) {
 
 // HeldWork counts what waits for the end of a hold.
 type HeldWork struct {
-	Mails, TermsNotices, Reminders, Drafts, Jobs, Publishing, BucketDeletes, AccountDeletions int64
+	Mails, TermsNotices, Reminders, Drafts, Jobs, Publishing, AccountDeletions int64
+	// DiskDeletes and BucketDeletes are attachment files that are given up, or whose
+	// time came meanwhile.
+	DiskDeletes, BucketDeletes int64
 }
 
 // ReadHeldWork counts it.
@@ -177,7 +180,8 @@ func ReadHeldWork(ctx context.Context, q Q, h Hold, now time.Time) (HeldWork, er
 		{&w.Drafts, `SELECT COUNT(*) FROM drafts WHERE held = 0 AND due <= ?`, []any{ms(now)}},
 		{&w.Jobs, `SELECT COUNT(*) FROM jobs WHERE state IN ('queued', 'running') AND created < ?`, []any{ms(h.Since)}},
 		{&w.Publishing, `SELECT COUNT(*) FROM space_publish WHERE gh_repo <> ''`, nil},
-		{&w.BucketDeletes, `SELECT COUNT(*) FROM bucket_deletes`, nil},
+		{&w.DiskDeletes, `SELECT COUNT(*) FROM attachments WHERE state <> 'live' AND (state = 'deleting' OR due <= ?) AND place = 'disk'`, []any{ms(now)}},
+		{&w.BucketDeletes, `SELECT COUNT(*) FROM attachments WHERE state <> 'live' AND (state = 'deleting' OR due <= ?) AND place = 'bucket'`, []any{ms(now)}},
 		{&w.AccountDeletions, `SELECT COUNT(*) FROM account_deletions WHERE due <= ?`, []any{ms(now)}},
 	} {
 		if err := q.QueryRow(ctx, c.query, c.args...).Scan(c.to); err != nil {

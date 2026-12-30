@@ -124,7 +124,11 @@ jobs:
             "go$want" | "go$want".*) ;;
             *) echo "go.mod says $want but $(go env GOVERSION) is running"; exit 1 ;;
           esac
+      # PETALBOOK_RELEASE: from the first release on, its schema has to be among
+      # the released ones (internal/store/upgrade), or no later version upgrades it.
       - run: make check-go
+        env:
+          PETALBOOK_RELEASE: ${{ github.ref_name }}
 
   # The web app is Core's, built once from the Core version go.mod pins (make
   # core-tree copies its source into .core/<version>, then make embed-web builds

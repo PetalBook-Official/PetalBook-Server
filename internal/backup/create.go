@@ -2,13 +2,11 @@ package backup
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -231,12 +229,13 @@ func (b *builder) run(ctx context.Context, sink io.Writer) (*Manifest, error) {
 
 	// The database, first and quickly: the snapshot is closed before the long part.
 	b.prog.set("database", 0)
-	snap, err := store.OpenSnapshot(ctx, b.db)
+	snap, src, err := b.openSnapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("state database: %w", err)
 	}
+	defer src.release()
 	b.m.Header = Header{Format: FormatVersion, Petalbook: b.o.Version, Created: b.started.UTC().Format(time.RFC3339),
-		DB: string(snap.Dialect()), Baseline: snap.Baseline(), Mode: b.mode}
+		DB: string(snap.Dialect()), Baseline: snap.Baseline(), Schema: snap.Version(), Mode: b.mode}
 	if err := b.z.putJSON(HeaderName, b.m.Header); err != nil {
 		snap.Close()
 		return nil, err
@@ -250,7 +249,12 @@ func (b *builder) run(ctx context.Context, sink io.Writer) (*Manifest, error) {
 		b.o.AfterDump()
 	}
 
-	// What is on disk: the key, the plain files, then the repositories.
+	// What is on disk: the attachments, first, since their deletes wait for it, then the
+	// key, the plain files and the repositories.
+	if err := b.copyAttachments(ctx, src, facts.attachments); err != nil {
+		return nil, err
+	}
+	src.release()
 	b.prog.set("files", 0)
 	if err := b.copyFiles(ctx, facts); err != nil {
 		return nil, err
@@ -285,6 +289,8 @@ type dbFacts struct {
 	drop    []string
 	feed    []string
 	reports []string
+	// attachments are the files on the server's disk, by space.
+	attachments []attachment
 }
 
 type spaceRow struct{ id, state string }
@@ -339,6 +345,9 @@ func (b *builder) dumpDatabase(ctx context.Context, snap *store.Snapshot) (*dbFa
 	}
 	sort.Strings(f.reports)
 	f.reports = slices.Compact(f.reports)
+	if err := b.listAttachments(ctx, snap, f); err != nil {
+		return nil, err
+	}
 	return f, nil
 }
 
@@ -468,25 +477,6 @@ func (b *builder) putTree(ctx context.Context, dir string) error {
 	})
 }
 
-func vacuumInto(src, dst string) error {
-	q := url.Values{}
-	q.Set("mode", "ro")
-	q.Add("_pragma", "busy_timeout(10000)")
-	abs, err := filepath.Abs(src)
-	if err != nil {
-		return err
-	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`VACUUM INTO '` + strings.ReplaceAll(dst, `'`, `''`) + `'`)
-	return err
-}
-
 // reportEvery starts the progress lines and returns what stops them.
 func (b *builder) reportEvery() func() {
 	if b.o.Progress == nil {
@@ -523,8 +513,8 @@ func (b *builder) summary(m *Manifest, path string) {
 	}
 	fmt.Fprintf(w, "backup written to %s (%s, %s database)\n", where, m.Mode, m.DB)
 	t := m.Totals
-	fmt.Fprintf(w, "%d tables (%d rows), %d spaces, %d from the recycle bin, %d evicted (index only), %d on their remote only, %d files, %d bytes before compression\n",
-		len(m.Tables), t.Rows, t.Spaces, t.Recycled, t.Evicted, t.Referenced, t.Files, t.Bytes)
+	fmt.Fprintf(w, "%d tables (%d rows), %d spaces, %d from the recycle bin, %d evicted (index only), %d on their remote only, %d files, %d attachments, %d bytes before compression\n",
+		len(m.Tables), t.Rows, t.Spaces, t.Recycled, t.Evicted, t.Referenced, t.Files, m.Attachments.Files, t.Bytes)
 	for _, s := range m.Problems() {
 		fmt.Fprintln(w, s)
 	}

@@ -1,6 +1,7 @@
 package spaces
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -67,19 +68,19 @@ func (f *retryMove) at(step string, do func() error) {
 
 // refuseRecord makes the database refuse to record a move as landed.
 func (f *retryMove) refuseRecord(on bool) {
-	table := "remotes"
+	table, used := "remotes", "used"
 	if f.bucket != nil {
-		table = "space_buckets"
+		table, used = "spaces", "attachments_used"
 	}
 	qs := []string{`DROP TRIGGER no_record`}
 	if f.st.Dialect() == store.Postgres {
 		qs = []string{`DROP TRIGGER no_record ON ` + table}
 	}
 	if on {
-		qs = []string{`CREATE TRIGGER no_record BEFORE UPDATE ON ` + table + ` WHEN NEW.used = 2 BEGIN SELECT RAISE(ABORT, 'boom'); END`}
+		qs = []string{`CREATE TRIGGER no_record BEFORE UPDATE ON ` + table + ` WHEN NEW.` + used + ` = 2 BEGIN SELECT RAISE(ABORT, 'boom'); END`}
 		if f.st.Dialect() == store.Postgres {
 			qs = []string{`CREATE OR REPLACE FUNCTION no_record() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'boom'; END $$`,
-				`CREATE TRIGGER no_record BEFORE UPDATE ON ` + table + ` FOR EACH ROW WHEN (NEW.used = 2) EXECUTE FUNCTION no_record()`}
+				`CREATE TRIGGER no_record BEFORE UPDATE ON ` + table + ` FOR EACH ROW WHEN (NEW.` + used + ` = 2) EXECUTE FUNCTION no_record()`}
 		}
 	}
 	for _, q := range qs {
@@ -135,9 +136,13 @@ func (f *retryMove) stored() []string {
 	f.t.Helper()
 	var got []string
 	if f.bucket != nil {
+		names := map[string]string{}
+		for _, o := range f.bucket.objects() {
+			names[f.bucket.keyOf(o.Object)] = "assets/" + o.Path
+		}
 		for _, k := range f.bucket.fake.Keys() {
-			if rel, ok := strings.CutPrefix(k, f.bucket.key("")); ok {
-				got = append(got, "assets/"+rel)
+			if strings.HasPrefix(k, f.bucket.keyOf("")) {
+				got = append(got, cmp.Or(names[k], k)) // the key of one no live row names
 			}
 		}
 	} else {
@@ -239,7 +244,7 @@ func TestAMoveOfAttachmentsThatLandedCanBeTakenBack(t *testing.T) {
 		if v, err := f.m.AssetsRemote(ctx, f.h); err != nil || v.Move == nil || v.Move.Direction != MoveBack || v.Move.State != MoveDone {
 			t.Fatalf("%+v %v", v.Move, err)
 		}
-		f.untouched()
+		f.cameBack()
 		if f.bucket == nil {
 			return // an attachment repository is connected again for another move
 		}
@@ -305,7 +310,7 @@ func TestAMoveOfAttachmentsThatLandedLongAgoHoldsNothingBack(t *testing.T) {
 			t.Fatalf("%v %v", started, err)
 		}
 		eventuallyJobEnds(f)
-		f.untouched()
+		f.cameBack()
 	})
 }
 

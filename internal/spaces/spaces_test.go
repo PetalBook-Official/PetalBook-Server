@@ -29,7 +29,7 @@ func needGit(t *testing.T) {
 	}
 }
 
-func testManager(t *testing.T, st *store.Store) *Manager {
+func testManager(t *testing.T, st *store.Store, mod ...func(*Options)) *Manager {
 	t.Helper()
 	needGit(t)
 	dir, err := os.MkdirTemp("", "petalbook-spaces-")
@@ -37,7 +37,11 @@ func testManager(t *testing.T, st *store.Store) *Manager {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	m, err := NewAccounts(Options{Store: st, DataDir: filepath.Join(dir, "data"), Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour})
+	opt := Options{Store: st, DataDir: filepath.Join(dir, "data"), Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour}
+	for _, f := range mod {
+		f(&opt)
+	}
+	m, err := NewAccounts(opt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +410,7 @@ func TestAUserCannotOwnMoreSpacesThanTheLimit(t *testing.T) {
 		u := addUser(t, st, "U1", "one")
 		other := addUser(t, st, "U2", "two")
 		// A personal space counts, as any space the user owns does.
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "PERSONAL1", "My notes", u.ID, "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "PERSONAL1", "My notes", u.ID, "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		store.AddMember(ctx, st.Q(), "PERSONAL1", u.ID, "owner", time.Now())
@@ -869,7 +873,7 @@ func TestLeftoverStagedSpacesAreRemovedAtStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, recorded.ID(), "Recorded", "", "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, recorded.ID(), "Recorded", "", "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		// A directory this code did not stage, with no row: not ours to remove.

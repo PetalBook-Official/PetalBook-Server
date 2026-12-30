@@ -60,6 +60,16 @@ func (a *assetFixture) connectAssets() *AssetsView {
 	return v
 }
 
+// assetsMode is where the space's attachments are kept.
+func (a *assetFixture) assetsMode() string {
+	a.t.Helper()
+	mode, err := a.m.AssetsMode(ctx, a.in.ID)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return mode
+}
+
 // remoteFiles lists the files of a remote's main branch.
 func remoteFiles(t *testing.T, remote string) []string {
 	t.Helper()
@@ -104,7 +114,7 @@ func TestAnAttachmentGoesToTheAttachmentRepositoryAndIsServedFromTheCache(t *tes
 		if v.State != "ok" || v.Move != nil {
 			t.Fatalf("%+v", v)
 		}
-		if got := a.m.AssetsMode(ctx, a.in.ID); got != "repository" {
+		if got := a.assetsMode(); got != "repository" {
 			t.Fatalf("assets %q", got)
 		}
 		as, err := a.h.Space.PutAsset(space.Author{}, pageA, "street.png", []byte("PNGDATA"))

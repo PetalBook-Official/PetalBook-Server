@@ -65,7 +65,7 @@ func TestThePressureEndpointIsForSiteAdministratorsAndHasTheContractsShape(t *te
 		if got, want := keys(r.body), "advanced,allocatedBytes,attachmentCacheCapBytes,band,budget,diskFreeBytes,mode,next,overcommitted,partialSync,pressure,recent,reserveBytes,since,slowed,top,used,usedBytes,waits"; got != want {
 			t.Fatalf("keys %s\nwant %s\n%s", got, want, r.raw)
 		}
-		if got := keys(r.body["used"].(map[string]any)); got != "attachmentCache,clones,exports,indexes,recycle,temp" {
+		if got := keys(r.body["used"].(map[string]any)); got != "attachmentCache,attachments,clones,exports,indexes,recycle,temp" {
 			t.Fatalf("used: %s", got)
 		}
 		if got := keys(r.body["budget"].(map[string]any)); got != "bytes,fromDisk" {

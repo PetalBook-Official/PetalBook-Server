@@ -74,8 +74,8 @@ func TestASpaceAtTheTargetMovesToTheServerAndTheRepositoriesAreLeftAlone(t *test
 	})
 }
 
-// The attachments that went to the attachment repository come back into the
-// space, at the same paths, with the same bytes: the pages' links are unchanged.
+// The attachments that went to the attachment repository come back to the server's
+// disk, at the same paths, with the same bytes: the pages' links are unchanged.
 func TestASpaceAtTheTargetBringsItsAttachmentsBackToTheServer(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, moveOpts(&moveProbe{}), func(t *testing.T, a *acc) {
@@ -94,22 +94,25 @@ func TestASpaceAtTheTargetBringsItsAttachmentsBackToTheServer(t *testing.T) {
 		if j := moved(t, f.memB, f.admB, sid, "server"); j["state"] != "done" || j["error"] != "" {
 			t.Fatalf("%v", j)
 		}
-		// The same path, the same bytes, the same page; the repository is in the space now.
+		// The same path, the same bytes, the same page; the history of the space has nothing of it.
 		if code, _, body := fileGet(f.memB, base+"/files/"+rel); code != 200 || body != string(pngBytes) {
 			t.Fatalf("the attachment reads %d", code)
 		}
 		if after := f.memB.do("GET", base+"/pages/"+p, nil).want(t, 200, "").body["body"]; after != before {
 			t.Fatalf("the page changed: %q -> %q", before, after)
 		}
-		if got := rg(t, cloneDir(a, sid), "ls-tree", "-r", "--name-only", "HEAD"); !strings.Contains(got, rel) {
-			t.Fatalf("the space's history does not hold the attachment:\n%s", got)
+		if got := rg(t, cloneDir(a, sid), "ls-tree", "-r", "--name-only", "HEAD"); strings.Contains(got, rel) {
+			t.Fatalf("the space's history holds the attachment:\n%s", got)
+		}
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE id = '`+sid+`' AND attachments = 'disk'`); n != 1 {
+			t.Fatal("the attachments are not on the disk")
 		}
 		f.memB.do("GET", base+"/remote/assets", nil).want(t, 404, "not_found")
 		// The attachment repository is left as it was.
 		if rg(t, a.fake.BareDir("acme-gh/beta-assets"), "rev-parse", "main") != assetsHead {
 			t.Fatal("the old attachment repository was changed")
 		}
-		// And a new upload goes into the space.
+		// And a new upload goes to the disk.
 		up2 := f.memB.upload(base, p, "b.png", pngBytes[:16]).want(t, 201, "")
 		if code, _, _ := fileGet(f.memB, base+"/files/"+strings.TrimPrefix(up2.body["path"].(string), "/")); code != 200 {
 			t.Fatalf("%d", code)
@@ -117,9 +120,9 @@ func TestASpaceAtTheTargetBringsItsAttachmentsBackToTheServer(t *testing.T) {
 	})
 }
 
-// A file the space cannot take at its own path stops the move with the space as
-// it was, still at the target with its attachment repository.
-func TestAnAttachmentThatCannotComeBackStopsTheMoveToTheServer(t *testing.T) {
+// A file that somebody else put into the attachment repository, under a name the server would
+// never make, comes back with the others.
+func TestAFileAnotherHandPutIntoTheRepositoryComesBackToo(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, moveOpts(&moveProbe{}), func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
@@ -127,27 +130,18 @@ func TestAnAttachmentThatCannotComeBackStopsTheMoveToTheServer(t *testing.T) {
 		base := "/api/spaces/" + sid
 		p := addPage(t, f.memB, sid, "One", "x\n")
 		f.memB.upload(base, p, "a.png", pngBytes).want(t, 201, "")
-		// Someone put a file in the attachment repository under a name the server would never make.
-		bare := a.fake.BareDir("acme-gh/gamma-assets")
 		dir := t.TempDir() + "/w"
-		rg(t, t.TempDir(), "clone", "-q", bare, dir)
+		rg(t, t.TempDir(), "clone", "-q", a.fake.BareDir("acme-gh/gamma-assets"), dir)
 		writeFile(t, dir+"/"+p+"/odd.png", "ODD")
 		rg(t, dir, "add", "-A")
 		rg(t, dir, "commit", "-q", "-m", "odd")
 		rg(t, dir, "push", "-q", "origin", "HEAD:main")
-		j := moved(t, f.memB, f.admB, sid, "server")
-		if j["state"] != "failed" || !strings.Contains(j["error"].(string), "odd.png") {
+		if j := moved(t, f.memB, f.admB, sid, "server"); j["state"] != "done" || j["error"] != "" {
 			t.Fatalf("%v", j)
 		}
-		// Still at the target, with the repository attached: an upload goes to it.
-		f.memB.do("GET", base+"/remote", nil).want(t, 200, "")
-		f.memB.do("GET", base+"/remote/assets", nil).want(t, 200, "")
-		up := f.memB.upload(base, p, "c.png", pngBytes[:16]).want(t, 201, "")
-		if got := remoteFiles(t, a, "acme-gh/gamma-assets"); !strings.Contains(got, strings.TrimPrefix(up.body["path"].(string), "/assets/")) {
-			t.Fatalf("an upload after the failed move did not reach the repository:\n%s", got)
-		}
-		if rows := f.admB.audit(t, "space_storage_moved"); len(rows) != 0 {
-			t.Fatalf("%v", rows)
+		readsFile(t, f.memB, base+"/files/assets/"+p+"/odd.png", "ODD")
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM attachments WHERE space_id = '`+sid+`' AND state = 'live'`); n != 2 {
+			t.Fatalf("%d files on the disk", n)
 		}
 	})
 }
@@ -210,13 +204,14 @@ func TestAServerSpaceKeepsItsAttachmentsGoingThereAndBack(t *testing.T) {
 		if j := moved(t, f.memB, f.admB, sid, "tenant"); j["state"] != "done" {
 			t.Fatalf("%v", j)
 		}
+		attachmentsFollowed(t, f.memB, sid)
 		if j := moved(t, f.memB, f.admB, sid, "server"); j["state"] != "done" {
 			t.Fatalf("%v", j)
 		}
 		if code, _, body := fileGet(f.memB, base+"/files/"+rel); code != 200 || !strings.HasPrefix(body, "\x89PNG") {
 			t.Fatalf("the attachment reads %d", code)
 		}
-		if got := remoteFiles(t, a, "acme-gh/round"); !strings.Contains(got, rel) {
+		if got := remoteFiles(t, a, "acme-gh/round-assets"); !strings.Contains(got, strings.TrimPrefix(rel, "assets/")) {
 			t.Fatalf("the repository the space left lost its file:\n%s", got)
 		}
 	})
@@ -395,6 +390,7 @@ func TestWhoMayMoveASpace(t *testing.T) {
 	eachAccounts(t, moveOpts(&moveProbe{}), func(t *testing.T, a *acc) {
 		f, _ := targetFx(t, a, "")
 		sid := mkServerSpace(t, f.memB, "Who")
+		f.memB.upload("/api/spaces/"+sid, addPage(t, f.memB, sid, "P", "x"), "a.txt", []byte("A")).want(t, 201, "")
 		editor := newMemberB(t, f, "editor-b")
 		f.memB.adds(t, sid, "editor-b", "editor")
 		stranger := newMemberB(t, f, "stranger-b")
@@ -419,6 +415,7 @@ func TestWhoMayMoveASpace(t *testing.T) {
 		if st := f.memB.do("GET", status, nil).want(t, 200, "").body["job"].(map[string]any); st["state"] != "done" {
 			t.Fatalf("the owner follows a move an administrator made: %v", st)
 		}
+		attachmentsFollowed(t, f.memB, sid)
 		if j := moved(t, f.root, f.root, sid, "server"); j["state"] != "done" {
 			t.Fatalf("%v", j)
 		}

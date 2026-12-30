@@ -258,7 +258,7 @@ func TestConcurrentChangesKeepTheCountersExact(t *testing.T) {
 				for i := 0; i < perPerson; i++ {
 					sid := fmt.Sprintf("S%d-%d", p, i)
 					if err := st.Tx(ctx, func(q store.Q) error {
-						if err := store.InsertSpace(ctx, q, tenA, sid, sid, "", "", now); err != nil {
+						if err := store.InsertSpace(ctx, q, tenA, sid, sid, "", "", store.AttachmentsGit, now); err != nil {
 							return err
 						}
 						return store.AddMember(ctx, q, sid, owner, "owner", now)
@@ -354,7 +354,7 @@ func TestUsageListIsByBytesWithACursorAndAScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			sid := "SL" + id
-			if err := store.InsertSpace(ctx, q, tenA, sid, sid, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, tenA, sid, sid, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.AddMember(ctx, q, sid, id, "owner", now); err != nil {
@@ -416,7 +416,7 @@ func TestDeletingATenantDeletesItsUsage(t *testing.T) {
 		if err := st.CreateTenant(ctx, store.Tenant{ID: "T000000009", Slug: "tmp", Name: "Tmp", Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, st.Q(), "T000000009", "Stmp", "Tmp space", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), "T000000009", "Stmp", "Tmp space", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		usageIs(t, st, store.UsageTenant, "T000000009", 1, 0, 0)
@@ -490,7 +490,7 @@ func TestARecountDuringWritesLeavesTheCountersExact(t *testing.T) {
 					for i := 0; i < perWriter; i++ {
 						sid := fmt.Sprintf("%s-S%d", owner, i)
 						if err := st.Tx(ctx, func(q store.Q) error {
-							if err := store.InsertSpace(ctx, q, tenA, sid, sid, "", "", now); err != nil {
+							if err := store.InsertSpace(ctx, q, tenA, sid, sid, "", "", store.AttachmentsGit, now); err != nil {
 								return err
 							}
 							return store.AddMember(ctx, q, sid, owner, "owner", now)

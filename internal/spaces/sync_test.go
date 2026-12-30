@@ -108,7 +108,7 @@ func newGHEnv(t *testing.T, st *store.Store, mod ...func(*Options)) *ghEnv {
 		t.Fatal(err)
 	}
 	e := &ghEnv{t: t, st: st, f: f, clk: clk, svc: svc, run: &argvRunner{}, logs: logs, dir: filepath.Join(base, "data")}
-	opt := Options{Store: st, DataDir: e.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour,
+	opt := Options{ownFiles: true, Store: st, DataDir: e.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour,
 		Now: clk.Now, PullInterval: time.Minute, RemoteRunner: e.run, FetchFresh: time.Nanosecond, FailFast: time.Nanosecond, Logger: log, Secrets: box,
 		RemotePolicy: gitstore.Policy{Hosts: []string{"*"}, AllowUnsafe: true}, Connections: connections.NewRegistry(svc, connections.NewGit()), PushRetry: []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond},
 		SyncHook: func(step string) {

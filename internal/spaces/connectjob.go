@@ -77,6 +77,8 @@ type connectParams struct {
 	Via      string `json:"via,omitempty"`
 	Tenant   string `json:"tenant"`
 	RepoID   int64  `json:"repoId,omitempty"`
+	// Assets is the attachment repository the space gets with it.
+	Assets *connectAssets `json:"assets,omitempty"`
 	// Followed says what the space's remote row held when the connection was
 	// asked for (followedHash).
 	Followed string `json:"followed"`
@@ -159,6 +161,10 @@ func (m *Manager) StartConnect(ctx context.Context, h *Handle, req ConnectReques
 	if err != nil {
 		return nil, nil, err
 	}
+	ask, err := m.askAttachments(ctx, sp, req)
+	if err != nil {
+		return nil, nil, err
+	}
 	// No wait for the lock of its remotes, which may be held for minutes: the job's
 	// run asks all of this again under it.
 	a, err := m.connectAttempt(ctx, id, req, to, box)
@@ -168,7 +174,14 @@ func (m *Manager) StartConnect(ctx context.Context, h *Handle, req ConnectReques
 	if req.repoID != 0 && req.repoID != to.repoID() {
 		return nil, nil, connectConflict("the repository at that address changed meanwhile")
 	}
-	params, err := json.Marshal(connectParams{URL: to.remote.URL, Branch: to.branch, CredType: req.CredType, Username: req.Username,
+	// The last thing that can be refused, and the only one that makes something.
+	assets := req.assets
+	if assets == nil {
+		if assets, err = m.haveAttachments(ctx, sp, ask, req, a.row); err != nil {
+			return nil, nil, err
+		}
+	}
+	params, err := json.Marshal(connectParams{Assets: assets, URL: to.remote.URL, Branch: to.branch, CredType: req.CredType, Username: req.Username,
 		Provider: req.Provider, Via: req.Via, Tenant: sp.TenantID, RepoID: to.repoID(), Followed: followedHash(a.stored)})
 	if err != nil {
 		return nil, nil, err
@@ -260,6 +273,12 @@ func (m *Manager) RetryConnect(ctx context.Context, h *Handle, userID string) (*
 	}
 	req := params.request(userID)
 	req.repoID = params.RepoID // not one made anew under the same name
+	req.assets = params.Assets
+	if on, err := m.onDisk(ctx, id); err != nil {
+		return nil, nil, err
+	} else if on && req.assets == nil {
+		req.Attachments = &ConnectAttachments{Stay: true} // as that connection was asked for
+	}
 	if params.CredType == CredToken {
 		a, err := store.GetRemoteAttempt(ctx, m.opt.Store.Q(), id)
 		if errors.Is(err, store.ErrNotFound) || err == nil && (a.JobID != j.ID || m.opt.Now().Sub(a.Created) > store.RemoteAttemptKeep) {
@@ -316,7 +335,12 @@ func (connectKind) Turn(j *store.Job) string { return j.MadeBy }
 
 func (connectKind) Recover(context.Context, *store.Job) jobs.Outcome { return jobs.Resume }
 
-func (k connectKind) Ended(ctx context.Context, j *store.Job) { k.over(ctx, j) }
+func (k connectKind) Ended(ctx context.Context, j *store.Job) {
+	k.over(ctx, j)
+	if j.State == store.JobDone {
+		k.m.startPendingMove(ctx, j.Subject, j.MadeBy, j.MadeByName)
+	}
+}
 
 // EndedInQueue: a connection cancelled while it waited ends like one cancelled
 // while it ran.
@@ -707,6 +731,7 @@ func (r *connectRun) switched(ctx context.Context) (*RemoteView, error) {
 	r.m.setSync(r.id, row.State)
 	r.m.dropFacts(r.id)
 	r.m.ensureHook(ctx, row, true)
+	r.m.keepOutOnDisk(ctx, r.id, sp)
 	return r.m.viewOf(&Handle{Info: Info{ID: r.id}, Space: sp}, row), nil
 }
 
@@ -774,6 +799,11 @@ func (r *connectRun) finish(ctx context.Context, h *Handle, a *connectAttempt, u
 	// runs beside this one, and neither has its row yet.
 	if err := r.m.claimRow(ctx, a.row); err != nil {
 		return nil, err
+	}
+	if a.assets = r.params.Assets.row(a.row, r.m.opt.Now()); a.assets != nil {
+		if err := r.m.claimAssetsRepo(ctx, r.id, a.assets.Provider, a.assets.RepoID, a.assets.URL); err != nil {
+			return nil, err
+		}
 	}
 	r.at("switch")
 	r.cp.Switching = true

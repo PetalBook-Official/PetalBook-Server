@@ -402,7 +402,7 @@ func (b *builder) putIndex(name, path string) (bool, error) {
 	}
 	defer os.RemoveAll(dir)
 	tmp := filepath.Join(dir, "index.db")
-	if err := vacuumInto(path, tmp); err != nil {
+	if err := store.VacuumInto(b.copier.ctx, path, tmp); err != nil {
 		if noRoom(err) {
 			return false, fmt.Errorf("copying the index %s: %w", path, err)
 		}

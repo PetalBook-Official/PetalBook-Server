@@ -127,7 +127,7 @@ func TestWhatPointsToARepositoryOfTheSiteIsFoundByIdAddressAndRecycleBin(t *test
 			t.Fatal(err)
 		}
 		for _, id := range []string{"S1", "S2", "S3"} {
-			if err := store.InsertSpace(ctx, q, "T1", id, id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, "T1", id, id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -221,7 +221,7 @@ func TestASpaceAtTheSitesTargetIsInSiteModeAndCountedFromTheProvider(t *testing.
 				t.Fatal(err)
 			}
 		}
-		if err := store.InsertSpace(ctx, q, "T1", "S1", "one", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, "T1", "S1", "one", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		at := func(target string) {

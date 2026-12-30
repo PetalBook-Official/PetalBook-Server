@@ -189,6 +189,18 @@ func (r *moveRun) movedBefore(ctx context.Context) (bool, error) {
 	case row == nil || rs.cp.Repo == nil || row.TargetID != rs.cp.Target || row.RepoID != rs.cp.Repo.ID:
 		return false, nil
 	}
+	if r.req.To != ModeServer {
+		if on, err := m.onDisk(ctx, id); err != nil {
+			return false, err
+		} else if on {
+			sp, release, err := m.Acquire(ctx, id)
+			if err != nil {
+				return false, err
+			}
+			m.ignoreAssets(ctx, id, sp)
+			release()
+		}
+	}
 	m.auditMove(ctx, &MovePlan{SpaceID: id, From: rs.from, To: r.req.To, TenantID: rs.j.TenantID}, r.req, r.job)
 	return true, nil
 }

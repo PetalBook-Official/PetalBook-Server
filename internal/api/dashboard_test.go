@@ -312,7 +312,7 @@ func TestDashboardCostIsFlatInSpaces(t *testing.T) {
 					if i%3 == 0 {
 						tn = f.tenB
 					}
-					if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, created, tenant_id, remote_via, remote_state) VALUES (?, ?, ?, ?, ?, 'git', ?)`,
+					if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, created, tenant_id, remote_via, remote_state, attachments) VALUES (?, ?, ?, ?, ?, 'git', ?, 'git')`,
 						fmt.Sprintf("PS%07d", i), "s", "s", time.Now().UnixMilli()+int64(i), tn, state); err != nil {
 						return err
 					}

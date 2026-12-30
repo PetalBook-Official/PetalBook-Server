@@ -40,7 +40,7 @@ func TestASpaceThatLosesItsGitHubRemoteGetsItsGraceAgain(t *testing.T) {
 					}
 				}
 				claim()
-				if err := store.InsertSpace(ctx, q, tenant, "S1", "old", "", "", made); err != nil {
+				if err := store.InsertSpace(ctx, q, tenant, "S1", "old", "", "", store.AttachmentsGit, made); err != nil {
 					t.Fatal(err)
 				}
 				put := func(inst int64) {

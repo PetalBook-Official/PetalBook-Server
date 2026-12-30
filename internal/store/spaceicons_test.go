@@ -16,7 +16,7 @@ func TestSpaceIconsAreKeptOnTheRow(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		q := st.Q()
 		for _, id := range []string{"S1", "S2", "S3"} {
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", time.Now()); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}

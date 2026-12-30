@@ -32,6 +32,9 @@ type MoveOption int
 // is not held back by an earlier move and holds none back.
 const ExemptFromCooldown MoveOption = 1
 
+// followsStorage: see assetMoveParams.Follows.
+const followsStorage MoveOption = 2
+
 // cooldownHours is how long a move that ended well holds the next (0: not at
 // all).
 func (m *Manager) cooldownHours(ctx context.Context) (int64, error) {

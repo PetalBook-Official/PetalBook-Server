@@ -230,9 +230,21 @@ func (f *retryMove) moved() {
 // untouched checks that every attachment is still in the space.
 func (f *retryMove) untouched() {
 	f.t.Helper()
+	f.reads(true)
+}
+
+// cameBack is a space whose attachments were moved back: from the bucket into its own
+// files, from an attachment repository to the server's disk.
+func (f *retryMove) cameBack() {
+	f.t.Helper()
+	f.reads(f.bucket != nil)
+}
+
+func (f *retryMove) reads(inItsFiles bool) {
+	f.t.Helper()
 	for rel, data := range f.want {
-		if !hasFile(f.t, f.remote, rel) {
-			f.t.Fatalf("%s left the space's repository", rel)
+		if hasFile(f.t, f.remote, rel) != inItsFiles {
+			f.t.Fatalf("%s is in the space's repository: %v", rel, !inItsFiles)
 		}
 		if body, _, err := readAsset(f.t, f.h.Space, rel); err != nil || body != data {
 			f.t.Fatalf("%s reads %q %v", rel, body, err)

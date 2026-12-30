@@ -73,7 +73,7 @@ func must(t *testing.T, err error) {
 func space(t *testing.T, st *store.Store, r store.Remote, now time.Time) *store.Remote {
 	t.Helper()
 	must(t, store.InsertUser(ctx, st.Q(), store.User{ID: "U1", Username: "tang", Name: "tang", Role: "member", Created: now}))
-	must(t, store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", now))
+	must(t, store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now))
 	must(t, store.AddMember(ctx, st.Q(), "S1", "U1", "owner", now))
 	r.SpaceID, r.Branch, r.CredType, r.State, r.Updated = "S1", "main", "connection", "ok", now
 	return &r

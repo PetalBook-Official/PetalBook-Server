@@ -211,7 +211,7 @@ func TestARefusedMoveToTheBucketPlacesNothingThere(t *testing.T) {
 		if _, _, err := f.m.StartMoveTo(ctx, f.h, ToBucket, "", ""); !errors.As(err, &cd) {
 			t.Fatalf("%v", err)
 		}
-		if mode := f.m.AssetsMode(ctx, f.in.ID); mode != "space" || f.h.Space.Assets() != nil {
+		if mode := f.assetsMode(); mode != "space" || f.h.Space.Assets() != nil {
 			t.Fatalf("the refused move left the space in %q", mode)
 		}
 		as, err := f.h.Space.PutAsset(space.Author{}, pageA, "after.txt", []byte("AFTER"))

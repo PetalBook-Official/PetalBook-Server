@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -139,8 +141,14 @@ func (s *server) putRemote(c *call) {
 			Provider string `json:"provider"`
 			Via      string `json:"via"`
 		} `json:"credential"`
+		Attachments json.RawMessage `json:"attachments"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, remoteBodyLimit) {
+		return
+	}
+	attachments, ok := connectAttachments(req.Attachments)
+	if !ok {
+		writeError(c.w, http.StatusBadRequest, "invalid", `Attachments is "stay", "repository", {"name": …} or {"url": …, "branch": …}.`)
 		return
 	}
 	// Connecting reaches the network and may upload a whole history: it is a job,
@@ -149,13 +157,39 @@ func (s *server) putRemote(c *call) {
 	_ = http.NewResponseController(c.w).SetWriteDeadline(time.Now().Add(wait + time.Minute))
 	job, done, err := s.spaces.StartConnect(c.r.Context(), c.sp, spaces.ConnectRequest{URL: req.URL, Branch: req.Branch,
 		CredType: req.Credential.Type, Username: req.Credential.Username, Token: req.Credential.Token,
-		Provider: req.Credential.Provider, Via: req.Credential.Via, UserID: c.user().ID})
+		Provider: req.Credential.Provider, Via: req.Credential.Via, UserID: c.user().ID, Attachments: attachments})
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	s.answerConnect(c, job, done, wait)
 }
+
+// connectAttachments reads what a connection is to do with attachments on the server's disk:
+// nil for a request that does not say.
+func connectAttachments(raw json.RawMessage) (*spaces.ConnectAttachments, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, true
+	}
+	var word string
+	if json.Unmarshal(raw, &word) == nil {
+		return &spaces.ConnectAttachments{Stay: word == attachmentsStay}, word == attachmentsStay || word == "repository"
+	}
+	var at struct {
+		Name   string `json:"name"`
+		URL    string `json:"url"`
+		Branch string `json:"branch"`
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&at) != nil || (at.Name == "") == (at.URL == "") || at.URL == "" && at.Branch != "" {
+		return nil, false
+	}
+	return &spaces.ConnectAttachments{Name: at.Name, URL: at.URL, Branch: at.Branch}, true
+}
+
+// attachmentsStay is the word that attachments on the server's disk may stay there.
+const attachmentsStay = "stay"
 
 // DefaultConnectAnswer is Options.ConnectAnswer when none is given.
 const DefaultConnectAnswer = 10 * time.Second

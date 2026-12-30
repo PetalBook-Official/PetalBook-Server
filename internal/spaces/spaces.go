@@ -318,7 +318,13 @@ type Options struct {
 	// Bucket configures the client of the site's bucket for attachments (tries, waits); the
 	// zero value is what the server uses.
 	Bucket assetbucket.Options
-	// BucketRetry is how long a delete in the bucket that failed waits for its next try, by how many
+	// ownFiles makes spaces as they were made before attachments were kept on the server's
+	// disk, with those in their own files (tests: such spaces go on working).
+	ownFiles bool
+	// noSweeper leaves the attachments that are due to calls of SweepAttachments (tests: one that
+	// runs by itself would take what a test has just made due).
+	noSweeper bool
+	// BucketRetry is how long a delete of an attachment that failed waits for its next try, by how many
 	// tries it has had (default: a minute doubling to an hour).
 	BucketRetry func(tries int) time.Duration
 	// PushRetry are the waits between the tries of the first push of a space
@@ -450,6 +456,7 @@ type Manager struct {
 	sizeSem  chan struct{}   // one directory walk at a time (see Resize)
 	walks    atomic.Int64    // directory walks made (Resize), for the tests
 	room     roomState       // the uploads' view of the sizes of spaces near their limit (sizes.go)
+	du       diskUploads     // what uploads to the disk under way may still add (sizes.go)
 	// pushTimeout replaces moveNetTimeout (tests).
 	pushTimeout time.Duration
 	// remotes has a lock for each space: one connect, disconnect or key change
@@ -472,6 +479,7 @@ type Manager struct {
 	hc      hostChecks     // the hosts that could not be asked lately (hosts.go)
 	as      assetState     // attachment repositories and their cache (assets.go)
 	bk      bucketState    // the site's bucket for attachments (bucket.go)
+	dk      diskState      // the attachments on the server's disk (disk.go)
 	sm      storageMoves   // the moves between storage modes under way here (storagemove.go)
 	recycle recycleState   // the recycle bin (recycle.go)
 	auto    autoCleanState // the daily cleanup of attachments no page refers to (autoclean.go)
@@ -584,7 +592,9 @@ func NewAccounts(opt Options) (*Manager, error) {
 	m := newManager(opt, nil)
 	m.lock = lock
 	m.initStorage(context.Background())
-	m.startBucketSweeper() // the deletes the bucket owes from before a stop
+	if !opt.noSweeper {
+		m.startSweeper() // the attachments due, also from before a stop
+	}
 	if opt.Serve {
 		// The exports and the recycle actions a crash cut short are taken up by
 		// the jobs runner when it starts (each kind's Recover), and what a
@@ -697,7 +707,7 @@ func (m *Manager) List(ctx context.Context, userID string) ([]Info, error) {
 	if err != nil {
 		return nil, err
 	}
-	return m.withSync(ctx, l), nil
+	return m.withSync(ctx, l)
 }
 
 // ListWithPrefs is List with the user's own pin and last visit of each space
@@ -873,7 +883,9 @@ func (m *Manager) openFor(ctx context.Context, user store.User, access authz.Sub
 			return nil, err // withSync would show it as not switched off
 		}
 	}
-	in = m.withSync(ctx, []Info{in})[0]
+	if in, err = m.withSyncOne(ctx, in); err != nil {
+		return nil, err
+	}
 	if need == needInfo {
 		if in.Disabled {
 			return nil, ErrDisabled
@@ -904,7 +916,7 @@ func (m *Manager) OpenMembership(ctx context.Context, user store.User, spaceID s
 		if err != nil || len(l) == 0 || l[0].ID != spaceID {
 			return nil, ErrNotFound
 		}
-		return &Handle{Info: m.withSync(ctx, []Info{l[0]})[0]}, nil
+		return &Handle{Info: l[0]}, nil
 	}
 	in, found, err := m.infoOf(ctx, user.ID, spaceID)
 	if err != nil {
@@ -913,7 +925,10 @@ func (m *Manager) OpenMembership(ctx context.Context, user store.User, spaceID s
 	if !found {
 		return nil, ErrNotFound
 	}
-	return &Handle{Info: m.withSync(ctx, []Info{in})[0]}, nil
+	if in, err = m.withSyncOne(ctx, in); err != nil {
+		return nil, err
+	}
+	return &Handle{Info: in}, nil
 }
 
 // AdminManages says whether the person reaches the space as an administrator
@@ -1285,6 +1300,18 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 		// The server holds serve.lock: no other PetalBook process uses the clone.
 		ClearStaleGitLocks: m.opt.Serve,
 	}
+	// While the database does not say where the attachments are the space must not be
+	// used: it would commit an upload to its own repository.
+	assets, opened, err := m.openAssets(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if opened != nil {
+			opened(nil)
+		}
+	}()
+	opt.Assets = assets
 	switch r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); {
 	case err == nil && r.Connected():
 		if err := m.readyClone(ctx, id, root, r, opt); err != nil {
@@ -1300,11 +1327,13 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	if err != nil {
 		return nil, err
 	}
+	opened(sp)
+	opened = nil
 	// A panic from here on (finishOpen recovers it) must not leave this copy
 	// open: a later open would run a second one, with a second committer.
 	defer func() {
 		if r := recover(); r != nil {
-			sp.Close()
+			m.closeSpace(sp)
 			panic(r)
 		}
 	}()
@@ -1315,9 +1344,10 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	m.watchCommits(id, sp)
 	if rem != nil {
 		m.markCache(id, sp)
-		m.attachAssets(ctx, id, sp)
-	} else if m.bucketPlaced(ctx, id) {
-		m.attachAssets(ctx, id, sp) // the bucket takes a space with no remote too
+	}
+	if err := m.attachAssets(ctx, id, sp); err != nil { // the bucket takes a space with no remote too
+		m.closeSpace(sp)
+		return nil, err
 	}
 	m.refreshIcon(ctx, id, sp)  // a clone that came from elsewhere may have an icon the row does not know
 	m.refreshName(ctx, id, sp)  // ... or a name
@@ -1492,7 +1522,7 @@ func (s *Staged) Commit(ownerID string) {
 	m.bindDraftRefs(s.id, s.sp)
 	m.watchCommits(s.id, s.sp)
 	if closed {
-		s.sp.Close()
+		m.closeSpace(s.sp)
 		return
 	}
 	m.trimSoon()
@@ -1505,9 +1535,16 @@ func (s *Staged) Abort() {
 	}
 	s.done = true
 	root, state := s.m.paths(s.id)
-	s.sp.Close()
+	s.m.closeSpace(s.sp)
 	os.RemoveAll(root)
 	os.RemoveAll(state)
+	// As a purge: it may have been given attachments already.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := s.m.purgeAttachments(ctx, s.id); err != nil {
+		s.m.log.Warn("the attachments of a space that was given up are deleted later", "space", s.id, "error", err)
+		return // the mark stays: sweepStagedMarks tries again
+	}
 	os.Remove(s.m.stagedMark(s.id))
 }
 
@@ -1577,6 +1614,9 @@ func (m *Manager) sweepStagedMarks(ctx context.Context) (int, error) {
 			return n, err
 		}
 		if err := os.RemoveAll(m.assetsDir(id)); err != nil { // the attachment clone is made before the row
+			return n, err
+		}
+		if err := m.purgeAttachments(ctx, id); err != nil {
 			return n, err
 		}
 		os.Remove(m.stagedMark(id))
@@ -1651,8 +1691,17 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 		stg.Abort()
 		return Info{}, err
 	}
+	place := m.newPlace()
+	var disk diskBackend
+	if place == store.AttachmentsDisk {
+		// Read before the row is there: from then on the space must have it.
+		if disk, err = m.diskBackendOf(ctx, stg.ID()); err != nil {
+			stg.Abort()
+			return Info{}, err
+		}
+	}
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
-		if err := store.InsertSpace(ctx, q, tenantID, stg.ID(), stg.Name(), "", inbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, stg.ID(), stg.Name(), "", inbox, place, now); err != nil {
 			return err
 		}
 		if err := storeNewRole(ctx, q, stg.ID(), orgRole); err != nil {
@@ -1663,6 +1712,10 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 	if err != nil {
 		stg.Abort()
 		return Info{}, err
+	}
+	if place == store.AttachmentsDisk {
+		m.notePlace(stg.ID(), place)
+		disk.give(stg.sp)
 	}
 	stg.Commit(userID)
 	m.refreshOpen(ctx, stg.ID())
@@ -1894,7 +1947,7 @@ func (m *Manager) Close() error {
 		}
 		<-e.done
 		if e.sp != nil {
-			if err := e.sp.Close(); err != nil {
+			if err := m.closeSpace(e.sp); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -2092,6 +2145,7 @@ func (m *Manager) trim(idle bool) {
 	}
 	if idle {
 		m.trimIndexOnly()
+		m.dropIdleTables()
 	}
 	m.trimMu.Lock()
 	defer m.trimMu.Unlock()
@@ -2130,7 +2184,7 @@ func (m *Manager) refreshCosts() {
 		if m.testCost != nil {
 			costs[i] = m.testCost(it.id, it.e.sp)
 		} else {
-			costs[i] = it.e.sp.MemoryCost()
+			costs[i] = it.e.sp.MemoryCost() + m.tableCost(it.e.sp)
 		}
 	}
 	m.mu.Lock()
@@ -2215,7 +2269,7 @@ func (m *Manager) closeIdle(id string, e *opening) bool {
 	e.closing = make(chan struct{})
 	m.mu.Unlock()
 	m.noteProblems(id, e.sp)
-	if err := e.sp.Close(); err != nil {
+	if err := m.closeSpace(e.sp); err != nil {
 		m.log.Warn("closing an idle space", "space", id, "error", err)
 	}
 	m.mu.Lock()

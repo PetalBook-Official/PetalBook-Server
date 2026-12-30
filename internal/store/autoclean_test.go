@@ -12,7 +12,7 @@ func TestASpacesOwnAutoCleanValuesFollowUntilSetAndGoWhenBothAreCleared(t *testi
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Now()
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "One", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "One", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := store.GetAutoClean(ctx, st.Q(), "S1"); err != nil || got.Enabled != nil || got.Days != nil {
@@ -44,7 +44,7 @@ func TestTheSpacesTheDailyPassMayCleanAreFoundByTheirOwnRowsAndTheLayersDefault(
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Now()
 		for _, id := range []string{"S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"} {
-			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 			if id == "S8" {

@@ -3,6 +3,7 @@ package assetbucket_test
 import (
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
@@ -186,19 +187,25 @@ func TestCheckProbe(t *testing.T) {
 	}
 }
 
-func TestDeletePrefix(t *testing.T) {
+func TestKeysAndDigests(t *testing.T) {
 	fake := s3fake.New()
 	defer fake.Close()
-	c := newClient(t, fake, "pb/")
-	for _, k := range []string{"pb/sp1/a", "pb/sp1/b/c", "pb/sp2/a", "pb/sp1x/a"} {
-		fake.Set(k, []byte("x"))
+	if k := newClient(t, fake, "a/b/").Key("sp1", "0123"); k != "a/b/sp1/0123" {
+		t.Fatal(k)
 	}
-	done, n, err := c.DeletePrefix(ctx, c.SpacePrefix("sp1"), 100)
-	if err != nil || !done || n != 2 {
-		t.Fatalf("done %v n %d err %v", done, n, err)
+	p := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(p, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if got := strings.Join(fake.Keys(), ","); got != "pb/sp1x/a,pb/sp2/a" {
-		t.Fatalf("left %s", got)
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	src, err := assetbucket.FileSource(f, 5)
+	mem := assetbucket.MemorySource([]byte("hello"))
+	if err != nil || src.MD5 != mem.MD5 || src.SHA256 != mem.SHA256 || src.SHA256 != sha256.Sum256([]byte("hello")) {
+		t.Fatalf("%v %x", err, src.SHA256)
 	}
 }
 

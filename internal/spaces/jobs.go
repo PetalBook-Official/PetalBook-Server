@@ -26,6 +26,9 @@ func (m *Manager) UseJobs(r *jobs.Runner) {
 	if m.initStorage(context.Background()); m.st.set != nil {
 		m.st.set.OnInvalidate(func(string) { r.Wake() })
 	}
+	if m.single == nil {
+		m.goBg(func() { m.startPendingMoves(m.closedCtx(), r) })
+	}
 }
 
 func (m *Manager) registerKinds(r *jobs.Runner) {

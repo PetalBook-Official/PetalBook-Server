@@ -131,7 +131,7 @@ func (b bucketBackend) source(ctx context.Context, rel string) (assetpass.Source
 		Open: func(ctx context.Context, from, n int64) (*connections.Contents, error) {
 			octx, cancel := context.WithCancelCause(ctx)
 			timer := time.AfterFunc(passTimes().Headers, func() { cancel(context.DeadlineExceeded) })
-			body, err := client.GetRange(octx, client.Key(b.id, o.Path), o.Bytes, from, n, passTimes().Idle)
+			body, err := client.GetRange(octx, client.Key(b.id, o.Object), o.Bytes, from, n, passTimes().Idle)
 			if !timer.Stop() && err == nil {
 				body.Close()
 				err = context.DeadlineExceeded
@@ -210,7 +210,14 @@ func (m *Manager) PublicPasser(ctx context.Context, id, rel string) (from space.
 		space.AssetBackend
 		space.AssetPasser
 	}
-	if m.bucketActive(ctx, id) != nil {
+	if on, err := m.onDisk(ctx, id); err != nil {
+		return nil, "", "", err
+	} else if on {
+		return nil, "", "", space.ErrNotPassed // it is here: OpenPublicAsset opens it
+	}
+	if sb, err := m.bucketActive(ctx, id); err != nil {
+		return nil, "", "", err
+	} else if sb != nil {
 		if b, err = m.bucketBackendOf(ctx, id); err != nil {
 			return nil, "", "", err
 		}

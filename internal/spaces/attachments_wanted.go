@@ -93,6 +93,50 @@ func (m *Manager) zipWanted(ctx context.Context, zw *zip.Writer, retry *space.Re
 	return notIncluded
 }
 
+// zipDiskAssets adds the files the space has on the server's disk, those its rows
+// name today, one at a time. One that is missing is listed, and not asked for
+// again: it does not come back by waiting.
+func (m *Manager) zipDiskAssets(ctx context.Context, zw *zip.Writer, spaceID, folder string, out withheld, written map[string]bool) ([]export.Lack, error) {
+	l, err := m.listDisk(ctx, spaceID, out, written)
+	if err != nil {
+		return nil, err
+	}
+	return m.zipWanted(ctx, zw, &space.Retry{}, folder, l.rels, l.open, l.code), nil
+}
+
+// listDisk lists the files the space has on the server's disk, without those in out and
+// those that are written. One that went to the space's repository since is read from there.
+func (m *Manager) listDisk(ctx context.Context, spaceID string, out withheld, written map[string]bool) (listedAssets, error) {
+	l := listedAssets{code: export.LackUnreadable}
+	rows := map[string]store.Attachment{}
+	err := store.EachLiveAttachment(ctx, m.opt.Store.Q(), spaceID, func(a store.Attachment) {
+		if at := path.Join(space.AssetsDir, a.Path); !out.has(at) && !written[at] {
+			rows[a.Path] = a
+			l.rels = append(l.rels, a.Path)
+		}
+	})
+	b := diskBackend{m: m, id: spaceID}
+	l.open = func(ctx context.Context, rel string) (*os.File, space.AssetInfo, error) {
+		f, now, err := m.openAttachment(ctx, rows[rel])
+		if errors.Is(err, space.ErrNotFound) {
+			return b.elsewhere(ctx, rel)
+		}
+		return f, space.AssetInfo{ID: now.BlobID, Size: now.Bytes}, err
+	}
+	return l, err
+}
+
+// wantedOf is wanted for the export of one space: a file of the server's disk that
+// is not there does not come back, so it is asked for once.
+func (m *Manager) wantedOf(ctx context.Context, spaceID string) (context.Context, *space.Retry, error) {
+	ctx, retry := m.wanted(ctx)
+	disk, err := store.HasDiskAttachments(ctx, m.opt.Store.Q(), spaceID)
+	if disk {
+		retry = &space.Retry{}
+	}
+	return ctx, retry, err
+}
+
 // recycledAssets says which attachments the archive of a recycled space lacks:
 // those kept outside the space's files are not fetched for it. missing is how many,
 // 0 when that is not known (a repository's). Those in out are not told of.
@@ -100,7 +144,7 @@ func (m *Manager) recycledAssets(ctx context.Context, spaceID, assetsURL string,
 	if assetsURL != "" {
 		return []export.Lack{{Code: export.LackRecycledRepository}}, 0
 	}
-	objs, err := store.BucketObjects(ctx, m.opt.Store.Q(), spaceID)
+	objs, err := store.LiveAttachments(ctx, m.opt.Store.Q(), spaceID)
 	if err != nil {
 		m.log.Warn("an export could not list the attachments in the bucket", "space", spaceID, "error", err)
 		return []export.Lack{{Code: export.LackBucketList}}, 0

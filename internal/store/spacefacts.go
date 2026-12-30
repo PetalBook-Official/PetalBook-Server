@@ -113,11 +113,11 @@ func remoteStateSQL(id string) string {
 // space that counts, nothing for one that does not. It writes only what changed.
 func settleDerived(ctx context.Context, q Q, id string) error {
 	var oldLoc, oldVia, oldState, via, state, oldMode, oldTarget, target string
-	var oldBytes, oldAssets, assetSize int64
+	var oldBytes, oldAssets, assetSize, disk int64
 	var site int
 	var size sql.NullInt64
-	err := q.QueryRow(ctx, `SELECT location, remote_via, remote_state, usage_bytes, usage_assets, asset_size, size_bytes, storage_mode, storage_target, `+remoteViaSQL("spaces.id")+`, `+remoteStateSQL("spaces.id")+`, `+remoteTargetSQL("spaces.id")+`, `+remoteSiteSQL("spaces.id")+` FROM spaces WHERE id = ?`, id).
-		Scan(&oldLoc, &oldVia, &oldState, &oldBytes, &oldAssets, &assetSize, &size, &oldMode, &oldTarget, &via, &state, &target, &site)
+	err := q.QueryRow(ctx, `SELECT location, remote_via, remote_state, usage_bytes, usage_assets, asset_size, disk_bytes, size_bytes, storage_mode, storage_target, `+remoteViaSQL("spaces.id")+`, `+remoteStateSQL("spaces.id")+`, `+remoteTargetSQL("spaces.id")+`, `+remoteSiteSQL("spaces.id")+` FROM spaces WHERE id = ?`, id).
+		Scan(&oldLoc, &oldVia, &oldState, &oldBytes, &oldAssets, &assetSize, &disk, &size, &oldMode, &oldTarget, &via, &state, &target, &site)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -126,9 +126,10 @@ func settleDerived(ctx context.Context, q Q, id string) error {
 	}
 	loc, bytes, assets := locationOf(via, site != 0), oldBytes, oldAssets
 	if LocationCounts(loc) != LocationCounts(oldLoc) {
-		bytes, assets = 0, 0
+		// Attachments on the disk count wherever the text is.
+		bytes, assets = disk, disk
 		if LocationCounts(loc) {
-			bytes = size.Int64
+			bytes = max(size.Int64, disk)
 			if loc == LocationServer {
 				assets = assetSize
 			}
@@ -476,14 +477,14 @@ func settleSpaceFacts(ctx context.Context, q Q) (int, error) {
 	// columns as they were.
 	res, err := q.Exec(ctx, `UPDATE spaces SET remote_via = `+via+`, remote_state = `+state+`, location = `+loc+`,
 		storage_mode = `+mode+`, storage_target = `+target+`,
-		usage_bytes = CASE WHEN `+loc+` IN ('`+LocationServer+`', '`+LocationSite+`') AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`') THEN COALESCE(size_bytes, 0) ELSE usage_bytes END,
+		usage_bytes = CASE WHEN `+loc+` IN ('`+LocationServer+`', '`+LocationSite+`') AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`') THEN COALESCE(size_bytes, disk_bytes) ELSE usage_bytes END,
 		usage_assets = CASE WHEN `+loc+` = '`+LocationServer+`' AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`') THEN asset_size ELSE usage_assets END
 		WHERE remote_via <> `+via+` OR remote_state <> `+state+` OR location <> `+loc+` OR storage_mode <> `+mode+` OR storage_target <> `+target)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
-	res, err = q.Exec(ctx, `UPDATE spaces SET usage_bytes = 0, usage_assets = 0 WHERE (usage_bytes <> 0 OR usage_assets <> 0) AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`')`)
+	res, err = q.Exec(ctx, `UPDATE spaces SET usage_bytes = disk_bytes, usage_assets = disk_bytes WHERE (usage_bytes <> disk_bytes OR usage_assets <> disk_bytes) AND location NOT IN ('`+LocationServer+`', '`+LocationSite+`')`)
 	if err != nil {
 		return 0, err
 	}
@@ -497,16 +498,19 @@ func settleSpaceFacts(ctx context.Context, q Q) (int, error) {
 // the tenant's is not counted). One row of the space and its two remotes.
 func SpaceStoresBytes(ctx context.Context, q Q, spaceID string, attachment bool) (bool, error) {
 	var loc string
-	var assets, site int
-	err := q.QueryRow(ctx, `SELECT s.location,
+	var assets, site, disk int
+	err := q.QueryRow(ctx, `SELECT s.location, CASE WHEN s.attachments = 'disk' THEN 1 ELSE 0 END,
 		COALESCE((SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'assets' AND r.url <> ''), 0),
 		COALESCE((SELECT 1 FROM remotes r JOIN storage_targets t ON t.id = r.target_id WHERE r.space_id = s.id AND r.role = 'assets' AND r.url <> '' AND t.owner = 'site'), 0)
-		FROM spaces s WHERE s.id = ?`, spaceID).Scan(&loc, &assets, &site)
+		FROM spaces s WHERE s.id = ?`, spaceID).Scan(&loc, &disk, &assets, &site)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrNotFound
 	}
 	if err != nil {
 		return false, err
+	}
+	if disk != 0 && attachment {
+		return true, nil
 	}
 	return LocationCounts(loc) && (!attachment || assets == 0 || site != 0), nil
 }

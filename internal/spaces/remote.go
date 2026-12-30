@@ -103,6 +103,13 @@ type ConnectRequest struct {
 	Provider, Via, UserID string
 	// Mode is the storage mode asked for a new space (CreateWithRemote); "" for none.
 	Mode string
+	// Bucket is SyncCreate's, for a new space (CreateWithRemote).
+	Bucket bool
+	// Attachments is where the attachments of a space on the server's disk go when the
+	// space gets its first repository; nil for a request that does not say.
+	Attachments *ConnectAttachments
+	// assets is the attachment repository the connection this one goes on from had.
+	assets *connectAssets
 	// repoID is the provider's id the repository has to have still; 0 for any.
 	repoID int64
 }
@@ -367,10 +374,11 @@ func (m *Manager) setSync(id, state string) {
 }
 
 // withSync fills in Info.Sync. The list of spaces is cached; the sync state
-// changes by itself, so it is read at the end, not cached with it.
-func (m *Manager) withSync(ctx context.Context, in []Info) []Info {
+// changes by itself, so it is read at the end, not cached with it. An error when
+// where the attachments are cannot be read.
+func (m *Manager) withSync(ctx context.Context, in []Info) ([]Info, error) {
 	if m.single != nil {
-		return in
+		return in, nil
 	}
 	states := m.syncStates(ctx)
 	m.loadDisabled(ctx) // on failure nothing is shown as disabled here; Open still refuses
@@ -387,17 +395,34 @@ func (m *Manager) withSync(ctx context.Context, in []Info) []Info {
 		out[i] = x
 	}
 	m.mu.Unlock()
+	ids := make([]string, len(in))
+	for i, x := range in {
+		ids[i] = x.ID
+	}
+	modes, err := m.AssetsModes(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		out[i].Cache = m.cacheOf(out[i].ID, out[i].Sync != "local")
 		if out[i].Cache == "archived" || out[i].Cache == "restoring" {
 			out[i].ArchivedAt, out[i].Restore = m.archiveNotes(ctx, out[i].ID)
 		}
-		out[i].Assets = m.AssetsMode(ctx, out[i].ID)
+		out[i].Assets = modes[out[i].ID]
 		if n, err := m.Notice(ctx, out[i].ID); err == nil {
 			out[i].RemoteNotice = n
 		}
 	}
-	return out
+	return out, nil
+}
+
+// withSyncOne is withSync for one space.
+func (m *Manager) withSyncOne(ctx context.Context, in Info) (Info, error) {
+	out, err := m.withSync(ctx, []Info{in})
+	if err != nil {
+		return Info{}, err
+	}
+	return out[0], nil
 }
 
 // --- the owner's operations ------------------------------------------------------
@@ -685,6 +710,8 @@ type connectAttempt struct {
 	// stored is the row as this request leaves it: a new SSH key is in it
 	// before the space is connected.
 	stored *store.Remote
+	// assets is the attachment repository the space gets with it, nil for none.
+	assets *store.Remote
 }
 
 func (m *Manager) lockedAttempt(ctx context.Context, id string, req ConnectRequest, to connectTarget, box sealer) (*connectAttempt, error) {
@@ -922,7 +949,14 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 		// The space follows the new remote by now: the row is stored whatever
 		// has become of the request.
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		err = store.PutRemote(sctx, m.opt.Store.Q(), row)
+		err = m.opt.Store.Tx(sctx, func(q store.Q) error {
+			if a.assets != nil {
+				if err := store.PutRemote(sctx, q, *a.assets); err != nil {
+					return err
+				}
+			}
+			return store.PutRemote(sctx, q, row)
+		})
 		cancel()
 	}
 	if err != nil {
@@ -947,7 +981,17 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 	// The hook of the remote it followed goes, and the new one gets its own.
 	m.dropHook(ctx, old)
 	m.ensureHook(ctx, &row, true)
+	m.keepOutOnDisk(ctx, id, h.Space)
 	return m.viewOf(h, &row), nil
+}
+
+// keepOutOnDisk has the repository a space with attachments on the disk follows now leave
+// /assets/ out. After the switch, never before: a commit of its own would make a space
+// nobody has written in one that cannot take over what a repository has.
+func (m *Manager) keepOutOnDisk(ctx context.Context, id string, sp *space.Space) {
+	if on, err := m.onDisk(ctx, id); err == nil && on {
+		m.ignoreAssets(ctx, id, sp)
+	}
 }
 
 // followBefore puts the space back on what it followed before its switch: the
@@ -992,10 +1036,25 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	}
 	// Attachments in their own repository are read through the space's remote;
 	// without one the space could not serve them.
-	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err == nil && row.URL != "" {
-		return assetsConflict("The space has an attachment repository; disconnect that first.")
+	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return errPlaceUnknown(err)
+	} else if err == nil && row.URL != "" {
+		if on, perr := m.onDisk(ctx, id); perr != nil {
+			return perr
+		} else if !on {
+			return assetsConflict("The space has an attachment repository; disconnect that first.")
+		}
+		// They were to move there and are all on the server's disk: it goes too.
+		if m.moveActive(ctx, row) {
+			return assetsConflict("The attachments are being moved.")
+		}
+		if err := m.dropAssets(ctx, id); err != nil {
+			return err
+		}
 	}
-	if m.bucketActive(ctx, id) != nil {
+	if sb, err := m.bucketActive(ctx, id); err != nil {
+		return err
+	} else if sb != nil {
 		return assetsConflict("The space keeps its attachments in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
 	}
 	// A local space is the complete copy: a partial clone is made whole first

@@ -241,12 +241,12 @@ A rule the owner set on 2026-11-24.
   earlier development version, please recreate it", and **conversion is never
   attempted**. Tests that simulate old databases or simulate upgrades are never
   wanted.
-- **After the official release, upgrade code is kept apart from the schema.** The
-  place is already set aside: `internal/store/upgrade/` (an empty package for
-  now, with only a comment explaining the rule). The upgrade between each pair of
-  releases goes in one file each there; the baseline always describes a fresh
-  database of the current version, and an upgrade step is only responsible for
-  bringing an old database up to it.
+- **After the official release, upgrade code is kept apart from the schema**, in
+  `internal/store/upgrade/`: the baseline always describes a fresh database of the
+  current version, and an upgrade step is only responsible for bringing an old
+  database up to it. The mechanism is in place before the release, so that the first
+  release can be upgraded: see 5.6. Its tests make up later versions of their own;
+  there is still no step, and an old development database is still refused.
 - **Other upgrade and compatibility code is the same** (the owner, 2026-11-24:
   「其他升级代码也是，要能在合适的时候丢掉」 [Other upgrade code too; it must be
   possible to drop it at the right time]). Before release, when our own data,
@@ -367,3 +367,107 @@ whose rebuild has not finished answer `503 restoring` after 10 s, and the client
 - A rebuild that has its slot runs to its end, even when the server is shutting
   down: shutdown waits for at most the two rebuilds under way.
 
+### 5.6 Upgrading the database (2026-12-29)
+
+**Versions.** A schema that a release has carries a number. The first release has
+schema 1 (`upgrade.First`). `schema_baseline` holds a row for each version the
+database has been: the number (`id`), the hash of `schema.sql` in that version, and
+when. The last row is what the database is. (This is the table that was there; no
+database had to be made again for it.) The number says older or newer; the hash
+tells the databases of development builds, which are refused as before.
+
+**Steps.** `schema.sql` stays the one source for a new database. A step
+(`internal/store/upgrade`) makes version n+1 of version n: SQL, written as in
+`schema.sql` with its dialect marks, and Go after it where SQL is not enough. The
+first schema and all steps have to give the same structure as `schema.sql`, on both
+databases; a test compares columns, their order, constraints and indexes. This is the
+idea of the databases on a device (Core, `internal/convert`), but for one thing: there
+a new file is made by running all the steps, and here from `schema.sql`, which is what
+people read.
+
+**One transaction for everything.** SQLite and PostgreSQL both change tables in a
+transaction, so all missing steps run in one. A step that fails, a full disk, a kill or
+a power cut leaves the database exactly as it was: the next start begins again, and the
+version before still runs on it. (With a transaction for each step, a failure in the
+third would leave a database that no release runs on.) On SQLite the foreign keys are
+off meanwhile and checked before the commit: a table whose rules change has to be made
+again, and dropping the old one would otherwise delete the rows of other tables that
+name its rows.
+
+**The server upgrades by itself, at its start**, and does nothing else before. A small
+installation is updated by starting the new image; a start that only says "run this
+command" would be a container that restarts for ever. Only `serve` does it, since it
+holds the lock of the data directory. The commands (`user`, `token`, `draft`, `backup`)
+refuse an older database, because a server of the version before may be running on it.
+On PostgreSQL an advisory lock makes a second process wait, and it then finds the work
+done; a table that another session keeps locked for a minute stops the start with an
+error. A newer database is refused, and nothing in it is changed.
+
+**The copy.** The transaction protects against a failure and not against a wish to go
+back. So the server first writes a copy of the database to `before-upgrade/schema-N.db.gz`
+in the data directory. It is a SQLite file for a PostgreSQL database too: every version
+runs on either, so the version before starts on the copy once it is unpacked. It is on
+the disk before the first step. Before that the room is checked: twice the size of the
+database and 64 MB (of PostgreSQL the rows as text, read once for it, and the indexes: it
+keeps long texts compressed, and SQLite does not), since the copy is written unpacked and then packed, and after the
+unpacked one is gone the upgrade of a SQLite file may write as much again; without it the server
+does not start, and says how much is needed. `--upgrade-copy=false` is for those who
+have a backup of their own. A copy is removed after 7 days: it is for going back soon
+after an upgrade, takes room, and deleted people are still in it; one of an upgrade that failed is removed at once,
+so that a container that starts again and again does not fill the disk. A copy that was
+unpacked in that folder, and may be the database now, is never removed or replaced.
+
+The copy has the rows of the attachments and not the files. Who goes back with it has files
+on the disk without a row (uploaded, or moved to the disk, since) and rows whose files are
+gone (moved to a repository since, and deleted from the disk). Nothing puts that right by
+itself: `petalbook attachments check` lists both, and the full backup that is made before
+an upgrade has the files with their rows.
+
+**Backups.** A backup names the schema of its database. A restore makes the tables of
+that version (the first schema and the steps up to it), loads the rows, runs the
+remaining steps and holds the site, all in one transaction, so a database is never half
+restored. `backup verify` checks a backup against the schema of its own version and says
+whether the restore upgrades it. A newer schema or a newer backup format is refused, in
+words about the version and not about damage. The attachments of a backup are read by
+the rows as the backup has them, before the upgrade: a step that changes `attachments` or
+`attachment_store` also has to teach `internal/backup/attachments.go` the old names
+(the test of the samples fails otherwise).
+
+**Samples.** `internal/store/upgrade/samples` has the first schema (`first.sql`, which is
+in the program), a database of it with a row in every table, and a backup of a small
+made-up site with a repository, an attachment and a sealed secret. Every build has to
+open and restore them.
+
+**Changing `schema.sql`.**
+
+- *Before the first release:* edit it, run `make schema-sample`, commit what it writes. A
+  test fails until that is done. After a conflict in the samples, run it again.
+- *At the first release:* add the hash of the schema to `upgrade.Released`. The tests
+  of a `v1` or later tag fail without it and say which hash. The samples are frozen from
+  then on. Every later release with a new schema adds its hash in the same way.
+- *After it:* edit `schema.sql`, and add a step in a file of its own in
+  `internal/store/upgrade`. The test says which hash to write into it, and what the two
+  ways of making the database differ in. A new column goes last in its table. A step that
+  no release has yet may still be changed. Write tests for what the step does with rows.
+
+What a step has to remember: it names tables and columns in SQL of its own and calls no
+function of `internal/store`, which is about the newest schema. Rows that every new
+database starts with (`makeSchema`) are added by the step too. A recycled space keeps
+its rows as JSON with their column names (`recycle_items.records`): a step that renames or
+drops a column of one of those tables (`recycledTables`) changes it there as well.
+
+**Dropping old steps.** With a new major version, the steps of the one before may go:
+`First` rises, `first.sql` and the samples become those of that version, and `Released`
+starts there. An older database is then refused with the advice to upgrade to a version in
+between.
+
+**Sealed secrets.** What the server seals with its key (`internal/secret`) has no number
+of a key or a format, and does not need one now. It is base64, which has no colon, so a
+value without a prefix is known to be of the first format and the first key; a later
+format or key puts a name and a colon in front (`2:…`), and both can be read side by side
+while the values are sealed again. Changing the format today would only have refused the
+values that exist. A test keeps the colon free, and the sample backup has a sealed value
+that every later build has to open. What a change of the key still needs is a place for
+two keys and the resealing itself (each value is bound to its row and purpose, so its
+owner has to do it, at the start of the server and not in a step, which has no key);
+links and cursors that are derived from the key end with it.

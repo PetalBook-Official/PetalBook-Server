@@ -21,6 +21,7 @@ func TestAMoveCooldown(t *testing.T) {
 		if j := moved(t, f.memB, f.admB, sid, "tenant"); j["state"] != "done" {
 			t.Fatalf("%v", j)
 		}
+		attachmentsFollowed(t, f.memB, sid)
 		r := startMove(f.memB, sid, "server").want(t, 409, "move_cooldown")
 		at, err := time.Parse(time.RFC3339, r.body["retryAt"].(string))
 		if err != nil || at.Sub(a.clock.Now()) < 23*time.Hour || at.Sub(a.clock.Now()) > 24*time.Hour || r.resp.Header.Get("Retry-After") == "" {
@@ -39,6 +40,7 @@ func TestAMoveCooldown(t *testing.T) {
 		if j := moved(t, f.admB, f.admB, own, "tenant"); j["state"] != "done" {
 			t.Fatalf("%v", j)
 		}
+		attachmentsFollowed(t, f.admB, own)
 		startMove(f.admB, own, "server").want(t, 409, "move_cooldown")
 		// The site's administrators set it, for the whole site, up to 720 hours.
 		f.admB.do("PUT", key, map[string]any{"value": 0}).want(t, 403, "forbidden")

@@ -187,6 +187,7 @@ func TestAnAttachmentOfAPushThatDidNotLandIsNotTakenAsThere(t *testing.T) {
 				reads.Store(0)
 				alpha.Store("")
 				e := pagesSetup(t, a, true)
+				keptInItsFiles(t, a, e.sid)
 				e.enable(t, e.target(nil))
 				id := mkPage(t, e.owner, e.sid, "Alpha", "x", nil)
 				alpha.Store(id)

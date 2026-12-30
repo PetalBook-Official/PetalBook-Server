@@ -252,7 +252,7 @@ func (m *Manager) Archive(ctx context.Context, id string, o ArchiveOptions) (int
 	case m.isArchived(id) || st.Cache == store.CacheArchived || st.Cache == store.CacheArchiving:
 		return 0, fmt.Errorf("%w: it is archived already", ErrNotEvictable)
 	}
-	freed := st.SizeBytes
+	freed := st.SizeBytes - st.DiskBytes
 	if !m.isEvicted(id) {
 		if err := m.Evict(ctx, id, EvictOptions{AdminRequest: o.By != ByController}); err != nil {
 			return 0, err

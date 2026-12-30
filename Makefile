@@ -14,7 +14,7 @@ ifneq ($(SHARE),)
 export GOMAXPROCS := $(SHARE)
 endif
 
-.PHONY: build embed-web release test-release test test-live-daily test-postgres test-casefold vet run clean \
+.PHONY: build embed-web release test-release test test-live-daily test-postgres test-casefold schema-sample vet run clean \
 	core-tree core-deps core-web core-bump contract contract-record-check contract-postgres fmt-check tidy-check actionlint vuln secrets lint \
 	hooks check-go check check-full cross-compile
 
@@ -128,6 +128,14 @@ test-live-daily:
 # read the database, so running them again would prove nothing.
 test-postgres:
 	bash scripts/test-postgres.sh
+
+# Until the first release, after a change of internal/store/schema.sql: makes the
+# samples of the first schema anew (internal/store/upgrade/samples), which the tests
+# open and restore, and checks them. After it, a change needs a step instead
+# (internal/store/upgrade/upgrade.go), and this refuses.
+schema-sample:
+	go test -count=1 -run '^TestWriteSamples$$' ./internal/backup -update-samples
+	go test -count=1 -run '^(TestTheSchemaHasItsNumber|TestSamplesOpenAndRestore)$$' ./internal/store ./internal/backup
 
 vet:
 	go vet ./...

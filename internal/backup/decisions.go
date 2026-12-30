@@ -37,7 +37,7 @@ var keptTables = []string{
 	"public_redirects", "pages_push", "pages_files", "pages_targets",
 	// Remotes, storage and what is still owed to them.
 	"remotes", "remote_attempts", "remote_hosts", "remote_pushes", "repo_leftovers", "storage_targets", "storage_target_repos",
-	"storage_target_shares", "site_bucket", "space_buckets", "bucket_objects", "bucket_deletes", "bucket_removed",
+	"storage_target_shares", "site_bucket", "attachments", "attachment_store", "attachment_sweep",
 	// Safety: blocks, reports with their copies, the audit log, feedback.
 	"person_blocks", "reports", "report_owners", "report_entries", "report_copies", "audit_log", "feedback", "feedback_uploads",
 	// Announcements, and who has read them.
@@ -65,6 +65,7 @@ var keptFolders = map[string]string{
 	"avatars":       "pictures of people, organizations and spaces",
 	spaces.DropDir:  "the files of the drop area its rows name",
 	"feedback":      "the screenshots of feedback its rows name",
+	attachmentsDir:  "the attachments kept on the server's disk that are live or can be brought back; the folder's id is in the database",
 	moderation.Dir:  "the images of reported pages the copies name",
 }
 
@@ -74,6 +75,7 @@ var leftFolders = map[string]string{
 	"petalbook.db-shm": "part of the state database, which is read through it",
 	datalock.FileName:  "the lock of a running server",
 	"serve.lock":       "the lock of a running server",
+	UpgradeCopies:      "copies of the database from before an upgrade; the database itself is in the backup",
 	RestoringMarker:    "the mark of a restore that has not finished",
 	"published":        "public pages, rendered again from their spaces",
 	"exports":          "finished exports, made again on request; their rows are marked expired",
@@ -87,6 +89,10 @@ var leftFolders = map[string]string{
 	"probing":          "scratch of checks of a remote",
 	"moves":            "scratch of moves of repositories; a move begins again",
 }
+
+// UpgradeCopies is the folder in the data directory for the copies of the state database
+// that are kept from before an upgrade (store.UpgradeOptions).
+const UpgradeCopies = "before-upgrade"
 
 // fileRoots are the places a plain file of a backup may be restored into.
 var fileRoots = map[string]bool{secret.FileName: true, "lost-git": true, "known_hosts": true, "avatars": true, spaces.DropDir: true, "feedback": true, moderation.Dir: true}

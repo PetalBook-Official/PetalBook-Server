@@ -38,7 +38,7 @@ func newOrg(t *testing.T, st *store.Store) *org {
 // spaceIn makes a space of a tenant with a GitHub remote row and its owner.
 func (h *harness) spaceIn(tenant, id, owner string, r store.Remote) {
 	h.t.Helper()
-	if err := store.InsertSpace(ctx, h.st.Q(), tenant, id, id, "", "", h.now); err != nil {
+	if err := store.InsertSpace(ctx, h.st.Q(), tenant, id, id, "", "", store.AttachmentsGit, h.now); err != nil {
 		h.t.Fatal(err)
 	}
 	r.SpaceID, r.URL, r.Branch, r.CredType, r.State, r.Updated, r.Provider = id, "https://github.com/x/y.git", "main", "connection", "ok", h.now, "github"

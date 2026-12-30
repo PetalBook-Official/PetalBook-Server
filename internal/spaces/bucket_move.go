@@ -18,8 +18,8 @@ package spaces
 // Back: the files of the table are streamed from the bucket (or copied from the
 // cache) into a scratch folder, checked by size and content id, and committed to
 // the space by space.AddAssets in commits of at most assetrepo.MaxCommitBytes;
-// space.SwitchAssetsBack ends it. Only after the switch has landed are the rows
-// removed and the objects queued to be deleted: until then the bucket has every
+// space.SwitchAssetsBack ends it. Only after the switch has landed are the objects
+// given up to be deleted: until then the bucket has every
 // file, and a failure changes nothing in how the space reads.
 
 import (
@@ -36,7 +36,6 @@ import (
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetrepo"
 	"petalbook.app/server/internal/jobs"
-	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -63,8 +62,8 @@ func (m *Manager) StartMove(ctx context.Context, h *Handle, byID, byName string)
 func (m *Manager) StartMoveTo(ctx context.Context, h *Handle, to, byID, byName string, opts ...MoveOption) (*AssetsView, bool, error) {
 	switch to {
 	case "", ToRepository:
-		if m.bucketActive(ctx, h.Info.ID) != nil {
-			return nil, false, assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
+		if err := m.refuseInBucket(ctx, h.Info.ID); err != nil {
+			return nil, false, err
 		}
 		return m.startMoveRepository(ctx, h, byID, byName, opts...)
 	case ToBucket:
@@ -82,11 +81,14 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 		return nil, false, errors.New("the server runs no jobs")
 	}
 	id := h.Info.ID
+	if err := m.refuseOnDisk(ctx, id); err != nil {
+		return nil, false, err
+	}
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, false, err
 	}
-	if !m.HasBucket(ctx) {
-		return nil, false, &settings.Error{Code: settings.CodeRestricted, Msg: "The site has no bucket for attachments."}
+	if err := m.needBucket(ctx); err != nil {
+		return nil, false, err
 	}
 	sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), id) // the space the caller has open, by id
 	if err != nil {
@@ -103,7 +105,7 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 		return nil, false, err
 	}
 	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err == nil && row.URL != "" && !row.MovedBack() {
-		return nil, false, assetsConflict("The space has an attachment repository; move its attachments back into the space first (POST …/remote/assets/move-back), then disconnect it.")
+		return nil, false, assetsConflict("The space has an attachment repository; move its attachments back first (POST …/remote/assets/move-back), then disconnect it.")
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, false, err
 	}
@@ -142,6 +144,11 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 	if err != nil {
 		return nil, false, err
 	}
+	// Read before the space is placed: see placeInBucket.
+	bk, err := m.bucketBackendOf(ctx, id)
+	if err != nil {
+		return nil, false, err
+	}
 	before, placed := cur, cur == nil || !cur.Active()
 	if err := m.placeInBucket(ctx, id); err != nil {
 		return nil, false, err
@@ -151,12 +158,7 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 	}
 	// The space's uploads go to the bucket from now on, except while copying.
 	m.setMoving(id, phaseOfLanding(landing))
-	bk, err := m.bucketBackendOf(ctx, id)
-	if err != nil {
-		m.clearMoving(id)
-		return nil, false, err
-	}
-	h.Space.SetAssets(bk)
+	bk.give(h.Space)
 	files, err := h.Space.AssetsAtHead(ctx)
 	if err != nil {
 		m.clearMoving(id)
@@ -183,7 +185,7 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 			if perr := store.UnplaceSpaceBucket(context.WithoutCancel(ctx), m.opt.Store.Q(), id, before); perr != nil {
 				m.log.Warn("could not take a space out of the bucket after its move was refused", "space", id, "error", perr)
 			} else {
-				m.noteBucketPlaced(id, false)
+				m.notePlace(id, store.AttachmentsGit)
 				h.Space.SetAssets(nil)
 			}
 		}
@@ -252,17 +254,33 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	if !sb.Active() {
 		return m.bucketView2(ctx, sb), false, nil
 	}
-	t, err := m.bucketTableOf(ctx, id)
+	bk, err := m.bucketBackendOf(ctx, id)
 	if err != nil {
 		return nil, false, err
 	}
-	files := t.snapshot()
+	if err := bk.fresh(ctx); err != nil {
+		return nil, false, err
+	}
+	files := bk.t.snapshot()
 	if sb.Used == store.AssetsUnused && len(files) == 0 {
-		// Nothing has gone to the bucket: the space only stops using it.
-		if err := m.finishBucketBack(ctx, h.Space, id); err != nil {
+		// Nothing has gone to the bucket: the space only stops using it, unless an
+		// upload was on its way there.
+		if err := bk.t.shut(ctx); err != nil {
+			bk.t.open()
 			return nil, false, err
 		}
-		sb, _ = m.bucketPlacement(ctx, id)
+		if files = bk.t.snapshot(); len(files) > 0 {
+			bk.t.open()
+		}
+	}
+	if sb.Used == store.AssetsUnused && len(files) == 0 {
+		if err := m.finishBucketBack(ctx, h.Space, bk); err != nil {
+			bk.t.open()
+			return nil, false, err
+		}
+		if sb, err = m.bucketPlacement(ctx, id); err != nil || sb == nil {
+			return nil, false, errors.Join(err, ErrNoAssets)
+		}
 		return m.bucketView2(ctx, sb), false, nil
 	}
 	var bytes int64
@@ -296,24 +314,21 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	return m.bucketView2(ctx, sb), true, nil
 }
 
-// finishBucketBack records that the space's attachments are out of the bucket:
-// the row says so, the rows of the objects go and what the bucket holds under the
-// space's folder is queued to be deleted, in one transaction. The space has
-// every file by now (the switch has landed), so the objects are no longer
-// needed.
-func (m *Manager) finishBucketBack(ctx context.Context, sp *space.Space, id string) error {
-	client, err := m.bucketClient(ctx)
-	if err != nil {
+// finishBucketBack records that the space's attachments are out of the bucket: its
+// row says so and its objects are given up to be deleted, in one transaction. The
+// space has every file by now (the switch has landed, or there was none), and no
+// upload is under way (the table is shut). Should the database have one more, nothing
+// is done.
+func (m *Manager) finishBucketBack(ctx context.Context, sp *space.Space, bk bucketBackend) error {
+	id := bk.id
+	had := map[string]bool{}
+	for _, o := range bk.t.snapshot() {
+		had[o.Object] = true
+	}
+	if err := bk.changing(ctx, func() error { return store.LeaveBucket(ctx, m.opt.Store.Q(), id, had, m.opt.Now()) }, func() {}); err != nil {
 		return err
 	}
-	prefix := client.SpacePrefix(id)
-	if err := m.opt.Store.Tx(ctx, func(q store.Q) error { return store.MarkBucketBack(ctx, q, id, prefix, m.opt.Now()) }); err != nil {
-		return err
-	}
-	m.noteBucketPlaced(id, false)
-	m.bk.mu.Lock()
-	delete(m.bk.tables, id)
-	m.bk.mu.Unlock()
+	m.forgetPlace(id)
 	if sp != nil && sp.Assets() != nil {
 		sp.SetAssets(nil)
 	}
@@ -321,7 +336,7 @@ func (m *Manager) finishBucketBack(ctx context.Context, sp *space.Space, id stri
 		c.DropSpace(id)
 	}
 	m.QueueSize(ctx, id)
-	m.kickBucketDeletes()
+	m.kickSweeper()
 	return nil
 }
 
@@ -344,10 +359,9 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, pro
 		return err
 	}
 	if sp.Assets() == nil {
-		sp.SetAssets(bk)
+		bk.give(sp)
 	}
-	client, err := m.bucketClient(ctx)
-	if err != nil {
+	if _, err := m.bucketClient(ctx); err != nil {
 		return err
 	}
 	switched, err := m.sinceLastRun(ctx, id, sp, j, prog)
@@ -355,6 +369,9 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, pro
 		return err
 	}
 	copyMissing := func(ctx context.Context, files []space.SpaceAsset) error {
+		if err := bk.fresh(ctx); err != nil {
+			return err
+		}
 		have := bk.t.snapshot()
 		var todo []space.SpaceAsset
 		var total, done, doneBytes, totalBytes int64
@@ -422,6 +439,9 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, pro
 		}
 		// The check that lets the space's own copy go: every file is in the table
 		// (so was written and checked) with the contents the space has.
+		if err := bk.fresh(ctx); err != nil {
+			return err
+		}
 		have := bk.t.snapshot()
 		for _, f := range files {
 			if cur, ok := have[f.Rel]; !ok || cur.BlobID != f.ID {
@@ -452,7 +472,6 @@ func (m *Manager) doMoveBucket(ctx context.Context, id string, j *store.Job, pro
 	if err != nil {
 		return err
 	}
-	_ = client
 	rctx := context.WithoutCancel(ctx)
 	for try := 0; ; try++ {
 		if err = store.MarkBucketMoved(rctx, m.opt.Store.Q(), id, ""); err == nil || try >= 2 {
@@ -483,6 +502,9 @@ type bucketBackCopier struct {
 func (c *bucketBackCopier) plan(ctx context.Context) (todo []string, have, haveBytes int64, err error) {
 	files, err := c.sp.AssetsAtHead(ctx)
 	if err != nil {
+		return nil, 0, 0, err
+	}
+	if err := c.bk.fresh(ctx); err != nil {
 		return nil, 0, 0, err
 	}
 	at := make(map[string]space.SpaceAsset, len(files))
@@ -529,7 +551,7 @@ func (c *bucketBackCopier) fetch(ctx context.Context, todo []string) (sources []
 			return nil, 0, space.ErrNotFound
 		}
 		dst := fmt.Sprintf("%s/%d", c.scratch, i)
-		if err := c.copyOne(ctx, client.Key(c.id, rel), dst, o); err != nil {
+		if err := c.copyOne(ctx, client.Key(c.id, o.Object), dst, o); err != nil {
 			return nil, 0, err
 		}
 		fetched = append(fetched, got{rel, dst, o.Bytes})
@@ -556,7 +578,7 @@ func (c *bucketBackCopier) fetch(ctx context.Context, todo []string) (sources []
 // copyOne writes the object's contents to dst: from the cache when it is there,
 // else streamed from the bucket (never through the cache, whose budget a large
 // file may be over), checked by size and content id.
-func (c *bucketBackCopier) copyOne(ctx context.Context, key, dst string, o store.BucketObject) error {
+func (c *bucketBackCopier) copyOne(ctx context.Context, key, dst string, o store.Attachment) error {
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -630,8 +652,9 @@ func (m *Manager) doMoveBackBucket(ctx context.Context, id string, j *store.Job,
 		return err
 	}
 	if sp.Assets() == nil {
-		sp.SetAssets(bk)
+		bk.give(sp) // a run before this one ended the switch and could not record it
 	}
+	bk.t.open()
 	c := &bucketBackCopier{m: m, id: id, sp: sp, bk: bk, scratch: m.assetsDir(id) + ".back", group: startGroup,
 		prog: &moveProgress{p: p, stepped: j.Done, stepByte: j.BytesDone}}
 	defer os.RemoveAll(c.scratch)
@@ -699,13 +722,26 @@ func (m *Manager) doMoveBackBucket(ctx context.Context, id string, j *store.Job,
 		sources, _, err := c.fetch(ctx, todo)
 		return sources, err
 	}
-	if err := sp.SwitchAssetsBack(ctx, next, func(step string) error { return svcHook("switch-" + step) }); err != nil {
+	// The space sends its new files into assets/ from the step "held" on. An upload
+	// that was handed the bucket before that (a device's, which does not hold the
+	// space meanwhile) is waited for, so that next finds its file too, and none
+	// starts any more.
+	hook := func(step string) error {
+		if step == "held" {
+			if err := bk.t.shut(ctx); err != nil {
+				return err
+			}
+		}
+		return svcHook("switch-" + step)
+	}
+	if err := sp.SwitchAssetsBack(ctx, next, hook); err != nil {
+		bk.t.open()
 		return err
 	}
 	os.RemoveAll(c.scratch)
 	rctx := context.WithoutCancel(ctx)
 	for try := 0; ; try++ {
-		if err = m.finishBucketBack(rctx, sp, id); err == nil || try >= 2 {
+		if err = m.finishBucketBack(rctx, sp, bk); err == nil || try >= 2 {
 			break
 		}
 	}

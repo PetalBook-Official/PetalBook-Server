@@ -102,11 +102,14 @@ type Reclaim struct {
 // PressureUsed is what the used bytes are made of.
 type PressureUsed struct {
 	Clones, Indexes, AttachmentCache, Recycle, Exports, Temp int64
+	// Attachments are the files kept on the server's disk: the spaces' own, and the removed
+	// ones in their days. Nothing reclaims them, but the disk is as full with them.
+	Attachments int64
 }
 
 // Total is the sum.
 func (u PressureUsed) Total() int64 {
-	return u.Clones + u.Indexes + u.AttachmentCache + u.Recycle + u.Exports + u.Temp
+	return u.Clones + u.Indexes + u.Attachments + u.AttachmentCache + u.Recycle + u.Exports + u.Temp
 }
 
 // NextCandidate is a space the controller will probably evict next.
@@ -473,8 +476,12 @@ func (m *Manager) measure(ctx context.Context) (*Pressure, error) {
 	if err != nil {
 		return nil, err
 	}
+	attachments, err := store.DiskAttachmentBytes(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	p := &Pressure{At: now, Mode: s.Advanced.Mode}
-	p.Used = PressureUsed{Clones: sums.CloneBytes, Indexes: sums.IndexBytes, Recycle: recycle, Exports: exports, Temp: m.tempBytes()}
+	p.Used = PressureUsed{Clones: sums.CloneBytes, Indexes: sums.IndexBytes, Attachments: attachments, Recycle: recycle, Exports: exports, Temp: m.tempBytes()}
 	if c := m.AssetCache(); c != nil {
 		p.Used.AttachmentCache = c.Total()
 		p.Used.Temp += c.HeldBytes()

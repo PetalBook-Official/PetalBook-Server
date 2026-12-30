@@ -224,7 +224,7 @@ func TestAPersonalSpaceMoves(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := stg.ID()
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, stg.Name(), e.user.ID, "", e.clk.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, stg.Name(), e.user.ID, "", store.AttachmentsGit, e.clk.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, st.Q(), id, e.user.ID, "owner", e.clk.Now()); err != nil {

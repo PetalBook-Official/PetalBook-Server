@@ -956,13 +956,21 @@ func (r *Repo) fetchHeld(ctx context.Context, ids []string, finish func(id strin
 // ErrNameTaken: the repository has a file at the path with other contents.
 var ErrNameTaken = space.ErrExists
 
+// ContentError: the file to put is not the one its ID says. Nothing was pushed.
+type ContentError struct{ Rel string }
+
+func (e *ContentError) Error() string {
+	return "the contents of " + e.Rel + " are not those they were said to be"
+}
+
 // File is a file to put in the repository: Data is its contents, or Path the
 // file they are in (the files of a move are not read into memory).
 type File struct {
 	Rel  string
 	Data []byte
 	Path string
-	// ID is the content id when the caller knows it (Path files); filled in.
+	// ID is the content id when the caller knows it (Path files): the contents have to be
+	// that (ContentError).
 	ID   string
 	Size int64
 	// Upload says the file is an upload held in a file (Path) only until Put
@@ -1008,12 +1016,22 @@ func (r *Repo) Put(ctx context.Context, files []File, author, committer gitstore
 			}
 			return nil
 		}
+		if declined(err) {
+			return &space.UnavailableError{Msg: "The attachment repository refused the files.", Err: err}
+		}
 		if gitstore.KindOf(err) == gitstore.KindRejected {
 			continue // the remote moved: build it again on the new tip
 		}
 		return err
 	}
 	return &space.UnavailableError{Msg: "The attachment repository keeps changing; try again in a moment."}
+}
+
+// declined reports whether the host itself refused what was pushed (a file larger than it
+// takes, a rule of its own): sending it again changes nothing.
+func declined(err error) bool {
+	var ge *gitstore.GitError
+	return errors.As(err, &ge) && strings.Contains(strings.ToLower(ge.Stderr), "hook declined")
 }
 
 func (r *Repo) putOnce(ctx context.Context, files []File, author, committer gitstore.Identity, message string) (bool, error) {
@@ -1075,6 +1093,9 @@ func (r *Repo) putOnce(ctx context.Context, files []File, author, committer gits
 	}
 	put := map[string]string{}
 	for i, f := range todo {
+		if f.ID != "" && f.ID != ids[i] {
+			return false, &ContentError{Rel: f.Rel}
+		}
 		put[f.Rel] = ids[i]
 	}
 	if len(put) == 0 {
@@ -1110,6 +1131,9 @@ func (r *Repo) putOnce(ctx context.Context, files []File, author, committer gits
 	}
 	// What was uploaded is in the cache from the start.
 	for i, f := range todo {
+		if f.Data == nil {
+			r.Learn(ids[i], f.Size)
+		}
 		switch {
 		case f.Data != nil:
 			r.Learn(ids[i], int64(len(f.Data)))

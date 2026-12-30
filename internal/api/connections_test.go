@@ -413,6 +413,15 @@ func TestSwitchingASpaceToGitHubThroughTheRemoteEndpoint(t *testing.T) {
 		other.do("PUT", "/api/spaces/"+osp+"/remote", map[string]any{"url": a.fake.URL + "/kazuhahub/wiki.git", "credential": cred("user")}).want(t, 409, "not_connected")
 		other.do("PUT", "/api/spaces/"+osp+"/remote", map[string]any{"url": a.fake.URL + "/kazuhahub/wiki.git", "credential": cred("app")}).want(t, 403, "owner_not_allowed")
 		// Deleting the remote leaves the App and the authorisation as they are.
+		// The space has an attachment repository beside it, which goes first; nothing is in it.
+		attachmentsFollowed(t, member, sp)
+		noCooldown(t, a.st)
+		member.do("POST", "/api/spaces/"+sp+"/remote/assets/move-back", nil).want(t, 202, "")
+		eventually(t, "the way back", func() bool {
+			m, _ := member.do("GET", "/api/spaces/"+sp+"/remote/assets", nil).body["move"].(map[string]any)
+			return m != nil && m["state"] == "done" && m["direction"] == "back"
+		})
+		member.do("DELETE", "/api/spaces/"+sp+"/remote/assets", nil).want(t, 204, "")
 		member.do("DELETE", "/api/spaces/"+sp+"/remote", nil).want(t, 204, "")
 		if g := ghProvider(t, member); g.body["connection"] == nil {
 			t.Fatal("the connection went with the remote")

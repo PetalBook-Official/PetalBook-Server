@@ -44,7 +44,7 @@ func TestSpacesCountedForAddUpToThePersonsRow(t *testing.T) {
 		}
 		is(list(tenA, "Ua", 10))("Sa 0/0/0 server false", false)
 		for _, id := range []string{"S1", "S2", "S3"} {
-			if err := store.InsertSpace(ctx, q, tenA, id, id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, tenA, id, id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.AddMember(ctx, q, id, "Ua", "owner", now); err != nil {
@@ -91,13 +91,13 @@ func TestSpacesCountedForReadsOnlyThePersonsRange(t *testing.T) {
 	}
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Now()
-		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, size_bytes, usage_bytes, usage_assets, page_count, usage_user", own+others, 100, func(i int) []any {
+		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, size_bytes, usage_bytes, usage_assets, page_count, usage_user, attachments", own+others, 100, func(i int) []any {
 			user := "Umany"
 			if i >= own {
 				user = fmt.Sprintf("U%07d", i%4000)
 			}
 			n := i * 7919 % 1_000_003
-			return []any{fmt.Sprintf("S%07d", i), fmt.Sprintf("Space %d", i), fmt.Sprintf("space %d", i), now.UnixMilli(), store.DefaultTenantID, n, n, n / 2, i % 90, user}
+			return []any{fmt.Sprintf("S%07d", i), fmt.Sprintf("Space %d", i), fmt.Sprintf("space %d", i), now.UnixMilli(), store.DefaultTenantID, n, n, n / 2, i % 90, user, store.AttachmentsGit}
 		})
 		if _, err := st.Q().Exec(ctx, `ANALYZE`); err != nil {
 			t.Fatal(err)

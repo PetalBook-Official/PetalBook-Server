@@ -88,12 +88,24 @@ func (s *server) adminSpaceItems(c *call, rows []store.AdminSpace) []adminSpaceR
 	if err != nil {
 		s.log.Warn("could not read the publishing of spaces for the administration's list", "error", err)
 	}
+	removed, err := store.RemovedBytes(c.r.Context(), s.opt.Store.Q(), ids)
+	if err != nil {
+		s.log.Warn("could not read what removed attachments take for the administration's list", "error", err)
+	}
+	places, err := store.SpacesAttachments(c.r.Context(), s.opt.Store.Q(), ids)
+	if err != nil {
+		s.log.Warn("could not read where the attachments of spaces are for the administration's list", "error", err)
+	}
 	items := make([]adminSpaceResp, len(rows))
 	for i, r := range rows {
 		it := adminSpaceResp{ID: r.ID, Name: r.Name, Personal: r.Personal, Inbox: r.Inbox, Created: rfc3339(r.Created), Disabled: r.Disabled,
 			Members: r.Members, SizeBytes: r.SizeBytes, Sync: syncs[i], Tenant: r.TenantID, Storage: s.adminStorageOf(c.r.Context(), r),
 			Location: r.Location, Counted: r.Counted(), DisabledBy: orNull(r.DisabledBy),
 			OpenTo: openToOf(s.spaces.OpenToOf(c.r.Context(), r.TenantID, r.Personal, r.OrgRole))}
+		it.Storage.RemovedBytes = removed[r.ID]
+		if at := places[r.ID]; !r.Storage.AssetsRepo && (at == store.AttachmentsDisk || at == store.AttachmentsBucket) {
+			it.Storage.Assets = at
+		}
 		if p, ok := pubs[r.ID]; ok {
 			it.Publishing = &adminPublishingResp{Slug: p.Slug, Site: p.Site, TakenDown: p.DownAt != 0, TakenDownBy: orNull(p.DownLayer)}
 		}

@@ -85,14 +85,14 @@ func TestTheMovesListIsTheSpacesNotWhereNewOnesGo(t *testing.T) {
 		now := time.Now()
 		q := st.Q()
 		for _, id := range []string{"S1", "S2", "S3", "S4"} {
-			if err := store.InsertSpace(ctx, q, tenA, id, "Space "+id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, tenA, id, "Space "+id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := store.InsertSpace(ctx, q, tenA, "SP", "Personal", "Ua", "", now); err != nil { // a personal space
+		if err := store.InsertSpace(ctx, q, tenA, "SP", "Personal", "Ua", "", store.AttachmentsGit, now); err != nil { // a personal space
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, q, tenB, "SB", "Other tenant", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenB, "SB", "Other tenant", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		// Sa and S1 on the server, S2 of its own, S3 at T1, S4 at T2; SB is another tenant's.

@@ -184,8 +184,8 @@ func TestLookupsUseTheirIndexes(t *testing.T) {
 		bulk(t, st, "session_ends", "id, user_id, reason, ended", n, 200, func(i int) []any {
 			return []any{fmt.Sprintf("E%05d", i), fmt.Sprintf("U%05d", i), "disabled", now - int64(i)*1000}
 		})
-		bulk(t, st, "spaces", "id, name, name_key, created", n, 200, func(i int) []any {
-			return []any{fmt.Sprintf("S%05d", i), "s", "s", now}
+		bulk(t, st, "spaces", "id, name, name_key, created, attachments", n, 200, func(i int) []any {
+			return []any{fmt.Sprintf("S%05d", i), "s", "s", now, store.AttachmentsGit}
 		})
 		// Repository links, with refresh tokens that end over the next few days.
 		if err := store.InsertConnProviderRow(ctx, st.Q(), store.ConnProviderRow{ID: "bulkgt", Type: "gitea", Host: "bulkgt.example.com", Scheme: "https", Name: "b",

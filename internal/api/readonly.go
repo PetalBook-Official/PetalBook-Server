@@ -58,7 +58,7 @@ var refusedOverQuota = map[string]bool{
 	"POST /api/spaces/{space}/attachments/restore":       true,
 	"POST /api/spaces/{space}/pages/{id}/assets":         true,
 	"POST /api/spaces/{space}/import":                    true,
-	"POST /api/spaces/{space}/remote/assets/move-back":   true, // brings attachments back into the space
+	"POST /api/spaces/{space}/remote/assets/move-back":   true, // brings attachments back to the server
 }
 
 // allowedOverQuota are the routes of a space that change something and are not

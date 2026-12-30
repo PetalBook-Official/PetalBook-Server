@@ -73,3 +73,30 @@ func TestStreamClientUsesTheProxy(t *testing.T) {
 		t.Fatal("the client follows redirects, or limits the whole of a file")
 	}
 }
+
+func TestTreeSizes(t *testing.T) {
+	const commit, blob = "0123456789012345678901234567890123456789", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.String() != "/repositories/7/git/trees/"+commit+"?recursive=1" || r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("%s %v", r.URL, r.Header)
+		}
+		w.WriteHeader(status)
+		io.WriteString(w, `{"tree":[{"path":"P1","type":"tree","sha":"bb"},{"path":"P1/a.png","type":"blob","sha":"`+blob+`","size":12}],"truncated":true}`)
+	}))
+	defer srv.Close()
+	c, err := New(Config{API: srv.URL, HTTP: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.TreeSizes(t.Context(), "tok", 7, commit); err != nil || len(got) != 1 || got[blob] != 12 {
+		t.Fatal(got, err)
+	}
+	if _, err := c.TreeSizes(t.Context(), "tok", 7, "main/../x"); err == nil {
+		t.Fatal("a name was taken for a commit")
+	}
+	status = http.StatusNotFound
+	if _, err := c.TreeSizes(t.Context(), "tok", 7, commit); err == nil {
+		t.Fatal("a refusal has sizes")
+	}
+}

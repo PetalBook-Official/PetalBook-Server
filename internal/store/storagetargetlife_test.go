@@ -51,7 +51,7 @@ func TestATenantHasOneStorageTargetInUse(t *testing.T) {
 			t.Fatal("a second target of the site in use was accepted")
 		}
 		for _, id := range []string{"S1", "S2"} {
-			if err := store.InsertSpace(ctx, q, "T1", id, id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, "T1", id, id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -95,7 +95,7 @@ func TestStorageTargetsFollowTheirInstallation(t *testing.T) {
 			App: "site", State: store.TargetOK, InUse: true, Created: now, Updated: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, q, "T1", "S1", "one", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, "T1", "S1", "one", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutRemote(ctx, q, store.Remote{SpaceID: "S1", URL: "https://github.com/acme/one.git", Branch: "main", State: "ok", Updated: now,

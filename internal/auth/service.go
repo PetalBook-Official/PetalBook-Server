@@ -1198,7 +1198,7 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			}
 			// A personal space always lives in the default tenant, whatever
 			// organisation the person joins.
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, stg.ID(), stg.Name(), cand.ID, "", s.now()); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, stg.ID(), stg.Name(), cand.ID, "", store.AttachmentsGit, s.now()); err != nil {
 				return err
 			}
 			if err := store.AddMember(ctx, q, stg.ID(), cand.ID, "owner", s.now()); err != nil {

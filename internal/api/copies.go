@@ -409,11 +409,15 @@ func (s *server) describeCopies(ctx context.Context, sts []copyState) ([]copyRes
 	if err != nil {
 		return nil, err
 	}
+	assets, err := s.spaces.AssetsModes(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]copyResp, len(sts))
 	for i, st := range sts {
 		in := st.info
 		r := copyResp{ID: in.ID, Name: in.Name, Branch: branches[in.ID], Personal: in.Personal, Role: in.Role, State: st.state,
-			Permissions: copyPerms{in.Perms.Has(perm.Read), in.Perms.Has(perm.Write)}, Attachments: s.spaces.AssetsMode(ctx, in.ID)}
+			Permissions: copyPerms{in.Perms.Has(perm.Read), in.Perms.Has(perm.Write)}, Attachments: assets[in.ID]}
 		if !in.Personal {
 			r.Organization = in.TenantID
 		}
@@ -800,6 +804,7 @@ func (s *server) deviceFiles(c *call) {
 		}
 	}
 	seen := map[string]bool{}
+	var lost error // one whose file is missing keeps none of the others from the device
 	for _, p := range in.Paths {
 		at := space.AssetsDir + "/" + p
 		if seen[p] || !space.ValidAssetPath(at) {
@@ -812,6 +817,10 @@ func (s *server) deviceFiles(c *call) {
 		f, fi, _, err := c.sp.Space.OpenFileTag(c.r.Context(), at)
 		to.start = to.start.Add(time.Since(began)) // no fault of the reader's
 		if errors.Is(err, space.ErrNotFound) {
+			continue
+		}
+		if errors.Is(err, spaces.ErrAttachmentLost) {
+			lost = err
 			continue
 		}
 		if err != nil {
@@ -838,6 +847,10 @@ func (s *server) deviceFiles(c *call) {
 		if room -= size; room <= 0 {
 			break
 		}
+	}
+	if !sent && lost != nil {
+		s.deviceFail(c, lost) // not "there is none"
+		return
 	}
 	start()
 	if err := out.Close(); err != nil {

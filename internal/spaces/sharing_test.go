@@ -466,7 +466,7 @@ func TestSharingSettingsApplyAtOnceAndNeverRewriteSpaces(t *testing.T) {
 		f.set(f.space, settings.AccessEdit)
 		closed := f.create(f.owner, "Closed")
 		personal := store.User{ID: "P-SPACE"}
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, personal.ID, "Mine", f.mate.ID, "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, personal.ID, "Mine", f.mate.ID, "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, st.Q(), personal.ID, f.mate.ID, perm.Owner, time.Now()); err != nil {
@@ -539,7 +539,7 @@ func TestSharingSettingsApplyAtOnceAndNeverRewriteSpaces(t *testing.T) {
 		want(fresh, readOnlyPerms)
 
 		// A lock of the whole site opens no shared space of the personal home.
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "HOME-SPACE", "At home", "", "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "HOME-SPACE", "At home", "", "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		home := addUser(t, st, "U-home", "home")
@@ -642,7 +642,7 @@ func BenchmarkOpenSpaces(b *testing.B) {
 				query string
 				args  []any
 			}{
-				{`INSERT INTO spaces(id, tenant_id, name, name_key, created, org_role) VALUES (?, ?, ?, ?, ?, 'viewer')`, []any{ids[i], orgA, ids[i], ids[i], 1}},
+				{`INSERT INTO spaces(id, tenant_id, name, name_key, created, org_role, attachments) VALUES (?, ?, ?, ?, ?, 'viewer', 'git')`, []any{ids[i], orgA, ids[i], ids[i], 1}},
 				{`INSERT INTO users(id, username, name, created) VALUES (?, ?, 'p', ?)`, []any{users[i], users[i], 1}},
 				{`INSERT INTO tenant_members(tenant_id, user_id, role, via, joined) VALUES (?, ?, 'member', 'admin', ?)`, []any{orgA, users[i], 1}},
 			} {
