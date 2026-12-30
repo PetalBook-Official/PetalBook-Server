@@ -929,21 +929,10 @@ func TestWhatASpaceOnTheDiskCannotDoYet(t *testing.T) {
 				t.Errorf("a move to %s was planned", to)
 			}
 		}
-		if err := f.m.refuseExportOfDisk(ctx, f.in.ID); err == nil {
-			t.Error("an export without its attachments")
-		}
 		if mode, _ := f.m.AssetsMode(ctx, f.in.ID); mode != "disk" {
 			t.Error(mode)
 		}
 		f.reads(rel, "AAA")
-		// The rows of a space in the recycle bin say it too.
-		f.h.Release()
-		if _, err := f.m.RecycleSpace(ctx, store.AllTenants(), f.in.ID, RecycleOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.m.refuseExportOfDisk(ctx, f.in.ID); err == nil {
-			t.Error("an export from the recycle bin without its attachments")
-		}
 	})
 }
 

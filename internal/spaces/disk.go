@@ -221,17 +221,3 @@ func (m *Manager) purgeAttachments(ctx context.Context, id string) error {
 	}
 	return nil
 }
-
-// refuseExportOfDisk fails the export of a space, one in the recycle bin too, that has
-// attachments on the disk: exports do not read them yet, and one without them would look
-// whole.
-func (m *Manager) refuseExportOfDisk(ctx context.Context, id string) error {
-	has, err := store.HasDiskAttachments(ctx, m.opt.Store.Q(), id)
-	if err != nil {
-		return err
-	}
-	if has {
-		return errors.New("its attachments are on the server's disk, and an export cannot hold those yet")
-	}
-	return nil
-}

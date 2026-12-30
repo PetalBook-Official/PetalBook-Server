@@ -99,8 +99,11 @@ type adminStorageResp struct {
 	CloneBytes      int64        `json:"cloneBytes"`
 	IndexBytes      int64        `json:"indexBytes"`
 	AssetCacheBytes int64        `json:"assetCacheBytes"`
-	Assets          string       `json:"assets"`
-	Remote          *remoteNote  `json:"remote"`
+	// RemovedBytes is what removed attachments still take until their days end; they
+	// are in none of the sizes.
+	RemovedBytes int64       `json:"removedBytes"`
+	Assets       string      `json:"assets"`
+	Remote       *remoteNote `json:"remote"`
 	// Mode is where the space is stored (server, own or tenant) and Target the
 	// storage target a space of the tenant is at ("" for the others).
 	Mode   string `json:"mode"`
@@ -116,6 +119,9 @@ func (s *server) adminStorageOf(ctx context.Context, r store.AdminSpace) *adminS
 		Remote: toNote(s.spaces.NoticeOfRow(r)),
 		Mode:   r.StorageMode, Target: r.StorageTarget,
 	}
+	if at := r.Storage.Attachments; at == store.AttachmentsDisk || at == store.AttachmentsBucket {
+		out.Assets = at
+	}
 	if r.Storage.AssetsRepo {
 		out.Assets = "repository"
 	}
@@ -124,7 +130,7 @@ func (s *server) adminStorageOf(ctx context.Context, r store.AdminSpace) *adminS
 		out.LastUsed = &v
 	}
 	if r.SizeBytes != nil && out.Cache != "evicted" && out.Cache != "archived" {
-		out.CloneBytes = *r.SizeBytes
+		out.CloneBytes = max(*r.SizeBytes-r.Storage.DiskBytes, 0)
 	}
 	if out.Cache == "archived" || out.Cache == "restoring" {
 		at, note := s.spaces.ArchiveNotes(ctx, r.ID)

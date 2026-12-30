@@ -129,6 +129,8 @@ func (m *Manager) checkSiteQuota(ctx context.Context, id string, row store.Admin
 	} else if n, _, err := m.Resize(ctx, store.AllTenants(), id); err == nil {
 		size = n
 	}
+	// The attachments on the server's disk are counted already.
+	size = max(size-row.Storage.DiskBytes, 0)
 	return m.checkBytesRoom(ctx, row.TenantID, size)
 }
 

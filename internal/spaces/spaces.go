@@ -453,6 +453,7 @@ type Manager struct {
 	sizeSem  chan struct{}   // one directory walk at a time (see Resize)
 	walks    atomic.Int64    // directory walks made (Resize), for the tests
 	room     roomState       // the uploads' view of the sizes of spaces near their limit (sizes.go)
+	du       diskUploads     // what uploads to the disk under way may still add (sizes.go)
 	// pushTimeout replaces moveNetTimeout (tests).
 	pushTimeout time.Duration
 	// remotes has a lock for each space: one connect, disconnect or key change

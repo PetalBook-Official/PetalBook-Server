@@ -395,12 +395,20 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 			}
 			drafts = append(drafts, exportedDraft{Page: d.PageID, UserID: d.UserID, Username: d.Username, BaseRev: d.BaseRev, Meta: rawJSON(d.Meta), Body: d.Body, Held: d.Held, Updated: d.Updated})
 		}
-		if err := m.refuseExportOfDisk(ctx, spaceID); err != nil {
-			return nil, 0, fmt.Errorf("%s: %w", name, err)
-		}
 		if !pathExists(clone) {
 			none := []export.Lack{{Code: export.LackNoFiles, Space: name}}
-			return none, 0, m.writeSmall(zw, folderFor(name, spaceID, used), drafts, remoteURL, assetsURL, none)
+			folder := folderFor(name, spaceID, used)
+			// Attachments on the server's disk are there also without the text. With no
+			// commit to read, every file an unsaved text of somebody else names is left out.
+			assets, err := m.zipDiskAssets(ctx, zw, spaceID, folder, withheldOf(filesOfOthers(texts)))
+			if err != nil {
+				return nil, 0, fmt.Errorf("%s: %w", name, err)
+			}
+			for _, l := range assets {
+				l.Space = name
+				none = append(none, l)
+			}
+			return none, len(assets), m.writeSmall(zw, folder, drafts, remoteURL, assetsURL, none)
 		}
 	default:
 		sp, err := store.GetSpace(ctx, q, store.AllTenants(), src.Space)
@@ -443,7 +451,8 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 		}
 	}
 	defer release()
-	if err := m.refuseExportOfDisk(ctx, spaceID); err != nil {
+	disk, err := store.HasDiskAttachments(ctx, q, spaceID)
+	if err != nil {
 		return lacks, missing, fmt.Errorf("%s: %w", name, err)
 	}
 	folder := folderFor(name, spaceID, used)
@@ -483,7 +492,7 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 		}
 		bucket = sb != nil
 	}
-	if src.Item == "" && (assetsURL != "" || bucket) {
+	if src.Item == "" && (assetsURL != "" || bucket || disk) {
 		// What is kept outside the commit is listed only now, with what was uploaded into a draft meanwhile.
 		ds, _, err := store.SpaceDrafts(ctx, q, spaceID)
 		if err != nil {
@@ -494,15 +503,24 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 		}
 	}
 	var assets []export.Lack
+	if disk {
+		// The server's own files, so those of a space in the recycle bin too.
+		if assets, err = m.zipDiskAssets(ctx, zw, spaceID, folder, out); err != nil {
+			return lacks, missing, fmt.Errorf("%s: %w", name, err)
+		}
+		missing = len(assets)
+	}
 	switch {
+	case src.Item != "" && (assetsURL != "" || !disk):
+		kept, n := m.recycledAssets(ctx, spaceID, assetsURL, out)
+		assets, missing = append(assets, kept...), missing+n
 	case src.Item != "":
-		assets, missing = m.recycledAssets(ctx, spaceID, assetsURL, out)
 	case assetsURL != "":
-		assets = m.zipAssets(ctx, zw, retry, spaceID, folder, out)
-		missing = len(assets)
+		more := m.zipAssets(ctx, zw, retry, spaceID, folder, out)
+		assets, missing = append(assets, more...), missing+len(more)
 	case bucket:
-		assets = m.zipBucketAssets(ctx, zw, retry, spaceID, folder, out)
-		missing = len(assets)
+		more := m.zipBucketAssets(ctx, zw, retry, spaceID, folder, out)
+		assets, missing = append(assets, more...), missing+len(more)
 	}
 	for _, l := range assets {
 		l.Space = name

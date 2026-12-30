@@ -356,6 +356,86 @@ func SpaceAttachmentBytes(ctx context.Context, q Q, spaceID string) (int64, erro
 	return n, err
 }
 
+// --- what the files on the disk weigh ------------------------------------------------
+
+// spaces.disk_bytes is the sum of the bytes of the space's live rows on the disk,
+// moved by the difference in the transaction that moves a row, so that nothing walks
+// the disk. Every size and count of a space has it in it: size_bytes, asset_size,
+// usage_bytes, usage_assets and through them the usage of its owner and tenant.
+// Removed files are in none of them (RemovedBytes).
+
+// AttachmentDiskBytes is what the space's live files on the disk weigh: the sum of
+// their rows.
+func AttachmentDiskBytes(ctx context.Context, q Q, spaceID string) (int64, error) {
+	var n int64
+	err := q.QueryRow(ctx, `SELECT COALESCE(SUM(bytes), 0) FROM attachments WHERE space_id = ? AND state = 'live' AND place = 'disk'`, spaceID).Scan(&n)
+	return n, err
+}
+
+// addDiskBytes moves what the space's files on the disk weigh, and every count that
+// has it, by delta.
+func addDiskBytes(ctx context.Context, q Q, spaceID string, delta int64) error {
+	if delta == 0 {
+		return nil
+	}
+	return withSpace(ctx, q, spaceID, func(q Q) error {
+		// A space never measured has no size_bytes yet, and keeps none.
+		if _, err := q.Exec(ctx, `UPDATE spaces SET disk_bytes = disk_bytes + ?, size_bytes = size_bytes + ?, asset_size = asset_size + ?,
+			usage_bytes = usage_bytes + ?, usage_assets = usage_assets + ? WHERE id = ?`, delta, delta, delta, delta, delta, spaceID); err != nil {
+			return err
+		}
+		return noteTouched(ctx, q, spaceID)
+	})
+}
+
+// SettleDiskBytes puts the counts of a space right from its rows, for who moves them
+// in a statement of their own (files that leave the disk or come to it at once).
+func SettleDiskBytes(ctx context.Context, q Q, spaceID string) error {
+	return atomically(ctx, q, func(q Q) error {
+		if err := LockSpace(ctx, q, spaceID); err != nil {
+			return err
+		}
+		sum, err := AttachmentDiskBytes(ctx, q, spaceID)
+		if err != nil {
+			return err
+		}
+		var was int64
+		if err := q.QueryRow(ctx, `SELECT disk_bytes FROM spaces WHERE id = ?`, spaceID).Scan(&was); err != nil {
+			return err
+		}
+		return addDiskBytes(ctx, q, spaceID, sum-was)
+	})
+}
+
+// RemovedBytes is what the removed files of these spaces still take, on the disk
+// or in the bucket, until their days end; a space with none is left out.
+func RemovedBytes(ctx context.Context, q Q, spaceIDs []string) (map[string]int64, error) {
+	out := map[string]int64{}
+	for len(spaceIDs) > 0 {
+		n := min(len(spaceIDs), attachmentBatch)
+		if err := func() error {
+			rows, err := q.Query(ctx, `SELECT space_id, SUM(bytes) FROM attachments WHERE state = 'removed' AND space_id IN (`+placeholders(n)+`) GROUP BY space_id`, withStrings(nil, spaceIDs[:n])...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				var b int64
+				if err := rows.Scan(&id, &b); err != nil {
+					return err
+				}
+				out[id] = b
+			}
+			return rows.Err()
+		}(); err != nil {
+			return nil, err
+		}
+		spaceIDs = spaceIDs[n:]
+	}
+	return out, nil
+}
+
 // WriteAttachments makes the rows of files that are about to be written to place;
 // ErrPlaceLeft when the space does not keep its attachments there.
 func WriteAttachments(ctx context.Context, q Q, spaceID, place string, files []Attachment, now time.Time) error {
@@ -413,6 +493,7 @@ func FinishAttachments(ctx context.Context, q Q, spaceID, place string, files []
 		if err != nil {
 			return err
 		}
+		var added int64
 		for _, f := range files {
 			if cur, ok := there[f.Path]; ok {
 				if cur.BlobID != f.BlobID {
@@ -425,6 +506,7 @@ func FinishAttachments(ctx context.Context, q Q, spaceID, place string, files []
 				if err := stepped(q.Exec(ctx, `UPDATE attachments SET state = 'deleting', due = ?, tries = 0, last_error = '' WHERE object_id = ? AND state = 'live'`, ms(at), cur.Object)); err != nil {
 					return err
 				}
+				added -= cur.Bytes
 			}
 			err := stepped(q.Exec(ctx, `UPDATE attachments SET state = 'live', sha256 = ?, due = 0 WHERE object_id = ? AND space_id = ? AND state = 'writing'`, f.SHA256, f.Object, spaceID))
 			if IsUnique(err) {
@@ -434,9 +516,10 @@ func FinishAttachments(ctx context.Context, q Q, spaceID, place string, files []
 				return err
 			}
 			now = append(now, f)
+			added += f.Bytes
 		}
 		if place != AttachmentsBucket {
-			return nil
+			return addDiskBytes(ctx, q, spaceID, added)
 		}
 		return MarkBucketUsed(ctx, q, spaceID)
 	})
@@ -518,16 +601,31 @@ type RemovedAttachment struct {
 }
 
 // RemoveAttachments takes live files away and keeps them for the undo, all or
-// none; ErrAttachmentState when one is not live (any more).
+// none; ErrAttachmentState when one is not live (any more). Removed files do not
+// count.
 func RemoveAttachments(ctx context.Context, q Q, spaceID string, objects []string, by, removal string, now time.Time) error {
 	return atomically(ctx, q, func(q Q) error {
+		// The space's row first, as FinishAttachments takes it.
+		if err := LockSpace(ctx, q, spaceID); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		var onDisk int64
 		for _, o := range objects {
-			if err := stepped(q.Exec(ctx, `UPDATE attachments SET state = 'removed', removed_at = ?, removed_by = ?, removal = ?, due = ?, tries = 0, last_error = ''
-				WHERE object_id = ? AND space_id = ? AND state = 'live'`, ms(now), by, removal, ms(now.Add(AttachmentUndoFor)), o, spaceID)); err != nil {
+			var bytes int64
+			var place string
+			err := q.QueryRow(ctx, `UPDATE attachments SET state = 'removed', removed_at = ?, removed_by = ?, removal = ?, due = ?, tries = 0, last_error = ''
+				WHERE object_id = ? AND space_id = ? AND state = 'live' RETURNING bytes, place`, ms(now), by, removal, ms(now.Add(AttachmentUndoFor)), o, spaceID).Scan(&bytes, &place)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrAttachmentState
+			}
+			if err != nil {
 				return err
 			}
+			if place == AttachmentsDisk {
+				onDisk += bytes
+			}
 		}
-		return nil
+		return addDiskBytes(ctx, q, spaceID, -onDisk)
 	})
 }
 
@@ -587,13 +685,24 @@ func FindRemoved(ctx context.Context, q Q, spaceID string, undo []AttachmentUndo
 func RestoreAttachments(ctx context.Context, q Q, spaceID string, undo []AttachmentUndo) (back []Attachment, err error) {
 	err = atomically(ctx, q, func(q Q) error {
 		back = nil
+		if err := LockSpace(ctx, q, spaceID); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		var onDisk int64
 		for _, u := range undo {
 			rs, err := FindRemoved(ctx, q, spaceID, []AttachmentUndo{u})
 			if err != nil {
 				return err
 			}
 			r := rs[0]
-			err = stepped(q.Exec(ctx, `UPDATE attachments SET state = 'live', removed_at = 0, removed_by = '', removal = '', due = 0 WHERE object_id = ? AND state = 'removed'`, r.Object))
+			var place string
+			err = q.QueryRow(ctx, `UPDATE attachments SET state = 'live', removed_at = 0, removed_by = '', removal = '', due = 0 WHERE object_id = ? AND state = 'removed' RETURNING place`, r.Object).Scan(&place)
+			if errors.Is(err, sql.ErrNoRows) {
+				err = ErrAttachmentState
+			}
+			if err == nil && place == AttachmentsDisk {
+				onDisk += r.Bytes
+			}
 			switch {
 			case IsUnique(err):
 				return ErrAttachmentExists
@@ -604,7 +713,7 @@ func RestoreAttachments(ctx context.Context, q Q, spaceID string, undo []Attachm
 			}
 			back = append(back, r.Attachment)
 		}
-		return nil
+		return addDiskBytes(ctx, q, spaceID, onDisk)
 	})
 	if err != nil {
 		return nil, err

@@ -93,6 +93,38 @@ func (m *Manager) zipWanted(ctx context.Context, zw *zip.Writer, retry *space.Re
 	return notIncluded
 }
 
+// zipDiskAssets adds the files the space has on the server's disk, those its rows
+// name today, one at a time. One that is missing is listed, and not asked for
+// again: it does not come back by waiting.
+func (m *Manager) zipDiskAssets(ctx context.Context, zw *zip.Writer, spaceID, folder string, out withheld) ([]export.Lack, error) {
+	rows := map[string]store.Attachment{}
+	var rels []string
+	if err := store.EachLiveAttachment(ctx, m.opt.Store.Q(), spaceID, func(a store.Attachment) {
+		if !out.has(path.Join(space.AssetsDir, a.Path)) {
+			rows[a.Path] = a
+			rels = append(rels, a.Path)
+		}
+	}); err != nil {
+		return nil, err
+	}
+	open := func(ctx context.Context, rel string) (*os.File, space.AssetInfo, error) {
+		f, now, err := m.openAttachment(ctx, rows[rel])
+		return f, space.AssetInfo{ID: now.BlobID, Size: now.Bytes}, err
+	}
+	return m.zipWanted(ctx, zw, &space.Retry{}, folder, rels, open, export.LackUnreadable), nil
+}
+
+// wantedOf is wanted for the export of one space: a file of the server's disk that
+// is not there does not come back, so it is asked for once.
+func (m *Manager) wantedOf(ctx context.Context, spaceID string) (context.Context, *space.Retry, error) {
+	ctx, retry := m.wanted(ctx)
+	disk, err := store.HasDiskAttachments(ctx, m.opt.Store.Q(), spaceID)
+	if disk {
+		retry = &space.Retry{}
+	}
+	return ctx, retry, err
+}
+
 // recycledAssets says which attachments the archive of a recycled space lacks:
 // those kept outside the space's files are not fetched for it. missing is how many,
 // 0 when that is not known (a repository's). Those in out are not told of.

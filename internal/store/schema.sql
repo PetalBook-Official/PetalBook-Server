@@ -380,7 +380,10 @@ CREATE TABLE spaces (
   -- last move's job (which may have been pruned).
   attachments      TEXT COLLATE "C" NOT NULL CHECK (attachments IN ('git', 'disk', 'bucket')),
   attachments_used BIGINT NOT NULL DEFAULT 0,
-  attachments_job  TEXT COLLATE "C" NOT NULL DEFAULT ''
+  attachments_job  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- What the live attachments on the server's disk weigh (the sum of their rows), kept with
+  -- them. size_bytes, asset_size, usage_bytes and usage_assets have it in them.
+  disk_bytes       BIGINT NOT NULL DEFAULT 0
 );
 -- Whether the site's bucket is in use.
 CREATE INDEX spaces_bucket ON spaces(id) WHERE attachments = 'bucket';

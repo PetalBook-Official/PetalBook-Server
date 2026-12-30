@@ -165,7 +165,7 @@ func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, c
 	now := b.m.opt.Now()
 	var rows []store.Attachment
 	var from []attachstore.File
-	var bytes int64
+	var bytes, added int64 // what is written, and what the space comes to hold more
 	ids := map[string]string{}
 	instead := map[string]string{}
 	for _, f := range files {
@@ -195,6 +195,9 @@ func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, c
 			b.m.noteLost(cur, errors.Unwrap(err))
 			instead[f.Rel] = cur.Object
 		}
+		if _, replaces := instead[f.Rel]; !replaces {
+			added += size
+		}
 		row := store.Attachment{Object: attachstore.NewObjectID(), SpaceID: b.id, Path: f.Rel, Bytes: size, BlobID: id, SHA256: f.SHA256, Created: now}
 		file := attachstore.File{Object: row.Object, Path: f.Path, Size: size, Data: f.Data}
 		if f.Path == "" {
@@ -215,6 +218,12 @@ func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, c
 	if !b.m.attachmentsRoom(bytes) {
 		return ErrAttachmentsFull
 	}
+	// Before a row or a byte: the limits, together with the other uploads under way.
+	over, err := b.m.admitUpload(ctx, b.id, added)
+	if err != nil {
+		return err
+	}
+	defer over()
 
 	unused := make(map[string]bool, len(rows)) // what does not become an attachment
 	for _, r := range rows {

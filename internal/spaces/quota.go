@@ -75,8 +75,9 @@ type ReadOnly struct {
 type ReadOnlyHooks struct {
 	OfSpace  func(spaceID, tenant string) *ReadOnly
 	OfPerson func(tenant, userID string) *ReadOnly
-	// (percent of the limit is what may be filled.)
-	Room func(ctx context.Context, spaceID, tenant string, extra int64, attachment bool, percent int64) (*ReadOnly, error)
+	// (percent of the limit is what may be filled.) under, if not nil, is what
+	// uploads under way may still add: to the person, and to the tenant.
+	Room func(ctx context.Context, spaceID, tenant string, extra int64, attachment bool, percent int64, under func(userID string) (person, total int64)) (*ReadOnly, error)
 }
 
 // SetReadOnly installs them; nil functions mean none is refused. Call it before
@@ -90,7 +91,7 @@ func (m *Manager) CheckQuotaRoom(ctx context.Context, h *Handle, extra int64, at
 	if m.single != nil || m.readOnlyHooks.Room == nil || extra <= 0 {
 		return nil
 	}
-	ro, err := m.readOnlyHooks.Room(ctx, h.Info.ID, h.Info.TenantID, extra, attachment, 100)
+	ro, err := m.readOnlyHooks.Room(ctx, h.Info.ID, h.Info.TenantID, extra, attachment, 100, nil)
 	if err != nil || ro == nil {
 		return err
 	}
@@ -108,7 +109,7 @@ func (m *Manager) CheckOutsideRoom(ctx context.Context, spaceID, tenant string, 
 	ro := m.ReadOnlyOf(spaceID, tenant)
 	if ro == nil && m.single == nil && m.readOnlyHooks.Room != nil {
 		var err error
-		if ro, err = m.readOnlyHooks.Room(ctx, spaceID, tenant, extra, attachment, OutsideQuotaPercent); err != nil {
+		if ro, err = m.readOnlyHooks.Room(ctx, spaceID, tenant, extra, attachment, OutsideQuotaPercent, nil); err != nil {
 			return err
 		}
 	}

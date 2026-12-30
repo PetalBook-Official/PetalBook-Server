@@ -122,7 +122,7 @@ type TenantTotals struct {
 
 // pinnedBytesSQL is the disk a space keeps on the server when pinned: what the
 // last measurement found of its clone, else what the quotas count of it.
-const pinnedBytesSQL = `COALESCE(size_bytes, usage_bytes, 0)`
+const pinnedBytesSQL = `(COALESCE(size_bytes, usage_bytes, 0) - disk_bytes)`
 
 // PinnedBytes is the disk the pinned spaces of a tenant take, leaving out the
 // space named by except ("" for none): one indexed read.

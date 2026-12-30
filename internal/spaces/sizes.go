@@ -30,6 +30,9 @@ package spaces
 // measurement, so a partial clone or an eviction never shrinks what a person
 // uses.
 //
+// Attachments on the server's disk are no part of the walk: the store keeps what
+// their rows weigh with each space (spaces.disk_bytes) and every size has it in.
+//
 // The same turn also counts the pages of the space (one COUNT on its index: from
 // the open space, else from the index file without opening the space) and
 // stores both, with the difference added to the usage rows of the space's first
@@ -179,6 +182,12 @@ func (m *Manager) RoomFreed(id string) { m.room.forget(id) }
 // walkSpace is Resize's walk and what it stores, with the turn held.
 func (m *Manager) walkSpace(ctx context.Context, sc store.Scope, id string) (int64, time.Time, error) {
 	root, _ := m.paths(id)
+	// Attachments on the server's disk are not in the directory: the rows say what
+	// they weigh, and the writes below count them themselves.
+	disk, err := store.AttachmentDiskBytes(ctx, m.opt.Store.Q(), id)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
 	m.walks.Add(1)
 	n, assets, err := dirSizes(ctx, root, space.AssetsDir)
 	if err != nil {
@@ -191,7 +200,7 @@ func (m *Manager) walkSpace(ctx context.Context, sc store.Scope, id string) (int
 				}
 				return 0, time.Time{}, err
 			}
-			return 0, at, nil
+			return disk, at, nil
 		}
 		if errors.Is(err, fs.ErrNotExist) {
 			// A space deleted while it was being measured has had its directory
@@ -229,7 +238,7 @@ func (m *Manager) walkSpace(ctx context.Context, sc store.Scope, id string) (int
 			}
 			return 0, time.Time{}, err
 		}
-		return n, at, nil
+		return n + disk, at, nil
 	}
 	pages, havePages := m.pageCount(ctx, id)
 	// Not the request's context: a measurement that was made is kept. One
@@ -244,7 +253,7 @@ func (m *Manager) walkSpace(ctx context.Context, sc store.Scope, id string) (int
 	if m.quota.usage != nil {
 		m.quota.usage(context.WithoutCancel(ctx), UsageEvent{Touched: []store.Touched{touched}})
 	}
-	return n, at, nil
+	return n + disk, at, nil
 }
 
 // pageCount is the number of pages of a space: a COUNT on its index, from the
@@ -490,4 +499,95 @@ func (r *roomState) lead(id string, now time.Time, extra, limit int64) (wait <-c
 			delete(r.by, id) // nothing to go by: not kept
 		}
 	}
+}
+
+// --- uploads to the disk and the limits ------------------------------------------
+
+// What a space holds and what a person uses follow an upload when its rows turn
+// live, so two that are under way together each see the room the other is about
+// to take. diskUploads keeps what each one may add from its admission to its end,
+// and admissions are made one at a time. It is in memory: an upload that a crash
+// ends leaves nothing that refuses the next.
+
+type diskUploads struct {
+	mu    sync.Mutex
+	under map[*diskUpload]struct{}
+}
+
+type diskUpload struct {
+	space, user, tenant string
+	bytes               int64
+}
+
+// admitUpload refuses bytes of attachments that do not fit, with what the other
+// uploads under way may add: the limit of a space without a remote
+// (SpaceFullError), then the byte quotas of the person it counts for and of its
+// tenant (QuotaError). done is called when the upload is over, however it ended.
+func (m *Manager) admitUpload(ctx context.Context, spaceID string, bytes int64) (done func(), err error) {
+	done = func() {}
+	if m.single != nil || bytes <= 0 {
+		return done, nil
+	}
+	m.du.mu.Lock()
+	defer m.du.mu.Unlock()
+	q := m.opt.Store.Q()
+	t, err := store.SpaceCountedFor(ctx, q, spaceID)
+	if err != nil {
+		return done, err
+	}
+	up := &diskUpload{space: spaceID, user: t.UserID, tenant: t.TenantID, bytes: bytes}
+	var sameSpace, samePerson, sameTenant int64
+	for u := range m.du.under {
+		if u.space == up.space {
+			sameSpace += u.bytes
+		}
+		if u.tenant == up.tenant {
+			sameTenant += u.bytes
+			if u.user == up.user {
+				samePerson += u.bytes
+			}
+		}
+	}
+	if limit := m.Storage().LocalSpaces.MaxBytes; limit != nil {
+		row, err := store.GetAdminSpace(ctx, q, store.AllTenants(), spaceID)
+		if err != nil {
+			return done, err
+		}
+		r, err := store.GetRemote(ctx, q, spaceID, store.RoleContent)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return done, err
+		}
+		if r == nil || !r.Connected() {
+			size := row.Storage.DiskBytes
+			if row.SizeBytes != nil {
+				size = *row.SizeBytes
+			}
+			if size+sameSpace+bytes > *limit {
+				return done, &SpaceFullError{Limit: *limit, Size: size + sameSpace}
+			}
+		}
+	}
+	if m.readOnlyHooks.Room != nil {
+		ro, err := m.readOnlyHooks.Room(ctx, spaceID, t.TenantID, bytes, true, 100, func(userID string) (person, total int64) {
+			if userID != up.user {
+				return 0, sameTenant
+			}
+			return samePerson, sameTenant
+		})
+		if err != nil {
+			return done, err
+		}
+		if ro != nil {
+			return done, ReadOnlyError(ro)
+		}
+	}
+	if m.du.under == nil {
+		m.du.under = map[*diskUpload]struct{}{}
+	}
+	m.du.under[up] = struct{}{}
+	return func() {
+		m.du.mu.Lock()
+		delete(m.du.under, up)
+		m.du.mu.Unlock()
+	}, nil
 }

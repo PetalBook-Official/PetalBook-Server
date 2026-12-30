@@ -49,8 +49,11 @@ type SpaceStorage struct {
 	ArchivedAt, RestoredAt time.Time
 	// RestoreBytes is what the clone held when it left the server: what a restore fetches.
 	RestoreBytes int64
-	// SizeBytes is the stored size of the clone (0 for one that is gone).
-	SizeBytes int64
+	// SizeBytes is the stored size of the space, its clone (0 for one that is
+	// gone) and DiskBytes: the attachments on the server's disk, which no eviction
+	// or archive takes away. Attachments is where the space keeps them.
+	SizeBytes, DiskBytes int64
+	Attachments          string
 }
 
 // GetSpaceStorage reads the storage columns of a space.
@@ -59,8 +62,8 @@ func GetSpaceStorage(ctx context.Context, q Q, id string) (SpaceStorage, error) 
 	var used, pinned, exempt, assets, kept, archivedAt, restoredAt int64
 	err := q.QueryRow(ctx, `SELECT last_used, cache_state, pinned, exempt, index_bytes,
 		(SELECT COUNT(*) FROM remotes ar WHERE ar.space_id = spaces.id AND ar.role = 'assets' AND ar.url <> ''),
-		kept, archived_at, restored_at, restore_bytes, COALESCE(size_bytes, 0) FROM spaces WHERE id = ?`, id).
-		Scan(&used, &s.Cache, &pinned, &exempt, &s.IndexBytes, &assets, &kept, &archivedAt, &restoredAt, &s.RestoreBytes, &s.SizeBytes)
+		kept, archived_at, restored_at, restore_bytes, COALESCE(size_bytes, 0), disk_bytes, attachments FROM spaces WHERE id = ?`, id).
+		Scan(&used, &s.Cache, &pinned, &exempt, &s.IndexBytes, &assets, &kept, &archivedAt, &restoredAt, &s.RestoreBytes, &s.SizeBytes, &s.DiskBytes, &s.Attachments)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, ErrNotFound
 	}
@@ -169,8 +172,8 @@ func SetSpaceKept(ctx context.Context, q Q, id string, v bool) error {
 // figure).
 func NoteCloneGone(ctx context.Context, q Q, id string, at time.Time) error {
 	return withSpace(ctx, q, id, func(q Q) error {
-		if _, err := q.Exec(ctx, `UPDATE spaces SET restore_bytes = CASE WHEN COALESCE(size_bytes, 0) > 0 THEN size_bytes ELSE restore_bytes END, size_bytes = 0
-			WHERE id = ? AND (size_bytes IS NULL OR size_bytes <> 0)`, id); err != nil {
+		if _, err := q.Exec(ctx, `UPDATE spaces SET restore_bytes = CASE WHEN COALESCE(size_bytes, 0) > disk_bytes THEN size_bytes - disk_bytes ELSE restore_bytes END, size_bytes = disk_bytes
+			WHERE id = ? AND (size_bytes IS NULL OR size_bytes <> disk_bytes)`, id); err != nil {
 			return err
 		}
 		return stampMeasured(ctx, q, id, at)
@@ -181,7 +184,7 @@ func NoteCloneGone(ctx context.Context, q Q, id string, at time.Time) error {
 // and its index, which is gone, weighs nothing.
 func SetSpaceArchived(ctx context.Context, q Q, id string, at time.Time) error {
 	return withSpace(ctx, q, id, func(q Q) error {
-		_, err := q.Exec(ctx, `UPDATE spaces SET cache_state = ?, archived_at = ?, index_bytes = 0, size_bytes = 0 WHERE id = ?`, CacheArchived, ms(at), id)
+		_, err := q.Exec(ctx, `UPDATE spaces SET cache_state = ?, archived_at = ?, index_bytes = 0, size_bytes = disk_bytes WHERE id = ?`, CacheArchived, ms(at), id)
 		return err
 	})
 }
@@ -364,7 +367,7 @@ func SumStorage(ctx context.Context, q Q) (StorageSums, error) {
 		COALESCE(SUM(CASE WHEN s.cache_state = 'evicted' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN s.cache_state = 'partial' AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '') THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN s.cache_state NOT IN ('evicted', 'partial', 'archived', 'archiving') AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '') THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN s.cache_state IN ('evicted', 'archived', 'archiving') THEN 0 ELSE COALESCE(s.size_bytes, 0) END), 0),
+		COALESCE(SUM(CASE WHEN s.cache_state IN ('evicted', 'archived', 'archiving') OR s.size_bytes IS NULL THEN 0 ELSE s.size_bytes - s.disk_bytes END), 0),
 		COALESCE(SUM(s.index_bytes), 0),
 		COALESCE(SUM(CASE WHEN s.cache_state IN ('archived', 'archiving') THEN 1 ELSE 0 END), 0)
 		FROM spaces s`).Scan(&s.Local, &s.Evicted, &s.Partial, &s.Full, &s.CloneBytes, &s.IndexBytes, &s.Archived)

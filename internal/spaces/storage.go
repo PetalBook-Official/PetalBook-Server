@@ -696,7 +696,7 @@ func (m *Manager) CheckRoom(ctx context.Context, h *Handle, extra int64) error {
 	if err != nil {
 		return err
 	}
-	var size int64
+	size := row.Storage.DiskBytes
 	if row.SizeBytes != nil {
 		size = *row.SizeBytes
 	}
