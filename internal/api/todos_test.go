@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/client/todos/todostest"
 	"petalbook.app/server/internal/store"
 )
 
@@ -128,9 +129,9 @@ func TestTodosRefuseWhatIsNotATodo(t *testing.T) {
 			{"title": "x", "remindAt": "tomorrow", "tz": "UTC"},                    // not a time
 			{"title": "x", "remindAt": todoAt(a, -time.Hour), "tz": "UTC"},         // in the past
 			{"title": "x", "remindAt": todoAt(a, 6*365*24*time.Hour), "tz": "UTC"}, // beyond five years
-			{"title": "x", "repeat": map[string]any{"every": "day"}},               // not yet
-			{"title": "x", "rrule": "FREQ=DAILY"},                                  // not yet
-			{"title": "x", "done": true}, {"title": "x", "rev": 1},                 // not for a new one
+			{"title": "x", "repeat": map[string]any{"unit": "day", "every": 1}},    // no time
+			{"title": "x", "rrule": "FREQ=DAILY"},                                  // given as repeat
+			{"title": "x", "rev": 1},                                               // not for a new one
 		}
 		for i, b := range bad {
 			if r := c.do("POST", "/api/todos", b); r.code != 400 || r.body["error"] != "invalid" {
@@ -400,6 +401,100 @@ func TestTodoTenantFilterTakesOnlyOrganisationsThePersonCanEnterAndDueSkipsWhatI
 		c.do("POST", "/api/todos", map[string]any{"title": "mine", "remindAt": todoAt(a, time.Hour), "tz": "UTC"}).want(t, 201, "")
 		if n := c.do("GET", "/api/todos/due?before="+todoAt(a, 2*time.Hour), nil).want(t, 200, "").body["count"]; n != float64(1) {
 			t.Fatalf("%v", n)
+		}
+	})
+}
+
+// The requests a phone's engine answers too, with the same answers.
+func TestTodosAnswerAsThoseOfADevice(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		sid := c.do("POST", "/api/spaces", map[string]any{"name": "Mine"}).want(t, 201, "").body["id"].(string)
+		page := mkPage(t, c, sid, "Water bill", "x", nil)
+		todostest.Run(t, todostest.Host{Space: sid, Page: page, Title: "Water bill", Now: a.clock.Now,
+			Do: func(t *testing.T, method, path string, body any) (int, []byte) {
+				r := c.do(method, path, body)
+				return r.code, []byte(r.raw)
+			}})
+	})
+}
+
+func TestATodoThatRepeatsFiresAtItsNextTimeAfterEachChange(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		daily := map[string]any{"unit": "day", "every": 1}
+		made := c.do("POST", "/api/todos", map[string]any{"title": "x", "remindAt": todoAt(a, time.Hour), "tz": "UTC", "repeat": daily}).want(t, 201, "").body
+		id := made["id"].(string)
+		at := func(d time.Duration) time.Time { return a.clock.Now().Add(d).UTC().Truncate(time.Minute) }
+		row := func() store.Todo {
+			t.Helper()
+			r, err := store.GetTodo(context.Background(), a.st.Q(), c.do("GET", "/api/session", nil).body["user"].(map[string]any)["id"].(string), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		fires := func(what string, want time.Time) {
+			t.Helper()
+			if got := row(); !got.NextFire.Equal(want) {
+				t.Fatalf("%s: fires %v, not %v", what, got.NextFire, want)
+			}
+		}
+		first := at(time.Hour)
+		fires("made", first)
+		// Every change is one of `updated`, also of one that moves on.
+		seen := row().Updated
+		change := func(b map[string]any) map[string]any {
+			t.Helper()
+			a.clock.Advance(time.Second)
+			got := c.do("PATCH", "/api/todos/"+id, b).want(t, 200, "").body
+			if now := row().Updated; !now.After(seen) {
+				t.Fatalf("%v leaves updated at %v", b, now)
+			} else {
+				seen = now
+			}
+			return got
+		}
+		change(map[string]any{"title": "y"})
+		fires("another title", first)
+		if got := change(map[string]any{"done": true}); got["done"] != nil {
+			t.Fatalf("%v", got)
+		}
+		fires("finished", first.AddDate(0, 0, 1))
+		// Unfinished past its time it is overdue, and the next time of the rule still fires.
+		a.clock.Advance(26 * time.Hour)
+		if ok, err := store.ClaimTodo(context.Background(), a.st.Q(), id, row().NextFire, a.clock.Now(), store.TodoClaim{Fired: true}); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		change(map[string]any{"repeat": map[string]any{"unit": "day", "every": 2}})
+		fires("another rule, overdue", first.AddDate(0, 0, 3))
+		change(map[string]any{"repeat": nil})
+		fires("no rule, overdue", time.Time{})
+		// Put back with a time that has passed: that one does not fire.
+		change(map[string]any{"remindAt": first.Format(time.RFC3339), "tz": "UTC", "passed": true, "repeat": daily})
+		fires("put back", first.AddDate(0, 0, 2))
+		change(map[string]any{"remindAt": first.Format(time.RFC3339), "tz": "UTC", "passed": true, "repeat": nil})
+		fires("put back without a rule", time.Time{})
+	})
+}
+
+func TestTheListSaysWhenItWasRead(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		c := a.setup("kazuha", pw)
+		id := c.do("POST", "/api/todos", map[string]any{"title": "x"}).want(t, 201, "").body["id"].(string)
+		a.clock.Advance(20 * time.Millisecond)
+		now := a.clock.Now()
+		asOf := c.do("GET", "/api/todos", nil).want(t, 200, "").body["asOf"]
+		if at, err := time.Parse("2006-01-02T15:04:05.000Z", fmt.Sprint(asOf)); err != nil || !at.Equal(now.Truncate(time.Millisecond)) {
+			t.Fatalf("%v, at %v", asOf, now)
+		}
+		a.clock.Advance(20 * time.Millisecond)
+		c.do("PATCH", "/api/todos/"+id, map[string]any{"title": "y"}).want(t, 200, "")
+		if next := fmt.Sprint(c.do("GET", "/api/todos?state=done", nil).want(t, 200, "").body["asOf"]); next <= fmt.Sprint(asOf) {
+			t.Fatalf("%s after %s", next, asOf)
 		}
 	})
 }

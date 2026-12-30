@@ -1239,3 +1239,46 @@ func TestAccessThatReturnsClearsTheMark(t *testing.T) {
 		}
 	})
 }
+
+// One that repeats reminds at every time of its rule, finished or not; the to-do stays at the time that is overdue, and
+// what passed while nobody looked is one reminder.
+func TestATodoThatRepeatsRemindsAtEachTime(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st)
+		e.user("U1", true)
+		r := e.todo("U1", "", "", 0, true)
+		next := r
+		next.RRule = "DTSTART=2026-12-21T01:00;FREQ=DAILY;INTERVAL=1;UNTIL=2026-12-26"
+		r, err := store.SaveTodo(ctx, st.Q(), r, next)
+		if err != nil || r.RRule != next.RRule {
+			t.Fatalf("%+v %v", r, err)
+		}
+		at := func(days int, want ...string) {
+			t.Helper()
+			e.clock.Set(t0.AddDate(0, 0, days))
+			e.pass()
+			var got []string
+			for _, n := range e.notices() {
+				got = append(got, fmt.Sprint(n.payload["at"]))
+			}
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("day %d: %v, not %v", days, got, want)
+			}
+		}
+		at(0, "2026-12-21T01:00:00Z")
+		if got := e.get(r); !got.NextFire.Equal(t0.AddDate(0, 0, 1)) || !got.RemindAt.Equal(t0) || !got.Updated.Equal(t0) {
+			t.Fatalf("%+v", got)
+		}
+		at(1, "2026-12-21T01:00:00Z", "2026-12-22T01:00:00Z")
+		at(4, "2026-12-21T01:00:00Z", "2026-12-22T01:00:00Z", "2026-12-23T01:00:00Z") // two days are one, late
+		at(5, "2026-12-21T01:00:00Z", "2026-12-22T01:00:00Z", "2026-12-23T01:00:00Z", "2026-12-26T01:00:00Z")
+		if got := e.get(r); !got.NextFire.IsZero() {
+			t.Fatalf("past the last day: %+v", got)
+		}
+		sent := e.mail.Sent()
+		if last := sent[len(sent)-1]; !strings.Contains(last.text, "26") || strings.Contains(last.text, "21") {
+			t.Fatalf("the mail says %s", last.text)
+		}
+	})
+}

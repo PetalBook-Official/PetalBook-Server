@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"petalbook.app/core/client/todos/repeat"
 	"petalbook.app/server/internal/notify"
 	"strings"
 	"time"
@@ -660,24 +661,25 @@ func (m *Manager) accountTodos(ctx context.Context, userID string, gates acctGat
 		Name string `json:"name"`
 	}
 	type todoOut struct {
-		ID        string    `json:"id"`
-		Title     string    `json:"title"`
-		Space     *spaceOut `json:"space"`
-		Page      *string   `json:"page"`
-		PageTitle *string   `json:"pageTitle"`
-		Access    string    `json:"access"`
-		RemindAt  string    `json:"remindAt,omitempty"`
-		TZ        string    `json:"tz,omitempty"`
-		Email     bool      `json:"email"`
-		Done      string    `json:"done,omitempty"`
-		FiredAt   string    `json:"firedAt,omitempty"`
-		Late      bool      `json:"late"`
-		Created   string    `json:"created"`
-		Updated   string    `json:"updated"`
+		ID        string       `json:"id"`
+		Title     string       `json:"title"`
+		Space     *spaceOut    `json:"space"`
+		Page      *string      `json:"page"`
+		PageTitle *string      `json:"pageTitle"`
+		Access    string       `json:"access"`
+		RemindAt  string       `json:"remindAt,omitempty"`
+		TZ        string       `json:"tz,omitempty"`
+		Repeat    *repeat.Rule `json:"repeat,omitempty"`
+		Email     bool         `json:"email"`
+		Done      string       `json:"done,omitempty"`
+		FiredAt   string       `json:"firedAt,omitempty"`
+		Late      bool         `json:"late"`
+		Created   string       `json:"created"`
+		Updated   string       `json:"updated"`
 	}
 	out := []todoOut{}
 	for _, r := range rows {
-		o := todoOut{ID: r.ID, Title: r.Title, Access: "ok", RemindAt: rfc(r.RemindAt), TZ: r.TZ, Email: r.Email(), Done: rfc(r.DoneAt), FiredAt: rfc(r.FiredAt), Late: r.Late, Created: rfc(r.Created), Updated: rfc(r.Updated)}
+		o := todoOut{ID: r.ID, Title: r.Title, Access: "ok", RemindAt: rfc(r.RemindAt), TZ: r.TZ, Repeat: repeat.Parse(r.RRule), Email: r.Email(), Done: rfc(r.DoneAt), FiredAt: rfc(r.FiredAt), Late: r.Late, Created: rfc(r.Created), Updated: rfc(r.Updated)}
 		if r.HasPage() {
 			in, ok, err := m.ReadableSpace(ctx, userID, r.SpaceID)
 			switch {

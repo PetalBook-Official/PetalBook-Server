@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -523,7 +524,7 @@ func TestAccountDataHoldsThePersonsOwnToDosAndNamesNoPageTheyCannotRead(t *testi
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newAcctFx(t, a)
-		own := f.admA.do("POST", "/api/todos", map[string]any{"title": "ZZMYOWNTODO"}).want(t, 201, "").body
+		own := f.admA.do("POST", "/api/todos", map[string]any{"title": "ZZMYOWNTODO", "remindAt": todoAt(a, time.Hour), "tz": "UTC", "repeat": map[string]any{"unit": "day", "every": 3}}).want(t, 201, "").body
 		other := f.admB.do("POST", "/api/todos", map[string]any{"title": "ZZSOMEONEELSES"}).want(t, 201, "").body
 		// A to-do of a space that the person cannot read (its title was stored while they could).
 		me := mustUserID(t, a, "adm-a")
@@ -548,6 +549,9 @@ func TestAccountDataHoldsThePersonsOwnToDosAndNamesNoPageTheyCannotRead(t *testi
 		}
 		for _, td := range doc.Todos {
 			if td["id"] == "UNREADEXP1" && (td["access"] != "lost" || td["space"] != nil || td["page"] != nil || td["pageTitle"] != nil) {
+				t.Errorf("%v", td)
+			}
+			if td["id"] == own["id"] && fmt.Sprint(td["repeat"]) != fmt.Sprint(own["repeat"]) {
 				t.Errorf("%v", td)
 			}
 			if td["id"] == own["id"] && (td["access"] != "ok" || td["email"] != true) {

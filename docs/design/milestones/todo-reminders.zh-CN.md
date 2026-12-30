@@ -4,8 +4,8 @@
 
 所有者 2026-11-24 的事项（[decisions-2026-11-24.md](../decisions-2026-11-24.md)，
 “Phase 5 addition”）：侧边栏中的待办，通过通知中心提供站内、邮件和手机提醒，日历以后再接入。
-本文是**第一步的契约：待办、站内提醒和邮件提醒。**手机推送、重复、稍后提醒按钮和日历在此预留
-（数据形状在下文固定），在后续步骤中实现。
+本文是**第一步的契约：待办、站内提醒和邮件提醒。**重复在其后实现，也在本文说明。
+手机推送、稍后提醒按钮和日历在此预留（数据形状在下文固定），在后续步骤中实现。
 
 它与原生应用的工作（服务器空间的离线副本与双向同步、原生登录、Electron 外壳）并行进行。
 第 10 节具体说明两者在哪里相交，以及为什么互不妨碍。
@@ -45,7 +45,7 @@ SQLite 和 PostgreSQL 使用同一份 SQL，遵循该文件的约定：TEXT `COL
 -- remind_at is the reminder's time (NULL: none); next_fire is when the
 -- scheduler fires next (NULL: nothing to fire); sort_key orders the open list
 -- the same on both databases (remind_at, or 8e15 for "no time"). tz is the IANA
--- zone the time was chosen in. rrule is reserved for repeats ('' in step 1).
+-- zone the time was chosen in. rrule is how it repeats ('': once).
 -- channels: 1 in-app (always), 2 email, 4 phone push (reserved). rev counts
 -- changes, for clients that edit offline.
 CREATE TABLE todos (
@@ -88,7 +88,7 @@ CREATE INDEX todos_lost ON todos(lost_at) WHERE lost_at IS NOT NULL;
 
 - **`next_fire` 与 `remind_at` 分开。**`remind_at` 是此人选择的时间；`next_fire` 是调度器的工作清单。
   一次性提醒触发后 `next_fire` 为 NULL，该行离开 `todos_due`，因此调度器的索引只含待触发的项，从不含历史。
-  以后的重复提醒把 `next_fire` 设为下一次，不动 `remind_at`。
+  重复的待办把 `next_fire` 设为下一次，不动 `remind_at`。
 - **用 `sort_key`，而不是 `ORDER BY remind_at`：**SQLite 把 NULL 排在最前，PostgreSQL 排在最后；
   一个 NOT NULL 的键在两者上给出相同的顺序和相同的游标，这是 `schema.sql` 对所有有序列表的要求。
 - **限制**（产品固定，代码中的常量）：每人最多 **1,000 个未完成**待办；每人最多保留 **200 个已完成**
@@ -97,6 +97,21 @@ CREATE INDEX todos_lost ON todos(lost_at) WHERE lost_at IS NOT NULL;
 - **开销：**每个待办连同索引约 400 字节。10 万人、每人 20 个待办，共 200 万行，约 0.8 GB。
   每次读取都是一个索引上的一个范围；调度器只读到期的行。
 
+**重复**（在第一步之后实现；规则是 Core 的 `client/todos/repeat`，本服务器与手机引擎共用同一份代码，
+契约见 Core 的 docs/api.md“Repeats”一节）：
+
+- `rrule` 用一行保存所用到的 RFC 5545 部分：
+  `DTSTART=2026-12-22T09:00;FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR;UNTIL=2027-06-30`。
+  `FREQ` 为 `DAILY`、`WEEKLY`、`MONTHLY` 或 `YEARLY`；`BYDAY` 仅用于每周；`UNTIL` 是一个日期，包含当天。
+  `DTSTART` 是首次提醒在 `tz` 中的墙上时间：31 日在短月之后仍是 31 日，推迟某一次也不会移动之后的各次。
+  API 以 `repeat` 给出和接收；请求体中的 `rrule` 会被拒绝。
+- **完成即进入下一次。**`done: true` 把 `remind_at` 设为规则中晚于现在、也晚于当前时间的第一次，待办保持未完成；
+  没有下一次时才标为完成。不为每一次另建一行。
+- **未完成时会再次提醒。**认领时在结束本次触发的同一条语句中，把 `next_fire` 设为规则中现在之后的下一次，
+  因此始终只有一个待触发的时间，从不保存列表；`remind_at` 停留在逾期的那一次。服务器停机期间错过的各次合为一次提醒。
+- **`updated`** 随此人的每次修改而变，进入下一次时也变；触发时不变。结合列表回答中的服务器时间 `asOf`，
+  手机和服务器就能判断手机持有的是哪一份列表。
+
 **预留，第一步不建**（各自在以后的步骤中建；形状现在固定，使上面的内容无需改变）：
 
 - **手机推送和 Web Push**：`channels` 的第 4 位，以及一张表
@@ -104,8 +119,6 @@ CREATE INDEX todos_lost ON todos(lost_at) WHERE lost_at IS NOT NULL;
   endpoint, keys（用 internal/secret 加密）, session_id（所属的应用会话或授权；随之结束）, created, last_ok, failures)`，
   索引 `(user_id)`。注册设备属于原生登录的工作；本里程碑只负责向已注册的目标投递。
   预留的路由即 Core 的 docs/api.md 已经提到的：`GET /api/notifications/push`（VAPID 公钥），订阅的 `PUT` / `DELETE`。
-- **重复**：`rrule`，RFC 5545 的一个子集：`FREQ=DAILY|WEEKLY|MONTHLY|YEARLY`、`INTERVAL`、`BYDAY`（仅限每周）、
-  `COUNT` 或 `UNTIL`；其余都不支持。墙上时间是 `remind_at` 在 `tz` 中的本地时间。第一步拒绝任何非空值（`400 invalid`）。
 - **稍后提醒**：不需要列。它就是一个新的 `remind_at`（和 `next_fire`）。通知的 payload 带有待办 id，
   以后（与推送一起）在通知上加“1 小时后再提醒我”按钮，只需一次 `PATCH`。
 - **日历**：待办的 `id` 就是它的 iCalendar `UID`。先做只读订阅（`GET /ical/{secret}.ics`，每人一个可重置的密钥，
@@ -140,7 +153,7 @@ CREATE INDEX todos_lost ON todos(lost_at) WHERE lost_at IS NOT NULL;
 - **时间与时区。**所有时刻都以 UTC 毫秒存储。`tz` 是选择时间时此人浏览器报告的 IANA 时区
   （`Intl.DateTimeFormat().resolvedOptions().timeZone`），用 `time.LoadLocation` 校验；
   服务器内嵌 `time/tzdata`（二进制增加约 450 KB；alpine 镜像没有 zoneinfo，桌面版也需要）。
-  一次性提醒是一个时刻，夏令时不会移动它。对于（以后的）重复提醒，下一次是规则的墙上时间在 `tz` 中的时刻：
+  一次性提醒是一个时刻，夏令时不会移动它。对于重复提醒，下一次是规则的墙上时间在 `tz` 中的时刻：
   不存在的墙上时间（拨快）在间隙之后的第一分钟触发；出现两次的墙上时间（拨慢）在第一次触发。
   `tz` 也用于在邮件中格式化时间。
 - **两个进程。**比较并设置的认领方式在将来备用服务器也运行调度器时（reserved.md §16）依然安全；
@@ -201,22 +214,23 @@ Core 的 docs/api.md 新增一节“To-dos”，沿用其惯常风格；内容�
 ```
 
 没有页面的待办，`space` 和 `page` 为 null。`access` 为 `ok`、`lost`（不含 `space`、`page` 和 `pageTitle`，见第 4 节）
-或 `gone`（页面已被删除）。`emailAllowed` 是空间所属组织（无空间时为站点）生效的 `todos.email`。第一步中 `repeat` 始终为 null。
+或 `gone`（页面已被删除）。`emailAllowed` 是空间所属组织（无空间时为站点）生效的 `todos.email`。`repeat` 是重复规则（见第 2 节），只提醒一次时为 null。
 
 | 路由 | 请求体 | 回答 |
 |---|---|---|
-| `GET /api/todos?state=open\|done&cursor=&limit=` | | `{"items": [To-do], "next": "…"}`。`open`（默认）：按 `sort_key`，再按 id（逾期和即将到来的按时间，没有时间的排最后）；`done`：最新的在前。`limit` 1 到 100，默认 50。页面标题从已打开空间的索引刷新（每个已打开空间一次查询，查本页的 id）；未打开的空间不打开。 |
+| `GET /api/todos?state=open\|done&cursor=&limit=` | | `{"items": [To-do], "next": "…", "asOf": "…"}`。`open`（默认）：按 `sort_key`，再按 id（逾期和即将到来的按时间，没有时间的排最后）；`done`：最新的在前。`limit` 1 到 100，默认 50。页面标题从已打开空间的索引刷新（每个已打开空间一次查询，查本页的 id）；未打开的空间不打开。 |
 | `GET /api/todos/due?before=<RFC 3339>` | | `{"count": n}`：时间早于 `before`（客户端发送其本地今天的结束时刻）的未完成待办，在 `todos_open` 上计数，最多数到 100。网页随铃铛的轮询一起请求。 |
-| `POST /api/todos` | `{"title", "remindAt"?, "tz"?, "email"?}` | `201 To-do`，没有页面。 |
+| `POST /api/todos` | `{"title", "id"?, "remindAt"?, "tz"?, "repeat"?, "passed"?, "email"?, "done"?}` | `201 To-do`，没有页面。 |
 | `GET /api/spaces/{space}/pages/{id}/todo` | | `{"todo": To-do \| null}`：调用者在该页面上的待办（`todos_page` 上一次查找）。 |
-| `PUT /api/spaces/{space}/pages/{id}/todo` | `{"remindAt"?, "tz"?, "email"?, "title"?, "done"?, "rev"?}` | `200 To-do`，新建或修改（给已完成的设时间会重新打开）。需要该空间的读取权限；页面必须存在。 |
+| `PUT /api/spaces/{space}/pages/{id}/todo` | `{"remindAt"?, "tz"?, "repeat"?, "passed"?, "email"?, "title"?, "done"?, "rev"?}` | `200 To-do`，新建或修改（给已完成的设时间会重新打开）。需要该空间的读取权限；页面必须存在。 |
 | `DELETE /api/spaces/{space}/pages/{id}/todo` | | `204`。 |
-| `PATCH /api/todos/{id}` | `{"title"?, "remindAt"?: … \| null, "tz"?, "email"?, "done"?: bool, "rev"?}` | `200 To-do`。 |
+| `PATCH /api/todos/{id}` | `{"title"?, "remindAt"?: … \| null, "tz"?, "repeat"?: … \| null, "passed"?, "email"?, "done"?: bool, "rev"?}` | `200 To-do`。 |
 | `DELETE /api/todos/{id}` | | `204`。 |
 | `POST /api/todos/email` | `{"email": false}` | `{"changed": n}`：一次修改调用者所有未完成待办的邮件选择。 |
 
 - `remindAt` 为带偏移的 RFC 3339；截断到分钟，必须在一分钟前到五年后之间。与之一起必须给 `tz`。
-  `PATCH` 中为 `null` 表示移除提醒（待办保留）。
+  `PATCH` 中为 `null` 表示移除提醒及其重复规则（待办保留）。
+- `passed: true` 用于恢复先前的状态（“撤销”）：`remindAt` 最早可为五年前，已过去的时间不会触发。
 - 给出 `rev` 时必须与该行相等（否则 `409 todo_changed`，并附当前的 To-do）；不给则最后写入者胜出。
   离线编辑的原生客户端会发送它。
 - 新提醒采用客户端发送的邮件选择；网页发送此人的偏好 `pb.todos.email`（在 `.petalbook/prefs.yml` 中，默认 `true`：所有者对问题 2 的答复，见第 11 节）。
@@ -225,7 +239,7 @@ Core 的 docs/api.md 新增一节“To-dos”，沿用其惯常风格；内容�
 
 | 代码 | 状态 | 何时 |
 |---|---|---|
-| `invalid` | 400 | 标题、时间、时区不合法，给了 `repeat` / `rrule`，带了范围头 |
+| `invalid` | 400 | 标题、时间、时区或 `repeat` 不合法，给了 `rrule`，带了范围头 |
 | `not_found` | 404 | 不是调用者的、已不存在，或调用者不能读取的空间或页面（三者回答相同） |
 | `todo_changed` | 409 | `rev` 不匹配；响应体带当前的 To-do |
 | `todos_full` | 409 | 调用者已有 1,000 个未完成待办；`{"limit"}` |
@@ -297,7 +311,7 @@ Core 的 docs/api.md 新增一节“To-dos”，沿用其惯常风格；内容�
 
 ## 9. 不在第一步
 
-手机推送和 Web Push（`push_targets`）；重复（`rrule`）；通知和邮件中的稍后提醒按钮；跟随页面的日期字段；
+手机推送和 Web Push（`push_targets`）；通知和邮件中的稍后提醒按钮；跟随页面的日期字段；
 完成待办时同时把页面自身的状态标为完成；清单行提醒；指派给他人；日历（订阅，然后 CalDAV / Google）；MCP 工具；
 一键退订；单用户模式和原生应用本地位置中的提醒（通过外壳，见下文）。
 

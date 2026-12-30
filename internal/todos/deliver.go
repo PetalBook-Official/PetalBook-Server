@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"petalbook.app/core/client/todos/repeat"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/settings"
@@ -55,6 +56,28 @@ func (p *plan) tenantOf() string {
 		return p.space.TenantID
 	}
 	return store.DefaultTenantID
+}
+
+// at is the time the reminder is for: the to-do's, or a later one of its rule while the to-do is overdue.
+func (p *plan) at() time.Time {
+	if due := dueOf(p.row, p.act == actMail); p.row.RRule != "" && due.After(p.row.RemindAt) {
+		return due
+	}
+	return p.row.RemindAt
+}
+
+// nextOf is when a row that repeats fires after now: the next time of its rule, whether or not it is finished by then.
+func nextOf(r store.Todo, now time.Time) time.Time {
+	at, _ := repeat.Parse(r.RRule).Next(Zone(r.TZ), now)
+	return at.UTC()
+}
+
+// Zone is the zone of a to-do, UTC for one that is not known.
+func Zone(tz string) *time.Location {
+	if l, err := time.LoadLocation(tz); err == nil {
+		return l
+	}
+	return time.UTC
 }
 
 // deliver handles one transaction's worth of due rows (at most BatchTx, ending at a person's boundary), either rows due
@@ -230,6 +253,9 @@ func (s *Scheduler) deliver(ctx context.Context, rows []store.Todo, now time.Tim
 				continue
 			}
 			c := store.TodoClaim{Fired: p.act == actFire, Late: p.late, Lost: p.act == actLost}
+			if r.RRule != "" {
+				c.Next = nextOf(r, now)
+			}
 			if p.deferMail {
 				c.MailAt = r.NextFire
 			}
@@ -411,13 +437,8 @@ func (s *Scheduler) prepare(ctx context.Context, g *emailGroup) Prepared {
 			t.More++
 			continue
 		}
-		it := mail.TodoItem{Title: p.title, At: p.row.RemindAt, Link: list, PageGone: p.gone}
-		loc := time.UTC
-		if p.row.TZ != "" {
-			if l, err := time.LoadLocation(p.row.TZ); err == nil {
-				loc = l
-			}
-		}
+		it := mail.TodoItem{Title: p.title, At: p.at(), Link: list, PageGone: p.gone}
+		loc := Zone(p.row.TZ)
 		it.At, it.Zone = it.At.In(loc), loc.String()
 		if p.row.HasPage() {
 			it.Space = p.space.Name
@@ -445,7 +466,7 @@ func (s *Scheduler) prepare(ctx context.Context, g *emailGroup) Prepared {
 // notify writes the notice of a firing, in the claiming transaction.
 func (s *Scheduler) notify(ctx context.Context, q store.Q, p *plan, now time.Time) error {
 	r := p.row
-	payload := map[string]any{"todo": r.ID, "title": p.title, "space": "", "page": "", "at": r.RemindAt.UTC().Format(time.RFC3339)}
+	payload := map[string]any{"todo": r.ID, "title": p.title, "space": "", "page": "", "at": p.at().UTC().Format(time.RFC3339)}
 	if r.HasPage() {
 		payload["space"], payload["page"] = p.space.Name, r.PageID
 	}
