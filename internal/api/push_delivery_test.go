@@ -342,7 +342,7 @@ func TestANoticeAsksTheOrganizationItsSpaceIsInNow(t *testing.T) {
 		k := subscribe(t, tm.editor, "edith")
 		tm.editor.do("PATCH", "/api/account/notifications", obj{"groups": obj{"results": true}}).want(t, 200, "")
 		w.later(t)
-		todo := tm.editor.do("POST", "/api/todos", obj{"title": "Water", "space": sid, "remindAt": todoAt(w.acc, time.Hour), "tz": "UTC"}).want(t, 201, "").body["id"].(string)
+		todo := tm.editor.do("POST", "/api/todos", obj{"title": "Water", "space": sid, "remindAt": todoAt(w.acc, 0), "tz": "UTC"}).want(t, 201, "").body["id"].(string)
 		w.exec(t, `UPDATE todos SET space_id = ?, page_id = 'p' WHERE id = ?`, sid, todo)
 		tell := func() {
 			w.notify(t, tm.editorID, store.NotifyExportReady, "job", map[string]any{"space": sid, "name": "Plans"})

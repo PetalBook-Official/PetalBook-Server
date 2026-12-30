@@ -520,7 +520,7 @@ func TestTwentyInAnHourThenOneThatSaysMore(t *testing.T) {
 			t.Fatalf("%d sent, %d of them say more", len(got), more)
 		}
 		// A reminder is neither counted nor held back.
-		id := tm.editor.do("POST", "/api/todos", obj{"title": "Water", "remindAt": todoAt(w.acc, time.Hour), "tz": "UTC"}).want(t, 201, "").body["id"].(string)
+		id := tm.editor.do("POST", "/api/todos", obj{"title": "Water", "remindAt": todoAt(w.acc, 0), "tz": "UTC"}).want(t, 201, "").body["id"].(string)
 		w.notify(t, tm.editorID, store.NotifyTodo, "", map[string]any{"todo": id, "title": "Water", "at": w.clock.Now().Format(time.RFC3339)})
 		if got := w.later(t); len(got) != 1 {
 			t.Fatalf("the reminder: %d", len(got))
@@ -535,7 +535,7 @@ func TestAPhoneIsNotToldOfTheReminderItHasAndTakesReadNoticesAway(t *testing.T) 
 		tm := newTeam(t, w.acc)
 		configure(t, root)
 		phone := w.signInApp(t, "edith")
-		id := tm.editor.do("POST", "/api/todos", obj{"title": "Water", "remindAt": todoAt(w.acc, time.Hour), "tz": "UTC"}).want(t, 201, "").body["id"].(string)
+		id := tm.editor.do("POST", "/api/todos", obj{"title": "Water", "remindAt": todoAt(w.acc, 0), "tz": "UTC"}).want(t, 201, "").body["id"].(string)
 		w.clock.Advance(time.Minute)
 		asOf := w.clock.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 		fire := func() {

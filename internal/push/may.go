@@ -196,6 +196,11 @@ func (s *Service) mayRead(ctx context.Context, p *auth.Principal, a *about) (boo
 		if t == nil || !t.DoneAt.IsZero() || !t.LostAt.IsZero() {
 			return false, nil
 		}
+		// One that repeats goes on to its next time when it is finished, and any may be moved to a
+		// later one: nothing is said any more of the time before.
+		if at := payloadTime(payload, "at"); !at.IsZero() && t.RemindAt.After(at) {
+			return false, nil
+		}
 		if t.SpaceID == "" {
 			return true, nil
 		}
