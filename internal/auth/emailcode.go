@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"weak"
 
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/notify"
@@ -69,7 +70,7 @@ func errSignupExpired() *Error {
 // emailCodes holds the live code of each address (by its store.EmailKey), at
 // most one, as a keyed hash (the key is the process's own and never stored),
 // in memory, like the codes of the step-up: a restart forgets them and the
-// person asks again. It also holds the tickets of sign-ups whose code was
+// person asks again. One that is over is forgotten within about a minute. It also holds the tickets of sign-ups whose code was
 // right, by the hash of the ticket. The codes of invitations are in one of their
 // own (Service.inviteCodes, by the invitation's id), so that many of the one
 // kind push out none of the other.
@@ -79,6 +80,8 @@ type emailCodes struct {
 	tickets map[string]*signupTicket
 	key     []byte
 	now     func() time.Time
+	forgets func() bool // whether what is over goes by itself (ratelimit.ForgetIdle)
+	planned bool        // a round of forgetting is due
 }
 
 type emailCode struct {
@@ -107,7 +110,52 @@ func newEmailCodes(now func() time.Time) *emailCodes {
 	if _, err := rand.Read(key); err != nil {
 		panic("auth: no randomness: " + err.Error())
 	}
-	return &emailCodes{codes: map[string]*emailCode{}, tickets: map[string]*signupTicket{}, key: key, now: now}
+	return &emailCodes{codes: map[string]*emailCode{}, tickets: map[string]*signupTicket{}, key: key, now: now, forgets: ratelimit.Forgetting}
+}
+
+// dropOver drops the codes and the tickets that are over. The caller holds the lock.
+func (c *emailCodes) dropOver(now time.Time) {
+	for k, v := range c.codes {
+		if !v.expires.After(now) {
+			delete(c.codes, k)
+		}
+	}
+	for k, v := range c.tickets {
+		if !v.expires.After(now) {
+			delete(c.tickets, k)
+		}
+	}
+}
+
+// forgetSoon sees to it that what the table t just kept goes, with its address, within about a
+// minute of its end though nobody asks for it: one timer, for as long as anything is kept, and
+// it does not keep t alive. The caller holds the lock of t, which planned is of.
+func forgetSoon[T any](t *T, planned *bool, forgets func() bool, forget func(*T)) {
+	if *planned || !forgets() {
+		return
+	}
+	*planned = true
+	w := weak.Make(t)
+	time.AfterFunc(time.Minute, func() {
+		if t := w.Value(); t != nil {
+			forget(t)
+		}
+	})
+}
+
+func (c *emailCodes) plan() { forgetSoon(c, &c.planned, c.forgets, (*emailCodes).forget) }
+
+func (c *emailCodes) forget() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.planned = false
+	c.dropOver(c.now())
+	if len(c.codes)+len(c.tickets) > 0 {
+		c.plan()
+		return
+	}
+	// A map keeps the room it once took.
+	c.codes, c.tickets = map[string]*emailCode{}, map[string]*signupTicket{}
 }
 
 func (c *emailCodes) mac(addr, code string) []byte {
@@ -126,11 +174,7 @@ func (c *emailCodes) put(addr, email, code string) {
 	defer c.mu.Unlock()
 	now := c.now()
 	if len(c.codes) >= maxEmailCodes {
-		for k, v := range c.codes {
-			if !v.expires.After(now) {
-				delete(c.codes, k)
-			}
-		}
+		c.dropOver(now)
 		for k := range c.codes {
 			if len(c.codes) < maxEmailCodes {
 				break
@@ -140,6 +184,7 @@ func (c *emailCodes) put(addr, email, code string) {
 	}
 	exact, _ := store.EmailExactKey(email)
 	c.codes[addr] = &emailCode{mac: c.mac(addr, code), expires: now.Add(emailCodeTTL), addr: email, exact: exact}
+	c.plan()
 }
 
 // check compares in constant time, and answers the address the code was
@@ -174,11 +219,7 @@ func (c *emailCodes) ticket(t signupTicket, ttl time.Duration) (string, time.Tim
 	defer c.mu.Unlock()
 	now := c.now()
 	if len(c.tickets) >= maxEmailCodes {
-		for k, v := range c.tickets {
-			if !v.expires.After(now) {
-				delete(c.tickets, k)
-			}
-		}
+		c.dropOver(now)
 		for k := range c.tickets {
 			if len(c.tickets) < maxEmailCodes {
 				break
@@ -188,6 +229,7 @@ func (c *emailCodes) ticket(t signupTicket, ttl time.Duration) (string, time.Tim
 	}
 	t.expires = now.Add(ttl)
 	c.tickets[hashToken(tok)] = &t
+	c.plan()
 	return tok, t.expires
 }
 
@@ -214,6 +256,7 @@ func (c *emailCodes) restoreTicket(tok string, t signupTicket) {
 	defer c.mu.Unlock()
 	if t.expires.After(c.now()) {
 		c.tickets[hashToken(tok)] = &t
+		c.plan()
 	}
 }
 
