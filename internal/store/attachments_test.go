@@ -613,3 +613,43 @@ func TestTheStatementsOnAttachmentsUseTheirIndexes(t *testing.T) {
 		}
 	})
 }
+
+// holdAfterRead sets the hold of the other place's sweeper once this round has read what
+// there is.
+type holdAfterRead struct {
+	store.Q
+	until int64
+	done  bool
+}
+
+func (h *holdAfterRead) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if !h.done && strings.HasPrefix(query, `UPDATE attachment_sweep`) {
+		h.done = true
+		if _, err := h.Q.Exec(ctx, `UPDATE attachment_sweep SET hold_until = ? WHERE id = 1`, h.until); err != nil {
+			return nil, err
+		}
+	}
+	return h.Q.Exec(ctx, query, args...)
+}
+
+// Two sweepers look at the clock at once: the one that saw nothing does not end the
+// hold the other has just set.
+func TestARoundLeavesTheHoldOfTheOther(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, s *store.Store) {
+		ctx, now := context.Background(), time.UnixMilli(1_800_000_000_000)
+		if _, _, err := store.SweepRound(ctx, s.Q(), now); err != nil {
+			t.Fatal(err)
+		}
+		until := now.Add(24 * time.Hour)
+		if err := s.Tx(ctx, func(q store.Q) error {
+			_, _, err := store.SweepRound(ctx, &holdAfterRead{Q: q, until: until.UnixMilli()}, now.Add(5*time.Minute))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if hold, _, err := store.SweepRound(ctx, s.Q(), now.Add(10*time.Minute)); err != nil || !hold.Equal(until) {
+			t.Fatalf("the hold is %v, %v", hold, err)
+		}
+	})
+}

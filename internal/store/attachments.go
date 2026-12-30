@@ -785,6 +785,11 @@ func SweepRound(ctx context.Context, q Q, now time.Time) (hold time.Time, jumped
 		if !jumped && gone.Abs() < sweepSeen {
 			return nil
 		}
+		if !jumped {
+			// Not the hold: the sweeper of the other place may have set it since it was read.
+			_, err = q.Exec(ctx, `UPDATE attachment_sweep SET seen_at = ? WHERE id = 1`, ms(now))
+			return err
+		}
 		_, err = q.Exec(ctx, `UPDATE attachment_sweep SET seen_at = ?, hold_until = ? WHERE id = 1`, ms(now), until)
 		return err
 	})
