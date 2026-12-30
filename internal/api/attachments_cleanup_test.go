@@ -55,6 +55,7 @@ func TestAttachmentsNoPageRefersToAreListedRemovedAndRestoredThroughTheAPI(t *te
 		tm := newTeam(t, a)
 		base := "/api/spaces/" + tm.sid
 		root := filepath.Join(a.dir, "spaces", tm.sid)
+		keptInItsFiles(t, a, tm.sid) // a removal is a commit there; on the disk see attachments_disk_test.go
 		const kept, drafted, loose, other, young = "assets/up/kept.png", "assets/up/drafted.png", "assets/up/loose.png", "assets/up/other.pdf", "assets/up/young.txt"
 		// One page refers to a file; an editor's draft (not saved) names another.
 		addPage(t, tm.owner, tm.sid, "Uses", "![k]("+kept+")\n")

@@ -33,9 +33,10 @@ func filesUnder(t *testing.T, dir string) (n int64) {
 func TestTheSizesAndLimitsOfAttachmentsOnTheDisk(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{api: pubOpts().api, spaces: func(o *spaces.Options) {
-		o.NewSpacesOnDisk = true
 		o.AttachmentRetry = []time.Duration{time.Hour} // a wait for a missing file would outlast the test
 	}}, func(t *testing.T, a *acc) {
+		// The engine lists what was removed by the real clock, and removes nothing of the last week.
+		a.clock.Advance(time.Since(a.clock.Now()) - 8*24*time.Hour)
 		root := a.setup("kazuha", pw)
 		sid := root.do("POST", "/api/spaces", map[string]any{"name": "Films"}).want(t, 201, "").body["id"].(string)
 		base := spacePath(sid)
@@ -77,12 +78,9 @@ func TestTheSizesAndLimitsOfAttachmentsOnTheDisk(t *testing.T) {
 			}
 		}
 		check("uploaded", int64(len(data))+3, 0)
-		row, err := store.AttachmentAt(context.Background(), a.st.Q(), sid, up[len("/assets/"):])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := store.RemoveAttachments(context.Background(), a.st.Q(), sid, []string{row.Object}, "Bo", "r1", time.Now()); err != nil {
-			t.Fatal(err)
+		a.clock.Advance(8 * 24 * time.Hour)
+		if got := root.do("POST", base+"/attachments/cleanup", map[string]any{"paths": []string{strings.TrimPrefix(up, "/")}}).want(t, 200, ""); len(got.body["removed"].([]any)) != 1 {
+			t.Fatal(got.raw)
 		}
 		check("removed", 3, int64(len(data)))
 
@@ -95,7 +93,26 @@ func TestTheSizesAndLimitsOfAttachmentsOnTheDisk(t *testing.T) {
 			t.Fatalf("%d bytes were written", after-before)
 		}
 		root.upload(base, pid, "small.png", make([]byte, 50)).want(t, 201, "")
+		// Bringing a removed file back asks as an upload does. Who manages the space is told
+		// what the removed ones still take.
+		removed := func() any {
+			for _, it := range root.do("GET", "/api/spaces", nil).want(t, 200, "").body["spaces"].([]any) {
+				if s := it.(map[string]any); s["id"] == sid {
+					return s["storage"].(map[string]any)["removedBytes"]
+				}
+			}
+			return "no space"
+		}
+		back := map[string]any{"paths": []string{strings.TrimPrefix(up, "/")}}
+		root.do("POST", base+"/attachments/restore", back).want(t, 507, "quota_exceeded")
+		if got := removed(); got != float64(len(data)) {
+			t.Fatalf("removedBytes %v", got)
+		}
 		root.putSetting("quota.bytesPerPerson", nil).want(t, 200, "")
+		root.do("POST", base+"/attachments/restore", back).want(t, 200, "")
+		if got := removed(); got != nil {
+			t.Fatalf("removedBytes %v once it is back", got)
+		}
 
 		// A person's export of the pages does not wait for a file that is missing.
 		pg := root.do("GET", base+"/pages/"+pid, nil).want(t, 200, "")

@@ -188,12 +188,14 @@ func (m *Manager) refuseOnDisk(ctx context.Context, id string) error {
 	return nil
 }
 
-// newPlace is where a space made on the server without a remote keeps its attachments.
+// newPlace is where a space made on the server without a remote keeps its attachments: on
+// the server's disk. One that was made before that keeps those it has, and what is added to
+// it, in its own files until they move to a repository.
 func (m *Manager) newPlace() string {
-	if m.opt.NewSpacesOnDisk {
-		return store.AttachmentsDisk
+	if m.opt.ownFiles {
+		return store.AttachmentsGit
 	}
-	return store.AttachmentsGit
+	return store.AttachmentsDisk
 }
 
 // purgeAttachments is what the purge of a space does for its attachments in the bucket

@@ -185,8 +185,8 @@ func (s *server) moveAssets(c *call) {
 	writeJSON(c.w, status, toAssetsRemote(v))
 }
 
-// moveAssetsBack moves the attachments of the attachment repository back into
-// assets/ of the space (docs/api.md "POST …/remote/assets/move-back"): 409
+// moveAssetsBack moves the attachments of the attachment repository back to the
+// server's disk, or of the bucket into the space (docs/api.md "POST …/remote/assets/move-back"): 409
 // conflict without an attachment repository, while a move runs, and where the
 // settings leave attachments in a repository of their own (current: the
 // setting).
@@ -201,7 +201,7 @@ func (s *server) moveAssetsBack(c *call) {
 		writeError(c.w, http.StatusConflict, "conflict", "This space has no attachment repository.")
 		return
 	case errors.Is(err, spaces.ErrAssetsLocked):
-		writeJSON(c.w, http.StatusConflict, errorBody{Error: "conflict", Message: "The administrators keep attachments in a repository of their own, so they cannot be moved back into the space.",
+		writeJSON(c.w, http.StatusConflict, errorBody{Error: "conflict", Message: "The administrators keep attachments in a repository of their own, so they cannot be moved back.",
 			Current: map[string]string{"setting": "storage.assets"}})
 		return
 	case err != nil:

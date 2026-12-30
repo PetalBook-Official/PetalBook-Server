@@ -71,7 +71,7 @@ func newRbFix(t *testing.T, st *store.Store) *rbFix {
 		t.Fatal(err)
 	}
 	f.dir = filepath.Join(dir, "data")
-	m, err := NewAccounts(Options{Store: st, DataDir: f.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond,
+	m, err := NewAccounts(Options{ownFiles: true, Store: st, DataDir: f.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond,
 		CommitIdle: time.Hour, CommitMax: time.Hour, Now: f.clock, PurgePause: -1, RecycleEvery: -1,
 		RecycleHook: func(step string) error {
 			f.mu.Lock()

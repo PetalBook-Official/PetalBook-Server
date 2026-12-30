@@ -916,7 +916,7 @@ func RecycledView(ctx context.Context, q Q, it *RecycleItem) (RecycledSummary, e
 		}
 		return ""
 	}
-	st := rec.Tables["spaces"]
+	st := rec.Space
 	for _, r := range st.Rows {
 		out.Attachments = str(st, r, "attachments")
 	}

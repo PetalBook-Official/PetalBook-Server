@@ -175,9 +175,11 @@ func remoteManagerAt(t *testing.T, st *store.Store, start time.Time, mod ...func
 	return f
 }
 
-// openBare opens a manager with no jobs runner yet.
+// openBare opens a manager with no jobs runner yet. Its spaces have their attachments in their own
+// files, unless a test asks for the server's disk (onDisk): most here are of spaces that follow a
+// repository, and such a one is made with it.
 func (f *rm) openBare(mod ...func(*Options)) *Manager {
-	opt := Options{Store: f.st, DataDir: f.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour,
+	opt := Options{ownFiles: true, Store: f.st, DataDir: f.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour,
 		Now: f.clk.Now, PullInterval: time.Minute, RemoteRunner: f.r, FetchFresh: time.Nanosecond, FailFast: time.Nanosecond,
 		RemotePolicy: gitstore.Policy{Hosts: []string{"*"}, AllowUnsafe: true}}
 	for _, m := range mod {

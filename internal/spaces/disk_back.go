@@ -47,9 +47,6 @@ var (
 // arrivalsKeptEvery is how often a run gives the files that arrived their time again.
 const arrivalsKeptEvery = time.Hour
 
-// backToDisk reports whether attachments that come back from a repository go to the disk.
-func (m *Manager) backToDisk() bool { return m.newPlace() == store.AttachmentsDisk }
-
 // diskArrival copies the files of a space's attachment repository to the disk.
 type diskArrival struct {
 	m       *Manager

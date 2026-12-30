@@ -455,9 +455,8 @@ func TestAnUploadIntoUncountedStorageIsNotJudgedAgainstTheLimit(t *testing.T) {
 		n.fail = false
 		root := a.setup("root", pw)
 		olive := a.addUser("olive", pw, "member")
-		sid := olive.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
+		sid := olive.do("POST", "/api/spaces", map[string]any{"name": "Team", "remote": connectBody(bareRemote(t))}).want(t, 201, "").body["id"].(string)
 		base := "/api/spaces/" + sid
-		olive.do("PUT", base+"/remote", connectBody(bareRemote(t))).want(t, 200, "")
 		id := olive.do("POST", base+"/pages", map[string]any{"meta": map[string]any{"title": "Doc"}, "body": "v1\n"}).want(t, 201, "").body["id"].(string)
 		root.do("POST", "/api/admin/spaces/"+sid+"/size", nil).want(t, 200, "")
 		root.do("PUT", "/api/admin/settings/quota.bytesPerPerson", map[string]any{"value": 1}).want(t, 200, "")

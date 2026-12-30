@@ -369,6 +369,7 @@ func TestAMoveMovesTheFilesWhenTheTargetDoesNotHaveTheirPlace(t *testing.T) {
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE id = '`+sid+`' AND storage_mode = 'tenant'`); n != 1 {
 			t.Fatal("the space is not at B's target")
 		}
+		attachmentsFollowed(t, f.memB, sid) // none: the repository for them is empty, and is let go with the target
 		d := f.root.do("POST", "/api/admin/spaces/"+sid+"/move-tenant", map[string]any{"tenant": f.tenA, "owner": f.userA, "dryRun": true}).want(t, 200, "")
 		if st := d.body["storage"].(map[string]any); st["move"] != true || st["from"] != "tenant" || st["to"] != "server" {
 			t.Fatalf("the dry run: %s", d.raw)
@@ -387,6 +388,13 @@ func TestAMoveMovesTheFilesWhenTheTargetDoesNotHaveTheirPlace(t *testing.T) {
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM remotes WHERE space_id = '`+sid+`' AND role = 'content' AND url <> ''`); n != 0 {
 			t.Fatal("the space still follows B's repository")
 		}
+		// Nor the empty one that was made for attachments, and new ones have a place.
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE id = '`+sid+`' AND attachments = 'disk'`) + rowCount(t, a, `SELECT COUNT(*) FROM remotes WHERE space_id = '`+sid+`'`); n != 1 {
+			t.Fatal("the space still has B's repository for its attachments")
+		}
+		id := addPage(t, f.memA, sid, "Later", "x\n")
+		file := f.memA.upload("/api/spaces/"+sid, id, "a.txt", []byte("NEW")).want(t, 201, "").body["path"].(string)
+		readsFile(t, f.memA, "/api/spaces/"+sid+"/files/"+strings.TrimPrefix(file, "/"), "NEW")
 	})
 }
 

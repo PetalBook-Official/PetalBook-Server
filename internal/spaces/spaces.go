@@ -318,9 +318,9 @@ type Options struct {
 	// Bucket configures the client of the site's bucket for attachments (tries, waits); the
 	// zero value is what the server uses.
 	Bucket assetbucket.Options
-	// NewSpacesOnDisk has a space made on the server without a remote keep its attachments on the
-	// server's disk (tests, until backups, exports and quotas know of them).
-	NewSpacesOnDisk bool
+	// ownFiles makes spaces as they were made before attachments were kept on the server's
+	// disk, with those in their own files (tests: such spaces go on working).
+	ownFiles bool
 	// noSweeper leaves the attachments that are due to calls of SweepAttachments (tests: one that
 	// runs by itself would take what a test has just made due).
 	noSweeper bool

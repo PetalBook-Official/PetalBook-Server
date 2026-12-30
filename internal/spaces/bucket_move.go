@@ -105,7 +105,7 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 		return nil, false, err
 	}
 	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err == nil && row.URL != "" && !row.MovedBack() {
-		return nil, false, assetsConflict("The space has an attachment repository; move its attachments back into the space first (POST …/remote/assets/move-back), then disconnect it.")
+		return nil, false, assetsConflict("The space has an attachment repository; move its attachments back first (POST …/remote/assets/move-back), then disconnect it.")
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, false, err
 	}

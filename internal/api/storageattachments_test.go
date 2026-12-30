@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -18,7 +17,7 @@ const attachmentsAdminPath = "/api/admin/storage/attachments"
 // The administration's view of the attachments on the server's disk, from the rows.
 func TestAdminAttachmentsOnTheDisk(t *testing.T) {
 	t.Parallel()
-	eachAccounts(t, accOpts{spaces: func(o *spaces.Options) { o.NewSpacesOnDisk = true }}, func(t *testing.T, a *acc) {
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		ctx := context.Background()
 		root := a.setup("kazuha", pw)
 		want := func(expect string) {

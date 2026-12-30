@@ -24,7 +24,6 @@ func TestAttachmentsOnTheDiskThroughTheAPI(t *testing.T) {
 	var free atomic.Uint64
 	free.Store(1 << 40)
 	eachAccounts(t, accOpts{api: pubOpts().api, spaces: func(o *spaces.Options) {
-		o.NewSpacesOnDisk = true
 		o.AttachmentRetry = []time.Duration{time.Millisecond}
 		o.DiskUsage = func(string) (uint64, uint64, bool) { return 1 << 41, free.Load(), true }
 	}}, func(t *testing.T, a *acc) {

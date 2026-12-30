@@ -40,7 +40,7 @@ var ErrNoAssets = errors.New("this space has no attachment repository")
 var ErrAssetsConflict = errors.New("the attachment repository cannot be changed now")
 
 // ErrAssetsLocked: the settings leave attachments in a repository of their own,
-// so they cannot be moved back into the space (409 conflict, current
+// so they cannot be moved back (409 conflict, current
 // {"setting": "storage.assets"}).
 var ErrAssetsLocked = errors.New("the administrators keep attachments in a repository of their own")
 
@@ -1347,7 +1347,7 @@ func (m *Manager) disconnectAssetsOf(ctx context.Context, id string, sp *space.S
 		return m.dropAssets(ctx, id) // the space has all of them on the disk
 	}
 	if row.HasAssets() {
-		return assetsConflict("Attachments have gone to the attachment repository; move them back into the space first (POST …/remote/assets/move-back), then disconnect it.")
+		return assetsConflict("Attachments have gone to the attachment repository; move them back first (POST …/remote/assets/move-back), then disconnect it.")
 	}
 	// Nothing has gone to it, but what it holds may be in the table from before
 	// (an empty one cannot be told from a used one by the rows alone). After a

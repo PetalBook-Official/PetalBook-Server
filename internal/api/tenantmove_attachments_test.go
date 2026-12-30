@@ -33,7 +33,7 @@ func lockAssets(t *testing.T, f *mvFx, tenant, place string) {
 func diskRemoteOpts() accOpts {
 	opt := remoteOpts(&netSwitch{}, []string{"*"}, true)
 	with := opt.spaces
-	opt.spaces = func(o *spaces.Options) { with(o); o.NewSpacesOnDisk = true }
+	opt.spaces = func(o *spaces.Options) { with(o) }
 	return opt
 }
 

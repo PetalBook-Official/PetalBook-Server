@@ -941,3 +941,21 @@ func TestABucketSpaceIsExportedWithItsAttachments(t *testing.T) {
 		}
 	})
 }
+
+// everyAttachmentIsInTheSpace checks that each is in the space's repository,
+// in its work tree, and read from assets/ (no tag: not from the repository).
+func everyAttachmentIsInTheSpace(t *testing.T, a *assetFixture, want map[string]string) {
+	t.Helper()
+	for rel, data := range want {
+		if !hasFile(t, a.remote, rel) {
+			t.Fatalf("%s is not in the space's repository", rel)
+		}
+		if id := runGit(t, a.remote, "rev-parse", "main:"+rel); id != gitstore.BlobID([]byte(data)) {
+			t.Fatalf("%s has other contents in the space's repository", rel)
+		}
+		body, etag, err := readAsset(t, a.h.Space, rel)
+		if err != nil || body != data || etag != "" {
+			t.Fatalf("%s: %v etag %q", rel, err, etag)
+		}
+	}
+}

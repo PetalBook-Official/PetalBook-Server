@@ -162,8 +162,8 @@ func TestAttachmentsInTheBucketThroughTheAPI(t *testing.T) {
 		if got := assetsOf(t, root, nsp["id"].(string)); got != "bucket" {
 			t.Fatalf("storage.assets is %q", got)
 		}
-		// A space with no remote keeps its attachments in the space, with no error.
-		if local := root.do("POST", "/api/spaces", map[string]any{"name": "Local"}).want(t, 201, ""); assetsOf(t, root, local.body["id"].(string)) != "space" {
+		// A space with no remote keeps its attachments on the server's disk, with no error.
+		if local := root.do("POST", "/api/spaces", map[string]any{"name": "Local"}).want(t, 201, ""); assetsOf(t, root, local.body["id"].(string)) != "disk" {
 			t.Fatal(local.raw)
 		}
 		nbase := "/api/spaces/" + nsp["id"].(string)

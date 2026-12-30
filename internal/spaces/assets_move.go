@@ -160,7 +160,7 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 		return nil, false, assetsConflict("The attachments are being moved already.")
 	}
 	if row.MovedBack() {
-		return nil, false, assetsConflict("The attachments were moved back into the space; disconnect the attachment repository and connect it again to use it.")
+		return nil, false, assetsConflict("The attachments were moved back; disconnect the attachment repository and connect it again to use it.")
 	}
 	if on, err := m.onDisk(ctx, id); err != nil {
 		return nil, false, err
@@ -534,7 +534,8 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 	case back && viaDisk(j):
 		err = m.doMoveBackDisk(ctx, id, j, prog)
 	case back:
-		err = m.doMoveBack(ctx, id, j, p)
+		// Of a server that moved them into the space's own files, and was replaced meanwhile.
+		err = said(codeSpaceChanged, nil, "Attachments come back to the server's disk now. Those of the space are still in its repository; start the move again.")
 	case viaBucket(j):
 		err = m.doMoveBucket(ctx, id, j, prog)
 	case viaDisk(j):
@@ -548,7 +549,7 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 		m.log.Info("moved the attachments of a space back to the server's disk", "space", id)
 		return nil
 	case err == nil && back:
-		m.log.Info("moved the attachments of a space back into the space", "space", id)
+		m.log.Info("moved the attachments of a space back from the bucket into the space", "space", id)
 		return nil
 	case err == nil:
 		m.log.Info("moved the attachments of a space into its attachment repository", "space", id)

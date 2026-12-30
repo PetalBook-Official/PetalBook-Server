@@ -244,7 +244,7 @@ func TestAMoveOfAttachmentsThatLandedCanBeTakenBack(t *testing.T) {
 		if v, err := f.m.AssetsRemote(ctx, f.h); err != nil || v.Move == nil || v.Move.Direction != MoveBack || v.Move.State != MoveDone {
 			t.Fatalf("%+v %v", v.Move, err)
 		}
-		f.untouched()
+		f.cameBack()
 		if f.bucket == nil {
 			return // an attachment repository is connected again for another move
 		}
@@ -310,7 +310,7 @@ func TestAMoveOfAttachmentsThatLandedLongAgoHoldsNothingBack(t *testing.T) {
 			t.Fatalf("%v %v", started, err)
 		}
 		eventuallyJobEnds(f)
-		f.untouched()
+		f.cameBack()
 	})
 }
 

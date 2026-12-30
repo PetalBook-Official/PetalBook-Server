@@ -662,6 +662,7 @@ func TestALargePublicFileIsSentAtTheReadersPace(t *testing.T) {
 		a.setSetting(t, "attachments.types", []string{"*"})
 		a.setup("kazuha", pw)
 		tm := newTeam(t, a)
+		keptInItsFiles(t, a, tm.sid) // by their names, to find them below
 		pic, _ := trafficSite(t, a, tm.owner, tm.sid, "handbook", "PNG", "DOC")
 		const big = 64 << 20
 		// The stored files are made large where they are, without their bytes.

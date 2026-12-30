@@ -9,7 +9,7 @@ import (
 )
 
 func onDiskMoves() accOpts {
-	return accOpts{github: true, spaces: func(o *spaces.Options) { o.NewSpacesOnDisk = true }}
+	return accOpts{github: true}
 }
 
 // diskSpace is a space with one attachment of 3 bytes on the server's disk.
@@ -40,7 +40,7 @@ func TestConnectingASpaceWhoseAttachmentsAreOnTheDisk(t *testing.T) {
 	t.Parallel()
 	opt := remoteOpts(&netSwitch{}, []string{"*"}, true)
 	with := opt.spaces
-	opt.spaces = func(o *spaces.Options) { with(o); o.NewSpacesOnDisk = true }
+	opt.spaces = func(o *spaces.Options) { with(o) }
 	eachAccounts(t, opt, func(t *testing.T, a *acc) {
 		root := a.setup("kazuha", pw)
 		sid, file := diskSpace(t, root, "Notes")

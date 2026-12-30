@@ -25,7 +25,7 @@ import (
 // serve opens the server's spaces on a data directory; the sweeper runs from then on.
 func serve(t *testing.T, st *store.Store, data string) *spaces.Manager {
 	t.Helper()
-	m, err := spaces.NewAccounts(spaces.Options{Store: st, DataDir: data, Committer: "Svc <svc@example.test>", CommitIdle: time.Hour, CommitMax: time.Hour, NewSpacesOnDisk: true, Serve: true})
+	m, err := spaces.NewAccounts(spaces.Options{Store: st, DataDir: data, Committer: "Svc <svc@example.test>", CommitIdle: time.Hour, CommitMax: time.Hour, Serve: true})
 	if err != nil {
 		t.Fatal(err)
 	}

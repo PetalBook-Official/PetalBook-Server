@@ -52,19 +52,13 @@ package spaces
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -404,9 +398,6 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, errPlaceUnknown(err)
 		} else if err == nil && a.URL != "" {
-			if a.Moved() && !m.backToDisk() {
-				return nil, movedOutConflict()
-			}
 			if m.moveActive(ctx, a) {
 				return nil, fmt.Errorf("%w: its attachments are being moved into their repository", ErrMoveBusy)
 			}
@@ -798,9 +789,8 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	var repo *assetrepo.Repo
 	var come *diskArrival // the attachments come to the disk
-	if aRow != nil && !disk && m.backToDisk() {
+	if aRow != nil && !disk {
 		if come, err = r.attachmentsToDisk(ctx, aRow); err != nil {
 			return err
 		}
@@ -811,44 +801,6 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 				m.dropArrivals(ctx, id)
 			}
 		}()
-	} else if aRow != nil && !disk {
-		if err := m.settleMove(ctx, sp, aRow); err != nil {
-			return err
-		}
-		if aRow.Moved() {
-			return movedOutConflict()
-		}
-		if repo, _, err = m.assetRepo(ctx, id); err != nil {
-			return err
-		}
-		if repo == nil {
-			return moveConflict("its attachment repository could not be opened")
-		}
-		if c := m.AssetCache(); c != nil {
-			// They stay here until the move is over: they are read again when no
-			// other remote can change, which must not wait for the network.
-			defer c.KeepAll(id)()
-		}
-		if _, _, err := repo.Refresh(ctx, true); err != nil {
-			return err
-		}
-		var extra int64
-		wctx, retry := m.wanted(ctx)
-		for rel := range repo.Files() {
-			f, info, err := openWanted(wctx, retry, rel, repo.Open)
-			if err != nil {
-				return said("", err, "The attachment %s could not be fetched.", rel)
-			}
-			extra += info.Size
-			f.Close()
-		}
-		row, err := store.GetAdminSpace(ctx, q, store.AllTenants(), id)
-		if err != nil {
-			return err
-		}
-		if err := m.checkRoomOnServer(ctx, id, row, extra, 0); err != nil {
-			return err
-		}
 	}
 	if err := m.moveHook(ctx, id, "history"); err != nil {
 		return err
@@ -872,18 +824,12 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	if err := m.moveHook(ctx, id, "switching"); err != nil {
 		return err
 	}
-	reattach := func() {
-		if repo != nil {
-			sp.SetAssets(backend{m, id, repo})
-		}
-	}
-	// Back to the old remote and the attachment repository: all or nothing.
+	// Back to the old remote: all or nothing. The attachments are still where they were.
 	rollback := func(cause error) error {
 		if errors.Is(cause, ErrMoveCrash) {
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		reattach()
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
 		if _, ok := sp.Remote(); !ok {
@@ -899,15 +845,6 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	if err := m.pullOld(ctx, id, sp); err != nil {
 		return err
 	}
-	if aRow != nil && !disk && come == nil {
-		// The pull may have brought the switch of a move whose answer was lost.
-		if err := m.settleMove(ctx, sp, aRow); err != nil {
-			return err
-		}
-		if aRow.Moved() {
-			return movedOutConflict()
-		}
-	}
 	var had map[string]bool
 	if come != nil {
 		// The space's changes of its attachments wait from here to the end; what came
@@ -921,33 +858,12 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	var files map[string]string
-	if repo != nil {
-		// Uploads go into the space's own assets/ from here on; one that is
-		// pushing to the repository is waited for, and the table read again.
-		sp.SetAssets(nil)
-		if err := m.quiet(ctx, repo); err != nil {
-			reattach()
-			return err
-		}
-		if _, _, err := repo.Refresh(ctx, true); err != nil {
-			reattach()
-			return err
-		}
-		files = repo.Files()
-	}
 	// The changes waiting for their push go out first, to the old remote. From
 	// here the space is local, so the attachments written into it, and what people
 	// save, are in no remote until the move is done; readyClone keeps them when the
 	// server is killed before the row says so.
 	if err := m.disconnectClone(id, sp); err != nil {
-		reattach()
 		return err
-	}
-	if repo != nil {
-		if err := m.bringBack(ctx, id, sp, repo, files); err != nil {
-			return rollback(err)
-		}
 	}
 	if err := m.moveHook(ctx, id, "attachments-back"); err != nil {
 		return rollback(err)
@@ -1039,89 +955,6 @@ func (m *Manager) removeAssetsDir(id string) {
 	defer l.Unlock()
 	m.forgetAssetRepo(id)
 	os.RemoveAll(m.assetsDir(id))
-}
-
-func movedOutConflict() error {
-	return moveConflict("its own attachments were moved into the attachment repository, and its repository ignores assets/; move them back into the space first (POST …/remote/assets/move-back)")
-}
-
-// storedName is the name an attachment must be given to PutAsset so that it is
-// stored under name: AssetName adds the first 8 hexadecimal digits of the
-// content's SHA-256 before the extension, so they are taken off. ok is false
-// for a name the engine would not make from this content.
-func storedName(name string, data []byte) (string, bool) {
-	m := storedNameRe.FindStringSubmatch(name)
-	if m == nil {
-		return "", false
-	}
-	sum := sha256.Sum256(data)
-	if m[2] != hex.EncodeToString(sum[:4]) {
-		return "", false
-	}
-	given := m[1] + m[3]
-	return given, space.AssetName(given, data) == name
-}
-
-var storedNameRe = regexp.MustCompile(`^(.*)-([0-9a-f]{8})(\.[A-Za-z0-9]{1,10})?$`)
-
-// bringBack writes every file of the attachment repository into the space's own
-// assets/ with the engine's PutAsset, at the path it had (so the links of the
-// pages are the same), and checks on disk that each has the bytes the
-// repository's table names. Any file that cannot be written at its own path (its
-// page is gone, or its name is not one the engine makes) fails the whole: a
-// move never leaves an attachment behind.
-func (m *Manager) bringBack(ctx context.Context, id string, sp *space.Space, repo *assetrepo.Repo, files map[string]string) error {
-	root, _ := m.paths(id)
-	svc := m.serviceIdentity()
-	by := space.Author{Name: svc.Name, Email: svc.Email}
-	rels := make([]string, 0, len(files))
-	for rel := range files {
-		rels = append(rels, rel)
-	}
-	sort.Strings(rels)
-	wctx, retry := m.wanted(ctx)
-	for _, rel := range rels {
-		pageID, name, ok := strings.Cut(rel, "/")
-		if !ok || strings.Contains(name, "/") {
-			return said(codeAttachmentsDiffer, nil, "The attachment %s is not at a path the space can have.", rel)
-		}
-		f, _, err := openWanted(wctx, retry, rel, repo.Open)
-		if err != nil {
-			return said("", err, "The attachment %s could not be fetched.", rel)
-		}
-		data, err := io.ReadAll(f)
-		f.Close()
-		if err != nil {
-			return err
-		}
-		if gitstore.BlobID(data) != files[rel] {
-			return said(codeAttachmentsDiffer, nil, "The attachment %s was fetched with other bytes than the repository's table names.", rel)
-		}
-		given, ok := storedName(name, data)
-		if !ok {
-			return said(codeAttachmentsDiffer, nil, "The attachment %s has a name the space would not give it.", rel)
-		}
-		a, err := sp.PutAsset(by, pageID, given, data)
-		if err != nil {
-			return said("", err, "The attachment %s could not be written into the space.", rel)
-		}
-		if a.Rel != path.Join(space.AssetsDir, rel) {
-			return said(codeAttachmentsDiffer, nil, "The attachment %s would be stored as %s.", rel, a.Rel)
-		}
-	}
-	if err := sp.Flush(); err != nil {
-		return err
-	}
-	for _, rel := range rels {
-		b, err := os.ReadFile(filepath.Join(root, space.AssetsDir, filepath.FromSlash(rel)))
-		if err != nil {
-			return said("", err, "The attachment %s is not in the space.", rel)
-		}
-		if gitstore.BlobID(b) != files[rel] {
-			return said(codeAttachmentsDiffer, nil, "The attachment %s in the space has other bytes than the repository's.", rel)
-		}
-	}
-	return nil
 }
 
 // pushAhead pushes the space's head to the repository of row, and says which

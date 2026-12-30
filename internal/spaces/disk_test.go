@@ -30,7 +30,8 @@ import (
 // disk"). A stop after each step is disk_kill_test.go.
 
 func onDisk(o *Options) {
-	o.NewSpacesOnDisk, o.noSweeper = true, true
+	o.ownFiles = false
+	o.noSweeper = true
 	o.BucketRetry = func(int) time.Duration { return time.Second }
 }
 
@@ -558,7 +559,7 @@ func TestASlowUploadIsNotSwept(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		for _, jump := range []bool{false, true} {
-			f := newDiskFixture(t, st, func(o *Options) { o.NewSpacesOnDisk = true })
+			f := newDiskFixture(t, st)
 			swept := 0
 			f.m.testHook = func(p string) {
 				if p != "disk-rows" && p != "disk-files" {

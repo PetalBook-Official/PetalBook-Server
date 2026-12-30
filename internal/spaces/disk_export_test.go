@@ -123,6 +123,9 @@ func exportedWith(t *testing.T, m *Manager, st *store.Store, by string, src stor
 		b, _ := io.ReadAll(rc)
 		rc.Close()
 		_, rel, _ := strings.Cut(zf.Name, "/")
+		if _, twice := files[rel]; twice {
+			t.Fatalf("%s is in the archive twice", rel)
+		}
 		files[rel] = string(b)
 	}
 	return files, store.ExportResultOf(got)

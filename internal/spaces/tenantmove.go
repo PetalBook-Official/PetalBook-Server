@@ -170,7 +170,7 @@ func (m *Manager) attachmentsIn(ctx context.Context, id, to string, need Storage
 		return a, nil
 	}
 	if place == store.AttachmentsGit {
-		if a, err = m.weighAttachments(ctx, a, id, assets); err != nil {
+		if a, err = m.weighAttachments(ctx, a, id); err != nil {
 			return a, err
 		}
 	}
@@ -217,7 +217,7 @@ func (m *Manager) readableIn(ctx context.Context, assets *store.Remote, to strin
 
 // weighAttachments counts what a space has in its attachment repository, or measures what
 // it has in itself: a.Files is 0 for none.
-func (m *Manager) weighAttachments(ctx context.Context, a TenantAttachments, id string, assets *store.Remote) (TenantAttachments, error) {
+func (m *Manager) weighAttachments(ctx context.Context, a TenantAttachments, id string) (TenantAttachments, error) {
 	if a.Place == "repository" {
 		r, _, err := m.assetRepo(ctx, id)
 		if err != nil || r == nil || !r.Known() {
@@ -229,9 +229,6 @@ func (m *Manager) weighAttachments(ctx context.Context, a TenantAttachments, id 
 			if info, ok := r.Lookup(rel); ok && info.Size > 0 {
 				a.Bytes += info.Size
 			}
-		}
-		if a.Files == 0 && assets.HasAssets() {
-			a.Files = -1
 		}
 		return a, nil
 	}
@@ -505,9 +502,19 @@ func (m *Manager) MoveToTenant(ctx context.Context, mv TenantMove) (*store.Space
 	if err != nil {
 		return nil, err
 	}
+	left, err := m.emptyRepositoryLeft(ctx, mv)
+	if err != nil {
+		return nil, err
+	}
 	var moved store.SpaceMoved
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		var err error
+		if left != "" {
+			// The space is closed: nothing goes to the repository meanwhile.
+			if err := store.EnterDisk(ctx, q, mv.SpaceID, left, nil, true, m.opt.Now()); err != nil {
+				return err
+			}
+		}
 		moved, err = store.MoveSpaceTenant(ctx, q, store.SpaceMove{Space: mv.SpaceID, From: mv.From, To: mv.To, Owner: mv.Owner, KeepGroups: mv.KeepGroups, Job: mv.Job, Now: m.opt.Now()})
 		if err != nil || moved.Already || mv.InTx == nil {
 			return err
@@ -518,7 +525,13 @@ func (m *Manager) MoveToTenant(ctx context.Context, mv TenantMove) (*store.Space
 		return nil, ErrNotFound
 	}
 	if err != nil {
+		if left != "" {
+			m.forgetPlace(mv.SpaceID) // it may have been made all the same
+		}
 		return nil, err
+	}
+	if left != "" {
+		m.repositoryLeft(ctx, mv.SpaceID)
 	}
 	if !moved.Already {
 		ids := append([]string{mv.Owner}, moved.Kept...)
@@ -533,6 +546,43 @@ func (m *Manager) MoveToTenant(ctx context.Context, mv TenantMove) (*store.Space
 		return &moved, err
 	}
 	return &moved, nil
+}
+
+// emptyRepositoryLeft is the address of the attachment repository of a space that has no
+// attachments, when the space cannot read it once it has moved; "" for any other. Such a
+// repository is let go with the move, and later attachments are kept on the server's disk:
+// connected still, it would refuse them, and the way of the space's files to the server.
+func (m *Manager) emptyRepositoryLeft(ctx context.Context, mv TenantMove) (string, error) {
+	q := m.opt.Store.Q()
+	place, err := m.placeOf(ctx, mv.SpaceID)
+	if err != nil || place != store.AttachmentsGit {
+		return "", err
+	}
+	row, err := store.GetRemote(ctx, q, mv.SpaceID, store.RoleAssets)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (!row.Connected() || !row.Moved()) {
+		return "", nil // the space's own files may have some
+	} else if err != nil {
+		return "", errPlaceUnknown(err)
+	}
+	reads, err := m.readableIn(ctx, row, mv.To, func(user string) (bool, error) {
+		return store.ManagesAfterMove(ctx, q, mv.SpaceID, mv.To, user, mv.Owner, mv.KeepGroups)
+	})
+	if err != nil || reads {
+		return "", err
+	}
+	a, err := m.weighAttachments(ctx, TenantAttachments{Place: "repository", Files: -1}, mv.SpaceID)
+	if err != nil || a.Files != 0 {
+		return "", err
+	}
+	return row.URL, nil
+}
+
+// repositoryLeft is what follows the transaction that let the empty repository go.
+func (m *Manager) repositoryLeft(ctx context.Context, id string) {
+	m.notePlace(id, store.AttachmentsDisk)
+	if err := m.dropAssets(context.WithoutCancel(ctx), id); err != nil {
+		m.log.Warn("could not take away an attachment repository", "space", id, "error", err)
+	}
 }
 
 // StoragePlanAfter is what a space already in its tenant needs of a storage move

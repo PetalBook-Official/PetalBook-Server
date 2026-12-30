@@ -816,7 +816,6 @@ func TestASpaceOnTheDiskMovesToAnOrganizationWithItsAttachments(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		e := newMoveEnv(t, st, "")
-		e.opt.NewSpacesOnDisk = true
 		e.m = e.restart()
 		runJobs(e.m, st)
 		id, rel := e.diskSpace("Notes")
@@ -847,7 +846,6 @@ func TestASpaceOnTheDiskMovesToAPlaceWithoutRoomForItsAttachments(t *testing.T) 
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		e := newMoveEnv(t, st, "")
-		e.opt.NewSpacesOnDisk = true
 		e.m = e.restart()
 		runJobs(e.m, st)
 		noCooldown(t, st)

@@ -174,7 +174,7 @@ func TestAMoveAskedForWhileTheServerStopsAnswersUnavailable(t *testing.T) {
 
 // Moving the attachments back through the API: 409 without an attachment
 // repository, 202 then done with direction back, every attachment served from
-// the space (no tag), and the repository can be disconnected after.
+// the server's disk, and the repository can be disconnected after.
 func TestMovingTheAttachmentsBackThroughTheAPI(t *testing.T) {
 	t.Parallel()
 	n := &netSwitch{}
@@ -214,7 +214,7 @@ func TestMovingTheAttachmentsBackThroughTheAPI(t *testing.T) {
 			t.Fatal(mv.raw)
 		}
 		waitMoveState("back")
-		if code, h, body := fileGet(admin, oldPath); code != 200 || body != "OLD" || !strings.HasPrefix(h.Get("ETag"), `"f-`) {
+		if code, h, body := fileGet(admin, oldPath); code != 200 || body != "OLD" || h.Get("ETag") == "" {
 			t.Fatalf("after the move back: %d %q %v", code, body, h)
 		}
 		admin.do("POST", base+"/remote/assets/move-back", nil).want(t, 200, "")

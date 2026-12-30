@@ -33,6 +33,9 @@ var publishedNames = []string{"saved", "cover", "once", "early", "mine", "theirs
 func newPublishedFx(t *testing.T, a *acc, admin, owner, editor *client, sid, kept string) *publishedFx {
 	t.Helper()
 	f := &publishedFx{a: a, owner: owner, editor: editor, base: "/api/spaces/" + sid, at: map[string]string{}}
+	if kept == "bucket" {
+		keptInItsFiles(t, a, sid) // one on the disk does not move to the bucket
+	}
 	if kept != "space" {
 		owner.do("PUT", f.base+"/remote", connectBody("file://"+bareRemote(t))).want(t, 200, "")
 	}
