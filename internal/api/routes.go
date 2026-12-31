@@ -1057,6 +1057,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 				return
 			}
 		}
+		if !s.askAgainAfterBody(c, rt) {
+			return
+		}
 		// A high-risk route asks the session to be fresh (stepup.go), after it was found allowed to use the route.
 		if !s.highRiskGate(c, rt) {
 			return

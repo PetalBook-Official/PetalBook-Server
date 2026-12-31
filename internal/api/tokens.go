@@ -108,6 +108,13 @@ func (s *server) tokenPrincipal(r *http.Request, secret string) (*auth.Principal
 	}
 	p, err := s.tokens.Authenticate(r.Context(), secret, ip)
 	if err != nil {
+		var te *tokens.Error
+		if errors.As(err, &te) && te.Shut != nil {
+			// The routes of a device say of a space whether the token names it.
+			if nerr := s.narrowToExports(r.Context(), te.Shut); nerr != nil {
+				return nil, nerr
+			}
+		}
 		return nil, err
 	}
 	if err := s.gateGrant(r.Context(), p); err != nil {
@@ -120,6 +127,9 @@ func (s *server) tokenPrincipal(r *http.Request, secret string) (*auth.Principal
 	if s.single {
 		// The built-in user as the server has it, not a copy read at another time.
 		p.User = s.local
+	}
+	if err := s.narrowToExports(r.Context(), p); err != nil {
+		return nil, err
 	}
 	return p, nil
 }
@@ -383,6 +393,9 @@ func (s *server) createToken(c *call) {
 			writeError(c.w, http.StatusNotFound, "not_found", "No such space: "+clipID(id)+".")
 			return
 		}
+	}
+	if s.refuseUnexported(c, l, req.Spaces) {
+		return
 	}
 	t, secret, err := s.tokens.Create(c.r.Context(), tokens.CreateParams{UserID: c.user().ID, TenantID: tenant, Name: req.Name, Access: req.Access,
 		Spaces: req.Spaces, Proof: s.proofFor(c, tenant), ExpiresIn: time.Duration(days) * 24 * time.Hour})

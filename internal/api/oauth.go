@@ -172,6 +172,9 @@ func (s *server) oauthPrincipal(r *http.Request, raw string) (*auth.Principal, e
 	if err := s.gateGrant(r.Context(), p); err != nil {
 		return nil, err
 	}
+	if err := s.narrowToExports(r.Context(), p); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -184,6 +187,8 @@ type consentSpace struct {
 	Personal    bool     `json:"personal"`
 	// Tenant is the tenant the space is in: a grant bound to a tenant reaches only its spaces.
 	Tenant string `json:"tenant"`
+	// CanExport: as for the space itself. One that is false cannot be chosen.
+	CanExport bool `json:"canExport"`
 }
 
 // consentTenant is one place a grant may be bound to: the personal home or an organisation the person is an
@@ -264,7 +269,7 @@ func (s *server) oauthConsentInfo(c *call) {
 		if no {
 			continue // nothing of an organisation is listed without its proof
 		}
-		sp = append(sp, consentSpace{in.ID, in.Name, in.Perms.Names(), in.Personal, in.TenantID})
+		sp = append(sp, consentSpace{in.ID, in.Name, in.Perms.Names(), in.Personal, in.TenantID, s.canExport(c.r.Context(), in)})
 	}
 	// The place the grant is bound to unless the person chooses another: the current one when MCP is on there, else
 	// the first organisation with it on, and the personal home only when no organisation has it.
@@ -365,6 +370,9 @@ func (s *server) oauthConsentDecide(c *call) {
 				writeError(c.w, http.StatusBadRequest, "invalid", "You are not a member of the space "+clipID(id)+".")
 				return
 			}
+		}
+		if _, err := s.oauth.Consent(u.ID, req.Req); err == nil && s.refuseUnexported(c, l, req.Spaces) {
+			return
 		}
 	}
 	// Giving an application access is asked of a fresh session (a refusal needs none).
