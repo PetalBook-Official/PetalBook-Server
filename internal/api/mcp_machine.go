@@ -228,8 +228,8 @@ func (t *mcpTools) addPrompts() {
 	}, t.dailyPrompt)
 }
 
-// promptLang is the language of a prompt: the content tag (zh-CN or en-US) of
-// the signed-in account's language, else the one the request asks for, else en-US.
+// promptLang is the language of a prompt: the content tag of the signed-in
+// account's language, else of the one the request asks for, else en-US.
 func promptLang(ctx context.Context) string {
 	l := ""
 	if p := mcpIdentityFrom(ctx); p != nil {
@@ -238,11 +238,36 @@ func promptLang(ctx context.Context) string {
 	if r := mcpRequestFrom(ctx); l == "" && r != nil {
 		l = locale.ResolveAcceptLanguage(r.Header.Get("Accept-Language"))
 	}
-	if locale.ContentOf(l) == locale.ZhCN {
-		return locale.ZhCN
+	if c := locale.ContentOf(l); c != "" {
+		return c
 	}
 	return locale.EnUS
 }
+
+// promptTexts are the prompts in one language. sc names the space in a call
+// (spaceClause), space is its id ("" for the only one).
+type promptTexts struct {
+	summaryName string
+	summary     func(id, sc string) string
+	dailyName   string
+	daily       func(today, space, sc string) string
+}
+
+var promptEn = promptTexts{
+	summaryName: "Summarise a page",
+	summary: func(id, sc string) string {
+		return "Summarise the page " + id + ". First read it with page_get (" + sc + `id "` + id + `"` + "); a long body comes in pieces, so repeat with offset = next until next is null. " +
+			"Then list the pages that link to it with page_backlinks (" + sc + `id "` + id + `"` + "). Write a short summary of the page and say why each page that links to it does. Do not change anything."
+	},
+	dailyName: "Today's note",
+	daily: func(today, space, sc string) string {
+		return "Find today's page (" + today + ") in the inbox of " + spaceName(space, "the space ", "the space") + ". First see which folder is the space's inbox with spaces_list, " +
+			"then look for pages created today with pages_query (" + sc + `folder = the inbox, createdFrom "` + today + `"` + "). If there is one, read it with page_get and show it. " +
+			"If there is none, say so and explain that page_create (" + sc + `folder = the inbox, title "` + today + `"` + ") makes it; do not create it unless I say so."
+	},
+}
+
+var promptByLang = map[string]promptTexts{locale.EnUS: promptEn, locale.ZhCN: promptZhCN, locale.ZhTW: promptZhTW}
 
 func promptArg(req *mcp.GetPromptRequest, name string, required bool) (string, error) {
 	v := strings.TrimSpace(req.Params.Arguments[name])
@@ -285,13 +310,8 @@ func (t *mcpTools) summarizePrompt(ctx context.Context, req *mcp.GetPromptReques
 	if err != nil {
 		return nil, err
 	}
-	sc := spaceClause(space)
-	if promptLang(ctx) == locale.ZhCN {
-		return promptResult("总结一个页面", "请总结页面 "+id+"。先用 page_get（"+sc+`id "`+id+`"`+"）读这个页面；正文很长时，用返回的 next 作为 offset 继续读，直到 next 为 null。"+
-			"再用 page_backlinks（"+sc+`id "`+id+`"`+"）看哪些页面链接到它。然后用几句话概括这个页面，并说明链接到它的页面各自为什么引用它。不要修改任何内容。"), nil
-	}
-	return promptResult("Summarise a page", "Summarise the page "+id+". First read it with page_get ("+sc+`id "`+id+`"`+"); a long body comes in pieces, so repeat with offset = next until next is null. "+
-		"Then list the pages that link to it with page_backlinks ("+sc+`id "`+id+`"`+"). Write a short summary of the page and say why each page that links to it does. Do not change anything."), nil
+	texts := promptByLang[promptLang(ctx)]
+	return promptResult(texts.summaryName, texts.summary(id, spaceClause(space))), nil
 }
 
 func (t *mcpTools) dailyPrompt(ctx context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
@@ -300,13 +320,6 @@ func (t *mcpTools) dailyPrompt(ctx context.Context, req *mcp.GetPromptRequest) (
 		return nil, err
 	}
 	today := t.s.now().UTC().Format(time.DateOnly)
-	sc := spaceClause(space)
-	if promptLang(ctx) == locale.ZhCN {
-		return promptResult("今天的笔记", "在"+spaceName(space, "空间 ", "这个空间")+"的收件箱里找今天（"+today+"）的页面。先用 spaces_list 看这个空间的收件箱文件夹，"+
-			"再用 pages_query（"+sc+`folder 为收件箱，createdFrom "`+today+`"`+"）找今天建立的页面。找到了就用 page_get 读出来给我看；"+
-			"没有就告诉我没有，并说明可以用 page_create（"+sc+`folder 为收件箱，title "`+today+`"`+"）新建一个，等我同意后再建。"), nil
-	}
-	return promptResult("Today's note", "Find today's page ("+today+") in the inbox of "+spaceName(space, "the space ", "the space")+". First see which folder is the space's inbox with spaces_list, "+
-		"then look for pages created today with pages_query ("+sc+`folder = the inbox, createdFrom "`+today+`"`+"). If there is one, read it with page_get and show it. "+
-		"If there is none, say so and explain that page_create ("+sc+`folder = the inbox, title "`+today+`"`+") makes it; do not create it unless I say so."), nil
+	texts := promptByLang[promptLang(ctx)]
+	return promptResult(texts.dailyName, texts.daily(today, space, spaceClause(space))), nil
 }

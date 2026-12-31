@@ -16,7 +16,7 @@ endif
 
 .PHONY: build embed-web release test-release test test-live-daily test-postgres test-casefold schema-sample vet run clean \
 	core-tree core-deps core-web core-bump contract contract-record-check contract-postgres fmt-check tidy-check actionlint vuln secrets lint \
-	hooks check-go check check-full cross-compile
+	hooks check-go check check-full cross-compile zh-tw zh-tw-check
 
 # Core (the engine, the client layer and the web app: module petalbook.app/core)
 # is a repository of its own, github.com/PetalBook-Official/PetalBook-Core. The
@@ -151,6 +151,17 @@ clean:
 	rm -f petalbook
 	find internal/webdist/dist -mindepth 1 ! -name placeholder.txt -delete
 
+# The Traditional Chinese texts (*_zh_tw.go, zh-TW.json) are written from the
+# Simplified ones by the tool and word list of Core: after a change of a zh-CN
+# text run "make zh-tw" and commit both. zh-tw-check fails when that was
+# forgotten; "make contract" runs it, which is where CI has Node. The welcome
+# pages are copies of Core's (internal/spaces/welcomepages/README.md).
+ZH_TW = node "$(CORE_DIR)/web/dev/zhTw/cli.ts"
+zh-tw: core-deps
+	$(ZH_TW) cmd internal
+zh-tw-check: core-deps
+	$(ZH_TW) --check cmd internal
+
 # The web app's API contract tests: Core's suite (scripts/contract.sh of
 # CORE_DIR) run against this server's binary, in single-user and accounts
 # mode. PETALBOOK_RECORD=1 records the shapes of the answers instead of
@@ -158,7 +169,7 @@ clean:
 # (PETALBOOK_RECORD=1 make contract CORE_DIR=/abs/path/of/PetalBook-Core),
 # whose pull request then carries them.
 contract: contract-record-check
-	+$(MAKE) --no-print-directory build core-deps
+	+$(MAKE) --no-print-directory build zh-tw-check
 	bash "$(CORE_DIR)/scripts/contract.sh" ./petalbook
 
 # With PETALBOOK_RECORD=1, refuses (before anything is built: it is the one

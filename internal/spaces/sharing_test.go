@@ -357,7 +357,7 @@ func TestAnAddedSpaceFollowsWhetherItIsOpen(t *testing.T) {
 			t.Fatalf("added: %+v %v", l, err)
 		}
 		todoData := func() string {
-			files, err := f.m.accountData(ctx, f.mate.ID, acctGates{orgA: ""})
+			files, _, err := f.m.accountData(ctx, f.mate.ID, acctGates{orgA: ""})
 			if err != nil {
 				t.Fatal(err)
 			}

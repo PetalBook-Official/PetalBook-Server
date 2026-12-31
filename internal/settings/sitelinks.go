@@ -57,9 +57,11 @@ var linkPlaces = map[string]struct {
 // SitePlaces says where a link is shown: place to look. It is always written as an object.
 type SitePlaces map[string]string
 
-// LinkNames are a link's name in each language of the product.
+// LinkNames are a link's name in each language of the product. The Traditional
+// Chinese one may be left out: its readers get the Simplified one then.
 type LinkNames struct {
 	ZhCN string `json:"zh-CN"`
+	ZhTW string `json:"zh-TW,omitempty"`
 	EnUS string `json:"en-US"`
 }
 
@@ -270,7 +272,7 @@ func checkLink(l *SiteLink) string {
 	for _, n := range []struct {
 		tag  string
 		name *string
-	}{{"zh-CN", &l.Names.ZhCN}, {"en-US", &l.Names.EnUS}} {
+	}{{"zh-CN", &l.Names.ZhCN}, {"zh-TW", &l.Names.ZhTW}, {"en-US", &l.Names.EnUS}} {
 		*n.name = strings.TrimSpace(*n.name)
 		if utf8.RuneCountInString(*n.name) > maxLinkName || strings.ContainsFunc(*n.name, unicode.IsControl) {
 			return "names." + n.tag

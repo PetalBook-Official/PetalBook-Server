@@ -1686,7 +1686,7 @@ type Option struct {
 }
 
 // OptionValue is one value of an option, with its label in each language
-// that has content (zh-CN, en-US).
+// that has content (zh-CN, zh-TW, en-US).
 type OptionValue struct {
 	Value string            `json:"value"`
 	Label map[string]string `json:"label"`
@@ -1785,19 +1785,22 @@ func (p Provider) WithOptions(chosen map[string][]string) (API, error) {
 }
 
 // hitokotoCategories are the types of sentence 一言 gives (its `c` parameter).
-var hitokotoCategories = []OptionValue{
-	{"a", map[string]string{"zh-CN": "动画", "en-US": "Anime"}},
-	{"b", map[string]string{"zh-CN": "漫画", "en-US": "Comics"}},
-	{"c", map[string]string{"zh-CN": "游戏", "en-US": "Games"}},
-	{"d", map[string]string{"zh-CN": "文学", "en-US": "Literature"}},
-	{"e", map[string]string{"zh-CN": "原创", "en-US": "Original"}},
-	{"f", map[string]string{"zh-CN": "来自网络", "en-US": "From the web"}},
-	{"g", map[string]string{"zh-CN": "其他", "en-US": "Other"}},
-	{"h", map[string]string{"zh-CN": "影视", "en-US": "Film & TV"}},
-	{"i", map[string]string{"zh-CN": "诗词", "en-US": "Poetry"}},
-	{"j", map[string]string{"zh-CN": "网易云", "en-US": "NetEase Music"}},
-	{"k", map[string]string{"zh-CN": "哲学", "en-US": "Philosophy"}},
-	{"l", map[string]string{"zh-CN": "抖机灵", "en-US": "Wit"}},
+var hitokotoCategories = optionValues(hitokotoZhCN, hitokotoZhTW, [][2]string{
+	{"a", "Anime"}, {"b", "Comics"}, {"c", "Games"}, {"d", "Literature"}, {"e", "Original"}, {"f", "From the web"}, {"g", "Other"}, {"h", "Film & TV"}, {"i", "Poetry"}, {"j", "NetEase Music"}, {"k", "Philosophy"}, {"l", "Wit"},
+})
+
+// optionValues are values with their label in each language: zh and tw by
+// value, and the English beside it, the Simplified Chinese where it has none.
+func optionValues(zh, tw map[string]string, values [][2]string) []OptionValue {
+	out := make([]OptionValue, len(values))
+	for i, v := range values {
+		en := v[1]
+		if en == "" {
+			en = zh[v[0]]
+		}
+		out[i] = OptionValue{v[0], map[string]string{"zh-CN": zh[v[0]], "zh-TW": tw[v[0]], "en-US": en}}
+	}
+	return out
 }
 
 // Providers are the services the program knows how to ask. None is used, and

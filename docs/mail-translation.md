@@ -15,7 +15,8 @@ cannot edit these texts; they are built into the server.
    Then update Core in the server's `go.mod`.
 3. Run `go test ./internal/mail/`. It names every key that is missing or wrong.
 
-No Go code of the mail changes. A tag without texts of its own (such as `en-GB`)
+`zh-TW.json` is not translated: `make zh-tw` writes it from `zh-CN.json` (word
+list: `web/dev/zhTw/words.txt` in Core). No Go code of the mail changes. A tag without texts of its own (such as `en-GB`)
 has `ContentOf` in the registry instead and needs no file.
 
 ## The file

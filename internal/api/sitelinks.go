@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"errors"
 	"maps"
 	"net/http"
@@ -82,13 +83,7 @@ func linkChanges(was, now []settings.SiteLink) map[string]any {
 		} else if u, err := url.Parse(l.URL); err == nil {
 			host = u.Host
 		}
-		name := l.Names.EnUS
-		if name == "" {
-			name = l.Names.ZhCN
-		}
-		if name == "" {
-			name = l.Kind
-		}
+		name := cmp.Or(l.Names.EnUS, l.Names.ZhCN, l.Names.ZhTW, l.Kind)
 		return map[string]any{"name": name, "host": host}
 	}
 	find := func(in []settings.SiteLink, id string) int {
