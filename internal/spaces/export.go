@@ -411,7 +411,7 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 				l.Space = name
 				none = append(none, l)
 			}
-			return none, len(assets), m.writeSmall(zw, folder, drafts, remoteURL, assetsURL, none)
+			return none, len(assets), m.writeSmall(ctx, zw, folder, j.MadeBy, drafts, remoteURL, assetsURL, none)
 		}
 	default:
 		sp, err := store.GetSpace(ctx, q, store.AllTenants(), src.Space)
@@ -525,7 +525,7 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 		l.Space = name
 		lacks = append(lacks, l)
 	}
-	return lacks, missing, m.writeSmall(zw, folder, drafts, remoteURL, assetsURL, assets)
+	return lacks, missing, m.writeSmall(ctx, zw, folder, j.MadeBy, drafts, remoteURL, assetsURL, assets)
 }
 
 // bundleTemp makes the file a space's history is bundled into for an export job,
@@ -552,8 +552,18 @@ func rawJSON(s string) json.RawMessage {
 	return b
 }
 
+// userLang is the language of the account, "" when it cannot be read: what an
+// export says in two languages is then in Simplified Chinese beside English.
+func (m *Manager) userLang(ctx context.Context, userID string) string {
+	u, err := store.GetUser(ctx, m.opt.Store.Q(), store.AllTenants(), userID)
+	if err != nil {
+		return ""
+	}
+	return u.Lang
+}
+
 // writeSmall writes the drafts, the addresses and what could not be included.
-func (m *Manager) writeSmall(zw *zip.Writer, folder string, drafts []exportedDraft, remoteURL, assetsURL string, notIncluded []export.Lack) error {
+func (m *Manager) writeSmall(ctx context.Context, zw *zip.Writer, folder, by string, drafts []exportedDraft, remoteURL, assetsURL string, notIncluded []export.Lack) error {
 	put := func(name string, data []byte) error {
 		w, err := zw.Create(path.Join(folder, name))
 		if err != nil {
@@ -586,7 +596,7 @@ func (m *Manager) writeSmall(zw *zip.Writer, folder string, drafts []exportedDra
 		return err
 	}
 	if len(notIncluded) > 0 {
-		return put(export.MissingFile, []byte(export.LackList(printableLacks(notIncluded))))
+		return put(export.MissingFile, []byte(export.LackList(printableLacks(notIncluded), m.userLang(ctx, by))))
 	}
 	return nil
 }

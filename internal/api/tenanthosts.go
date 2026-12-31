@@ -442,7 +442,8 @@ func (s *server) handoffSession(r *http.Request) (token string, u *store.User) {
 
 var handoffTexts = map[string][8]string{
 	locale.EnUS: {"Continue", "Continue as %s (%s) in %s?", "Continue as %s (%s)?", "This browser is already signed in here as %s (%s). Continuing replaces that session.", "Keep %s", "Sign in as %s instead", "Cancel", "Continue to"},
-	locale.ZhCN: {"继续", "以 %s（%s）进入 %s？", "以 %s（%s）继续？", "此浏览器已在这里以 %s（%s）登录。继续会替换那个会话。", "保持 %s", "改用 %s 登录", "取消", "前往"},
+	locale.ZhCN: handoffZhCN,
+	locale.ZhTW: handoffZhTW,
 }
 
 // handoffPage is the confirmation a ticket asks for before it makes a session:

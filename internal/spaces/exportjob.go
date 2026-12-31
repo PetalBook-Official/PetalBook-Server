@@ -367,7 +367,7 @@ func (m *Manager) spaceExport(ctx context.Context, j *store.Job, p *jobs.Progres
 	if err != nil {
 		return err
 	}
-	req := export.Request{Folder: params.Folder, Format: export.Format(params.Format), Name: src.Name, Pace: pace.Wait, Retry: retry}
+	req := export.Request{Folder: params.Folder, Format: export.Format(params.Format), Name: src.Name, Lang: m.userLang(ctx, j.MadeBy), Pace: pace.Wait, Retry: retry}
 	ex, err := export.Prepare(ctx, sp, req, export.Limits{})
 	if err != nil {
 		return err

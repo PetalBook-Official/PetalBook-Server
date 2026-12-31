@@ -207,7 +207,7 @@ func TestAnExportSaysWhatItCouldNotInclude(t *testing.T) {
 				}
 			}
 			list, ok := fileNamed(files, "/NOT-INCLUDED.txt")
-			if format == "archive" && list != export.LackList(lacks) {
+			if format == "archive" && list != export.LackList(lacks, "") {
 				t.Errorf("%s: the list is %q", format, list)
 			}
 			if !ok || !strings.Contains(list, f.film) || !strings.Contains(list, f.pict) || !strings.Contains(list, "未") {
@@ -252,7 +252,7 @@ func TestTheExportOfARecycledSpaceSaysWhatItLacks(t *testing.T) {
 				t.Fatalf("lack %d is %+v in %v", i, l, row)
 			}
 		}
-		if list != export.LackList(lacks) || row["errorCode"] != "" {
+		if list != export.LackList(lacks, "") || row["errorCode"] != "" {
 			t.Fatalf("%v; the list is %q", row, list)
 		}
 	})
