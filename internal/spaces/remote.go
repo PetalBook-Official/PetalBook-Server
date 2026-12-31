@@ -1065,6 +1065,7 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 		// has become of the request.
 		keep := a.leavesSite && (a.begun != "" || !m.tookAll(ctx, id, old))
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		sent := false // see recordMade
 		err = m.opt.Store.Tx(sctx, func(q store.Q) error {
 			if err := store.LockSpace(sctx, q, id); err != nil { // see recordMade
 				return err
@@ -1091,14 +1092,18 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 					return err
 				}
 			}
-			return store.PutRemote(sctx, q, row)
+			if err := store.PutRemote(sctx, q, row); err != nil {
+				return err
+			}
+			sent = true
+			return nil
 		})
 		cancel()
 		if err == nil {
 			err = m.moveHook(ctx, id, "connect:recorded")
 		}
 		if err != nil {
-			made, uerr := m.recordMade(ctx, id, err, func(ctx context.Context, q store.Q) (bool, error) {
+			made, uerr := m.recordMade(ctx, id, err, sent, func(ctx context.Context, q store.Q) (bool, error) {
 				cur, err := store.GetRemote(ctx, q, id, store.RoleContent)
 				if errors.Is(err, store.ErrNotFound) {
 					return false, nil

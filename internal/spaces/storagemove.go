@@ -899,6 +899,7 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	r.at("switch", 3)
 	r.pl.kept = r.pl.From == ModeSite && !m.tookAll(ctx, id, old)
 	dctx := context.WithoutCancel(ctx)
+	sent := false // see recordMade
 	err = m.opt.Store.Tx(dctx, func(q store.Q) error {
 		if err := store.LockSpace(dctx, q, id); err != nil { // see recordMade
 			return err
@@ -920,13 +921,17 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 		if err := m.leaveSite(dctx, q, id, r.pl.kept); err != nil {
 			return err
 		}
+		if err := m.moveHook(ctx, id, "writing"); err != nil {
+			return err
+		}
+		sent = true
 		return m.moveHook(ctx, id, "recording")
 	})
 	if err == nil {
 		err = m.moveHook(ctx, id, "recorded")
 	}
 	if err != nil {
-		made, uerr := r.recordMade(ctx, err, func(ctx context.Context, q store.Q) (bool, error) {
+		made, uerr := r.recordMade(ctx, err, sent, func(ctx context.Context, q store.Q) (bool, error) {
 			row, err := store.GetRemote(ctx, q, id, store.RoleContent)
 			if errors.Is(err, store.ErrNotFound) {
 				return true, nil
@@ -966,8 +971,8 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 }
 
 // recordMade is Manager.recordMade for the space of the move.
-func (r *moveRun) recordMade(ctx context.Context, cause error, made func(ctx context.Context, q store.Q) (bool, error)) (bool, error) {
-	yes, err := r.m.recordMade(ctx, r.pl.SpaceID, cause, made)
+func (r *moveRun) recordMade(ctx context.Context, cause error, sent bool, made func(ctx context.Context, q store.Q) (bool, error)) (bool, error) {
+	yes, err := r.m.recordMade(ctx, r.pl.SpaceID, cause, sent, made)
 	if err != nil && r.resume != nil {
 		<-ctx.Done() // it ends with the server
 	}
@@ -975,12 +980,14 @@ func (r *moveRun) recordMade(ctx context.Context, cause error, made func(ctx con
 }
 
 // recordMade tells whether the record of a switch was made though its transaction ended with
-// cause: the answer to a commit can be lost. made looks at the rows, all of which are the new
-// ones or none. The database is asked until it answers, however long that takes: until then
-// nobody knows which repository is the space's, so the space does not go back and nothing is
-// deleted. An error says that the server stops first. The move then ends without a word, and
-// what goes on with it after the start (movedBefore) asks again.
-func (m *Manager) recordMade(ctx context.Context, id string, cause error, made func(ctx context.Context, q store.Q) (bool, error)) (bool, error) {
+// cause: the answer to a commit can be lost. sent is whether the transaction came as far as
+// its commit: one that did not is rolled back, and only a database that answers again is waited
+// for, which the way back needs too. made looks at the rows, all of which are the new ones or
+// none. The database is asked until it answers, however long that takes: until then nobody
+// knows which repository is the space's, so the space does not go back and nothing is deleted.
+// An error says that the server stops first. The move then ends without a word, and what goes
+// on with it after the start (movedBefore) asks again.
+func (m *Manager) recordMade(ctx context.Context, id string, cause error, sent bool, made func(ctx context.Context, q store.Q) (bool, error)) (bool, error) {
 	// Not the move's own context, which also ends when somebody cancels the job. The runner is
 	// closed before the manager, and waits for its jobs.
 	stop, end := context.WithCancel(m.closedCtx())
@@ -998,6 +1005,10 @@ func (m *Manager) recordMade(ctx context.Context, id string, cause error, made f
 		}
 		qctx, cancel := context.WithTimeout(stop, 30*time.Second)
 		defer cancel()
+		if !sent {
+			var one int
+			return false, m.opt.Store.Q().QueryRow(qctx, `SELECT 1`).Scan(&one)
+		}
 		err = m.opt.Store.Tx(qctx, func(q store.Q) error {
 			// The transaction asked about holds the row until it has ended, also on a
 			// server that has not noticed that nobody listens any more.
@@ -1575,6 +1586,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		}
 	}
 	pl.kept = pl.From == ModeSite && !m.tookAll(ctx, id, oldRow)
+	sent := false // see recordMade
 	err = m.opt.Store.Tx(dctx, func(q store.Q) error {
 		if err := store.LockSpace(dctx, q, id); err != nil { // see recordMade
 			return err
@@ -1640,13 +1652,17 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 				return err
 			}
 		}
+		if err := m.moveHook(ctx, id, "writing"); err != nil {
+			return err
+		}
+		sent = true
 		return m.moveHook(ctx, id, "recording")
 	})
 	if err == nil {
 		err = m.moveHook(ctx, id, "recorded")
 	}
 	if err != nil {
-		made, uerr := r.recordMade(ctx, err, func(ctx context.Context, q store.Q) (bool, error) {
+		made, uerr := r.recordMade(ctx, err, sent, func(ctx context.Context, q store.Q) (bool, error) {
 			row, err := store.GetRemote(ctx, q, id, store.RoleContent)
 			if errors.Is(err, store.ErrNotFound) {
 				return false, nil

@@ -143,7 +143,7 @@ func TestAConnectionIsAJob(t *testing.T) {
 		if _, ok := res.Value.(*RemoteView); !ok {
 			t.Fatalf("value %T", res.Value)
 		}
-		want := []string{"connect:check=check", "connect:completed=history", "connect:pushed=upload", "connect:confirm=confirm", "connect:switched=switch", "connect:stored=switch"}
+		want := []string{"connect:check=check", "connect:completed=history", "connect:pushed=upload", "connect:confirm=confirm", "connect:switched=switch", "connect:recorded=switch", "connect:stored=switch"}
 		if got := strings.Join(steps, " "); got != strings.Join(want, " ") {
 			t.Fatalf("steps %s", got)
 		}
