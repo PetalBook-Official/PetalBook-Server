@@ -242,3 +242,57 @@ func TestUserSessionsAndIdentitiesAreForSiteAdministrators(t *testing.T) {
 		f.root.do("DELETE", "/api/users/NOPASS0001/links/IDENT00002", nil).want(t, 409, "last_method")
 	})
 }
+
+// When people were last active, and how they sign in, is told across the site
+// only. To anyone else the list neither says it nor answers a filter or an
+// order that would tell.
+func TestTheListTellsLastActivityAcrossTheSiteOnly(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		home := a.addUser("home", pw, "admin") // administers the default organization alone
+		person := mustUserID(t, a, "home")
+		root.do("PATCH", "/api/users/"+person, map[string]any{"siteAdmin": false}).want(t, 200, "")
+		_, org, orgAdmin := a.addPerson(t, root, "tang", true)
+		a.clock.Advance(48 * time.Hour)
+		if err := a.st.NoteActive(t.Context(), person, "", a.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.InsertPasskey(t.Context(), a.st.Q(), store.PasskeyRow{ID: "pk-home", UserID: person, CredentialID: "cred-home", Credential: "key-home", Name: "Key", Created: a.clock.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		// Across the site the rows tell, in every order.
+		for _, q := range []string{"q=home", "q=home&sort=name", "q=home&sort=lastActive"} {
+			r := root.do("GET", "/api/users?"+q, nil).want(t, 200, "")
+			if u := r.body["users"].([]any)[0].(map[string]any); u["lastActive"] == nil || u["passkeys"] != float64(1) {
+				t.Errorf("?%s: %v", q, u)
+			}
+		}
+		telling := []string{"inactiveDays=1", "activeDays=1", "inactiveDays=0", "sort=lastActive", "sort=lastActive&order=asc", "q=home&activeDays=1"}
+		for name, as := range map[string]struct {
+			c     *client
+			scope []string
+		}{
+			"the default organization's administrator": {home, nil},
+			"an organization's administrator":          {orgAdmin, nil},
+			"a site administrator in an organization":  {root, []string{"PetalBook-Scope", "tenant:" + org}},
+		} {
+			r := as.c.do("GET", "/api/users", nil, as.scope...).want(t, 200, "")
+			for _, u := range r.body["users"].([]any) {
+				m := u.(map[string]any)
+				if m["lastActive"] != nil || m["passkeys"] != float64(0) || m["sso"] != float64(0) {
+					t.Errorf("%s: %v", name, m)
+				}
+			}
+			for _, q := range telling {
+				if r := as.c.do("GET", "/api/users?"+q, nil, as.scope...); r.code != 403 || r.body["error"] != "forbidden" {
+					t.Errorf("%s: ?%s answered %d %s", name, q, r.code, r.raw)
+				}
+			}
+			as.c.do("GET", "/api/users?sort=name&state=enabled&role=member", nil, as.scope...).want(t, 200, "")
+		}
+		for _, q := range telling {
+			root.do("GET", "/api/users?"+q, nil).want(t, 200, "")
+		}
+	})
+}
