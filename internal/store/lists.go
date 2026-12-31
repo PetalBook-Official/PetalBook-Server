@@ -16,7 +16,6 @@ import (
 	"database/sql"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1025,104 +1024,4 @@ func CountDays(ctx context.Context, q Q, tenant string, ps ...RemotePolicy) (tot
 		total.Grace, total.Overdue = total.Grace+c.Grace, total.Overdue+c.Overdue
 	}
 	return total, err
-}
-
-// SettleDeadlines writes how many spaces of each person and each tenant are in
-// their grace period and past their deadline under the policy. These two numbers
-// change with the clock and with the policy, not only with a write, so they are
-// not kept by difference: this one grouped query over the spaces that lack what
-// is required, run every hour, when the policy changes and by the daily recount,
-// sets them. It writes only the rows that differ and reports how many. What is
-// shown counts by the day at the time of the question instead.
-func (s *Store) SettleDeadlines(ctx context.Context, ps ...RemotePolicy) (changed int, err error) {
-	type pair struct{ grace, overdue int64 }
-	want := map[string]pair{}
-	counts, err := dayCounts(ctx, s.Q(), ps, "", nil)
-	if err != nil {
-		return 0, err
-	}
-	// The two counts of each person and of each tenant.
-	for k, c := range counts {
-		add := func(key string) {
-			w := want[key]
-			want[key] = pair{w.grace + c.Grace, w.overdue + c.Overdue}
-		}
-		if user, tenant := k[0], k[1]; user != "" {
-			add(UsageUser + "\x00" + user + "\x00" + tenant)
-		}
-		add(UsageTenant + "\x00" + k[1])
-	}
-	err = s.Tx(ctx, func(q Q) error {
-		rows, err := q.Query(ctx, `SELECT kind, id, tenant_id, grace_spaces, overdue_spaces FROM usage WHERE grace_spaces <> 0 OR overdue_spaces <> 0`)
-		if err != nil {
-			return err
-		}
-		have := map[string]pair{}
-		for rows.Next() {
-			var kind, id, tenant string
-			var g, o int64
-			if err := rows.Scan(&kind, &id, &tenant, &g, &o); err != nil {
-				rows.Close()
-				return err
-			}
-			if kind == UsageUser {
-				id += "\x00" + tenant
-			}
-			have[kind+"\x00"+id] = pair{g, o}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		set := func(k string, w pair) error {
-			parts := strings.SplitN(k, "\x00", 3)
-			tenant := parts[1] // a tenant's row is under itself
-			if len(parts) == 3 {
-				tenant = parts[2]
-			}
-			res, err := q.Exec(ctx, `UPDATE usage SET grace_spaces = ?, overdue_spaces = ? WHERE kind = ? AND id = ? AND tenant_id = ? AND (grace_spaces <> ? OR overdue_spaces <> ?)`,
-				w.grace, w.overdue, parts[0], parts[1], tenant, w.grace, w.overdue)
-			if err != nil {
-				return err
-			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				changed++
-			}
-			return nil
-		}
-		// The rows are written in the global order of the usage rows (the
-		// personal home's first, then the tenants', then the people's; see
-		// addUsage), never in the order of a map, so that a pass cannot wait for
-		// an organisation's row while holding one a membership change wants first.
-		type write struct {
-			k string
-			w pair
-		}
-		var writes []write
-		for k, w := range want {
-			if have[k] != w {
-				writes = append(writes, write{k, w})
-			}
-		}
-		for k := range have {
-			if _, ok := want[k]; !ok {
-				writes = append(writes, write{k, pair{}})
-			}
-		}
-		home := UsageTenant + "\x00" + DefaultTenantID
-		sort.Slice(writes, func(i, j int) bool {
-			a, b := writes[i].k, writes[j].k
-			if (a == home) != (b == home) {
-				return a == home
-			}
-			return a < b
-		})
-		for _, x := range writes {
-			if err := set(x.k, x.w); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return changed, err
 }

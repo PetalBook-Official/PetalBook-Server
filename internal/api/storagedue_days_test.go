@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -535,5 +536,24 @@ func TestTheHomeCountsTheSpacesPastTheirLastDayToday(t *testing.T) {
 		root.do("POST", "/api/login", good("root")).want(t, 200, "")
 		o.adm.do("POST", "/api/login", good("adm-acme")).want(t, 200, "")
 		check("after the last day", true)
+
+		// The site's count is kept for a minute with its other sums.
+		a.clock.Advance(2 * time.Minute)
+		scans := 0
+		var mu sync.Mutex
+		a.st.ObserveQueries(func(q string) {
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.Contains(q, "AS past") {
+				scans++
+			}
+		})
+		defer a.st.ObserveQueries(nil)
+		for range 3 {
+			root.do("GET", dashPath, nil).want(t, 200, "")
+		}
+		if scans != 1 {
+			t.Fatalf("the site's home counted the spaces %d times in a minute", scans)
+		}
 	})
 }

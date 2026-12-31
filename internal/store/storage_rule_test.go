@@ -128,9 +128,6 @@ func TestWhoIsAskedForARepositoryAndByWhen(t *testing.T) {
 					if g, o, _, err := store.PolicyCounts(ctx, q, pol); err != nil || g != wantGrace || o != wantOverdue {
 						t.Fatalf("at %v: counted %d and %d, want %d and %d (%v)", now, g, o, wantGrace, wantOverdue, err)
 					}
-					if _, err := st.SettleDeadlines(ctx, pol); err != nil {
-						t.Fatal(err)
-					}
 					if sum, err := store.GetStorageSummary(ctx, q, store.InTenant(store.DefaultTenantID), pol); err != nil || int(sum.InGrace) != wantGrace || int(sum.Overdue) != wantOverdue {
 						t.Fatalf("at %v: the summary has %d and %d, want %d and %d (%v)", now, sum.InGrace, sum.Overdue, wantGrace, wantOverdue, err)
 					}

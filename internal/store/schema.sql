@@ -1547,8 +1547,6 @@ CREATE TABLE usage (
   held_bytes      BIGINT NOT NULL DEFAULT 0,
   remote_spaces   BIGINT NOT NULL DEFAULT 0,
   partial_spaces  BIGINT NOT NULL DEFAULT 0,
-  grace_spaces    BIGINT NOT NULL DEFAULT 0,
-  overdue_spaces  BIGINT NOT NULL DEFAULT 0,
   evicted_spaces  BIGINT NOT NULL DEFAULT 0,
   archived_spaces BIGINT NOT NULL DEFAULT 0,
   pinned_spaces   BIGINT NOT NULL DEFAULT 0,
@@ -1580,9 +1578,6 @@ CREATE INDEX usage_dormant ON usage(tenant_id, dormant, created, id) WHERE kind 
 CREATE INDEX usage_dormant_all ON usage(kind, dormant, created, id) WHERE kind = 'user';
 CREATE INDEX usage_nspaces ON usage(tenant_id, spaces DESC, id) WHERE kind = 'user';
 CREATE INDEX usage_nspaces_all ON usage(kind, spaces DESC, id) WHERE kind = 'user';
--- The people with a deadline running or passed are few: a partial index each.
-CREATE INDEX usage_grace ON usage(tenant_id, id) WHERE kind = 'user' AND grace_spaces > 0;
-CREATE INDEX usage_overdue ON usage(tenant_id, id) WHERE kind = 'user' AND overdue_spaces > 0;
 -- The people over a limit or near one are few: the home's list, within a tenant
 -- and across all of them (kind in front, as for the other indexes across all).
 CREATE INDEX usage_marks ON usage(tenant_id, id) WHERE kind = 'user' AND (over <> '' OR near <> '');

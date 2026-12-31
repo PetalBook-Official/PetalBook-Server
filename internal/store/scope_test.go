@@ -492,7 +492,6 @@ var deletedAllowlist = map[string]string{
 	"queryAdminSpaces":        "the owner of each space of a page: the owners of a live space are not deleted",
 	"deadlineCond":            "whether an owner of a space is exempt: the owners of a live space are not deleted",
 	"CountDays":               "the spaces past their last day, of the tenant asked about or, for site administrators, of every one",
-	"SettleDeadlines":         "whether an owner of a space is exempt: the owners of a live space are not deleted",
 	"InsertAudit":             "the tenant of the person an audit row is about, by id: the log names deleted people too",
 	"ofUser":                  "the condition of a person's tenant, for the lists of tokens and grants (a deleted person's are revoked)",
 	"ListMembers":             "the members of a space: a deleted person has none left",

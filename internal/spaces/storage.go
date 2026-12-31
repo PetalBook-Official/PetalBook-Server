@@ -747,15 +747,11 @@ func (m *Manager) buildStorage(ctx context.Context, eff map[string]*settings.Eff
 }
 
 // StoragePolicyChanged tells the manager that the requirement of a remote
-// changed: what is cached of it is dropped, and the people's counts of spaces
-// by deadline follow the policy. It returns how many spaces the policy asks
-// something of.
+// changed: what is cached of it is dropped. It returns how many spaces the policy
+// asks something of.
 func (m *Manager) StoragePolicyChanged(ctx context.Context) (Affected, error) {
 	if err := m.SettlePolicy(ctx); err != nil {
 		return Affected{}, err
-	}
-	if _, err := m.opt.Store.SettleDeadlines(ctx, m.remotePolicy(), m.attachmentsPolicy()); err != nil {
-		m.log.Warn("could not count the spaces by deadline", "error", err)
 	}
 	return m.Affected(ctx)
 }

@@ -279,32 +279,14 @@ func (m *Manager) RecountUsage(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	d, err := m.SettleDeadlines(ctx)
-	if err != nil {
-		return n, err
-	}
-	n += d
 	if m.quota.usage != nil {
 		m.quota.usage(ctx, UsageEvent{Everyone: true})
 	}
 	return n, nil
 }
 
-// DeadlineEvery is how often the counts of spaces in their grace period and past
-// their deadline are worked out again: they change with the clock, not only with
-// a write.
-const DeadlineEvery = time.Hour
-
-// SettleDeadlines sets how many spaces of each person and tenant are in their
-// grace period and past their deadline under the policy in force (the usage
-// rows of 3.5's storage management read them). It returns how many rows changed.
-func (m *Manager) SettleDeadlines(ctx context.Context) (int, error) {
-	if m.single != nil {
-		return 0, nil
-	}
-	m.initStorage(ctx)
-	return m.opt.Store.SettleDeadlines(ctx, m.remotePolicy(), m.attachmentsPolicy())
-}
+// CheckpointEvery is how often the state database is checkpointed.
+const CheckpointEvery = time.Hour
 
 // runRecount recounts once when it starts (a crash may have left a difference,
 // and it costs what a day's pass costs) and then every RecountEvery, until ctx
@@ -321,8 +303,8 @@ func (m *Manager) runRecount(ctx context.Context) {
 	defer t.Stop()
 	work := periodic.Of(m.opt.Store)
 	work.Add(periodic.Usage, every, 0)
-	dl := time.NewTicker(DeadlineEvery)
-	defer dl.Stop()
+	cp := time.NewTicker(CheckpointEvery)
+	defer cp.Stop()
 	for {
 		var n int
 		if err := work.Run(ctx, periodic.Usage, func() (err error) { n, err = m.RecountUsage(ctx); return err }); err != nil {
@@ -338,12 +320,9 @@ func (m *Manager) runRecount(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-		case <-dl.C:
+		case <-cp.C:
 			if err := m.opt.Store.Checkpoint(ctx); err != nil && ctx.Err() == nil {
 				m.log.Warn("could not checkpoint the state database", "error", err)
-			}
-			if _, err := m.SettleDeadlines(ctx); err != nil && ctx.Err() == nil {
-				m.log.Warn("could not count the spaces by deadline", "error", err)
 			}
 			goto wait
 		}

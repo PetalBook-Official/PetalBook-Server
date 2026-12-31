@@ -124,12 +124,8 @@ func TestListQueriesUseIndexes(t *testing.T) {
 			i := members[j]
 			return []any{tenantOf(i), fmt.Sprintf("U%07d", i), "member", "admin", now.Add(time.Duration(i) * time.Minute).UnixMilli(), fmt.Sprintf("user %d", i)}
 		})
-		bulk(t, st, "usage", "kind, id, tenant_id, spaces, bytes, held_bytes, remote_spaces, dormant, created, last_active, grace_spaces, overdue_spaces", n, 100, func(i int) []any {
-			over := 0
-			if i%500 == 0 {
-				over = 1
-			}
-			return []any{"user", fmt.Sprintf("U%07d", i), store.DefaultTenantID, i % 5, (i * 37) % 100000, (i * 91) % 100000, i % 2, i % 3 / 2, now.Add(time.Duration(i) * time.Minute).UnixMilli(), (i % 4) * 1000, 0, over}
+		bulk(t, st, "usage", "kind, id, tenant_id, spaces, bytes, held_bytes, remote_spaces, dormant, created, last_active", n, 100, func(i int) []any {
+			return []any{"user", fmt.Sprintf("U%07d", i), store.DefaultTenantID, i % 5, (i * 37) % 100000, (i * 91) % 100000, i % 2, i % 3 / 2, now.Add(time.Duration(i) * time.Minute).UnixMilli(), (i % 4) * 1000}
 		})
 		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, size_bytes, last_used, remote_via, remote_state, location, cache_state, pinned, exempt, usage_user, attachments", n, 100, func(i int) []any {
 			var size any

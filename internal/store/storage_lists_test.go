@@ -321,9 +321,9 @@ func TestLastActiveIsWrittenOnceAnHour(t *testing.T) {
 	})
 }
 
-// The counts of spaces in their grace period and past it are set from the policy and
+// The counts of spaces in their grace period and past it follow the policies and
 // agree with what the list's filter says.
-func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
+func TestTheDayCountsAgreeWithTheFilter(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		twoTenants(t, st)
@@ -359,9 +359,6 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 		since := now.Add(-8 * day)
 		p := store.RemotePolicy{Require: "any", From: since, Since: since, Grace: 3 * day, Now: now}
 		// N1 was made before the requirement began and the scope is new spaces only.
-		if n, err := st.SettleDeadlines(ctx, p); err != nil || n == 0 {
-			t.Fatalf("%d %v", n, err)
-		}
 		got := func(id string, ps ...store.RemotePolicy) (g, o int64) {
 			u, err := store.GetPerson(ctx, q, st.Dialect(), store.AllTenants(), id, ps...)
 			if err != nil {
@@ -396,9 +393,6 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 		// Scope "all": the old space is covered too, and its deadline is since + grace, which passed.
 		pAll := p
 		pAll.All = true
-		if _, err := st.SettleDeadlines(ctx, pAll); err != nil {
-			t.Fatal(err)
-		}
 		if g, o := got("Ua", pAll); g != 2 || o != 1 {
 			t.Fatalf("scope all, Ua: grace %d overdue %d", g, o)
 		}
@@ -413,9 +407,6 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 		}
 		att := pAll
 		att.Assets = true
-		if _, err := st.SettleDeadlines(ctx, p, att); err != nil {
-			t.Fatal(err)
-		}
 		if g, o := got("Uc", p, att); g != 0 || o != 2 {
 			t.Fatalf("both rules, Uc: grace %d overdue %d", g, o)
 		}
@@ -426,15 +417,9 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 		if err != nil || len(both) != 3 || both[2].ID != "R1" {
 			t.Fatalf("both rules: %v %v", both, err)
 		}
-		// The requirement is lifted: nobody is in grace or overdue, and the rows say so.
-		if _, err := st.SettleDeadlines(ctx, store.RemotePolicy{Now: now}); err != nil {
-			t.Fatal(err)
-		}
+		// Nothing is asked: nobody is in grace or overdue.
 		if g, o := got("Ua"); g != 0 || o != 0 {
 			t.Fatalf("no policy: grace %d overdue %d", g, o)
-		}
-		if n, err := st.SettleDeadlines(ctx, store.RemotePolicy{Now: now}); err != nil || n != 0 {
-			t.Fatalf("a second pass changed %d rows: %v", n, err)
 		}
 		consistent(t, st)
 	})
