@@ -133,7 +133,7 @@ func TestAJobIsClaimedOnce(t *testing.T) {
 		if got[0] == got[1] {
 			t.Fatalf("claims: %v", got)
 		}
-		if err := store.JobProgress(ctx, st.Q(), "C1", 2, 0, []store.JobFailure{{ID: "x", Error: "no"}}, now.Add(time.Minute)); err != nil {
+		if err := store.JobProgress(ctx, st.Q(), store.Job{ID: "C1", Done: 2, Total: 2, Failed: []store.JobFailure{{ID: "x", Error: "no"}}}, false, now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		j, err := store.GetJob(ctx, st.Q(), store.AllTenants(), "C1")
@@ -150,7 +150,7 @@ func TestAJobIsClaimedOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Ended: neither progress nor a second end nor a claim moves it.
-		if err := store.JobProgress(ctx, st.Q(), "C1", 1, 0, nil, time.Now()); !errors.Is(err, store.ErrNotFound) {
+		if err := store.JobProgress(ctx, st.Q(), store.Job{ID: "C1", Done: 1}, false, time.Now()); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("progress on an ended job: %v", err)
 		}
 		if err := store.EndJob(ctx, st.Q(), end, store.JobRunning, now); !errors.Is(err, store.ErrNotFound) {
@@ -166,6 +166,80 @@ func TestAJobIsClaimedOnce(t *testing.T) {
 		}
 		if _, err := store.GetJob(ctx, st.Q(), store.InTenant(store.DefaultTenantID), "C1"); err != nil {
 			t.Fatal(err)
+		}
+	})
+}
+
+// A wait puts a running job back with its progress; only a counted one stays in
+// stalled, and a checkpoint is the result of a running job alone.
+func TestDeferCheckpointAndTheLastJobOfASubject(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
+		insertJob(t, st, store.Job{ID: "D0", Kind: "k", Subject: "S", State: "done", Created: now})
+		insertJob(t, st, store.Job{ID: "D1", Kind: "k", Subject: "S", Created: now.Add(time.Second)})
+		insertJob(t, st, store.Job{ID: "D2", Kind: "other", Subject: "S", Created: now.Add(time.Minute)})
+		if err := store.JobCheckpoint(ctx, st.Q(), "D1", []byte(`{"a":1}`)); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a checkpoint of a queued job: %v", err)
+		}
+		for i, counted := range []bool{true, false, true} {
+			if ok, err := store.ClaimJob(ctx, st.Q(), "D1", "r", now); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			if err := store.JobCheckpoint(ctx, st.Q(), "D1", []byte(`{"a":1}`)); err != nil {
+				t.Fatal(err)
+			}
+			at := now.Add(time.Duration(i+1) * time.Hour)
+			if err := store.DeferJob(ctx, st.Q(), store.Job{ID: "D1", Step: "upload", Done: 2, Total: 3, BytesDone: 4, BytesTotal: 5}, at, counted, now); err != nil {
+				t.Fatal(err)
+			}
+			j, err := store.LastJobOf(ctx, st.Q(), "k", "S")
+			if err != nil || j.ID != "D1" || j.State != "queued" || !j.NotBefore.Equal(at) || j.Stalled != []int{1, 1, 2}[i] ||
+				j.Step != "upload" || j.Done != 2 || j.Total != 3 || j.BytesDone != 4 || j.BytesTotal != 5 || string(j.Result) != `{"a":1}` {
+				t.Fatalf("round %d: %+v %v", i, j, err)
+			}
+		}
+		if ok, err := store.ClaimJob(ctx, st.Q(), "D1", "r", now); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		j, err := store.GetJob(ctx, st.Q(), store.AllTenants(), "D1")
+		if err != nil || !j.NotBefore.IsZero() || j.Stalled != 3 {
+			t.Fatalf("claimed: %+v %v", j, err)
+		}
+		if _, err := store.LastJobOf(ctx, st.Q(), "k", "nobody"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+		withDear(t, st, []string{"enable_seqscan", "enable_sort"}, func(q store.Q) {
+			plan := explain(t, st, q, `SELECT id FROM jobs WHERE subject = ? AND subject <> '' AND kind = ? ORDER BY created DESC, id DESC LIMIT 1`, "S", "k")
+			if !strings.Contains(plan, "jobs_subject") {
+				t.Errorf("the last job of a subject does not read jobs_subject:\n%s", plan)
+			}
+		})
+	})
+}
+
+func TestJobsUnderWay(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Now()
+		did := []byte(`{"pushing":"abc"}`)
+		for i, j := range []store.Job{
+			{Kind: "a", State: "queued", Result: did}, {Kind: "b", State: "running", Result: did},
+			{Kind: "a", State: "queued"}, {Kind: "a", State: "done", Result: did}, {Kind: "c", State: "running", Result: did},
+		} {
+			j.ID, j.Created = fmt.Sprintf("J%d", i), now
+			insertJob(t, st, j)
+		}
+		l, err := store.JobsUnderWay(ctx, st.Q(), "a", "b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, j := range l {
+			got[j.ID] = string(j.Result)
+		}
+		if len(got) != 2 || got["J0"] != string(did) || got["J1"] != string(did) {
+			t.Fatalf("%v", got)
 		}
 	})
 }

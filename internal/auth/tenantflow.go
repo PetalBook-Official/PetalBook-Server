@@ -80,6 +80,21 @@ func (t limitedBody) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// limitedClient reaches a provider of the site: https alone, no redirects, bounded answers.
+func (s *Service) limitedClient() *http.Client {
+	c := *s.httpClient()
+	tr := c.Transport
+	if tr == nil {
+		tr = http.DefaultTransport
+	}
+	c.Transport = limitedBody{tr}
+	if c.Timeout <= 0 || c.Timeout > 15*time.Second {
+		c.Timeout = 15 * time.Second
+	}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c
+}
+
 func (s *Service) newTenantFlow(rt *providerRT) (*tenantFlow, error) {
 	c := rt.cfg
 	if !multiTenant(c.Issuer) || c.AuthURL == "" || c.TokenURL == "" || c.JWKSURL == "" || c.ClientID == "" {
@@ -88,16 +103,7 @@ func (s *Service) newTenantFlow(rt *providerRT) (*tenantFlow, error) {
 	if rt.secretErr != nil {
 		return nil, rt.secretErr
 	}
-	base := *s.httpClient()
-	tr := base.Transport
-	if tr == nil {
-		tr = http.DefaultTransport
-	}
-	base.Transport = limitedBody{tr}
-	if base.Timeout <= 0 || base.Timeout > 15*time.Second {
-		base.Timeout = 15 * time.Second
-	}
-	base.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	base := s.limitedClient()
 	scopes := []string{"openid"}
 	for _, sc := range c.Scopes {
 		if sc != "openid" {
@@ -109,9 +115,9 @@ func (s *Service) newTenantFlow(rt *providerRT) (*tenantFlow, error) {
 		style = oauth2.AuthStyleInHeader
 	}
 	redirect := s.redirectURL(rt)
-	keys := coreoidc.NewRemoteKeySet(coreoidc.ClientContext(context.Background(), &base), c.JWKSURL)
+	keys := coreoidc.NewRemoteKeySet(coreoidc.ClientContext(context.Background(), base), c.JWKSURL)
 	f := &tenantFlow{
-		pattern: c.Issuer, client: &base,
+		pattern: c.Issuer, client: base,
 		oauth: oauth2.Config{ClientID: c.ClientID, ClientSecret: rt.secret, RedirectURL: redirect, Scopes: scopes,
 			Endpoint: oauth2.Endpoint{AuthURL: c.AuthURL, TokenURL: c.TokenURL, AuthStyle: style}},
 		// The issuer is checked below, against the token's tid, never left out.

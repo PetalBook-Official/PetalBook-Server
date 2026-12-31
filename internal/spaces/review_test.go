@@ -136,7 +136,7 @@ func TestSizerSkipsADeletedSpaceAndReportsAFailedFirstMeasurementAsNone(t *testi
 		if err := os.RemoveAll(root); err != nil {
 			t.Fatal(err)
 		}
-		if !m.measureNext(ctx, time.Hour) {
+		if more, err := m.measureNext(ctx, time.Hour); !more || err != nil {
 			t.Fatal("a failing space stopped the round")
 		}
 		rows, _, err := store.ListAllSpaces(ctx, st.Q(), store.AllTenants(), store.SpaceFilter{})

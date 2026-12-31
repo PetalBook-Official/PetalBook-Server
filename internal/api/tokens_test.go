@@ -343,7 +343,7 @@ func TestOwnerRemovedOrDemotedTakesEffectAtOnce(t *testing.T) {
 			t.Fatalf("%v", sp)
 		}
 		// Back in: it works again.
-		tm.owner.do("POST", spacePath(tm.sid)+"/members", map[string]any{"username": "edith", "role": "editor"}).want(t, 201, "")
+		tm.owner.adds(t, spacePath(tm.sid), "edith", "editor")
 		b.do("GET", page, nil).want(t, 200, "")
 	})
 }
@@ -360,7 +360,7 @@ func TestAnAdministratorsTokenHasNoWayIntoOtherSpaces(t *testing.T) {
 		// ... but no token can be made for a space they are not in,
 		admin.do("POST", "/api/account/tokens", map[string]any{"name": "n", "spaces": []string{tm.sid}}).want(t, 404, "not_found")
 		// and one made while they were a member does not keep the way open.
-		tm.owner.do("POST", spacePath(tm.sid)+"/members", map[string]any{"username": "kazuha", "role": "editor"}).want(t, 201, "")
+		tm.owner.adds(t, spacePath(tm.sid), "kazuha", "editor")
 		_, secret := mkToken(t, admin, "write", nil, tm.sid)
 		b := a.bearer(secret, "")
 		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 200, "")
@@ -385,6 +385,9 @@ func TestWhichRoutesATokenMayUse(t *testing.T) {
 		outside := map[string]bool{"GET /api/meta": true, "GET /api/session": true, "GET /api/spaces": true, "GET /api/search": true}
 		var allowed, refused int
 		for _, rt := range api.Routes() {
+			if rt.Device && rt.Method == "GET" {
+				continue // its answer is no JSON; device_test.go reads it with a token
+			}
 			path := routePath(rt, tm.sid)
 			got := b.do(rt.Method, path, "{}", typeFor(rt)...)
 			scope := got.code == 403 && got.body["error"] == "token_scope"
@@ -392,7 +395,7 @@ func TestWhichRoutesATokenMayUse(t *testing.T) {
 			switch {
 			case rt.Space && !rt.OrSelf && (rt.Perm == perm.Read || rt.Perm == perm.Write):
 				tokenRoute = !strings.HasSuffix(rt.Pattern, "/todo") && !strings.HasSuffix(rt.Pattern, "/draft") && !strings.HasSuffix(rt.Pattern, "/commit") && !strings.HasSuffix(rt.Pattern, "/pin") && !strings.HasSuffix(rt.Pattern, "/added") && !strings.HasSuffix(rt.Pattern, "/sharing") && !(rt.Method == "POST" && strings.HasSuffix(rt.Pattern, "/exports"))
-			case outside[rt.Method+" "+rt.Pattern]:
+			case outside[rt.Method+" "+rt.Pattern], rt.Device && rt.Pattern != "/api/app/session": // an app's own
 				tokenRoute = true
 			}
 			if tokenRoute == scope {
@@ -504,7 +507,10 @@ func TestExpiredTokens(t *testing.T) {
 		if l[0].(map[string]any)["state"] != "expired" {
 			t.Fatalf("%v", l)
 		}
-		// Kept for 90 days, then gone: the answer changes from expired to invalid.
+		// The row is kept for 90 days, and what the refusal says for as long again: then it is an unknown one.
+		a.clock.Advance(91 * 24 * time.Hour)
+		a.tokens.Sweep(context.Background())
+		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 401, "token_expired")
 		a.clock.Advance(91 * 24 * time.Hour)
 		a.tokens.Sweep(context.Background())
 		a.bearer(secret, "198.51.100.77").do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 401, "token_invalid")

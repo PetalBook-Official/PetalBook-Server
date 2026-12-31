@@ -469,8 +469,14 @@ func (c *mcpCall) tenant() string { return boundTenant(c.p) }
 
 // boundTenant is the tenant a bearer credential (an API token, an OAuth grant)
 // is bound to: what its requests act in. A person's own request (a session)
-// acts in the scope's (c.tenant()), never this.
+// acts in the scope's (c.tenant()), never this. The sign-in of an app is bound to none,
+// unless it was made for one organisation only.
 func boundTenant(p *auth.Principal) string {
+	if p != nil && p.Grant != nil {
+		if only := auth.ScopedTo(p); only != "" {
+			return only
+		}
+	}
 	if p != nil && p.Grant != nil && p.Grant.Tenant != "" {
 		return p.Grant.Tenant
 	}

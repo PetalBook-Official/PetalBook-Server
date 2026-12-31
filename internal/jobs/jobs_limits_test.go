@@ -2,6 +2,8 @@ package jobs
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -192,4 +194,79 @@ func TestAClassWithItsOwnCapIsCountedApartFromTheSettingsLimits(t *testing.T) {
 	<-k.ended
 	close(k.gate("O3"))
 	<-k.ended
+}
+
+// Nobody keeps the connections of the others waiting: one person's take two of
+// the eight slots at most, one organisation's four, and among those who wait the
+// ones who were served longest ago come first.
+func TestConnectionsAreSharedOutAmongPeopleAndOrganisations(t *testing.T) {
+	t.Parallel()
+	f := newFix(t, storetest.Open(t, "sqlite"), Connect, nil)
+	f.r.Register("connect", turnKind{f.k})
+	f.tenant("ORG")
+	add := func(tenant, by string, n int) {
+		t.Helper()
+		for i := range n {
+			f.clk.add(time.Millisecond)
+			id := fmt.Sprintf("%s%02d", by, i+1)
+			if _, err := f.r.Enqueue(context.Background(), store.Job{ID: id, TenantID: tenant, Kind: "connect", MadeBy: by}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	expect := func(want string) {
+		t.Helper()
+		f.r.dispatch()
+		if got := f.running(); got != want {
+			t.Fatalf("running %s; want %s", got, want)
+		}
+	}
+	// The organisation's three people, one of them with many.
+	add("ORG", "a", 16)
+	expect("a01,a02")
+	add("ORG", "b", 3)
+	add("ORG", "c", 3)
+	expect("a01,a02,b01,c01")
+	// People of the default organisation, which has everybody's own spaces, have
+	// nothing to do with one another.
+	for _, by := range []string{"p", "q", "r", "s"} {
+		add(store.DefaultTenantID, by, 1)
+	}
+	expect("a01,a02,b01,c01,p01,q01,r01,s01")
+	add(store.DefaultTenantID, "t", 1)
+	expect("a01,a02,b01,c01,p01,q01,r01,s01")
+	// a asked long before t, and was served.
+	f.finish("a01")
+	expect("a02,b01,c01,p01,q01,r01,s01,t01")
+	f.finish("p01")
+	f.finish("a02")
+	expect("a03,b01,b02,c01,q01,r01,s01,t01")
+	for _, id := range strings.Split(f.running(), ",") {
+		f.finish(id)
+	}
+	expect("a04,b03,c02,c03")
+}
+
+// The turns of one class say nothing of another's.
+func TestTurnsAreCountedForEachClass(t *testing.T) {
+	t.Parallel()
+	f := newFix(t, storetest.Open(t, "sqlite"), Class{Name: "one", Own: 1}, nil)
+	k2 := newKind(Class{Name: "two", Own: 1})
+	f.r.Register("one", turnKind{f.k})
+	f.r.Register("two", turnKind{k2})
+	add := func(id, kind, by string) {
+		t.Helper()
+		f.clk.add(time.Millisecond)
+		if _, err := f.r.Enqueue(context.Background(), store.Job{ID: id, TenantID: store.DefaultTenantID, Kind: kind, MadeBy: by}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("1A", "one", "a")
+	f.r.dispatch()
+	add("2A", "two", "a")
+	add("2B", "two", "b")
+	f.r.dispatch()
+	if got := f.running(); got != "1A,2A" {
+		t.Fatalf("running %s: a was served in another class, and asked first here", got)
+	}
 }

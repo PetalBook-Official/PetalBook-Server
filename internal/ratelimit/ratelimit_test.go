@@ -697,3 +697,51 @@ func TestALongLockDoesNotStretchTheSketchWindow(t *testing.T) {
 		t.Fatal("a key with an entry lost its long lock")
 	}
 }
+
+// LeftOf reads a budget without taking from it or making an entry, and GiveOf
+// gives back no more than the budget.
+func TestLeftOfAndGiveOf(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	b := NewBudget(4, 1, time.Hour, func() time.Time { return now })
+	if n := b.LeftOf("a", 3, time.Hour); n != 3 || b.Len() != 0 {
+		t.Fatal(n, b.Len())
+	}
+	if _, ok := b.TakeOf("a", 3, 3, time.Hour); !ok || b.LeftOf("a", 3, time.Hour) != 0 {
+		t.Fatal("not taken")
+	}
+	b.GiveOf("a", 1, 3)
+	if n := b.LeftOf("a", 3, time.Hour); n != 1 {
+		t.Fatal(n)
+	}
+	now = now.Add(20 * time.Minute) // a third of the hour: one more
+	b.GiveOf("a", 9, 3)
+	if n := b.LeftOf("a", 3, time.Hour); n != 3 {
+		t.Fatal(n)
+	}
+}
+
+// TakeAll of a full table that lets newcomers through still holds each of them
+// to its own cap, all or none.
+func TestTakeAllOfAFullOpenTable(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	w := NewWindow(2, time.Hour, KeepLive, func() time.Time { return now }).OnFull(Open)
+	w.TakeAll(Cost{Key: "a", Limit: 3}, Cost{Key: "b", Limit: 3})
+	for range 2 {
+		if _, ok := w.TakeAll(Cost{Key: "c", Limit: 2}, Cost{Key: "a", Limit: 3}); !ok {
+			t.Fatal("a newcomer is refused")
+		}
+	}
+	if wait, ok := w.TakeAll(Cost{Key: "c", Limit: 2}, Cost{Key: "d", Limit: 2}); ok || wait <= 0 {
+		t.Fatal("the newcomer's cap is not kept")
+	}
+	// Nothing of the refused call was spent.
+	for range 2 {
+		if _, ok := w.TakeAll(Cost{Key: "d", Limit: 2}); !ok {
+			t.Fatal("a refused call spent")
+		}
+	}
+	if w.Len() != 2 {
+		t.Fatalf("%d keys", w.Len())
+	}
+}

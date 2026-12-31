@@ -52,9 +52,9 @@ type JoinRequest struct {
 	// ProviderID, Subject and IdentityLabel are the identity of the site social
 	// provider a request was made with ("" for a password sign-up).
 	ProviderID, Subject, IdentityLabel string
-	// EmailUnverified: the provider that made the request did not vouch for the
-	// address (5.14, approval of a single sign-in that would join), or gave none
-	// (Email is then "").
+	// EmailUnverified: the provider that made the request did not vouch for an
+	// address, or gave none (5.14, approval of a single sign-in that would
+	// join). No address it did not vouch for is kept: Email is then "".
 	EmailUnverified bool
 	// EmailRelay: the address is a relay the provider vouched for: it takes the address from no one.
 	EmailRelay bool

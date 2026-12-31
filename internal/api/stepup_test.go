@@ -26,6 +26,7 @@ var highRisk = map[string]string{
 	"POST /api/account/password":                                         "always",
 	"POST /api/admin/tenant/scim/tokens":                                 "always",
 	"PUT /api/admin/mail":                                                "always",
+	"PUT /api/admin/push":                                                "always",
 	"POST /api/admin/providers":                                          "always",
 	"PUT /api/admin/providers/{id}":                                      "always",
 	"PATCH /api/admin/providers/{id}":                                    "always",
@@ -78,7 +79,9 @@ var highRisk = map[string]string{
 	"POST /api/invites":                                                      "the invitation makes an administrator, of the organisation or of the site",
 	"POST /api/admin/members/batch":                                          "a row invites an administrator",
 	"PATCH /api/admin/tenants/{tenant}/members/{id}":                         "the member becomes an active administrator",
+	"POST /api/admin/offline-copies/remove":                                  "what a device has not sent yet is lost with the copy",
 	"POST /api/admin/bulk":                                                   "the confirmed action's single twin asks (bulkTwins)",
+	"POST /api/admin/announcements/{id}/send":                                "always",
 }
 
 func TestHighRiskRoutesArePinned(t *testing.T) {
@@ -137,7 +140,7 @@ func TestAStaleSessionIsRefusedOnEveryHighRiskAccountRoute(t *testing.T) {
 			body         any
 		}
 		always := []req{
-			{"POST", "/api/account/password", map[string]any{"current": pw, "new": "another long password"}},
+			{"POST", "/api/account/password", map[string]any{"new": "another long password"}},
 			{"POST", "/api/account/passkeys/begin", map[string]any{}},
 			{"POST", "/api/account/passkeys/finish?ceremony=x", "{}"},
 			{"DELETE", "/api/account/passkeys/nope", nil},
@@ -303,19 +306,19 @@ func TestAPersonWhoOnlySignsInThroughAProviderCanStillAct(t *testing.T) {
 	idp.addUser("sso", testidp.Claims{"sub": "s1", "preferred_username": "sso", "email": "sso@example.test", "email_verified": true, "name": "Sso"})
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		admin := a.setup("root", pw)
-		admin.do("POST", "/api/admin/providers", idp.providerBody("one", nil)).want(t, 201, "")
+		admin.do("POST", "/api/admin/providers", idp.providerBody("one", map[string]any{"icon": "preset:microsoft"})).want(t, 201, "")
 		a.setSetting(t, "registration.mode", "open")
 		c := a.newClient("")
 		idp.signIn2(t, c, "one", "sso", nil)
 		c.do("GET", "/api/account", nil).want(t, 200, "")
 		stale(a)
-		r := c.do("POST", "/api/account/password", map[string]any{"new": "a first password of mine"})
+		r := c.do("POST", "/api/account/tokens", tokBody(c, "t"))
 		wantReverify(t, r)
 		if ms := r.body["methods"].([]any); len(ms) != 1 || ms[0] != "signin" {
 			t.Fatalf("%s", r.raw)
 		}
 		so := r.body["signin"].([]any)
-		if len(so) != 1 || so[0].(map[string]any)["slug"] != "one" || so[0].(map[string]any)["start"] != "/api/auth/oidc/one/start" {
+		if len(so) != 1 || so[0].(map[string]any)["slug"] != "one" || so[0].(map[string]any)["icon"] != "preset:microsoft" || so[0].(map[string]any)["start"] != "/api/auth/oidc/one/start" {
 			t.Fatalf("%s", r.raw)
 		}
 		v := c.do("GET", "/api/session/reverify", nil).want(t, 200, "")
@@ -325,7 +328,7 @@ func TestAPersonWhoOnlySignsInThroughAProviderCanStillAct(t *testing.T) {
 		// Signing in again through it is a fresh sign-in: the action goes on.
 		again := a.newClient("")
 		idp.signIn2(t, again, "one", "sso", nil)
-		again.do("POST", "/api/account/password", map[string]any{"new": "a first password of mine"}).want(t, 204, "")
+		again.do("POST", "/api/account/tokens", tokBody(again, "t")).want(t, 201, "")
 	})
 }
 
@@ -346,7 +349,7 @@ func codeOf(t *testing.T, m mailtest.Message) string {
 func verified(t *testing.T, srv *mailtest.Server, c *client, addr string) {
 	t.Helper()
 	before := len(srv.Messages())
-	c.do("PATCH", "/api/account", map[string]any{"email": addr}).want(t, 200, "")
+	c.unproved(addr)
 	c.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 	tok := verifyLinkTo(t, srv, before, addr)
 	c.a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")
@@ -519,7 +522,7 @@ func TestAStaleAdministratorCannotGiveThemselvesAnAddressToVerifyWith(t *testing
 		wantReverify(t, root.do("PATCH", "/api/users/"+rootID, map[string]any{"email": "evil@example.test", "emailVerified": true}))
 		wantReverify(t, root.do("PATCH", "/api/users/"+rootID, map[string]any{"email": "evil@example.test", "emailMode": "mark"}))
 		root.do("POST", "/api/session/reverify/email/begin", map[string]any{}).want(t, 409, "no_verified_email")
-		wantReverify(t, root.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "a password of the thief"}))
+		wantReverify(t, root.do("POST", "/api/account/password", map[string]any{"new": "a password of the thief"}))
 		// Nor another person's: their address stays theirs, so the public reset goes nowhere else.
 		a.addUser("tang", pw, "member")
 		tangID := mustUserID(t, a, "tang")
@@ -579,7 +582,12 @@ func TestMailOffMeansNoCodeButNoHarm(t *testing.T) {
 
 func (c *client) reverifyWith(t *testing.T, v *vkey) result {
 	t.Helper()
-	r := c.do("POST", "/api/session/reverify/passkey/begin", map[string]any{}).want(t, 200, "")
+	return c.reverifyPasskey(t, v, map[string]any{})
+}
+
+func (c *client) reverifyPasskey(t *testing.T, v *vkey, begin map[string]any) result {
+	t.Helper()
+	r := c.do("POST", "/api/session/reverify/passkey/begin", begin).want(t, 200, "")
 	opts, err := virtualwebauthn.ParseAssertionOptions(optionsJSON(t, r))
 	if err != nil {
 		t.Fatal(err)
@@ -771,7 +779,7 @@ func TestASignInLockDoesNotStopTheOwnerVerifyingByPasskeyOrCode(t *testing.T) {
 		stale(a)
 		code = nextCode()
 		tang.do("POST", "/api/session/reverify/email/finish", map[string]any{"code": code}).want(t, 200, "")
-		tang.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "a brand new password"}).want(t, 204, "")
+		tang.do("POST", "/api/account/tokens", tokBody(tang, "t2")).want(t, 201, "")
 	})
 }
 

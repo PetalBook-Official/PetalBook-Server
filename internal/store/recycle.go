@@ -347,6 +347,10 @@ func nameMap(ctx context.Context, q Q, query string, args ...any) (map[string]st
 type recycledTable struct {
 	name      string
 	user, grp string
+	// outside: the person may be of any tenant (they came by a link).
+	outside bool
+	// where keeps only these rows ("" for all of the space).
+	where string
 }
 
 // recycledTables is every table that holds rows of a space, in the order a
@@ -356,7 +360,6 @@ var recycledTables = []recycledTable{
 	{name: "space_members", user: "user_id"},
 	{name: "space_groups", grp: "group_id"},
 	{name: "remotes"},
-	{name: "space_buckets"},
 	{name: "space_daily"},
 	{name: "space_autoclean"},
 	{name: "folder_moves"},
@@ -364,6 +367,11 @@ var recycledTables = []recycledTable{
 	{name: "space_prefs", user: "user_id"},
 	{name: "drafts", user: "user_id"},
 	{name: "todos", user: "user_id"},
+	{name: "page_sharing"},
+	{name: "share_links"},
+	{name: "page_openers", user: "user_id", outside: true},
+	{name: "page_shares", user: "user_id", outside: true},
+	{name: "share_invites", where: `page_id <> ''`}, // a restored space invites again
 }
 
 // RecycledTables names the tables a recycled space's rows are kept from (for
@@ -484,7 +492,11 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		return out, ErrNotFound
 	}
 	for _, t := range recycledTables {
-		if rec.Tables[t.name], err = dumpTable(ctx, q, t.name, "space_id = ?", in.SpaceID); err != nil {
+		where := "space_id = ?"
+		if t.where != "" {
+			where += " AND " + t.where
+		}
+		if rec.Tables[t.name], err = dumpTable(ctx, q, t.name, where, in.SpaceID); err != nil {
 			return out, err
 		}
 	}
@@ -524,11 +536,16 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 	for _, stmt := range []string{
 		`DELETE FROM drafts WHERE space_id = ?`,
 		`DELETE FROM remotes WHERE space_id = ?`,
-		`DELETE FROM space_buckets WHERE space_id = ?`,
 		`DELETE FROM favorites WHERE space_id = ?`,
 		`DELETE FROM space_prefs WHERE space_id = ?`,
 		`DELETE FROM space_daily WHERE space_id = ?`,
 		`DELETE FROM space_autoclean WHERE space_id = ?`,
+		`DELETE FROM share_links WHERE space_id = ?`,
+		`DELETE FROM page_openers WHERE space_id = ?`,
+		`DELETE FROM page_shares WHERE space_id = ?`,
+		`DELETE FROM share_invites WHERE space_id = ?`,
+		`DELETE FROM space_invites WHERE space_id = ?`,
+		`DELETE FROM page_sharing WHERE space_id = ?`,
 		`DELETE FROM public_redirects WHERE space_id = ?`,
 		`DELETE FROM public_pages WHERE space_id = ?`,
 		`DELETE FROM space_publish WHERE space_id = ?`,
@@ -757,7 +774,11 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 			where := `WHERE s.id = ?`
 			wargs := []any{item.SpaceID}
 			if userCol >= 0 {
-				from += ` JOIN users u ON ` + inSpaceTenantSQL("u", "s")
+				if t.outside {
+					from += ` JOIN users u ON u.id <> ''`
+				} else {
+					from += ` JOIN users u ON ` + inSpaceTenantSQL("u", "s")
+				}
 				where += ` AND u.id = ? AND u.deleted_at IS NULL`
 				wargs = append(wargs, jsonValue(r[userCol]))
 			}
@@ -874,7 +895,9 @@ type RecycledDraft struct {
 // RecycledSummary is what an export reads from the records of a recycled space.
 type RecycledSummary struct {
 	RemoteURL, AssetsURL string
-	Drafts               []RecycledDraft
+	// Attachments is where the space kept its attachments (AttachmentsGit and the others).
+	Attachments string
+	Drafts      []RecycledDraft
 }
 
 // RecycledView reads the drafts and the remote addresses (never a
@@ -892,6 +915,10 @@ func RecycledView(ctx context.Context, q Q, it *RecycleItem) (RecycledSummary, e
 			}
 		}
 		return ""
+	}
+	st := rec.Space
+	for _, r := range st.Rows {
+		out.Attachments = str(st, r, "attachments")
 	}
 	rt := rec.Tables["remotes"]
 	for _, r := range rt.Rows {

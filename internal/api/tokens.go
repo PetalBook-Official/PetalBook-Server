@@ -68,7 +68,7 @@ var tokenRoutes = map[string]bool{
 }
 
 // tokenAllowed says whether a route may be used with a token: those on a
-// space that ask for read or write, and the few above. Everything else, a
+// space that ask for read or write, those for devices, and the few above. Everything else, a
 // route that needs members or manage included, is for a person.
 func tokenAllowed(rt route) bool {
 	if rt.access.kind == kindSpace {
@@ -77,8 +77,8 @@ func tokenAllowed(rt route) bool {
 		if strings.HasSuffix(rt.pattern, "/draft") || strings.HasSuffix(rt.pattern, "/commit") {
 			return false
 		}
-		// Who a space is open to is asked by a person.
-		if strings.HasSuffix(rt.pattern, "/sharing") {
+		// Who a space or a page is open to is asked by a person.
+		if strings.HasSuffix(rt.pattern, "/sharing") || strings.Contains(rt.pattern, "/sharing/") {
 			return false
 		}
 		// A to-do is its person's own (todos.go).
@@ -91,7 +91,7 @@ func tokenAllowed(rt route) bool {
 		}
 		return !rt.access.orSelf && !rt.access.membership && (rt.access.need == perm.Read || rt.access.need == perm.Write)
 	}
-	return tokenRoutes[rt.method+" "+rt.pattern]
+	return rt.access.device || tokenRoutes[rt.method+" "+rt.pattern]
 }
 
 // tokenChanges says whether a request changes anything; a token without write
@@ -111,6 +111,10 @@ func (s *server) tokenPrincipal(r *http.Request, secret string) (*auth.Principal
 		return nil, err
 	}
 	if err := s.gateGrant(r.Context(), p); err != nil {
+		var te *tokens.Error
+		if errors.As(err, &te) {
+			te.Of, te.Copies = p, store.CopiesKeep // the token holds again with the proof
+		}
 		return nil, err
 	}
 	if s.single {
@@ -129,15 +133,11 @@ func (s *server) failToken(w http.ResponseWriter, e *tokens.Error) {
 		secs := int((e.RetryAfter + time.Second - 1) / time.Second)
 		w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
 	}
-	if e.Feature != "" {
-		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: sentence.End(e.Msg), Feature: e.Feature})
-		return
-	}
-	if e.Tenant != "" {
-		writeJSON(w, e.Status, errorBody{Error: e.Code, Message: sentence.End(e.Msg), Tenant: e.Tenant, Start: e.Start})
-		return
-	}
-	writeError(w, e.Status, e.Code, e.Msg)
+	writeJSON(w, e.Status, tokenErrorBody(e))
+}
+
+func tokenErrorBody(e *tokens.Error) errorBody {
+	return errorBody{Error: e.Code, Message: sentence.End(e.Msg), Feature: e.Feature, Tenant: e.Tenant, Start: e.Start}
 }
 
 // visibleSpaces are the spaces the caller sees: their own list, or for a token

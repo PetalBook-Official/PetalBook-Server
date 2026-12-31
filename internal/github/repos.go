@@ -279,6 +279,27 @@ func (s *Service) CreateRepo(ctx context.Context, p *connections.Plan, n connect
 	return repoOf(r), nil
 }
 
+// FindRepo is the repository at the name (connections.RepoFinder).
+func (s *Service) FindRepo(ctx context.Context, p *connections.Plan, fullName string) (*connections.Repo, error) {
+	st, err := s.need(ctx)
+	if err != nil {
+		return nil, err
+	}
+	token, err := s.repoToken(ctx, st, p, map[string]string{"contents": "read"})
+	if err != nil {
+		return nil, err
+	}
+	owner, name, ok := strings.Cut(fullName, "/")
+	if !ok || !strings.EqualFold(owner, p.Owner) {
+		return nil, s.errf(http.StatusBadRequest, CodeInvalid, "That repository is not in %s.", p.Owner)
+	}
+	got, err := s.c.GetRepo(ctx, token, owner, name)
+	if err != nil {
+		return nil, s.wrap(err)
+	}
+	return &connections.Repo{ID: got.ID, Owner: owner, Name: name, FullName: got.FullName, HTMLURL: got.HTMLURL, Private: got.Private}, nil
+}
+
 // reuseLeftover is the repository at the name the plan and spec ask for when it
 // is one this server made for this person in a try that failed (their reminder
 // of it), is still empty and no space follows it; nil when there is none. Taking

@@ -321,8 +321,8 @@ func SetSCIMLang(ctx context.Context, q Q, tenant, user, lang string) (bool, err
 // EndSCIMCredentials ends what a suspended person held in the organisation
 // alone: the tokens and OAuth grants bound to it (revoked and deleted, as
 // leaving does, returned for the caller to tell the caches that hold them)
-// and the sessions that are for it only (made by its single sign-on by the
-// domain rule). Their account, their spaces and their other organisations are
+// and the sessions and sign-ins of apps that are for it only (made by its single
+// sign-on by the domain rule). Their account, their spaces and their other organisations are
 // untouched.
 func EndSCIMCredentials(ctx context.Context, q Q, tenant, user string, now time.Time) (Removed, error) {
 	var out Removed
@@ -335,15 +335,17 @@ func EndSCIMCredentials(ctx context.Context, q Q, tenant, user string, now time.
 		if out.Grants, err = strCol(ctx, q, `SELECT id FROM oauth_grants WHERE user_id = ? AND tenant_id = ?`, user, tenant); err != nil {
 			return err
 		}
-		if len(out.Tokens) > 0 {
-			if _, err := q.Exec(ctx, `UPDATE api_tokens SET revoked = ? WHERE user_id = ? AND tenant_id = ? AND revoked = 0`, ms(now), user, tenant); err != nil {
-				return err
-			}
+		if err := endTokens(ctx, q, now, CredSuspended, CopiesKeep, `user_id = ? AND tenant_id = ?`, user, tenant); err != nil {
+			return err
 		}
 		if len(out.Grants) > 0 {
 			if _, err := q.Exec(ctx, `DELETE FROM oauth_grants WHERE user_id = ? AND tenant_id = ?`, user, tenant); err != nil {
 				return err
 			}
+		}
+		// The devices before the sessions, in which order they are locked everywhere.
+		if out.Devices, err = endScopedDevices(ctx, q, user, tenant, now); err != nil {
+			return err
 		}
 		rows, err := q.Query(ctx, `SELECT id, proofs FROM sessions WHERE user_id = ?`+forUpdate(q), user)
 		if err != nil {

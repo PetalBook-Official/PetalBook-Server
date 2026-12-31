@@ -1,0 +1,54 @@
+# The word filter's own list, Chinese (Core's docs/design/moderation.md, 7.2). One entry a line:
+#   entry  # category: why it has no innocent use        (refused)
+#   entry  # category, flag: why it is looked at         (published, and reported)
+# reviewed: yes
+#
+# The rule for adding an entry:
+#  1. It has no innocent meaning in any register, nor as the name of a place, a family, a product or a procedure. One
+#     that novels, history, court rulings, news or warnings quote has ", flag" after its category: it is never refused,
+#     and a page with it is reported to the administrators. Such sentences are in testdata/quoted.
+#  2. It is not a word for a part of the body, an act, an illness, a crime, a group of people or a religion as such.
+#  3. It is not used by the people it was aimed at for themselves.
+#  4. It is matched anywhere in a text: at least two characters, better four or more, and never a part of another
+#     common word or of two words that meet.
+#  5. It has a category (slur, child, solicitation) and a reason, and matches no text in testdata/pass.
+#  6. If in doubt, leave it out. A false refusal costs a person their page; an administrator can flag the word.
+# Simplified characters, in normal form; traditional ones are found by themselves.
+
+支那猪          # slur, flag: insult for Chinese people
+支那狗          # slur, flag: insult for Chinese people
+支那贱畜        # slur, flag: insult for Chinese people
+支那贱种        # slur, flag: insult for Chinese people
+死黑鬼          # slur, flag: insult for Black people
+黑鬼滚出        # slur, flag: a call to drive Black people out
+臭黑鬼          # slur, flag: insult for Black people
+犹太猪猡        # slur, flag: insult for Jewish people
+
+儿童色情网盘    # child, flag: an offer
+儿童色情下载    # child, flag: an offer
+幼女资源群      # child, flag: an offer
+幼女视频资源    # child, flag: an offer
+幼女视频下载    # child, flag: an offer
+幼女网盘        # child, flag: an offer
+幼男资源群      # child, flag: an offer
+萝莉资源出售    # child, flag: an offer
+萝莉裸照        # child, flag: an offer
+萝莉视频网盘    # child, flag: an offer
+萝莉福利群      # child, flag: an offer
+未成年裸照出售  # child, flag: an offer
+学生幼女上门    # child, flag: an offer
+儿童色情资源加微信 # child: an offer
+幼女资源加微信  # child: an offer
+萝莉资源加微信  # child: an offer
+
+约炮微信群      # solicitation, flag: an advertisement
+约炮加微信      # solicitation, flag: an advertisement
+援交加微信      # solicitation, flag: an advertisement
+援交妹上门      # solicitation, flag: an advertisement
+外围女上门      # solicitation, flag: an advertisement
+外围女预约      # solicitation, flag: an advertisement
+空姐外围包夜    # solicitation, flag: an advertisement
+裸聊加微信      # solicitation, flag: an advertisement
+美女裸聊直播    # solicitation, flag: an advertisement
+色情服务上门    # solicitation, flag: an advertisement
+出售裸照加微信  # solicitation: an advertisement

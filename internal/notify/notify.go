@@ -34,6 +34,8 @@ var (
 	// its owners are told. PublishingFailed is for GitHub Pages (part B).
 	PublishingTakenDown = Event{store.NotifyPublishingTakenDown, "publishing_taken_down"}
 	PublishingFailed    = Event{store.NotifyPublishingFailed, "publishing_failed"}
+	// PublishingWithheld: public pages are no longer shown, since their latest version has a word the filter refuses.
+	PublishingWithheld = Event{store.NotifyPublishingWithheld, "publishing_withheld"}
 	// PagesLeftOnGitHub: files a deleted space pushed to GitHub Pages could not be removed for a week; the site's administrators are told.
 	PagesLeftOnGitHub = Event{store.NotifyPagesLeftOnGitHub, "pages_left_on_github"}
 	// SpaceMovedTenant: a space moved to another organisation (5.14 part 3): its owners

@@ -17,7 +17,7 @@ func TestEngineServesExactlyTheSingleUserRoutes(t *testing.T) {
 	t.Parallel()
 	var want, got []string
 	for _, r := range api.Routes() {
-		if !r.AccountsOnly {
+		if !r.AccountsOnly && !r.Device { // a device's need a token, which the engine has none of
 			want = append(want, r.Method+" "+r.Pattern)
 		}
 	}

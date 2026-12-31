@@ -2,9 +2,9 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"errors"
 	"html"
 	"io"
 	"net/http"
@@ -14,6 +14,8 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/mail"
+	"petalbook.app/server/internal/oauth"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -27,10 +29,10 @@ const samlSLOPattern = "/api/auth/saml/{slug}/slo"
 // form_post (Apple) posts the code.
 const oidcFormPostPattern = "/api/auth/oidc/{slug}/callback"
 
-// formRoute says whether a route ("METHOD pattern") takes a form an identity
-// provider posts, not JSON.
+// formRoute says whether a route ("METHOD pattern") takes a form, which an identity
+// provider or a page of the server's own posts, not JSON.
 func formRoute(route string) bool {
-	return route == "POST "+samlACSPattern || route == "POST "+samlSLOPattern || route == "POST "+oidcFormPostPattern || route == "POST "+handoffPath
+	return route == "POST "+samlACSPattern || route == "POST "+samlSLOPattern || route == "POST "+oidcFormPostPattern || route == "POST "+handoffPath || route == "POST "+oauth.PathAuthorize
 }
 
 // heldAllowed are the routes a held session may still use, by what it waits
@@ -44,7 +46,7 @@ func heldAllowed(holdBy, route string) bool {
 		return true
 	}
 	if holdBy == auth.HoldPassword {
-		return route == "POST /api/account/password"
+		return heldForPassword[route]
 	}
 	return heldForPasskey[route]
 }
@@ -55,6 +57,19 @@ var heldAlways = map[string]bool{
 	"GET /api/auth/providers": true,
 	"GET /api/account":        true,
 	"POST /api/logout":        true,
+}
+
+// A person who does not choose a password soon after the sign-in is asked to verify themselves for it
+// (auth.FreshFor), so the ways to do that are open too. They lift no hold.
+var heldForPassword = map[string]bool{
+	"POST /api/account/password":                true,
+	"GET /api/session/reverify":                 true,
+	"POST /api/session/reverify/password":       true,
+	"POST /api/session/reverify/passkey/begin":  true,
+	"POST /api/session/reverify/passkey/finish": true,
+	"POST /api/session/reverify/email/begin":    true,
+	"POST /api/session/reverify/email/finish":   true,
+	"POST /api/session/reverify/signin/start":   true,
 }
 
 var heldForPasskey = map[string]bool{
@@ -111,50 +126,73 @@ func init() { routeTable = append(routeTable, signinRoutes...) }
 func (s *server) getAuthProviders(c *call) {
 	// The same providers for every tenant; ?tenant={slug} names the tenant the
 	// page is for (absent: the default tenant), and an unknown or disabled one
-	// is not found. register and forgot are what the page links to; they come
-	// with mail and registration, which are the next part of 3.3.
+	// is not found.
 	tenant, ok := s.tenantOfRequest(c, c.r.URL.Query().Get("tenant"))
 	if !ok {
 		return
 	}
-	rules, err := s.auth.Registration(c.r.Context(), tenant)
+	answer, err := s.publicAnswer(c.r.Context(), tenant, c.r.URL.Query().Has("tenant"))
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
+	writeJSON(c.w, http.StatusOK, answer)
+}
+
+// providersAnswer is what GET /api/auth/providers says, to anybody: nothing in
+// it is private or of a person, as the app's page carries it too (PageData).
+type providersAnswer struct {
+	Providers []auth.PublicProvider `json:"providers"`
+	LoginMode string                `json:"loginMode"`
+	Local     bool                  `json:"local"`
+	SSO       bool                  `json:"sso"`
+	Passkey   bool                  `json:"passkey"`
+	Register  bool                  `json:"register"`
+	Forgot    bool                  `json:"forgot"`
+	// OrgCreation: a person may register an organisation of their own.
+	OrgCreation bool `json:"orgCreation"`
+	// IdentifierFirst: the page asks for the address (or username) first,
+	// and POST /api/auth/discover says where it signs in; SSOEntry: the
+	// "Sign in with SSO" entry (/login/sso) is offered (3.6 d4).
+	IdentifierFirst bool `json:"identifierFirst"`
+	SSOEntry        bool `json:"ssoEntry"`
+	// EmailCode: the page offers signing in with a code mailed to the address
+	// (signin.emailCode on for the page's tenant, and mail enabled).
+	EmailCode bool `json:"emailCode"`
+	// Contact is where people reach the administrators (legal.contact), "" for none.
+	Contact string `json:"contact"`
+	// Links are the site's links for the pages before the app, the same for every organisation.
+	Links []settings.PublicLink `json:"links"`
+}
+
+// publicAnswer is the sign-in page's answer for a tenant; named says that the
+// address names it (?tenant=). ctx carries the organisation of the request's
+// host. Warm, it is read from memory.
+func (s *server) publicAnswer(ctx context.Context, tenant string, named bool) (providersAnswer, error) {
+	// register and forgot are what the page links to; they come with mail and
+	// registration (3.3).
+	rules, err := s.auth.Registration(ctx, tenant)
+	if err != nil {
+		return providersAnswer{}, err
+	}
 	// Without ?tenant the page is everyone's: the site's enabled providers.
 	// With it, what that tenant's people may use (3.6 d3): the social ones it
 	// allows, the site's SSO offered to it, and its own.
-	info := s.auth.PublicInfo(c.r.Context())
-	if c.r.URL.Query().Has("tenant") || hostTenantOf(c.r.Context()) != "" {
-		info = s.auth.PublicInfoFor(c.r.Context(), tenant)
+	links, err := s.settings.PublicLinks(ctx, false)
+	if err != nil {
+		return providersAnswer{}, err
 	}
-	if hostTenantOf(c.r.Context()) != "" {
+	info := s.auth.PublicInfo(ctx)
+	if named || hostTenantOf(ctx) != "" {
+		info = s.auth.PublicInfoFor(ctx, tenant)
+	}
+	if hostTenantOf(ctx) != "" {
 		// A passkey belongs to the host it was made on (its relying party is the app's host): not offered on another.
 		info.Passkey = false
 	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Providers []auth.PublicProvider `json:"providers"`
-		LoginMode string                `json:"loginMode"`
-		Local     bool                  `json:"local"`
-		SSO       bool                  `json:"sso"`
-		Passkey   bool                  `json:"passkey"`
-		Register  bool                  `json:"register"`
-		Forgot    bool                  `json:"forgot"`
-		// OrgCreation: a person may register an organisation of their own.
-		OrgCreation bool `json:"orgCreation"`
-		// IdentifierFirst: the page asks for the address (or username) first,
-		// and POST /api/auth/discover says where it signs in; SSOEntry: the
-		// "Sign in with SSO" entry (/login/sso) is offered (3.6 d4).
-		IdentifierFirst bool `json:"identifierFirst"`
-		SSOEntry        bool `json:"ssoEntry"`
-		// EmailCode: the page offers signing in with a code mailed to the address
-		// (signin.emailCode on for the page's tenant, and mail enabled).
-		EmailCode bool `json:"emailCode"`
-		// Contact is where people reach the administrators (legal.contact), "" for none.
-		Contact string `json:"contact"`
-	}{info.Providers, info.Mode, info.Local, info.SSO, info.Passkey, rules.PasswordOpen || s.auth.DomainJoinOpen(c.r.Context()), s.auth.MailEnabled(), s.auth.OrgCreation(c.r.Context()).Open,
-		info.IdentifierFirst, info.SSOEntry, s.auth.EmailCodeOn(c.r.Context(), tenant), s.contactFor(c.r.Context(), cmp.Or(tenant, store.DefaultTenantID))})
+	return providersAnswer{info.Providers, info.Mode, info.Local, info.SSO, info.Passkey, rules.PasswordOpen || s.auth.DomainJoinOpen(ctx), s.auth.MailEnabled(), s.auth.OrgCreation(ctx).Open,
+		info.IdentifierFirst, info.SSOEntry, s.auth.EmailCodeOn(ctx, tenant), s.contactFor(ctx, cmp.Or(tenant, store.DefaultTenantID)),
+		links}, nil
 }
 
 // discoverSSO is POST /api/auth/discover {"email"}: where the domain of the
@@ -229,6 +267,10 @@ func (s *server) ssoStartJSON(c *call, kind, slug string) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Unknown intent.")
 		return
 	}
+	if req.Intent != "verify" && req.Intent != "link" && c.signIn == nil && s.ofAppPage(c.r) {
+		signInExpired(c.w) // an app signs in through its sheet (ofAppSignIn)
+		return
+	}
 	// A start that acts for a signed-in person (linking a sign-in, verifying to an organisation) is theirs: the
 	// terms they have not agreed to in the context it acts in stop it (terms.go). A plain sign-in is not theirs yet.
 	if c.p != nil && req.Intent != "" && req.Intent != "login" && req.Intent != "invite" && req.Intent != "setup" && !s.termsGate(c, c.scope.tenant) {
@@ -238,7 +280,12 @@ func (s *server) ssoStartJSON(c *call, kind, slug string) {
 	bp.Scoped = c.self != nil && auth.ScopedTo(c.self) != ""
 	if c.p != nil {
 		u := c.user()
-		bp.User = &u
+		bp.User, bp.Session = &u, c.p.SessionID
+		// Linking asks for a fresh session here as on its own route (accountLinkStart); a session for one
+		// organisation only is refused by SSOBegin, whatever its age.
+		if req.Intent == "link" && !bp.Scoped && !s.requireFresh(c) {
+			return
+		}
 	}
 	if req.Intent == "verify" && c.self != nil && c.self.Grant == nil {
 		// The session that asks, for an organisation it is an active member of: anything else is answered by
@@ -281,21 +328,13 @@ func (s *server) ssoStartGET(c *call) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such endpoint.")
 		return
 	}
+	if c.signIn == nil && s.ofAppPage(c.r) {
+		http.Redirect(c.w, c.r, "/login?sso_error=expired", http.StatusSeeOther)
+		return
+	}
 	res, err := s.auth.SSOBegin(c.r.Context(), kind, c.r.PathValue("slug"), auth.BeginParams{Intent: "login", Return: c.r.URL.Query().Get("return"), LoginHint: c.r.URL.Query().Get("login_hint")}, s.auth.ClientAddr(c.r))
 	if err != nil {
-		code := "internal"
-		var ae *auth.Error
-		if errors.As(err, &ae) {
-			switch ae.Kind {
-			case auth.RateLimited:
-				code = "rate_limited"
-			case auth.NotFound, auth.Unavailable:
-				code = "provider_unavailable"
-			}
-		} else {
-			s.log.Error("could not start a sign-in", "error", err)
-		}
-		http.Redirect(c.w, c.r, "/login?sso_error="+code, http.StatusSeeOther)
+		http.Redirect(c.w, c.r, "/login?sso_error="+s.startFailure(err), http.StatusSeeOther)
 		return
 	}
 	http.SetCookie(c.w, res.Cookie)
@@ -305,14 +344,15 @@ func (s *server) ssoStartGET(c *call) {
 func (s *server) oidcSlugCallback(c *call) {
 	slug := c.r.PathValue("slug")
 	c.w.Header().Set("Cache-Control", "no-store")
-	binding, sessionTok := "", ""
-	if ck, err := c.r.Cookie(s.auth.SSOCookieName()); err == nil {
-		binding = ck.Value
-	}
+	sessionTok := ""
+	at := s.auth.SSOAttemptOf(c.r, c.r.URL.Query().Get("state"))
 	if ck, err := c.r.Cookie(s.auth.SessionCookieName()); err == nil {
 		sessionTok = ck.Value
 	}
-	out := s.auth.OIDCComplete(auth.WithAcceptLanguage(c.r.Context(), c.r.Header.Get("Accept-Language")), slug, binding, sessionTok, c.r.URL.Query(), s.auth.ClientAddr(c.r))
+	out := s.auth.OIDCComplete(auth.WithAcceptLanguage(c.r.Context(), c.r.Header.Get("Accept-Language")), slug, at.Binding, sessionTok, c.r.URL.Query(), s.auth.ClientAddr(c.r))
+	if out.Lost = at.Lost; len(out.Clear) > 0 {
+		out.Clear = []*http.Cookie{at.Clear}
+	}
 	s.finishOutcome(c, out)
 }
 
@@ -361,6 +401,14 @@ func (s *server) finishOutcome(c *call, out auth.Outcome) {
 	}
 	if out.Session != "" {
 		s.startSession(c, out.Session)
+	}
+	if out.Lost != "" {
+		out.Redirect = s.oauth.AppLost(out.Lost)
+	}
+	if out.Redirect == "" {
+		c.w.Header().Set("Referrer-Policy", "no-referrer")
+		s.oauth.WriteProblem(c.w, c.r, oauth.AppProblem())
+		return
 	}
 	http.Redirect(c.w, c.r, out.Redirect, http.StatusSeeOther)
 }

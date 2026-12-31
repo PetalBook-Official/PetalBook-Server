@@ -135,7 +135,10 @@ type userCells struct {
 	// changed once stored.
 	orgs  []orgStanding
 	added []string
-	el    *list.Element
+	// suspended are the organisations the person is suspended in, and shut the spaces
+	// there that they, or a group of theirs, are members of.
+	suspended, shut []string
+	el              *list.Element
 }
 
 // size is what the entry counts in the cache's bound.
@@ -257,7 +260,7 @@ func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error)
 	if err != nil {
 		return nil, err
 	}
-	orgs, err := m.orgsOf(ctx, userID)
+	orgs, suspended, err := m.orgsOf(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -286,6 +289,7 @@ func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error)
 	defer m.mu.Unlock()
 	cur := m.listGen == gen
 	byID := map[string]int{}
+	var shut []string
 	cells := make([]spaceCell, 0, len(rows))
 	// The custom roles that could name a cell, by its index in cells (rare: none while no role is held).
 	var cands map[int][]string
@@ -297,6 +301,9 @@ func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error)
 		// left nothing behind. Their own personal space stays, and so do the
 		// spaces an administrator of the server took over (store.UserAccess).
 		if !r.Member && r.PersonalOf != userID {
+			if slices.Contains(suspended, r.TenantID) && !slices.Contains(shut, r.SpaceID) {
+				shut = append(shut, r.SpaceID)
+			}
 			continue
 		}
 		i, seen := byID[r.SpaceID]
@@ -390,7 +397,7 @@ func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error)
 		}
 	}
 	sort.Slice(cells, func(i, j int) bool { return cells[i].id < cells[j].id })
-	u := &userCells{user: userID, cells: cells, orgs: orgs, added: added}
+	u := &userCells{user: userID, cells: cells, orgs: orgs, added: added, suspended: suspended, shut: shut}
 	if cur {
 		m.cache.put(u)
 	}
@@ -430,6 +437,7 @@ func (m *Manager) spaceChanged(id string) {
 	m.listGen++
 	delete(m.cache.meta, id)
 	m.mu.Unlock()
+	m.PageSharingChanged(id)
 }
 
 // infoOf returns the caller's view of a space: the cell and what the space
@@ -516,4 +524,35 @@ func (m *Manager) TenantOfMember(ctx context.Context, userID, spaceID string) (s
 		return "", false
 	}
 	return mt.tenant, true
+}
+
+// SuspendedFrom says whether a space is one that the person reached until their
+// membership of its organisation was suspended, and names that organisation. For
+// everybody else, also for one who is in the organisation and was never let into the
+// space, it is as if the space were not there. No query once the lists are warm, but
+// for the organisation of a space nobody here has asked for.
+func (m *Manager) SuspendedFrom(ctx context.Context, userID, spaceID string) (tenant string, ok bool, err error) {
+	if m.single != nil {
+		return "", false, nil
+	}
+	u, err := m.userOf(ctx, userID)
+	if err != nil || len(u.suspended) == 0 {
+		return "", false, err
+	}
+	mt, err := m.metaFor(ctx, spaceID)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil || !slices.Contains(u.suspended, mt.tenant) {
+		return "", false, err
+	}
+	if slices.Contains(u.shut, spaceID) {
+		return mt.tenant, true, nil
+	}
+	if mt.personal {
+		return "", false, nil
+	}
+	// Or it is open to everybody of the organisation.
+	open, err := m.openTo(ctx, mt)
+	return mt.tenant, open != "" && err == nil, err
 }

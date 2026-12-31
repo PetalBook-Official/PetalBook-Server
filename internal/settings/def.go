@@ -157,6 +157,9 @@ type Def struct {
 	// value at least as strict as the one above (docs/api.md, "Forced,
 	// minimum, default"). "" means the key cannot be tightened.
 	Strict Strictness
+	// Expand, when set, writes out the entries of a list of StrictSubset that
+	// stand for several, before two lists are compared.
+	Expand func([]string) []string
 	// LooserDoc says whether the document v is looser than above, for a key
 	// of Strict StrictDoc (v and above are decoded JSON).
 	LooserDoc func(v, above any) bool
@@ -165,6 +168,17 @@ type Def struct {
 	// site's own people (the default tenant) only and never flows into a
 	// tenant (registration.mode). The tenant layer shows it as the site's.
 	TenantDefault any
+	// OwnRoute, when set, is the only route that reads and writes the setting (Change of a document): it is in no
+	// list of the settings, and the generic writes of a layer, a rule and a plan refuse it.
+	OwnRoute string
+}
+
+// refuseGeneric is the error of a generic write of a setting with a route of its own; nil for any other.
+func (d *Def) refuseGeneric() error {
+	if d.OwnRoute == "" {
+		return nil
+	}
+	return bad("%s is changed through %s only", d.Key, d.OwnRoute)
 }
 
 // looser reports whether v is looser than above under the key's strictness;
@@ -226,6 +240,9 @@ func (d *Def) looser(v, above any) bool {
 		}
 		if slices.Contains(b, "*") {
 			return true
+		}
+		if d.Expand != nil {
+			a, b = d.Expand(a), d.Expand(b)
 		}
 		for _, x := range b {
 			if !slices.Contains(a, x) {

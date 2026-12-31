@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/store"
 )
@@ -461,6 +462,12 @@ func (t *Tokens) doRenew(ctx context.Context, providerID, userID string, force b
 		if !ok || !isRefresher {
 			return "", Errorf(providerID, http.StatusConflict, CodeNotConfigured, "This provider is not set up.")
 		}
+		if t.heldBack(row) {
+			if !force && now.Before(row.AccessExpires) {
+				return string(access), nil // not cached: it is renewed once the site is released
+			}
+			return "", errHeld(providerID)
+		}
 		// The lease first, then the host: of all the processes that share the
 		// database, one hands this refresh token to the host.
 		until := now.Add(renewLease)
@@ -794,6 +801,8 @@ func (t *Tokens) earliestRetry() (time.Time, bool) {
 // a failure is not (its retry is). When the due links could not be looked
 // for, it looks again after BackoffBase.
 func (t *Tokens) Run(ctx context.Context) {
+	work := periodic.Of(t.opt.Store)
+	work.Add(periodic.Links, 0, 0)
 	for {
 		// A wake-up that came before this pass is answered by it: what it was
 		// about is in the database already.
@@ -802,7 +811,14 @@ func (t *Tokens) Run(ctx context.Context) {
 		default:
 		}
 		passStart := t.opt.Now()
-		n, lookFailed := t.renewDue(ctx, passStart)
+		var n int
+		var lookFailed bool
+		_ = work.Run(ctx, periodic.Links, func() error {
+			if n, lookFailed = t.renewDue(ctx, passStart); lookFailed {
+				return errors.New("the authorisations to renew could not be read")
+			}
+			return nil
+		})
 		if n > 0 {
 			t.log.Info("renewed authorisations", "count", n)
 		}
@@ -823,7 +839,9 @@ func (t *Tokens) Run(ctx context.Context) {
 		}
 		var fire <-chan time.Time
 		stop := func() {}
+		work.Next(periodic.Links, time.Time{})
 		if ok {
+			work.Next(periodic.Links, next)
 			fire, stop = t.opt.After(max(next.Sub(now), 0))
 		}
 		select {

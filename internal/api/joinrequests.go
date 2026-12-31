@@ -156,10 +156,14 @@ func (s *server) adminApproveJoinRequest(c *call) {
 	if !s.readJSON(c.w, c.r, &req, true) {
 		return
 	}
-	r, _, err := s.auth.ApproveJoinRequest(c.r.Context(), c.user(), c.p.Access, t, c.r.PathValue("id"), req.Role, s.auth.ClientAddr(c.r))
+	r, u, err := s.auth.ApproveJoinRequest(c.r.Context(), c.user(), c.p.Access, t, c.r.PathValue("id"), req.Role, s.auth.ClientAddr(c.r))
 	if err != nil {
 		s.fail(c.w, err)
 		return
+	}
+	if u != nil && r.UserID == "" && r.ProviderID == "" {
+		// The name the person chose when they asked, now an account's.
+		s.flagPersonNames(*u, "", u.Username)
 	}
 	writeJSON(c.w, http.StatusOK, s.joinRequestOf(c, r, map[string]string{c.user().ID: c.user().Name}))
 }

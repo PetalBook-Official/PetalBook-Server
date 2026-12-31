@@ -30,6 +30,8 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/periodic"
+	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secret"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tokens"
@@ -82,6 +84,9 @@ type Config struct {
 	// Gates judges a grant's recorded proof against its tenant's sign-in rules
 	// (auth.Service); nil in single-user mode, where nothing is gated.
 	Gates Gates
+	// Apps is what the sign-in of PetalBook's apps needs (auth.Service); nil is a server
+	// that has none.
+	Apps Apps
 	// Issuer is the public origin of the server; tokens are bound to
 	// Issuer+ResourcePath.
 	Issuer string
@@ -140,6 +145,14 @@ type Service struct {
 	verified map[[32]byte]verifiedToken
 
 	onGrant atomic.Pointer[func(GrantCreated)]
+
+	// Of the sign-ins of apps (app.go).
+	apps         map[string]*appEntry // guarded by gmu
+	appRefreshes *ratelimit.Bucket    // per device
+	// grantRefreshes is per grant, tokenReads per refresh token (refreshToken.reads).
+	grantRefreshes, tokenReads *ratelimit.Bucket
+	revokes                    *ratelimit.Bucket // per address
+	onAppEnded                 atomic.Pointer[func(AppEnded)]
 }
 
 // GrantCreated is what is told of a grant when it is made, at the exchange of
@@ -183,7 +196,10 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	}
 	s := &Service{cfg: cfg, st: cfg.Store, log: cfg.Logger, now: cfg.Now, issuer: cfg.Issuer, resource: cfg.Issuer + ResourcePath, key: key,
 		pending: map[string]*pendingAuth{}, pendingOf: map[string]int{}, codes: map[string]*authCode{}, used: map[string]*usedCode{}, replay: map[string]replayEntry{},
-		grants: map[string]*grantEntry{}, gone: map[string]time.Time{}, verified: map[[32]byte]verifiedToken{}}
+		grants: map[string]*grantEntry{}, gone: map[string]time.Time{}, verified: map[[32]byte]verifiedToken{}, apps: map[string]*appEntry{},
+		appRefreshes: ratelimit.NewBucket(maxCached, appRefreshPerMinute, appRefreshPerMinute, cfg.Now), revokes: ratelimit.NewBucket(maxCached, revokePerMinute, revokePerMinute, cfg.Now)}
+	s.tokenReads = ratelimit.NewBucket(maxCached, tokenReadsPerMinute, tokenReadsPerMinute, func() time.Time { return s.now() })
+	s.grantRefreshes = ratelimit.NewBucket(maxCached, grantRefreshPerMinute, grantRefreshPerMinute, func() time.Time { return s.now() })
 	if s.genKey, err = genKeyFrom(key); err != nil {
 		return nil, err
 	}
@@ -265,8 +281,10 @@ func (s *Service) BindableTenants(ctx context.Context, userID string) ([]string,
 func (s *Service) Run(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
+	work := periodic.Of(s.st)
+	work.Add(periodic.Grants, time.Hour, 0)
 	for {
-		s.Sweep(ctx)
+		_ = work.Run(ctx, periodic.Grants, func() error { return s.Sweep(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -276,16 +294,21 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // Sweep does one round of Run.
-func (s *Service) Sweep(ctx context.Context) {
+func (s *Service) Sweep(ctx context.Context) error {
+	var errs []error
 	now := s.now()
 	if n, err := store.DeleteIdleOAuthGrants(ctx, s.st.Q(), now.Add(-IdleExpiry)); err != nil {
 		s.log.Warn("could not delete idle oauth grants", "error", err)
+		errs = append(errs, err)
 	} else if n > 0 {
 		s.log.Info("deleted idle oauth grants", "count", n)
 	}
 	if _, err := store.PruneOAuthClients(ctx, s.st.Q(), now.Add(-unusedClientTTL), now.Add(-idleClientTTL)); err != nil {
 		s.log.Warn("could not delete unused oauth clients", "error", err)
+		errs = append(errs, err)
 	}
+	s.sweepApps(ctx)
+	return errors.Join(errs...)
 }
 
 // randomToken is n random bytes in base64url.
@@ -347,6 +370,9 @@ func (s *Service) genTag(gid string, gen int64) string {
 func (s *Service) tagOK(t refreshToken) bool {
 	return hmac.Equal([]byte(t.tag), []byte(s.genTag(t.gid, t.gen)))
 }
+
+// reads is the key a refresh token is looked up under (tokenReads).
+func (t refreshToken) reads() string { return t.gid + "." + strconv.FormatInt(t.gen, 10) }
 
 func splitRefresh(raw string) (t refreshToken, ok bool) {
 	raw, ok = strings.CutPrefix(raw, RefreshPrefix)

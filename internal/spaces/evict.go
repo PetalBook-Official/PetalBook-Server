@@ -34,6 +34,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -192,6 +193,13 @@ type evictState struct {
 	// gone are the spaces being deleted (recycled): no restore starts for them,
 	// and one that runs puts nothing at their live place.
 	gone map[string]bool
+	// kept are the spaces whose clone stays for the files it has, with the kind
+	// of reason that was logged (keptFor).
+	kept map[string]string
+	// batch is how many spaces a round looks at (0: roundBatch); after is the
+	// last one that the round before looked at, of each step.
+	batch int
+	after map[bool]*store.Idle
 }
 
 func (m *Manager) evictDir() string     { return filepath.Join(m.opt.DataDir, "evicting") }
@@ -504,7 +512,13 @@ func (m *Manager) openIndexOnly(ctx context.Context, id string) (*space.Space, e
 	if err != nil {
 		return nil, err
 	}
-	return space.OpenIndexOnly(space.Options{Root: root, StateDir: state, Name: name, Logger: m.log.With("space", id)})
+	assets, opened, err := m.openAssets(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	sp, err := space.OpenIndexOnly(space.Options{Root: root, StateDir: state, Name: name, Logger: m.log.With("space", id), Assets: assets})
+	opened(sp)
+	return sp, err
 }
 
 func (m *Manager) idxRelease(id string, e *idxEntry) func() {
@@ -517,7 +531,7 @@ func (m *Manager) idxRelease(id string, e *idxEntry) func() {
 			closing := e.stale && e.refs <= 0 && e.sp != nil
 			m.ev.mu.Unlock()
 			if closing {
-				e.sp.Close()
+				m.closeSpace(e.sp)
 			}
 		})
 	}
@@ -542,7 +556,7 @@ func (m *Manager) closeIndexOnly(id string) {
 			delete(m.ev.idx, id)
 			m.ev.mu.Unlock()
 			if e.sp != nil {
-				e.sp.Close()
+				m.closeSpace(e.sp)
 			}
 			return
 		}
@@ -563,7 +577,7 @@ func (m *Manager) closeIndexOnly(id string) {
 	m.ev.mu.Unlock()
 	if refs <= 0 {
 		if e.sp != nil {
-			e.sp.Close()
+			m.closeSpace(e.sp)
 		}
 		return
 	}
@@ -583,7 +597,7 @@ func (m *Manager) trimIndexOnly() {
 	}
 	m.ev.mu.Unlock()
 	for _, e := range closing {
-		e.sp.Close()
+		m.closeSpace(e.sp)
 	}
 }
 
@@ -1023,6 +1037,7 @@ func (m *Manager) stopRestores(ctx context.Context, id string) error {
 		m.ev.gone = map[string]bool{}
 	}
 	m.ev.gone[id] = true
+	delete(m.ev.kept, id)
 	op := m.ev.restores[id]
 	var cancel context.CancelFunc
 	if op != nil {
@@ -1119,7 +1134,7 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 	if has, err := m.hasPublicPages(ctx, id); err != nil {
 		return err
 	} else if has {
-		return fmt.Errorf("%w: it has public pages", ErrNotEvictable)
+		return fmt.Errorf("%w: it has public pages, or pages somebody opened by a link lately", ErrNotEvictable)
 	}
 	st, err := store.GetSpaceStorage(ctx, q, id)
 	if err != nil {
@@ -1172,7 +1187,7 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 		if err := sp.Flush(); err != nil {
 			return busyf("Its pending changes could not be committed yet.")
 		}
-		if err := sp.Close(); err != nil {
+		if err := m.closeSpace(sp); err != nil {
 			return busyf("It could not be closed cleanly: %v.", err)
 		}
 	}
@@ -1190,7 +1205,7 @@ func (m *Manager) Evict(ctx context.Context, id string, o EvictOptions) error {
 	if err := m.verifyOnRemote(ctx, id, root, state, rem); err != nil {
 		return err
 	}
-	if err := m.verifyAssets(ctx, id, root); err != nil {
+	if err := m.verifyAssets(ctx, id); err != nil {
 		return err
 	}
 	if err := m.evictHook("verified"); err != nil {
@@ -1294,6 +1309,10 @@ func (m *Manager) syncDir(dir string) error {
 	}
 	return syncDir(dir)
 }
+
+// SyncFS puts everything written to the file system d is on, on the disk;
+// errors.ErrUnsupported where the system has no such call.
+func SyncFS(d *os.File) error { return syncFS(d) }
 
 // flushRepo puts on the disk what was written to the repository at dir: what
 // git and the system leave in memory for a while. d is the directory, opened
@@ -1408,20 +1427,36 @@ func (m *Manager) verifyOnRemote(ctx context.Context, id, root, state string, re
 		sort.Strings(mod)
 		return busyf("The clone has changes that are not committed (%s).", strings.Join(mod[:min(3, len(mod))], ", "))
 	}
-	if files, err := repo.Untracked(ctx); err != nil {
-		return busyf("The clone could not be looked at: %v.", gitstore.Scrub(err.Error()))
-	} else if len(files) > 0 {
-		sort.Strings(files)
-		return busyf("The clone has files no commit has (%s).", strings.Join(files[:min(3, len(files))], ", "))
+	head := repo.Head(ctx)
+	if head == "" {
+		return busyf("It has no commit.")
 	}
+	files, err := onlyHere(ctx, repo, head, root)
+	var unread *fs.PathError
+	switch {
+	case errors.As(err, &unread):
+		rel, rerr := filepath.Rel(root, unread.Path)
+		if rerr != nil {
+			rel = "a folder"
+		}
+		return m.keptFor(id, "unread", fmt.Sprintf("The clone could not be looked at: %s: %v.", strconv.QuoteToGraphic(filepath.ToSlash(rel)), unread.Err))
+	case err != nil:
+		return busyf("The clone could not be looked at: %v.", gitstore.Scrub(err.Error()))
+	case len(files) > 0:
+		sort.Strings(files)
+		names := files[:min(3, len(files))]
+		for i := range names {
+			names[i] = strconv.QuoteToGraphic(names[i])
+		}
+		return m.keptFor(id, "files", fmt.Sprintf("The clone has %d file(s) no commit has (%s).", len(files), strings.Join(names, ", ")))
+	}
+	m.ev.mu.Lock()
+	delete(m.ev.kept, id)
+	m.ev.mu.Unlock()
 	if refs, err := repo.UnpushedRefs(ctx); err != nil {
 		return busyf("The clone could not be looked at: %v.", gitstore.Scrub(err.Error()))
 	} else if len(refs) > 0 {
 		return busyf("It holds commits that were set aside because they never reached the remote (%s).", refs[0])
-	}
-	head := repo.Head(ctx)
-	if head == "" {
-		return busyf("It has no commit.")
 	}
 	// Ask the remote now, not the last time someone did.
 	fetchCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -1456,6 +1491,67 @@ func (m *Manager) verifyOnRemote(ctx context.Context, id, root, state string, re
 		return busyf("%d commit(s) of the space are not on the remote.", n)
 	}
 	return nil
+}
+
+// onlyHere lists the files of a clone that its commit lacks, whether a rule of
+// a .gitignore hides them or not: what would be lost with the clone. The disk
+// is asked, not Git, which passes over a folder it cannot read and, once the
+// attachments of a space were moved out, over all of assets/.
+//
+// The server keeps the index, the journal and all else it can make again out
+// of the work tree, but for the file it writes next to another before it moves
+// it into place: one that a stop left is not listed.
+func onlyHere(ctx context.Context, repo *gitstore.Repo, commit, root string) ([]string, error) {
+	es, err := repo.ListTree(ctx, commit)
+	if err != nil {
+		// As text: a git that cannot be started is a path error too, and only one
+		// of the walk says that something in the clone cannot be read.
+		return nil, errors.New(err.Error())
+	}
+	has := make(map[string]bool, len(es))
+	for _, e := range es {
+		has[e.Path] = e.Type == "blob" // of a repository inside this one the commit has the id alone
+	}
+	var files []string
+	// With the separator a root that is a link to a folder is followed.
+	err = filepath.WalkDir(root+string(filepath.Separator), func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		if rel == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if n := d.Name(); d.IsDir() || has[filepath.ToSlash(rel)] || d.Type().IsRegular() && strings.HasPrefix(n, ".") && strings.Contains(n, gitstore.TempMark) {
+			return nil
+		}
+		files = append(files, filepath.ToSlash(rel))
+		return ctx.Err()
+	})
+	return files, err
+}
+
+// keptFor is the busy error of a clone that is kept for what is in it, until
+// somebody has seen to that. Each kind of reason is logged once, not with every
+// round that finds it again; anew after a check that found nothing.
+func (m *Manager) keptFor(id, kind, why string) error {
+	m.ev.mu.Lock()
+	told := m.ev.kept[id]
+	if m.ev.kept == nil {
+		m.ev.kept = map[string]string{}
+	}
+	m.ev.kept[id] = kind
+	m.ev.mu.Unlock()
+	if told != kind {
+		m.log.Warn("a clone is kept until somebody has seen to its files", "space", id, "why", why)
+	}
+	return busyf("%s", why)
 }
 
 // evictUnreachable maps a failed fetch to the answer of POST …/evict: the
@@ -1493,7 +1589,8 @@ func evictDaysOf(a StorageAdvanced, b Band) int {
 // band up). A space used within protectHours is never chosen. The candidates
 // come from one query; the checks that need a clone are made one space at a
 // time, by Evict. It returns what stopped it, not what it skipped (a space
-// that is not evictable now is looked at again next round).
+// that is not evictable now is looked at again when its turn comes, see
+// candidates).
 func (m *Manager) EvictRound(ctx context.Context) error {
 	_, _, err := m.evictRound(ctx)
 	return err
@@ -1507,7 +1604,7 @@ func (m *Manager) evictRound(ctx context.Context) (spaces int, bytes int64, err 
 	}
 	adv := m.Storage().Advanced
 	band := m.Band()
-	cands, err := m.candidates(ctx, stepEvict, band, adv, 500)
+	cands, looked, err := m.candidates(ctx, stepEvict, band, adv)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1526,13 +1623,14 @@ func (m *Manager) evictRound(ctx context.Context) (spaces int, bytes int64, err 
 		default:
 			var ue *space.UnavailableError
 			if errors.As(err, &ue) {
-				continue // its remote is down: next round
+				continue // its remote is down: when its turn comes again
 			}
 			if ctx.Err() == nil {
 				m.log.Warn("could not evict a space", "space", c.ID, "error", err)
 			}
 		}
 	}
+	looked()
 	return spaces, bytes, nil
 }
 

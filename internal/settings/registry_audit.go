@@ -2,7 +2,7 @@ package settings
 
 import "petalbook.app/server/internal/auditlog"
 
-// The audit log's retention (3.6 c): one table for every tenant, so site only,
+// The audit log's retention: one table for every tenant, so site only,
 // and all of it the site's to set: there is no floor. A row is kept while it is
 // younger than AuditKeepDays (0: no age limit) OR (AuditKeepMode "or") / AND
 // ("and") among the newest AuditKeepRows rows. A row of an optional category is
@@ -16,9 +16,15 @@ const (
 	AuditOptionalKeepDays = "audit.optionalKeepDays"
 
 	// AuditRetentionDays is how many days at least the rows of views and exports
-	// are kept (5.14, part 4): site and tenant, 0 leaves them to the general rules.
+	// are kept: site and tenant, 0 leaves them to the general rules.
 	// A tenant may only lengthen the site's.
 	AuditRetentionDays = "audit.retentionDays"
+
+	// AuditPlaces is the document of the places of addresses (docs/api.md, "Places
+	// of addresses"): the database, the online source and the MaxMind account.
+	// It is read and written by PUT /api/admin/ip-places only, together with the
+	// secrets of the sources (see Places).
+	AuditPlaces = "audit.places"
 
 	// AuditDefaultKeepDays is the default of AuditKeepDays.
 	AuditDefaultKeepDays = 90
@@ -30,6 +36,8 @@ const (
 func AuditCategoryKeepDays(c auditlog.Category) string { return AuditKeepDays + "." + string(c) }
 
 const auditWhy = "the audit log is one table for every tenant"
+
+const placesWhy = "one database and one online source for the server"
 
 // Definitions are the settings that exist, in the order the pages show them:
 // baseDefinitions, then the audit log's. The switch of each optional audit
@@ -51,6 +59,7 @@ func Definitions() []*Def {
 		&Def{Key: AuditKeepMode, Kind: Choice, Layers: []Layer{Site}, Default: "or", Choices: []string{"or", "and"}, Lower: Lower{Mode: Allow}, ServerWide: auditWhy},
 		&Def{Key: AuditOptionalKeepDays, Kind: Limit, Layers: []Layer{Site}, Default: int64(30), Min: 1, Max: AuditMaxKeepDays, Lower: Lower{Mode: Allow}, ServerWide: auditWhy},
 	)
+	defs = append(defs, &Def{Key: AuditPlaces, Kind: Doc, Layers: []Layer{Site}, Default: DefaultPlaces().doc(), Lower: Lower{Mode: Allow}, ServerWide: placesWhy, OwnRoute: "/api/admin/ip-places"})
 	for _, c := range auditlog.Categories() {
 		defs = append(defs, &Def{Key: AuditCategoryKeepDays(c.ID), Kind: Limit, Layers: []Layer{Site}, Default: nil, Min: 0, Max: AuditMaxKeepDays, Nullable: true, Lower: Lower{Mode: Allow}, ServerWide: auditWhy})
 	}

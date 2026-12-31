@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -165,3 +166,21 @@ func TestTheTestMessageGoesToTheAddressTheAdministratorTyped(t *testing.T) {
 }
 
 func rows(c *client, kind string) []any { return auditKinds(c.a.t, c, kind) }
+
+// Google's relay offers no STARTTLS to a sender that calls itself localhost.
+func TestTheServerGivesMailServersItsOwnName(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		srv := fakeMail(t)
+		root := a.setup("root", pw)
+		enableMail(t, root, srv)
+		root.do("POST", "/api/admin/mail/test", map[string]any{"to": "x@example.test"}).want(t, 200, "")
+		u, err := url.Parse(a.public)
+		if err != nil || u.Hostname() == "" {
+			t.Fatalf("the public URL %q: %v", a.public, err)
+		}
+		if got := srv.Wait(1)[0].Hello; got != u.Hostname() {
+			t.Fatalf("EHLO %q, want %q", got, u.Hostname())
+		}
+	})
+}

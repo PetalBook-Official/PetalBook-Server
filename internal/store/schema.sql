@@ -1,10 +1,10 @@
 -- The schema of PetalBook's state database, for SQLite and PostgreSQL alike:
--- the baseline. Until the first release it is edited in place, and nothing
--- converts a database from one version of it to another: a database records
--- the hash of the baseline it was made from (schema_baseline), and one made from
--- another is refused at start and must be made again. After the first release,
--- upgrades are code of their own in internal/store/upgrade, never edits that
--- assume an old database (docs/design/database.md, "5.3 Database baseline (2026-11-24)").
+-- what a new database is made from. Until the first release it is edited in place:
+-- run "make schema-sample" after a change. A database records the hash of the
+-- schema it was made from (schema_baseline), and one made from another is
+-- refused at start and must be made again. After the first release, a change here
+-- comes with a step in internal/store/upgrade, which brings a database of the
+-- version before to the same (docs/design/database.md, "5.6 Upgrading the database").
 --
 -- One schema for both databases: TEXT and BIGINT columns only, times as Unix
 -- milliseconds, booleans as 0/1. Every TEXT column is COLLATE "C": text
@@ -114,7 +114,14 @@ CREATE TABLE users (
   -- The person's language (docs/api.md, "Languages"): a tag of the language
   -- registry, or '' while it is not known (an account an administrator made
   -- without one; the first sign-in fills it from the request).
-  lang              TEXT COLLATE "C" NOT NULL DEFAULT ''
+  lang              TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Product news by e-mail (announcements of kind general): NULL follows the
+  -- site's default, 0 off, 1 on; and when it was last chosen.
+  news_mail         BIGINT CHECK (news_mail IN (0, 1)),
+  news_mail_at      BIGINT,
+  -- What the person chose about notices to closed apps and browsers, as bits that say where it differs from the
+  -- defaults (docs/api.md of Core, "Push"): 0 is the four groups on and the details named (store.PushChoice).
+  push              BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX users_created ON users(created);
 -- The lists of people read this partial index, which holds only those who are
@@ -168,7 +175,10 @@ CREATE INDEX tenant_members_admins ON tenant_members(tenant_id, joined, user_id)
 -- address per account, its UPN, copied to users.email*. Signing in and
 -- resetting by address read a verified row; there may be several rows per
 -- account (the others are not primary).
--- verified_by as users.email_verified_by.
+-- verified_by as users.email_verified_by. undeliverable is what Apple last told of
+-- a hidden address of its own, whose forwarding the person can switch: the time
+-- (ms) it was switched off, or that time negative when it was switched on; 0 is
+-- never. So an event that comes late does not undo a newer one.
 CREATE TABLE user_emails (
   user_id     TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   email       TEXT COLLATE "C" NOT NULL,
@@ -177,6 +187,7 @@ CREATE TABLE user_emails (
   verified    BIGINT NOT NULL DEFAULT 0,
   verified_by TEXT COLLATE "C" NOT NULL DEFAULT '',
   created     BIGINT NOT NULL,
+  undeliverable BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (user_id, email)
 );
 CREATE UNIQUE INDEX user_emails_key ON user_emails(email_key) WHERE email_key <> '';
@@ -228,12 +239,16 @@ CREATE TABLE sessions (
   -- The default tenant's entry also holds when the person last verified themselves
   -- again in this session (rv, epoch ms) and how (rvby: password|passkey|email):
   -- the step-up of high-risk actions, which counts for ten minutes and never slides.
-  -- Times are epoch milliseconds. client is web|app.
+  -- Times are epoch milliseconds. client is web, signin for the unfinished
+  -- sign-in of an app, which reaches only what the sign-in still needs (internal/api/appsignin.go), or
+  -- app for the session of the page in an app: device_id is then its app_devices row, with which it
+  -- ends ('' for every other; no foreign key: a device is never deleted before it has ended).
   current_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
   proofs         TEXT COLLATE "C" NOT NULL DEFAULT '{}',
   client         TEXT COLLATE "C" NOT NULL DEFAULT 'web',
+  device_id      TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- What the client said it is (the PetalBook-Client header; '' when not known) and, for a browser, its name
-  -- worked out from the User-Agent. For diagnosis and counts only: anybody can write it. client_day is the last
+  -- worked out from the User-Agent. For diagnosis and counts, never a permission: anybody can write it. client_day is the last
   -- UTC day ('YYYY-MM-DD') the session was counted in site_client_daily.
   platform       TEXT COLLATE "C" NOT NULL DEFAULT '',
   os             TEXT COLLATE "C" NOT NULL DEFAULT '',
@@ -245,6 +260,7 @@ CREATE TABLE sessions (
 CREATE INDEX sessions_user ON sessions(user_id, last_used);
 CREATE INDEX sessions_last_used ON sessions(last_used);
 CREATE INDEX sessions_created ON sessions(created);
+CREATE INDEX sessions_device ON sessions(device_id, created) WHERE device_id <> '';
 
 -- Why a session ended without the person signing out (the sign-in page says so
 -- when they come back). One row is kept for 30 days with the SHA-256 of the
@@ -282,7 +298,10 @@ CREATE TABLE invites (
   groups     TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- email_key is email in EmailKey form ('' without one): a batch of new
   -- people does not invite an address that has an open invite of the tenant.
-  email_key  TEXT COLLATE "C" NOT NULL DEFAULT ''
+  email_key  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- 1 when following the link proves email: the site's own sender mailed it
+  -- there and nobody else was given it. Any other link asks for a mailed code.
+  proves     BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX invites_expires ON invites(expires);
 CREATE INDEX invites_tenant ON invites(tenant_id);
@@ -355,8 +374,22 @@ CREATE TABLE spaces (
   icon_small     TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- What everyone in the space's organisation may do in it: '' nothing, 'viewer' or 'editor'
   -- (Core's docs/api.md, "Sharing"). Always '' for a personal space and in the default tenant.
-  org_role       TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (org_role IN ('', 'viewer', 'editor'))
+  org_role       TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (org_role IN ('', 'viewer', 'editor')),
+  -- Where the attachments are: 'git' (the space's repository, or its attachment repository
+  -- when remotes has one), 'disk' (DATA/attachments) or 'bucket' (the site's). No default on
+  -- purpose: who makes a space says it. attachments_used and attachments_job are of the moves
+  -- into the bucket and out of it: what has gone there (0 nothing, 1 an attachment, 2 the
+  -- space's own were moved, 3 they were moved back and attachments is 'git' again), and the
+  -- last move's job (which may have been pruned).
+  attachments      TEXT COLLATE "C" NOT NULL CHECK (attachments IN ('git', 'disk', 'bucket')),
+  attachments_used BIGINT NOT NULL DEFAULT 0,
+  attachments_job  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- What the live attachments on the server's disk weigh (the sum of their rows), kept with
+  -- them. size_bytes, asset_size, usage_bytes and usage_assets have it in them.
+  disk_bytes       BIGINT NOT NULL DEFAULT 0
 );
+-- Whether the site's bucket is in use.
+CREATE INDEX spaces_bucket ON spaces(id) WHERE attachments = 'bucket';
 -- The spaces open to their organisation: what the server holds in memory, and the list of them by name.
 CREATE INDEX spaces_open ON spaces(tenant_id, name_key, id) WHERE org_role <> '';
 -- The lists of spaces: one index for each sort, within a tenant and across all
@@ -417,6 +450,30 @@ CREATE INDEX space_members_user ON space_members(user_id);
 -- Who holds a space role (docs/design/custom-roles.md, 3): only the rows whose role is the id of one, so a server
 -- with no custom role pays nothing for it. The reads of a role's holders say the same predicate.
 CREATE INDEX space_members_role ON space_members(role) WHERE role NOT IN ('owner', 'editor', 'viewer');
+
+-- Whom a person has blocked (Core's docs/api.md, "Blocking, and invitations to a space"). Private: no query of an
+-- administrator reads it, and nothing is audited. The index is for the purge of the blocked.
+CREATE TABLE person_blocks (
+  user_id TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created BIGINT NOT NULL,
+  PRIMARY KEY (user_id, blocked),
+  CHECK (user_id <> blocked)
+);
+CREATE INDEX person_blocks_blocked ON person_blocks(blocked);
+
+-- The people invited to a space of the personal home who have not accepted: the membership is made when they do, and
+-- until then they are strangers to the space.
+CREATE TABLE space_invites (
+  space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  user_id    TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role       TEXT COLLATE "C" NOT NULL,
+  invited_by TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created    BIGINT NOT NULL,
+  PRIMARY KEY (space_id, user_id)
+);
+CREATE INDEX space_invites_user ON space_invites(user_id, created);
+CREATE INDEX space_invites_by ON space_invites(invited_by, user_id);
 
 -- Every stored draft has an opaque version, so two devices of one person
 -- cannot silently replace each other's draft. The texts are last: SQLite goes
@@ -492,6 +549,16 @@ CREATE INDEX remotes_target ON remotes(target_id) WHERE target_id <> '';
 -- The spaces whose content was set aside (error_kind 'rescued'): rare, and they
 -- stay until an owner syncs; the home lists them.
 CREATE INDEX remotes_rescued ON remotes(space_id) WHERE role = 'content' AND error_kind = 'rescued';
+
+-- The last connection of a space to a repository (kind remote.connect) while it
+-- is under way or has failed: the token it was given, sealed, which its job
+-- does not hold. Deleted when it succeeds or is cancelled, and a week after.
+CREATE TABLE remote_attempts (
+  space_id  TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  job_id    TEXT COLLATE "C" NOT NULL,
+  token_enc TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created   BIGINT NOT NULL
+);
 
 -- What is known of a remote host (3.6, "Partial sync is automatic"): whether it
 -- can filter a fetch (Git protocol v2 "fetch" advertising "filter"), found the
@@ -676,7 +743,11 @@ CREATE TABLE space_publish (
   gh_branch   TEXT COLLATE "C" NOT NULL DEFAULT '',
   gh_via      TEXT COLLATE "C" NOT NULL DEFAULT '',
   gh_domain   TEXT COLLATE "C" NOT NULL DEFAULT '',
-  gh_user     TEXT COLLATE "C" NOT NULL DEFAULT ''
+  gh_user     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- The public title the word filter last let through: another one in the section is looked at before it is shown.
+  title_ok    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Set with a public title or address that has flagged words, emptied when they are reported.
+  flag_due    TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 -- A row with no slug is a takedown of a space that has no public name (it holds until lifted),
 -- or a space that publishes to GitHub Pages alone.
@@ -750,6 +821,15 @@ CREATE TABLE public_pages (
   page_id  TEXT COLLATE "C" NOT NULL,
   seq      BIGINT NOT NULL,
   slug     TEXT COLLATE "C" NOT NULL,
+  -- What the word filter said of the version shown (Core's docs/design/moderation.md, 7). checked names what it is of:
+  -- the page's revision and what of it is shown, and for a refused one the words looked for; '' before the first.
+  -- matched are the refused words, one a line: the page is then withheld and answers as if it were not public. flags
+  -- are the flagged words of this version and flagged those a report was made for, normalised, one a line; those
+  -- reported to an organisation, being its own alone, begin with its id and a tab.
+  checked  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  matched  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  flags    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  flagged  TEXT COLLATE "C" NOT NULL DEFAULT '',
   PRIMARY KEY (space_id, page_id),
   UNIQUE (space_id, slug)
 );
@@ -900,6 +980,103 @@ CREATE TABLE space_prefs (
 CREATE INDEX space_prefs_space ON space_prefs(space_id);
 CREATE INDEX space_prefs_added ON space_prefs(user_id) WHERE added_at IS NOT NULL;
 
+-- One page open to more than its space, and links (Core's docs/api.md, "Sharing one page, and links").
+-- open_to is the page's own choice ('' for the people of its space only) and open_role what it gives. A row also
+-- stays for a page that is open to nobody while somebody is blocked from its links, or was added to it by name. title
+-- is the last known one, for "Shared with me". gone_at is when the page was found missing; the daily sweep deletes the
+-- row 30 days later.
+CREATE TABLE page_sharing (
+  space_id  TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id   TEXT COLLATE "C" NOT NULL,
+  title     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  open_to   TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_to IN ('', 'organization', 'signedIn', 'anyone')),
+  open_role TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_role IN ('', 'viewer', 'editor')),
+  gone_at   BIGINT,
+  updated   BIGINT NOT NULL,
+  PRIMARY KEY (space_id, page_id),
+  CHECK ((open_to = '') = (open_role = ''))
+);
+CREATE INDEX page_sharing_gone ON page_sharing(gone_at) WHERE gone_at IS NOT NULL;
+
+-- The link of an item; page_id '' is reserved for a whole space. key_hash is the SHA-256 (hex) of the key and
+-- key_sealed the key itself sealed with the server's secret box, to show the link again. ends is NULL for a link
+-- without an end. used is when it was last opened, written at most once a day: it keeps the space on the server.
+CREATE TABLE share_links (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  key_hash   TEXT COLLATE "C" NOT NULL,
+  key_sealed TEXT COLLATE "C" NOT NULL,
+  ends       BIGINT,
+  used       BIGINT NOT NULL DEFAULT 0,
+  created    BIGINT NOT NULL,
+  created_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  UNIQUE (space_id, page_id)
+);
+
+-- Who with an account opened a page by a link. The row opens the page while link_id is the page's link; blocked
+-- keeps the person from every link of the page.
+CREATE TABLE page_openers (
+  space_id TEXT COLLATE "C" NOT NULL,
+  page_id  TEXT COLLATE "C" NOT NULL,
+  user_id  TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  link_id  TEXT COLLATE "C" NOT NULL,
+  opened   BIGINT NOT NULL,
+  blocked  BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (space_id, page_id, user_id),
+  FOREIGN KEY (space_id, page_id) REFERENCES page_sharing(space_id, page_id) ON DELETE CASCADE
+);
+CREATE INDEX page_openers_page ON page_openers(space_id, page_id, opened, user_id);
+CREATE INDEX page_openers_user ON page_openers(user_id, opened);
+
+-- The people a page is shared with by name. shared_by is who added them ('' once that account is gone).
+CREATE TABLE page_shares (
+  space_id  TEXT COLLATE "C" NOT NULL,
+  page_id   TEXT COLLATE "C" NOT NULL,
+  user_id   TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role      TEXT COLLATE "C" NOT NULL CHECK (role IN ('viewer', 'editor')),
+  shared_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created   BIGINT NOT NULL,
+  PRIMARY KEY (space_id, page_id, user_id),
+  FOREIGN KEY (space_id, page_id) REFERENCES page_sharing(space_id, page_id) ON DELETE CASCADE
+);
+CREATE INDEX page_shares_user ON page_shares(user_id, created);
+
+-- The addresses that were invited to a page and have not accepted: the right is made for the account that holds the
+-- address when it accepts, never before. An ended row stays for as long again and is then deleted. page_id '' is
+-- an invitation to the space, of the personal home. declined hides it from the invited person and from nobody else. sent and sends are of
+-- the mail.
+CREATE TABLE share_invites (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  email      TEXT COLLATE "C" NOT NULL,
+  email_key  TEXT COLLATE "C" NOT NULL,
+  role       TEXT COLLATE "C" NOT NULL CHECK (role IN ('viewer', 'editor')),
+  invited_by TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created    BIGINT NOT NULL,
+  expires    BIGINT NOT NULL,
+  sent       BIGINT NOT NULL DEFAULT 0,
+  sends      BIGINT NOT NULL DEFAULT 0,
+  declined   BIGINT NOT NULL DEFAULT 0,
+  UNIQUE (space_id, page_id, email_key)
+);
+CREATE INDEX share_invites_email ON share_invites(email_key, expires);
+CREATE INDEX share_invites_expires ON share_invites(expires);
+CREATE INDEX share_invites_by ON share_invites(invited_by);
+
+-- The invitation mails of an address (to spaces, pages and organisations), and whether it refused them. key_hash is a
+-- MAC of the EmailKey with a key of the server's (secret.Box.Derive), so the table alone does not tell an address, not
+-- even by guessing. day is the days since 1970 (UTC), and sent the mails of that day. refused is 1 for an address that
+-- wants none; such a row is kept, the others are swept after two days.
+CREATE TABLE invited_addresses (
+  key_hash TEXT COLLATE "C" PRIMARY KEY,
+  day      BIGINT NOT NULL,
+  sent     BIGINT NOT NULL,
+  refused  BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX invited_addresses_day ON invited_addresses(day) WHERE refused = 0;
+
 -- The notification centre (3.10 part 4). A row is something that happened to one
 -- person: kind says what (see store/notifications.go for the registry), ref the
 -- thing it is about (a space id), payload the facts as JSON (the web app writes
@@ -916,11 +1093,36 @@ CREATE TABLE notifications (
   ref       TEXT COLLATE "C" NOT NULL DEFAULT '',
   payload   TEXT COLLATE "C" NOT NULL DEFAULT '{}',
   created   BIGINT NOT NULL,
-  read_at   BIGINT
+  read_at   BIGINT,
+  -- When to push it to the person's closed apps and browsers (internal/push); 0 once pushed, while the phones may
+  -- still have to take it away; NULL never.
+  push_at   BIGINT
 );
 CREATE INDEX notifications_user ON notifications(user_id, id DESC);
 CREATE INDEX notifications_unread ON notifications(user_id) WHERE read_at IS NULL;
 CREATE INDEX notifications_tenant ON notifications(tenant_id);
+CREATE INDEX notifications_push ON notifications(push_at) WHERE push_at > 0;
+
+-- Where a person can be pushed to (Core's docs/api.md, "Push"). One row per address: id is a hash of kind and
+-- address, so that a second sign-in on the same device takes the row over. An app's row belongs to device_id and ends
+-- with that sign-in (store.endAppDevices), a browser's to session_id.
+CREATE TABLE push_targets (
+  id              TEXT COLLATE "C" PRIMARY KEY,
+  user_id         TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind            TEXT COLLATE "C" NOT NULL CHECK (kind IN ('apns', 'apns_sandbox', 'fcm', 'webpush')),
+  address         TEXT COLLATE "C" NOT NULL,
+  device_id       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  session_id      TEXT COLLATE "C" REFERENCES sessions(id) ON DELETE CASCADE,
+  -- The device's public key and secret, sealed with the server's key.
+  keys            TEXT COLLATE "C" NOT NULL,
+  -- What a phone reminds of itself (asOf and until of the contract; 0: nothing, and all).
+  reminders_as_of BIGINT NOT NULL DEFAULT 0,
+  reminders_until BIGINT NOT NULL DEFAULT 0,
+  created         BIGINT NOT NULL
+);
+CREATE INDEX push_targets_user ON push_targets(user_id);
+CREATE INDEX push_targets_device ON push_targets(device_id) WHERE device_id <> '';
+CREATE INDEX push_targets_session ON push_targets(session_id) WHERE session_id IS NOT NULL;
 
 CREATE TABLE notification_seen (
   user_id TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -960,7 +1162,11 @@ CREATE TABLE api_tokens (
   created   BIGINT NOT NULL,
   expires   BIGINT NOT NULL DEFAULT 0,
   last_used BIGINT NOT NULL DEFAULT 0,
-  revoked   BIGINT NOT NULL DEFAULT 0
+  revoked   BIGINT NOT NULL DEFAULT 0,
+  -- Why the token ended and what that says of the offline copies made with it: 'keep', 'release' or 'remove', '' while it
+  -- has not ended or has only expired. A later ending only raises the value.
+  end_reason TEXT COLLATE "C" NOT NULL DEFAULT '',
+  end_copies TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX api_tokens_hash ON api_tokens(hash);
 CREATE INDEX api_tokens_user ON api_tokens(user_id, created);
@@ -974,6 +1180,90 @@ CREATE TABLE api_token_spaces (
   space_id TEXT COLLATE "C" NOT NULL,
   PRIMARY KEY (token_id, space_id)
 );
+
+-- What the refusal of a token says after its row is gone: written in the transaction that deletes the row. It names nobody
+-- once the account is gone. until is when the row may go (later while a removal is pending, or its person can be restored).
+CREATE TABLE credential_ends (
+  hash       TEXT COLLATE "C" PRIMARY KEY,
+  credential TEXT COLLATE "C" NOT NULL,
+  user_id    TEXT COLLATE "C" NOT NULL,
+  tenant_id  TEXT COLLATE "C" NOT NULL,
+  reason     TEXT COLLATE "C" NOT NULL,
+  copies     TEXT COLLATE "C" NOT NULL,
+  ended      BIGINT NOT NULL,
+  until      BIGINT NOT NULL
+);
+CREATE INDEX credential_ends_user ON credential_ends(user_id, tenant_id);
+CREATE INDEX credential_ends_until ON credential_ends(until);
+
+-- One installed app that signed in, and the sign-in it holds: there is one for each, so both are one row, and the id is what
+-- its tokens name. platform is desktop, ios or android; signed_in is when the person last signed in on it (what the longest
+-- age counts from), last_seen its last refresh. proofs is as in sessions: what the sign-in proved, and what an organization no
+-- longer counts. current_tenant is the organization its page last chose, for the page's next session. refresh_hash is the one live refresh token's, of the generation refresh_gen; refresh_prev the one's it took
+-- the place of, which stays good until the live one is presented, since its answer may have been lost; tokens of a generation
+-- below refresh_floor are of an earlier sign-in on the same device. An ended row is kept 90 days (400 when its copies are to
+-- be removed) to tell the device why (end_reason) and what becomes of its copies (end_copies: keep, release or remove).
+CREATE TABLE app_devices (
+  id            TEXT COLLATE "C" PRIMARY KEY,
+  user_id       TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  platform      TEXT COLLATE "C" NOT NULL,
+  os            TEXT COLLATE "C" NOT NULL DEFAULT '',
+  name          TEXT COLLATE "C" NOT NULL,
+  app_version   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created       BIGINT NOT NULL,
+  signed_in     BIGINT NOT NULL,
+  last_seen     BIGINT NOT NULL,
+  -- The provider the person signed in through, '' for none (no foreign key: its deletion ends the sign-in).
+  provider_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  proofs        TEXT COLLATE "C" NOT NULL DEFAULT '{}',
+  current_tenant TEXT COLLATE "C" NOT NULL DEFAULT '',
+  refresh_hash  TEXT COLLATE "C" NOT NULL,
+  refresh_gen   BIGINT NOT NULL DEFAULT 0,
+  refresh_prev  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  refresh_floor BIGINT NOT NULL DEFAULT 0,
+  ended         BIGINT NOT NULL DEFAULT 0,
+  ended_by      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  end_reason    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  end_copies    TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+CREATE INDEX app_devices_user ON app_devices(user_id, ended, created);
+CREATE INDEX app_devices_seen ON app_devices(last_seen) WHERE ended = 0;
+CREATE INDEX app_devices_signed_in ON app_devices(signed_in) WHERE ended = 0;
+CREATE INDEX app_devices_ended ON app_devices(ended) WHERE ended > 0;
+CREATE INDEX app_devices_provider ON app_devices(provider_id) WHERE ended = 0 AND provider_id <> '';
+
+-- The copies of spaces that devices keep to read without a network: one row for a person, a space and an installation of an
+-- app (install, an id the app made). The space and its organization are no foreign keys: the row outlives both, and so tells
+-- a device that a space is no longer shared from one the server does not know. credential_kind ('token' or 'app') and
+-- credential are what the copy was last registered with. unsent is what the device last reported, seen when it was last
+-- heard of (to the day). A removal an administrator asked for (removal_asked, removal_by) holds until it is allowed again;
+-- removal_done is when the device said that the copy is gone. lost is 'membership' while the person is out of the
+-- organization by an ending of their membership, which is the one reason that lets a device delete the copy at once.
+CREATE TABLE offline_copies (
+  user_id         TEXT COLLATE "C" NOT NULL,
+  space_id        TEXT COLLATE "C" NOT NULL,
+  install         TEXT COLLATE "C" NOT NULL,
+  tenant_id       TEXT COLLATE "C" NOT NULL,
+  personal        BIGINT NOT NULL DEFAULT 0,
+  credential_kind TEXT COLLATE "C" NOT NULL,
+  credential      TEXT COLLATE "C" NOT NULL,
+  device_name     TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created         BIGINT NOT NULL,
+  seen            BIGINT NOT NULL,
+  last_fetch      BIGINT NOT NULL DEFAULT 0,
+  unsent          BIGINT NOT NULL DEFAULT 0,
+  unsent_at       BIGINT NOT NULL DEFAULT 0,
+  removal_asked   BIGINT NOT NULL DEFAULT 0,
+  removal_by      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  removal_done    BIGINT NOT NULL DEFAULT 0,
+  lost            TEXT COLLATE "C" NOT NULL DEFAULT '',
+  lost_at         BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, space_id, install)
+);
+CREATE INDEX offline_copies_credential ON offline_copies(credential_kind, credential);
+CREATE INDEX offline_copies_tenant ON offline_copies(tenant_id, user_id);
+CREATE INDEX offline_copies_space ON offline_copies(space_id);
+CREATE INDEX offline_copies_seen ON offline_copies(seen);
 
 -- The authorization server for MCP clients (2.6): the signing key, the clients
 -- that registered themselves, and the grants (one approval of one client by
@@ -1358,12 +1648,30 @@ CREATE TABLE saml_sessions (
 );
 CREATE INDEX saml_sessions_name ON saml_sessions(provider_id, name_id);
 
+-- What a device proved through a SAML provider keeps of it, as saml_sessions does for a session: a logout that the
+-- identity provider asks for finds the device by it. tenant_id is whose proof it is (see sessions.proofs): the default
+-- tenant's is the sign-in, with which the device ends; an organization's is taken from the device. It goes when the
+-- sign-in of the device ends.
+CREATE TABLE app_device_saml (
+  device_id     TEXT COLLATE "C" NOT NULL REFERENCES app_devices(id) ON DELETE CASCADE,
+  tenant_id     TEXT COLLATE "C" NOT NULL,
+  provider_id   TEXT COLLATE "C" NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+  name_id       TEXT COLLATE "C" NOT NULL,
+  session_index TEXT COLLATE "C" NOT NULL DEFAULT '',
+  PRIMARY KEY (device_id, tenant_id)
+);
+CREATE INDEX app_device_saml_name ON app_device_saml(provider_id, name_id);
+
 -- A person's account at a provider: one per (provider, person), and one person
 -- per (provider, subject). subject is the OIDC sub, the SAML NameID, or the
 -- numeric id on GitHub, GitLab or Gitea. An account is found by the provider's
 -- own id and the subject, never by an issuer string. The token columns are for
 -- repository links (GitHub, GitLab, Gitea; sealed, bound to the provider and the
--- person); a sign-in link has none. version counts replacements of the tokens.
+-- person); a sign-in link has none, but for one to Apple: its refresh_enc keeps
+-- Apple's refresh tokens, sealed and bound to the provider, which are only ever
+-- given back (jobs of the kind apple.revoke) and never renewed (renew_at 0, so
+-- a sign-in that replaces them touches no index).
+-- version counts replacements of the tokens.
 -- state is ok, or expired: the tokens are gone and the person must authorise
 -- again. renew_at is when the one renewal loop next renews the refresh token (0:
 -- never); the partial index serves "the next one due" and "all due now".
@@ -1396,6 +1704,9 @@ CREATE TABLE linked_accounts (
   -- through it gives a session for that organization only, until the person,
   -- signed in as themself, links the identity.
   scoped          BIGINT NOT NULL DEFAULT 0,
+  -- When the link became a way to sign in to the whole account, which may be long
+  -- after it was made (for repositories, or scoped); 0: it is none.
+  signin_since    BIGINT NOT NULL DEFAULT 0,
   created         BIGINT NOT NULL,
   last_used       BIGINT NOT NULL DEFAULT 0,
   updated         BIGINT NOT NULL,
@@ -1403,7 +1714,7 @@ CREATE TABLE linked_accounts (
   UNIQUE (provider_id, user_id)
 );
 CREATE INDEX linked_accounts_user ON linked_accounts(user_id);
-CREATE INDEX linked_accounts_renew ON linked_accounts(renew_at) WHERE refresh_enc <> '' AND state = 'ok';
+CREATE INDEX linked_accounts_renew ON linked_accounts(renew_at) WHERE renew_at > 0;
 
 -- The installations of an App-kind provider (GitHub), each connected to its
 -- one owner on this server: a person (owner_user: their own GitHub account) or
@@ -1821,9 +2132,9 @@ CREATE INDEX session_handoffs_expires ON session_handoffs(expires);
 -- (provider_id, subject, identity_label) the approval links to the account,
 -- cleared with the password hash when the request is decided. email_unverified
 -- marks a request held for an organisation's single sign-on (5.14 part 2) whose
--- provider did not vouch for the address (or gave none: email '', and email_key
--- names the identity instead): the account the approval makes then has the
--- address unverified, or none. email_relay marks an address the provider vouched
+-- provider did not vouch for an address or gave none: the address is not kept
+-- (email '', and email_key names the identity instead), and the account the
+-- approval makes has none. email_relay marks an address the provider vouched
 -- for that is a relay (Apple's): it never takes the address from an account that
 -- holds it unverified, as a sign-in that made the account at once would not.
 CREATE TABLE join_requests (
@@ -1947,13 +2258,20 @@ CREATE TABLE jobs (
   updated      BIGINT NOT NULL,
   expires      BIGINT NOT NULL DEFAULT 0,
   -- When the progress of a running job was last written (0 until it is claimed).
-  progressed   BIGINT NOT NULL DEFAULT 0
+  progressed   BIGINT NOT NULL DEFAULT 0,
+  -- Where a running job is; a queued job that waits is not started before
+  -- not_before; stalled counts the claims since the last progress.
+  step         TEXT COLLATE "C" NOT NULL DEFAULT '',
+  not_before   BIGINT NOT NULL DEFAULT 0,
+  stalled      BIGINT NOT NULL DEFAULT 0
 );
 -- The runner's scans (at start, and when it is woken) read the active jobs only.
 CREATE INDEX jobs_active ON jobs(state, created, id) WHERE state IN ('queued', 'running');
 CREATE UNIQUE INDEX jobs_lock ON jobs(lock_key) WHERE lock_key <> '' AND state IN ('queued', 'running');
 CREATE INDEX jobs_tenant ON jobs(tenant_id, kind, created DESC, id DESC);
 CREATE INDEX jobs_expires ON jobs(expires) WHERE expires > 0;
+-- The latest job of a kind on one thing (LastJobOf).
+CREATE INDEX jobs_subject ON jobs(subject, kind, created DESC) WHERE subject <> '';
 -- A person's own exports (MemberExportUseOf, ListMemberExports): what they have queued, kept and stored.
 CREATE INDEX jobs_made_by ON jobs(made_by, kind, created DESC);
 -- The daily pass deletes the jobs that ended long ago (PruneJobs).
@@ -2002,61 +2320,59 @@ CREATE TABLE site_bucket (
   updated     BIGINT NOT NULL
 );
 
--- The spaces whose attachments are in the bucket: used is what has gone to it
--- (0 nothing yet, 1 an attachment, 2 the space's own were moved in, as
--- remotes.used for an attachment repository); job_id the last move (a job's id,
--- which may have been pruned). A row goes with its space into the recycle bin and
--- comes back with it.
-CREATE TABLE space_buckets (
-  space_id TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
-  used     BIGINT NOT NULL DEFAULT 0,
-  job_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
-  created  BIGINT NOT NULL
-);
-
--- One row per attachment written to the bucket, recorded after the object is
--- there: the table is what the space reads, lists and is measured by, so the
--- bucket is never listed for it. blob_id is the content id the cache is keyed
--- by. No foreign key: the rows stay while the space is in the recycle bin and
--- are deleted with its objects at the purge.
-CREATE TABLE bucket_objects (
-  space_id TEXT COLLATE "C" NOT NULL,
-  path     TEXT COLLATE "C" NOT NULL,
-  bytes    BIGINT NOT NULL,
-  blob_id  TEXT COLLATE "C" NOT NULL,
-  created  BIGINT NOT NULL,
-  PRIMARY KEY (space_id, path)
-);
-
--- The deletes the bucket still owes: one object (kind 'object') or everything
--- under a prefix (kind 'prefix', a purge), tried again with a growing wait until
--- the bucket has done them. key is the whole key as it was when queued.
-CREATE TABLE bucket_deletes (
-  key        TEXT COLLATE "C" PRIMARY KEY,
-  kind       TEXT COLLATE "C" NOT NULL CHECK (kind IN ('object', 'prefix')),
-  tries      BIGINT NOT NULL DEFAULT 0,
-  next_at    BIGINT NOT NULL,
-  last_error TEXT COLLATE "C" NOT NULL DEFAULT '',
-  created    BIGINT NOT NULL
-);
-CREATE INDEX bucket_deletes_due ON bucket_deletes(next_at);
-
--- Attachments a cleanup removed from the bucket's table, kept for the 30 days of
--- the undo: the object is still in the bucket until bucket_deletes has deleted it
--- (queued when the days are over, or at the purge of the space). removal is the
--- cleanup's id. No foreign key, as bucket_objects.
-CREATE TABLE bucket_removed (
+-- One row per attachment file the server keeps outside a space's repository, on its own
+-- disk (place 'disk', DATA/attachments/<space>/<object>) or in the site's bucket (place
+-- 'bucket', <prefix><space>/<object>). The row is there before the file and goes after
+-- it, so nothing ever has to be listed to find a file nobody knows. object_id is 32
+-- random hex digits, made for one file and never used again. state:
+--   writing   the file is being made and nobody may read it. due is when it is given up
+--   live      the attachment at path
+--   removed   taken away by a cleanup, kept until due for the undo
+--   deleting  nobody may read it or bring it back. The file goes, then the row
+-- blob_id is Git's id of the contents (the ETag and the key of the cache), sha256 their
+-- SHA-256 in hex ('' while it is written). tries and last_error are of a delete that failed.
+-- No foreign key: the rows stay while the space is in the recycle bin.
+CREATE TABLE attachments (
+  object_id  TEXT COLLATE "C" PRIMARY KEY,
   space_id   TEXT COLLATE "C" NOT NULL,
   path       TEXT COLLATE "C" NOT NULL,
+  place      TEXT COLLATE "C" NOT NULL CHECK (place IN ('disk', 'bucket')),
+  state      TEXT COLLATE "C" NOT NULL CHECK (state IN ('writing', 'live', 'removed', 'deleting')),
   bytes      BIGINT NOT NULL,
   blob_id    TEXT COLLATE "C" NOT NULL,
+  sha256     TEXT COLLATE "C" NOT NULL,
   created    BIGINT NOT NULL,
-  removed_at BIGINT NOT NULL,
+  removed_at BIGINT NOT NULL DEFAULT 0,
   removed_by TEXT COLLATE "C" NOT NULL DEFAULT '',
   removal    TEXT COLLATE "C" NOT NULL DEFAULT '',
-  PRIMARY KEY (space_id, path)
+  due        BIGINT NOT NULL DEFAULT 0,
+  tries      BIGINT NOT NULL DEFAULT 0,
+  last_error TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
-CREATE INDEX bucket_removed_at ON bucket_removed(removed_at);
+-- One live file at a path, and all that a space reads, lists and is measured by.
+CREATE UNIQUE INDEX attachments_live ON attachments(space_id, path) WHERE state = 'live';
+-- What the undo offers.
+CREATE INDEX attachments_removed ON attachments(space_id, removed_at) WHERE state = 'removed';
+-- What the sweeper looks at.
+CREATE INDEX attachments_due ON attachments(due) WHERE state <> 'live';
+-- Whether the site's bucket is in use, and all a space has there.
+CREATE INDEX attachments_bucket ON attachments(space_id) WHERE place = 'bucket';
+
+-- The folder the rows with place 'disk' belong to. One row, made with the folder.
+-- store_id is also in DATA/attachments/store-id: where they differ (a disk that is not
+-- mounted, another data directory) nothing is read, written or deleted.
+CREATE TABLE attachment_store (
+  id       BIGINT PRIMARY KEY CHECK (id = 1),
+  store_id TEXT COLLATE "C" NOT NULL
+);
+
+-- The sweeper of attachments, for every place. One row, made in its first round: seen_at
+-- is its last round, and hold_until when it may delete again after the clock jumped.
+CREATE TABLE attachment_sweep (
+  id         BIGINT PRIMARY KEY CHECK (id = 1),
+  seen_at    BIGINT NOT NULL,
+  hold_until BIGINT NOT NULL DEFAULT 0
+);
 
 -- Notices that wait in the mail queue (internal/mail), kept so that a restart
 -- does not lose them: only the kinds that carry no link or token and cannot be
@@ -2194,7 +2510,10 @@ CREATE TABLE drop_items (
   created BIGINT NOT NULL,
   -- When the item's days began: when it was made, or when it was last unpinned. A change of the person's expiry
   -- counts from here, so that an item unpinned lately keeps its fresh start.
-  fresh   BIGINT NOT NULL
+  fresh   BIGINT NOT NULL,
+  -- The client's own name for what it sent, so that sending it again makes no
+  -- second item; '' when it gave none.
+  client_key TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
 -- The person's list: pinned first, then newest first (one range of this index).
 CREATE INDEX drop_items_list ON drop_items(user_id, pinned DESC, id DESC);
@@ -2203,6 +2522,9 @@ CREATE INDEX drop_items_list ON drop_items(user_id, pinned DESC, id DESC);
 CREATE INDEX drop_items_bytes ON drop_items(user_id, bytes);
 -- The sweep: only what can expire is in it (a pinned or never-expiring item is not).
 CREATE INDEX drop_items_expires ON drop_items(expires) WHERE expires > 0;
+-- A person has at most one item with a key. Only the items that have one are in
+-- it.
+CREATE UNIQUE INDEX drop_items_key ON drop_items(user_id, client_key) WHERE client_key <> '';
 
 -- A person's choice of how long the drop area keeps an item, in days (0 for
 -- never). No row is the default, 7 days.
@@ -2211,9 +2533,11 @@ CREATE TABLE drop_prefs (
   expiry_days BIGINT NOT NULL CHECK (expiry_days IN (0, 1, 7, 30))
 );
 
--- A person's deletion of their own account (docs/api.md, "Deleting your own
--- account"): one row while one is asked for and not carried out. due is when it
--- is carried out (Unix milliseconds; the time it was asked for "now"); next is
+-- The deletion of an account that waits for its day (docs/api.md, "Deleting your
+-- own account"): one row until it is carried out. due is when it
+-- is carried out (Unix milliseconds; the time it was asked for "now"); cause is
+-- '' when the person asked, or 'apple': Apple said that they ended their only way
+-- in, and asked is when that happened; next is
 -- when the server tries next (due, or a day after an attempt that a blocker
 -- stopped); started is when the attempt under way began (0 while none is: a
 -- sign-in deletes the row then, which cancels the deletion). blocked is the
@@ -2228,6 +2552,7 @@ CREATE TABLE account_deletions (
   next      BIGINT NOT NULL,
   started   BIGINT NOT NULL DEFAULT 0,
   blocked   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  cause     TEXT COLLATE "C" NOT NULL DEFAULT '',
   mail_to   TEXT COLLATE "C" NOT NULL DEFAULT '',
   mail_name TEXT COLLATE "C" NOT NULL DEFAULT '',
   mail_user TEXT COLLATE "C" NOT NULL DEFAULT '',
@@ -2244,7 +2569,7 @@ CREATE INDEX account_deletions_next ON account_deletions(next);
 -- remind_at is the reminder's time (NULL: none); next_fire is when the
 -- scheduler fires next (NULL: nothing to fire); sort_key orders the open list
 -- the same on both databases (remind_at, or 8e15 for "no time"). tz is the IANA
--- zone the time was chosen in. rrule is reserved for repeats ('' in step 1).
+-- zone the time was chosen in. rrule is how it repeats ('': once).
 -- channels: 1 in-app (always), 2 email, 4 phone push (reserved). rev counts
 -- changes, for clients that edit offline. late is 1 when the last firing was
 -- more than an hour late (so it went in-app only); lost_at is when the person
@@ -2344,6 +2669,8 @@ CREATE TABLE report_entries (
   user_id   TEXT COLLATE "C" NOT NULL DEFAULT '',
   category  TEXT COLLATE "C" NOT NULL,
   body      TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- 1: made by the word filter, body being the words, one a line. It has no user_id, as an entry of a purged account.
+  filter    BIGINT NOT NULL DEFAULT 0,
   sends     BIGINT NOT NULL DEFAULT 1,
   last_at   BIGINT NOT NULL,
   created   BIGINT NOT NULL
@@ -2366,3 +2693,116 @@ CREATE TABLE report_copies (
   created   BIGINT NOT NULL,
   PRIMARY KEY (report_id, n)
 );
+
+-- Announcements (Core's docs/api.md, "Announcements"): one row however many people see it. A row for a person is
+-- written only when they read or close one (announcement_reads).
+CREATE TABLE announcements (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  -- '' is the site's; room for announcements of an organisation.
+  tenant_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  state      TEXT COLLATE "C" NOT NULL CHECK (state IN ('draft', 'scheduled', 'live', 'withdrawn', 'template')),
+  -- A template's name; '' otherwise.
+  name       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  name_key   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  kind       TEXT COLLATE "C" NOT NULL CHECK (kind IN ('general', 'warning', 'urgent')),
+  -- The level's color; blue or white for general.
+  color      TEXT COLLATE "C" NOT NULL CHECK (color IN ('blue', 'white', 'amber', 'red')),
+  audience   TEXT COLLATE "C" NOT NULL CHECK (audience IN ('all', 'tenants', 'people')),
+  -- Who of the audience it is for: JSON as the contract's "Conditions", checked by the server. What cannot be read,
+  -- '' too, is met by nobody.
+  conditions TEXT COLLATE "C" NOT NULL,
+  -- How many people and devices met them when it was sent; NULL before.
+  reach_people  BIGINT,
+  reach_devices BIGINT,
+  bar        BIGINT NOT NULL DEFAULT 0 CHECK (bar IN (0, 1)),
+  mail       BIGINT NOT NULL DEFAULT 0 CHECK (mail IN (0, 1)),
+  -- Becomes bar_until when it is sent.
+  bar_days   BIGINT NOT NULL DEFAULT 0,
+  -- The default language: its text must exist to be sent.
+  lang       TEXT COLLATE "C" NOT NULL,
+  -- The event it is about, and the IANA zone both times are written in.
+  starts     BIGINT,
+  ends       BIGINT,
+  zone       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Set while scheduled.
+  publish_at BIGINT,
+  published  BIGINT,
+  bar_until  BIGINT,
+  withdrawn  BIGINT,
+  -- Its place among the notifications: an id of theirs for the time it was sent.
+  notice_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- Goes up with every change of a draft.
+  rev        BIGINT NOT NULL DEFAULT 1,
+  made_by    TEXT COLLATE "C" NOT NULL,
+  sent_by    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created    BIGINT NOT NULL,
+  updated    BIGINT NOT NULL,
+  -- An urgent announcement walking the push targets: the id of the last one done ('' at the start); NULL when there
+  -- is nothing to push.
+  push_after TEXT COLLATE "C"
+);
+CREATE INDEX announcements_list ON announcements(tenant_id, state, updated DESC, id);
+CREATE INDEX announcements_live ON announcements(published) WHERE state = 'live';
+CREATE INDEX announcements_due ON announcements(publish_at) WHERE state = 'scheduled';
+CREATE UNIQUE INDEX announcements_template ON announcements(tenant_id, name_key) WHERE state = 'template';
+
+CREATE TABLE announcement_texts (
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  lang            TEXT COLLATE "C" NOT NULL,
+  title           TEXT COLLATE "C" NOT NULL,
+  body            TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (announcement_id, lang)
+);
+
+CREATE TABLE announcement_targets (
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  kind            TEXT COLLATE "C" NOT NULL CHECK (kind IN ('tenant', 'user')),
+  target_id       TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (announcement_id, kind, target_id)
+);
+CREATE INDEX announcement_targets_of ON announcement_targets(kind, target_id);
+
+-- Written when a person reads or closes one, never when it is sent.
+CREATE TABLE announcement_reads (
+  user_id         TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  read_at         BIGINT NOT NULL,
+  closed_at       BIGINT,
+  PRIMARY KEY (user_id, announcement_id)
+);
+CREATE INDEX announcement_reads_of ON announcement_reads(announcement_id);
+
+-- Where the e-mail of one announcement stands. One small row, rewritten per message.
+CREATE TABLE announcement_mail (
+  announcement_id TEXT COLLATE "C" PRIMARY KEY REFERENCES announcements(id) ON DELETE CASCADE,
+  state           TEXT COLLATE "C" NOT NULL CHECK (state IN ('sending', 'stopped', 'done')),
+  -- Why it waits: '', mail_off, mail_server.
+  reason          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- The last person dealt with, by id, and the one whose mail is being handed over.
+  cursor          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  inflight        TEXT COLLATE "C" NOT NULL DEFAULT '',
+  total           BIGINT NOT NULL DEFAULT 0,
+  sent            BIGINT NOT NULL DEFAULT 0,
+  failed          BIGINT NOT NULL DEFAULT 0,
+  skipped         BIGINT NOT NULL DEFAULT 0,
+  started         BIGINT NOT NULL,
+  updated         BIGINT NOT NULL,
+  ended           BIGINT
+);
+
+CREATE TABLE announcement_failures (
+  announcement_id TEXT COLLATE "C" NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  user_id         TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- refused, busy, unknown.
+  reason          TEXT COLLATE "C" NOT NULL,
+  -- The mail server's answer, cut short, without the address.
+  detail          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  tries           BIGINT NOT NULL DEFAULT 1,
+  again_at        BIGINT,
+  at              BIGINT NOT NULL,
+  PRIMARY KEY (announcement_id, user_id)
+);
+CREATE INDEX announcement_failures_again ON announcement_failures(announcement_id, again_at) WHERE again_at IS NOT NULL;
+
+-- dialect: postgres
+ALTER TABLE announcement_mail SET (fillfactor = 85);

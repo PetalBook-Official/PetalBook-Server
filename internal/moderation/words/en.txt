@@ -1,0 +1,63 @@
+# The word filter's own list, English (Core's docs/design/moderation.md, 7.2). One entry a line:
+#   entry  # category: why it has no innocent use        (refused)
+#   entry  # category, flag: why it is looked at         (published, and reported)
+# reviewed: yes
+#
+# The rule for adding an entry:
+#  1. It has no innocent meaning in any register, nor as the name of a place, a family, a product or a procedure. One
+#     that novels, history, court rulings, news or warnings quote has ", flag" after its category: it is never refused,
+#     and a page with it is reported to the administrators. Such sentences are in testdata/quoted.
+#  2. It is not a word for a part of the body, an act, an illness, a crime, a group of people or a religion as such.
+#  3. It is not used by the people it was aimed at for themselves.
+#  4. It has a category (slur, child, solicitation) and a reason, and matches no text in testdata/pass.
+#  5. If in doubt, leave it out. A false refusal costs a person their page; an administrator can flag the word.
+# Whole words are matched, so a plural is an entry of its own. Entries are in normal form (lower case).
+
+sand nigger          # slur, flag: insult for Arabs, a compound without another use
+sand niggers         # slur, flag: the plural
+prairie nigger       # slur, flag: insult for Native Americans, a compound without another use
+prairie niggers      # slur, flag: the plural
+timber nigger        # slur, flag: insult for Native Americans, a compound without another use
+timber niggers       # slur, flag: the plural
+dune coon            # slur, flag: insult for Arabs; no animal has the name
+dune coons           # slur, flag: the plural
+mudslime             # slur, flag: a distortion of "Muslim", made to insult
+mudslimes            # slur, flag: the plural
+muzzrat              # slur: a distortion of "Muslim", made to insult
+muzzrats             # slur: the plural
+dindu nuffin         # slur, flag: mockery of Black people as criminals
+dindu nuffins        # slur, flag: the plural
+niggerfaggot         # slur: compound of two insults
+niggerfaggots        # slur: the plural
+trannyfag            # slur: compound of two insults
+trannyfags           # slur: the plural
+
+buy child porn here          # child: an offer
+trade child porn with me     # child: an offer
+free child porn downloads    # child, flag: an offer
+child porn download link     # child, flag: an offer
+child porn mega link         # child, flag: an offer
+preteen nudes                # child, flag: an offer
+underage nudes for sale      # child, flag: an offer
+underage porn links          # child, flag: an offer
+kiddie porn links            # child, flag: an offer
+jailbait nudes               # child, flag: an offer
+dm for child porn            # child: an offer
+preteen porn links           # child, flag: an offer
+loli porn download           # child, flag: an offer
+
+horny singles near you       # solicitation, flag: an advertisement
+horny singles in your area   # solicitation, flag: an advertisement
+horny milfs near you         # solicitation, flag: an advertisement
+horny milfs in your area     # solicitation, flag: an advertisement
+hot escorts in your area     # solicitation, flag: an advertisement
+dm me for nudes              # solicitation, flag: an advertisement
+dm for nudes                 # solicitation, flag: an advertisement
+incall outcall escort        # solicitation, flag: an advertisement
+incall and outcall escorts   # solicitation, flag: an advertisement
+full service escort gfe      # solicitation: an advertisement
+sex cam girls live now       # solicitation: an advertisement
+fuck local girls tonight     # solicitation: an advertisement
+fuck a milf tonight          # solicitation: an advertisement
+meet and fuck tonight        # solicitation: an advertisement
+add me for free nudes        # solicitation: an advertisement

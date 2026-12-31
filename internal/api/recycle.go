@@ -397,6 +397,8 @@ func (s *server) planSpaces(c *call, sc store.Scope, req confirmRequest) (confir
 			}
 			plan.Plan = append(plan.Plan, d)
 			plan.Bytes += d.HeldBytes
+			// What the plan says of the server's copy.
+			parts = append(parts, d.Cache, strconv.FormatBool(d.Exportable))
 			if row, err := store.GetSpace(ctx, s.opt.Store.Q(), sc, id); err == nil && row.Personal {
 				plan.Blockers = append(plan.Blockers, map[string]any{"space": id, "reason": "personal_space"})
 			}

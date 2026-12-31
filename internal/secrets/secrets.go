@@ -30,6 +30,24 @@ const (
 	// AppleSignInKey is the key (an AuthKey_<id>.p8) Sign in with Apple's
 	// client secret is signed with: one Apple provider per site.
 	AppleSignInKey = "signin.appleKey"
+	// The places of addresses, all changed with PUT /api/admin/ip-places:
+	// MaxMind's license key and the ipinfo.io token serve a database and the
+	// details of one address, the next four the details alone, and the last
+	// two go with an address of the site's own.
+	MaxMindLicenseKey      = "maxmind.licenseKey"
+	IPInfoToken            = "ipinfo.token"
+	IP2LocationKey         = "ip2location.key"
+	IPRegistryKey          = "ipregistry.key"
+	IPGeolocationKey       = "ipgeolocation.key"
+	IPDataKey              = "ipdata.key"
+	IPPlacesOnlineSecret   = "ipPlaces.onlineSecret"
+	IPPlacesDatabaseSecret = "ipPlaces.databaseSecret"
+	// The keys of the push services (internal/push): Apple's for the store's and for the
+	// development environment, Google's service account, and the server's own for browsers.
+	PushAPNsKey        = "push.apnsKey"
+	PushAPNsSandboxKey = "push.apnsSandboxKey"
+	PushFCMAccount     = "push.fcmAccount"
+	PushVAPIDKey       = "push.vapidKey"
 )
 
 // MaxBytes is the longest secret (a private key in PEM form is the largest).
@@ -49,6 +67,10 @@ type Spec struct {
 	ManagedBy string
 }
 
+const placesRoute = "/api/admin/ip-places"
+
+const pushRoute = "/api/admin/push"
+
 // Known are the secrets that exist. A tenant's own sender and captcha provider are the only secrets a
 // tenant holds yet; its sign-in and App secrets come with their features.
 var Known = []Spec{
@@ -58,6 +80,18 @@ var Known = []Spec{
 	{Name: MailPassword, Site: true, Tenant: true, Feature: "mail.ownSender"},
 	{Name: CaptchaSecret, Site: true, Tenant: true, Feature: "features.ownCaptcha"},
 	{Name: AppleSignInKey, Site: true, ManagedBy: "/api/admin/providers"},
+	{Name: MaxMindLicenseKey, Site: true, ManagedBy: placesRoute},
+	{Name: IPInfoToken, Site: true, ManagedBy: placesRoute},
+	{Name: IP2LocationKey, Site: true, ManagedBy: placesRoute},
+	{Name: IPRegistryKey, Site: true, ManagedBy: placesRoute},
+	{Name: IPGeolocationKey, Site: true, ManagedBy: placesRoute},
+	{Name: IPDataKey, Site: true, ManagedBy: placesRoute},
+	{Name: IPPlacesOnlineSecret, Site: true, ManagedBy: placesRoute},
+	{Name: IPPlacesDatabaseSecret, Site: true, ManagedBy: placesRoute},
+	{Name: PushAPNsKey, Site: true, ManagedBy: pushRoute},
+	{Name: PushAPNsSandboxKey, Site: true, ManagedBy: pushRoute},
+	{Name: PushFCMAccount, Site: true, ManagedBy: pushRoute},
+	{Name: PushVAPIDKey, Site: true, ManagedBy: pushRoute},
 }
 
 // GitHubName is the name of one of a GitHub provider's secrets (base is

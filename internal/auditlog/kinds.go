@@ -16,7 +16,8 @@ var registered = []Kind{
 	{Name: "tenant_verified", Category: Security},
 	// A signed-in person verified themselves again before a high-risk action (the step-up).
 	{Name: "reverified", Category: Security},
-	// A sign-in code was mailed (POST /api/auth/email/begin): to an account's address, or to sign up.
+	// A code was mailed: to an account's address or to sign up (POST /api/auth/email/begin), or to the address of an
+	// invitation (POST /api/invites/code/begin; its row names no account).
 	{Name: "email_code_sent", Category: Security, AddressFields: []string{"email"}},
 	// An organisation's emergency accounts (3.7): designated, released, and used to enter it.
 	{Name: "emergency_set", Sensitive: true, Category: Security},
@@ -32,9 +33,26 @@ var registered = []Kind{
 	{Name: "passkey_removed", Category: Security},
 	{Name: "identity_linked", Category: Security},
 	{Name: "identity_unlinked", Category: Security},
+	// The person ended the consent at the provider, which stays their only way to sign in.
+	{Name: "identity_revoked", Category: Security},
 	{Name: "sessions_ended", Category: Security},
+	// The sign-ins of apps: made, made again on a device that has one, ended, over by its age, and a token used twice.
+	{Name: "device_added", Category: Security},
+	{Name: "device_reauthorized", Category: Security},
+	{Name: "device_signed_out", Category: Security},
+	{Name: "device_expired", Category: Security},
+	{Name: "app_token_reuse", Category: Security},
 	// An administrator looked at another person's sessions: at most one row an hour for the two.
 	{Name: "sessions_viewed", Category: Security, Visibility: Site},
+	// A site administrator had the server send an address of the log to the
+	// online provider (POST /api/admin/audit/{id}/ip-details).
+	{Name: "ip_details_viewed", Category: Security, Visibility: Site},
+	// The settings of the places of addresses or their secrets changed, and the
+	// online source was tried. Hosts only: never an address or a value.
+	{Name: "ip_places_changed", Category: Security, Visibility: Site},
+	{Name: "ip_places_tested", Category: Security, Visibility: Site},
+	// The keys of the services that notices are pushed through changed: their names only.
+	{Name: "push_keys_changed", Category: Security, Visibility: Site},
 	{Name: "password_reset_requested", Category: Security},
 	{Name: "password_reset", Category: Security},
 	{Name: "password_set_by_admin", Sensitive: true, Category: Security},
@@ -180,6 +198,10 @@ var registered = []Kind{
 	{Name: "report_closed", Category: Admin, Sensitive: true},
 	{Name: "report_held", Category: Admin},
 	{Name: "report_overturned", Category: Admin},
+	// The words of the word filter were changed: which list, how many, and the first of them.
+	// The site's links: names and hosts only, never a whole address.
+	{Name: "links_changed", Category: Admin, Visibility: Site},
+	{Name: "moderation_words_changed", Category: Admin},
 	{Name: "profile_cleared", Category: Admin, Sensitive: true},
 	{Name: "role_from_idp", Category: Admin},
 	{Name: "groups_claim_missing", Category: Admin},
@@ -188,13 +210,35 @@ var registered = []Kind{
 	{Name: "space_group_changed", Category: Admin},
 	{Name: "space_group_removed", Category: Admin},
 	// A person added to a space directly, given another role, or taken out or leaving ("via": member, admin,
-	// self, move, merge); in the organisation the space belongs to (5.10 part 4).
+	// self, invite, move, merge); in the organisation the space belongs to (5.10 part 4).
 	{Name: "space_member_added", Category: Admin},
+	// Somebody invited to a space of the personal home, and the invitation taken back. Declining is not
+	// written, and nothing of a block ever is.
+	{Name: "space_member_invited", Category: Admin},
+	{Name: "space_invite_withdrawn", Category: Admin},
 	{Name: "space_sharing_changed", Category: Admin},
+	{Name: "page_sharing_changed", Category: Admin},
+	{Name: "link_created", Category: Admin},
+	{Name: "link_ended", Category: Admin},
+	{Name: "link_renewed", Category: Admin},
+	{Name: "link_end_changed", Category: Admin},
+	{Name: "link_person_blocked", Category: Admin},
+	{Name: "link_person_unblocked", Category: Admin},
+	{Name: "page_person_added", Category: Admin},
+	{Name: "page_person_changed", Category: Admin},
+	{Name: "page_person_removed", Category: Admin},
+	{Name: "page_invited", Category: Admin},
+	{Name: "page_invitation_removed", Category: Admin},
+	{Name: "page_invitation_accepted", Category: Admin},
 	{Name: "space_member_role_changed", Category: Admin},
 	{Name: "space_member_removed", Category: Admin},
 	{Name: "token_created", Category: Admin},
 	{Name: "token_revoked", Category: Admin},
+	// The copies of spaces that devices keep: kept, gone (on the device's word), and what an administrator asked for.
+	{Name: "offline_copy_added", Category: Admin},
+	{Name: "offline_copy_removed", Category: Admin},
+	{Name: "offline_copy_removal_requested", Sensitive: true, Category: Admin},
+	{Name: "offline_copy_allowed", Category: Admin},
 	{Name: "grant_created", Category: Admin},
 	{Name: "grant_revoked", Category: Admin},
 	{Name: "quota_exceeded", Category: Admin},
@@ -254,6 +298,8 @@ var registered = []Kind{
 	{Name: "publishing_taken_down", Sensitive: true, Category: Admin},
 	{Name: "publishing_takedown_lifted", Category: Admin},
 	{Name: "publishing_failed", Category: Admin},
+	// A public page is no longer shown, since its latest version has a word the filter refuses (the page, the words).
+	{Name: "publishing_withheld", Category: Admin},
 	{Name: "pages_left_on_github", Category: Admin},
 	// A space's icon was set or removed (3.9).
 	{Name: "space_icon_changed", Category: Admin},
@@ -299,4 +345,9 @@ var registered = []Kind{
 
 	// api: a request made with an API token or through MCP.
 	{Name: "api_call", Category: API},
+
+	// The site's announcements (Core's docs/api.md, "Announcements"): one sent to everyone, and one withdrawn.
+	{Name: "announcement_bar_changed", Category: Admin, Visibility: Site},
+	{Name: "announcement_sent", Sensitive: true, Category: Admin, Visibility: Site},
+	{Name: "announcement_withdrawn", Category: Admin, Visibility: Site},
 }

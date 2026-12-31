@@ -14,8 +14,11 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/github"
+	"petalbook.app/server/internal/moderation"
 	"petalbook.app/server/internal/notify"
 	"petalbook.app/server/internal/pubsite"
+	"petalbook.app/server/internal/settings"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -38,7 +41,7 @@ func (s *server) startPublic() {
 		}
 	}
 	s.pub = pubsite.New(pubsite.Options{Store: s.opt.Store, Spaces: s.opt.Spaces, Settings: s.settings, DataDir: s.opt.Spaces.DataDir(),
-		PublicURL: s.opt.PublicURL, PublishURL: s.opt.PublishURL, URLFor: s.hosts.URLFor, HostTenant: hostTenantOf, Addr: s.clientAddr, Delay: s.opt.PublishDelay, MaxPages: s.opt.PublishMaxPages, MaxBytes: s.opt.PublishMaxBytes, Fault: s.opt.PublishFault, Now: s.now, Log: s.log,
+		PublicURL: s.opt.PublicURL, PublishURL: s.opt.PublishURL, URLFor: s.hosts.URLFor, HostTenant: hostTenantOf, Addr: s.clientAddr, Filter: moderation.FilterOf(s.opt.Store), Flagged: s.reportFlagged, Delay: s.opt.PublishDelay, MaxPages: s.opt.PublishMaxPages, MaxBytes: s.opt.PublishMaxBytes, Fault: s.opt.PublishFault, Now: s.now, Log: s.log,
 		Pages: pages, PagesDelay: s.opt.PagesDelay, PagesBackoff: s.opt.PagesBackoff, PagesMaxBytes: s.opt.PagesMaxBytes, PagesSweepEvery: s.opt.PagesSweep, PagesMaxFile: s.opt.PagesMaxFile, PagesConcurrent: s.opt.PagesConcurrent, PagesRecordFault: s.opt.PagesRecordFault, PagesAssetFault: s.opt.PagesAssetFault, PagesReadFault: s.opt.PagesReadFault, PagesFetchBudget: s.opt.PagesFetchBudget, PagesHTTP: s.opt.PagesHTTP})
 	s.opt.Spaces.SetOnCommit(func(id string, _ []string) { s.pub.Touch(id) })
 	s.pub.Start(s.bgCtx)
@@ -52,6 +55,9 @@ func (s *server) clientAddr(r *http.Request) string {
 	}
 	return r.RemoteAddr
 }
+
+// ClientAddr is the address a request is from, for the handlers beside the API.
+func (h *Handler) ClientAddr(r *http.Request) string { return h.s.clientAddr(r) }
 
 // ServesPublic says whether r is a request for a public page (on the app's host
 // under /p/, or on the host of --publish-url): the web app does not answer it.
@@ -69,8 +75,9 @@ func (h *Handler) FlushTraffic(ctx context.Context) error {
 
 // WaitPublic returns when the public pages queued for rendering are done, and
 // the pushes to GitHub Pages that wait for their quiet time or are under way
-// (not a retry that waits for its backoff).
+// (not a retry that waits for its backoff), and the filter's reports of names.
 func (h *Handler) WaitPublic() {
+	h.s.names.Wait()
 	if h.s.pub != nil {
 		h.s.pub.Wait()
 	}
@@ -109,12 +116,19 @@ func (s *server) touchPublic(c *call, rt route) {
 	if s.pub != nil && rt.method == http.MethodDelete {
 		s.pub.KickOrphans()
 	}
-	if s.pub == nil || c.sp == nil || rt.method == http.MethodGet || rt.method == http.MethodHead {
+	if c.sp != nil && len(c.deleted) > 0 {
+		// The sharing of a deleted page ends before the call answers; were it not to, the page is still gone.
+		if err := s.spaces.PagesGone(c.r.Context(), c.sp.Info.ID, c.sp.Space, c.deleted); err != nil {
+			s.log.Error("could not end the sharing of deleted pages", "space", c.sp.Info.ID, "error", err)
+		}
+	}
+	if s.pub == nil || c.sp == nil || rt.method == http.MethodGet || rt.method == http.MethodHead || rt.pattern == "/api/app/spaces/{space}/files" { // a read, for its body a POST
 		return
 	}
 	// What deletes pages revokes the public ones among them before the call answers.
 	switch rt.method + " " + rt.pattern {
-	case "DELETE /api/spaces/{space}/pages/{id}", "POST /api/spaces/{space}/pages/batch", "DELETE /api/spaces/{space}/folders":
+	case "DELETE /api/spaces/{space}/pages/{id}", "POST /api/spaces/{space}/pages/batch", "DELETE /api/spaces/{space}/folders",
+		"POST /api/app/spaces/{space}/apply":
 		s.pub.Reconcile(c.r.Context(), c.sp.Info.ID)
 		return
 	}
@@ -180,27 +194,30 @@ func (s *server) putPagePublish(c *call) {
 		t := strings.TrimSpace(*req.Slug)
 		slug = &t
 	}
-	st, err := s.pub.SetPage(c.r.Context(), c.sp, s.author(c), id, *req.Publish, slug)
-	if err != nil {
-		if !s.failPublic(c, err) {
-			s.fail(c.w, err)
-		}
+	ch := pageSharingChange{site: req.Publish, slug: slug, again: true}
+	if *req.Publish {
+		anyone := spaces.PageOpen{Step: settings.StepAnyone}
+		ch.want = &anyone
+	}
+	if !s.changePageSharing(c, id, ch) {
 		return
 	}
-	kind := "page_unpublished"
-	if st.Publish {
-		kind = "page_published"
+	site, err := s.pageSiteOf(c, id)
+	if err != nil {
+		s.fail(c.w, err)
+		return
 	}
-	detail := map[string]any{"space": c.sp.Info.ID, "page": id}
-	if st.Slug != "" {
-		detail["slug"] = st.Slug
+	if !site.On {
+		// The slug the page's header keeps for the next time.
+		if p, err := c.sp.Space.Get(id); err == nil {
+			_, site.Slug = space.Public(p.Meta)
+		}
 	}
-	s.audit(c, auth.AuditEvent{Kind: kind, Actor: c.user().ID, Tenant: c.sp.Info.TenantID, Detail: detail})
 	writeJSON(c.w, http.StatusOK, struct {
 		Publish bool   `json:"publish"`
 		Slug    string `json:"slug"`
 		URL     string `json:"url"`
-	}{st.Publish, st.Slug, st.URL})
+	}{site.On, site.Slug, site.URL})
 }
 
 type publishingResp struct {
@@ -217,6 +234,11 @@ type publishingResp struct {
 	NotPublished int `json:"notPublished"`
 	// GithubPages is the state of the GitHub Pages target: null for a space with none.
 	GithubPages *githubPagesResp `json:"githubPages"`
+	// Withheld are the public pages that are not shown, as their latest version has a word the filter refuses (the first
+	// 100 of WithheldCount), and TitleWithheld such words of a public title.
+	Withheld      []pubsite.Withheld `json:"withheld"`
+	WithheldCount int                `json:"withheldCount"`
+	TitleWithheld []string           `json:"titleWithheld"`
 }
 
 type takedownResp struct {
@@ -309,7 +331,7 @@ func (s *server) answerPublishing(c *call, after string) {
 		return
 	}
 	sec := pubsite.SectionOf(c.sp.Space)
-	out := publishingResp{Publish: sec, Targets: targets, Serving: st.Serving, Pages: []pubsite.Listed{}, NotPublished: s.pub.NotPublished(c.sp.Info.ID)}
+	out := publishingResp{Publish: sec, Targets: targets, Serving: st.Serving, Pages: []pubsite.Listed{}, Withheld: []pubsite.Withheld{}, NotPublished: s.pub.NotPublished(c.sp.Info.ID)}
 	gp, err := s.pub.PagesState(ctx, c.sp.Info.ID)
 	if err != nil {
 		s.fail(c.w, err)
@@ -329,6 +351,14 @@ func (s *server) answerPublishing(c *call, after string) {
 			return
 		}
 		out.Pages, out.Next = pages, next
+		if out.Withheld, out.WithheldCount, err = s.pub.Withheld(ctx, c.sp); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
+	if out.TitleWithheld, err = s.pub.TitleWithheld(ctx, c.sp); err != nil {
+		s.fail(c.w, err)
+		return
 	}
 	writeJSON(c.w, http.StatusOK, out)
 }
@@ -351,7 +381,7 @@ const (
 )
 
 // getPublishingName is GET …/publishing/name?name=: whether the space may be public under that name, by the rules
-// of a save: {"available": true}, or {"available": false, "reason": "invalid"|"taken"}. It needs manage, and is
+// of a save: {"available": true}, or {"available": false, "reason": "invalid"|"taken"|"refused"}. It needs manage, and is
 // limited per person: it is asked while a name is typed, never a way to list the names others have.
 func (s *server) getPublishingName(c *call) {
 	if s.publicOff(c) {
@@ -362,7 +392,7 @@ func (s *server) getPublishingName(c *call) {
 		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Checking too often; wait a moment.")
 		return
 	}
-	reason, err := s.pub.NameFree(c.r.Context(), c.sp.Info.ID, c.r.URL.Query().Get("name"))
+	reason, err := s.pub.NameFree(c.r.Context(), c.sp.Info.TenantID, c.sp.Info.ID, c.r.URL.Query().Get("name"))
 	if err != nil {
 		s.fail(c.w, err)
 		return

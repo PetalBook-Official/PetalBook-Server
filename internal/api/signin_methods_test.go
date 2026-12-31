@@ -53,7 +53,7 @@ func TestTheAccountListsItsSignInMethodsWithLastUsed(t *testing.T) {
 
 		// Setting a password and registering a passkey add rows; the list is in
 		// the order password, identities, passkeys.
-		c.do("POST", "/api/account/password", map[string]any{"new": pw}).want(t, 204, "")
+		c.firstPassword(t, pw)
 		key := newVKey(mustUserID(t, a, "alice"))
 		c.register(t, key, "MacBook").want(t, 201, "")
 		ms, can = methodsOf(t, c)

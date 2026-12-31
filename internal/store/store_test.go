@@ -221,7 +221,7 @@ func TestSpacesAndMembership(t *testing.T) {
 		for _, s := range []struct{ id, name, personal, owner string }{
 			{"S1", "Zed", "", "A"}, {"S2", "My notes", "A", "A"}, {"S3", "Alpha", "", "A"}, {"S4", "Other", "B", "B"},
 		} {
-			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, s.id, s.name, s.personal, "", now); err != nil {
+			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, s.id, s.name, s.personal, "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 			store.AddMember(ctx, st.Q(), s.id, s.owner, "owner", now)
@@ -231,7 +231,7 @@ func TestSpacesAndMembership(t *testing.T) {
 			t.Fatalf("%v %v", got, err)
 		}
 		// A second personal space for the same user is refused by the database.
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S5", "again", "A", "", now); !store.IsUnique(err) {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S5", "again", "A", "", store.AttachmentsGit, now); !store.IsUnique(err) {
 			t.Fatalf("%v", err)
 		}
 		o, name, err := store.SpaceOwner(ctx, st.Q(), "S4")
@@ -248,7 +248,7 @@ func TestDraftsLifecycle(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		mkUser(t, st, "A", "a", "admin")
-		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", time.Now())
+		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", store.AttachmentsGit, time.Now())
 		t0 := time.UnixMilli(1_000_000)
 		idle, max := 2*time.Minute, 10*time.Minute
 		version := ""
@@ -316,8 +316,8 @@ func TestUserDraftsReadsSeveralPagesInOneQuery(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		mkUser(t, st, "A", "a", "admin")
 		mkUser(t, st, "B", "b", "member")
-		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", time.Now())
-		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "T", "t", "", "", time.Now())
+		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", store.AttachmentsGit, time.Now())
+		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "T", "t", "", "", store.AttachmentsGit, time.Now())
 		put := func(space, page, user, body string) {
 			t.Helper()
 			if _, err := store.PutDraft(ctx, st.Q(), store.Draft{SpaceID: space, PageID: page, UserID: user, BaseRev: "r", Meta: `{}`, Body: body, Updated: time.UnixMilli(1000)}, "", time.Minute, time.Hour); err != nil {
@@ -342,7 +342,7 @@ func TestPutDraftChecksThePreviousVersion(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		mkUser(t, st, "A", "a", "admin")
-		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", time.Now())
+		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", store.AttachmentsGit, time.Now())
 		now := time.UnixMilli(5_000)
 		put := func(prev, body string) (store.Draft, error) {
 			return store.PutDraft(ctx, st.Q(), store.Draft{SpaceID: "S", PageID: "P", UserID: "A", BaseRev: "r", Meta: "{}", Body: body, Updated: now}, prev, time.Minute, time.Hour)
@@ -397,7 +397,7 @@ func TestConcurrentDraftStoresHaveOneWinner(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		mkUser(t, st, "A", "a", "admin")
-		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", time.Now())
+		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", store.AttachmentsGit, time.Now())
 		for _, prev := range []string{"", "next"} {
 			base := ""
 			if prev != "" {
@@ -442,7 +442,7 @@ func TestRescheduleAppliesNewTimes(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		mkUser(t, st, "A", "a", "admin")
-		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", time.Now())
+		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", store.AttachmentsGit, time.Now())
 		t0 := time.UnixMilli(5_000_000)
 		store.PutDraft(ctx, st.Q(), store.Draft{SpaceID: "S", PageID: "P", UserID: "A", BaseRev: "r", Meta: "{}", Body: "", Updated: t0}, "", time.Hour, 2*time.Hour)
 		if err := store.RescheduleDrafts(ctx, st.Q(), time.Minute, 5*time.Minute); err != nil {
@@ -504,7 +504,7 @@ func TestTheDraftWriteIsItselfAGuard(t *testing.T) {
 	// Not parallel: it sets a hook for the whole package.
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		mkUser(t, st, "A", "a", "admin")
-		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", time.Now())
+		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", store.AttachmentsGit, time.Now())
 		put := func(page, prev, body string) (store.Draft, error) {
 			return store.PutDraft(ctx, st.Q(), store.Draft{SpaceID: "S", PageID: page, UserID: "A", BaseRev: "r", Meta: "{}", Body: body, Updated: time.Now()}, prev, time.Minute, time.Hour)
 		}
@@ -550,7 +550,7 @@ func TestHeldDraftsAreListedForRecovery(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		mkUser(t, st, "A", "alice", "admin")
 		mkUser(t, st, "B", "bob", "member")
-		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", time.Now())
+		store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S", "s", "", "", store.AttachmentsGit, time.Now())
 		put := func(user, page, body string) store.Draft {
 			d, err := store.PutDraft(ctx, st.Q(), store.Draft{SpaceID: "S", PageID: page, UserID: user, BaseRev: "r", Meta: `{"title":"T"}`, Body: body, Updated: time.UnixMilli(1000)}, "", time.Minute, time.Hour)
 			if err != nil {
@@ -579,7 +579,7 @@ func TestSpaceInbox(t *testing.T) {
 		mkUser(t, st, "A", "a", "admin")
 		now := time.Now()
 		for _, s := range []struct{ id, inbox string }{{"S1", ""}, {"S2", "收件箱"}} {
-			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, s.id, s.id, "", s.inbox, now); err != nil {
+			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, s.id, s.id, "", s.inbox, store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 			store.AddMember(ctx, st.Q(), s.id, "A", "owner", now)

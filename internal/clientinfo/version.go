@@ -11,6 +11,22 @@ import (
 // maxNumbers is how many numbers a version has at most.
 const maxNumbers = 4
 
+// Version is a version number read once, to be compared many times.
+type Version struct{ v version }
+
+// ParseVersion reads a version number: false for one that cannot be compared,
+// or that no client could say it has.
+func ParseVersion(s string) (Version, bool) {
+	if !validVersion(s) {
+		return Version{}, false
+	}
+	v, ok := parseVersion(s)
+	return Version{v}, ok
+}
+
+// Compare is -1, 0 or 1 as v is older than, the same as or newer than o.
+func (v Version) Compare(o Version) int { return compareParsed(v.v, o.v) }
+
 // version is a version number taken apart. The numbers are kept as their digits, so that none is too large.
 type version struct {
 	numbers [maxNumbers]string // without leading zeros; "" is 0
@@ -66,6 +82,10 @@ func CompareVersions(a, b string) int {
 	case !xok || !yok:
 		return cmp.Compare(btoi(xok), btoi(yok))
 	}
+	return compareParsed(x, y)
+}
+
+func compareParsed(x, y version) int {
 	for i := range x.numbers {
 		if c := compareNumbers(x.numbers[i], y.numbers[i]); c != 0 {
 			return c

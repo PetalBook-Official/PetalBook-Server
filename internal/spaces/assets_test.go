@@ -43,6 +43,7 @@ type assetFixture struct {
 
 func newAssetFixture(t *testing.T, st *store.Store, mod ...func(*Options)) *assetFixture {
 	t.Helper()
+	noCooldown(t, st)
 	f := remoteManager(t, st, mod...)
 	remote := filterBare(t)
 	seedRemote(t, remote, 1)
@@ -57,6 +58,16 @@ func (a *assetFixture) connectAssets() *AssetsView {
 		a.t.Fatal(err)
 	}
 	return v
+}
+
+// assetsMode is where the space's attachments are kept.
+func (a *assetFixture) assetsMode() string {
+	a.t.Helper()
+	mode, err := a.m.AssetsMode(ctx, a.in.ID)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return mode
 }
 
 // remoteFiles lists the files of a remote's main branch.
@@ -103,7 +114,7 @@ func TestAnAttachmentGoesToTheAttachmentRepositoryAndIsServedFromTheCache(t *tes
 		if v.State != "ok" || v.Move != nil {
 			t.Fatalf("%+v", v)
 		}
-		if got := a.m.AssetsMode(ctx, a.in.ID); got != "repository" {
+		if got := a.assetsMode(); got != "repository" {
 			t.Fatalf("assets %q", got)
 		}
 		as, err := a.h.Space.PutAsset(space.Author{}, pageA, "street.png", []byte("PNGDATA"))
@@ -843,6 +854,15 @@ func TestASwitchWhoseAnswerWasLostEndsDone(t *testing.T) {
 		want := a.uploadBeforeMove()
 		a.connectAssets()
 		if _, _, err := a.m.StartMove(ctx, a.h, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		// It would try again; cancelled, it ends without knowing that it landed.
+		j, err := store.LastJobOf(ctx, st.Q(), MoveKind, a.in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitJob(t, a.m, j.ID, waitsAgain)
+		if err := a.m.runner().Cancel(ctx, store.AllTenants(), j.ID); err != nil {
 			t.Fatal(err)
 		}
 		a.waitMove(MoveFailed)

@@ -96,10 +96,10 @@ func TestGitHubSignInCreatesAccountsByTheRegistrationMode(t *testing.T) {
 		if end, _ := gh.signIn(t, d, "gh", "member", map[string]any{}); end != "/" || signedInAs(t, d) != "octo-cat" {
 			t.Fatalf("%s %s", end, signedInAs(t, d))
 		}
-		// An address that is not verified is kept as it is, unverified.
+		// An address that is not verified is not stored.
 		f := a.newClient("")
 		gh.signIn(t, f, "gh", "unverified", map[string]any{})
-		if u := f.do("GET", "/api/session", nil).user(); u["emailVerified"] != false || u["email"] != "n@example.test" {
+		if u := f.do("GET", "/api/session", nil).user(); u["emailVerified"] != false || u["email"] != "" {
 			t.Fatal(u)
 		}
 		// The Enterprise server's verified flag without the trust switch: not trusted.
@@ -107,7 +107,7 @@ func TestGitHubSignInCreatesAccountsByTheRegistrationMode(t *testing.T) {
 		gh.users["ghe"] = ghFake{ID: 101, Login: "ghe-user", Email: "ghe@example.test", Verified: true, Orgs: orgsOf("KazuhaHub")}
 		g2 := a.newClient("")
 		gh.signIn(t, g2, "gh", "ghe", map[string]any{})
-		if u := g2.do("GET", "/api/session", nil).user(); u["emailVerified"] != false || u["email"] != "ghe@example.test" {
+		if u := g2.do("GET", "/api/session", nil).user(); u["emailVerified"] != false || u["email"] != "" {
 			t.Fatal(u)
 		}
 		// The user's token is used for what GitHub says about them and nothing else.

@@ -119,9 +119,9 @@ func TestAHeldSignOnKeepsWhatTheProviderSaidOfTheAddress(t *testing.T) {
 			id := pendingID(t, f.admB, f.tenB)
 			f.admB.do("POST", joinPath(f.tenB)+"/"+id+"/approve", map[string]any{}).want(t, 200, "")
 		}
-		// An address the provider did not vouch for: the account has it, unverified.
+		// An address the provider did not vouch for: the account has none.
 		decide("un1")
-		if u := userTenant(t, a, "un1"); u.Email != "un1@elsewhere.example" || u.EmailVerified {
+		if u := userTenant(t, a, "un1"); u.Email != "" || u.EmailVerified {
 			t.Fatalf("%+v", u.User)
 		}
 		// No address: the request is kept by the identity, and the account has none.

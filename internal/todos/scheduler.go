@@ -13,6 +13,7 @@ import (
 
 	_ "time/tzdata" // the zones of the people's browsers, on a machine that has none (the alpine image)
 
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
@@ -124,10 +125,13 @@ func (s *Scheduler) Wake(at time.Time) {
 
 // Run fires reminders until ctx ends.
 func (s *Scheduler) Run(ctx context.Context) {
+	work := periodic.Of(s.cfg.Store)
+	work.Add(periodic.Reminders, 0, 0)
 	for ctx.Err() == nil {
 		s.target.Store(-1)
 		began := s.clock.Now().Round(0)
-		waiting, err := s.Pass(ctx)
+		var waiting bool
+		err := work.Run(ctx, periodic.Reminders, func() (err error) { waiting, err = s.Pass(ctx); return err })
 		if ctx.Err() != nil {
 			return
 		}
@@ -158,6 +162,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		if !at.IsZero() && at.Sub(now) > MaxSleep {
 			at = now.Add(MaxSleep)
 		}
+		work.Next(periodic.Reminders, at)
 		var timer Timer
 		var fire <-chan time.Time
 		if !at.IsZero() {

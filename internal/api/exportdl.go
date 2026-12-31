@@ -215,6 +215,9 @@ func (h serverHost) Exported(c *localapi.Call, ev localapi.ExportEvent) {
 	}
 	kind := "export_created"
 	detail := map[string]any{"space": info.ID, "scope": ev.Scope, "folder": ev.Folder, "format": ev.Format, "files": ev.Files, "bytes": ev.Bytes, "sent": ev.Sent, "outcome": ev.Outcome, "streamed": true}
+	if ev.Missing > 0 {
+		detail["missing"] = ev.Missing
+	}
 	if ev.Scope == "page" {
 		kind = "page_downloaded"
 		detail = map[string]any{"space": info.ID, "page": ev.Page, "format": ev.Format, "sent": ev.Sent, "outcome": ev.Outcome}

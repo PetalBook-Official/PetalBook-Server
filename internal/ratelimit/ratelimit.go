@@ -15,6 +15,19 @@
 // 10,000 keys holds about 2–3 MB at most. Each check is O(1) and allocates
 // only when it adds a key, as the limiters this package replaced did.
 //
+// # Forgetting
+//
+// Once ForgetIdle has been called, a table forgets a key by itself about a
+// minute after the key stops mattering: its window or its lock is over, or its
+// bucket is full again. Nobody has to ask for the key, so an address or a name
+// does not stay in the memory of an idle server. The keys of a Bucket go in the
+// order of their last use, each at the latest when it would be full again had
+// that use emptied it: a minute for the limits per minute, up to a day for the
+// budgets of a day. A table that holds keys has one timer, whatever their
+// number, an empty one has none; and it drops a few hundred keys in one hold of
+// its lock, then lets requests through. A key that still counts for a limit is
+// never dropped by it.
+//
 // # Eviction
 //
 // A full table must make room for a new key, and the room must never be
@@ -46,9 +59,12 @@
 //     turned away (the per-minute allowance of the sign-in endpoints, the
 //     starts of single sign-on, bearer-token checks).
 //   - Closed: they are refused until an entry runs out. Only for caps that
-//     must fail closed and guard no sign-in: outgoing mail (a Window made
-//     with KeepLive, which also never forgets a live entry). Unchanged by the
-//     sketch below.
+//     must fail closed and guard no sign-in (a Window made with KeepLive,
+//     which also never forgets a live entry). Unchanged by the sketch below.
+//
+// The caps of outgoing mail are Windows made with KeepLive and Open: no live
+// entry is forgotten, and a new key is counted in the sketch, so filling a
+// table stops nobody's mail.
 //
 // # The overflow sketch
 //
@@ -92,13 +108,13 @@ type Clock func() time.Time
 type entry struct {
 	key    string
 	start  time.Time // window start (Window, Lockout); last refill (Bucket)
-	until  time.Time // Lockout: the lock ends; zero when not locked
+	until  time.Time // Lockout: the lock ends, zero when not locked; Bucket: refilled to its burst
 	tokens float64   // Bucket
 	n      int       // spent (Window) or failures (Lockout)
 	warned bool      // the first refusal of the window has been reported
 	held   bool      // refuses its key now: never evicted before free entries
-	age    links     // Window, Lockout: every entry, oldest start first
-	cls    links     // the entry's group (free) or the held list; Bucket: recency
+	age    links     // Window: every entry; Lockout: those not locked; oldest start first
+	cls    links     // the free entries or the entry's group; Lockout: the locked ones; Bucket: recency
 	g      *group    // Lockout: the group of a free entry
 }
 
@@ -127,6 +143,25 @@ func (l *list) push(e *entry) {
 		l.head = e
 	}
 	l.tail = e
+	l.n++
+}
+
+// insertAfter puts an entry behind at, or first when at is nil.
+func (l *list) insertAfter(at, e *entry) {
+	if at == l.tail {
+		l.push(e)
+		return
+	}
+	next := l.head
+	if at != nil {
+		next = l.at(at).next
+		l.at(at).next = e
+	} else {
+		l.head = e
+	}
+	k := l.at(e)
+	k.prev, k.next = at, next
+	l.at(next).prev = e
 	l.n++
 }
 

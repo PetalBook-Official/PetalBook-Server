@@ -29,8 +29,9 @@ type SpaceInfo struct {
 const DefaultInbox = userstate.DefaultInbox
 
 // InsertSpace adds a space row. personalOf is the user a personal space
-// belongs to, or "". An empty inbox is DefaultInbox.
-func InsertSpace(ctx context.Context, q Q, tenantID, id, name, personalOf, inbox string, now time.Time) error {
+// belongs to, or "". An empty inbox is DefaultInbox. attachments is where its
+// attachments are kept (AttachmentsGit and the others).
+func InsertSpace(ctx context.Context, q Q, tenantID, id, name, personalOf, inbox, attachments string, now time.Time) error {
 	var owner any
 	if personalOf != "" {
 		owner = personalOf
@@ -41,7 +42,7 @@ func InsertSpace(ctx context.Context, q Q, tenantID, id, name, personalOf, inbox
 	if tenantID == "" {
 		tenantID = DefaultTenantID
 	}
-	if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, personal_of, inbox, created, tenant_id, last_used) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, name, FoldName(name), owner, inbox, ms(now), tenantID, ms(now)); err != nil {
+	if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, personal_of, inbox, created, tenant_id, last_used, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, name, FoldName(name), owner, inbox, ms(now), tenantID, ms(now), attachments); err != nil {
 		return err
 	}
 	if err := queueMeasure(ctx, q, id); err != nil {
@@ -65,6 +66,9 @@ func AddMember(ctx context.Context, q Q, spaceID, userID, role string, now time.
 	res, err := q.Exec(ctx, `INSERT INTO space_members(space_id, user_id, role, created)
 		SELECT s.id, u.id, ?, ? FROM spaces s JOIN users u ON `+inSpaceTenantSQL("u", "s")+` WHERE s.id = ? AND u.id = ? AND u.deleted_at IS NULL AND u.disabled = 0`, role, ms(now), spaceID, userID)
 	if err := oneRow(res, err); err != nil {
+		return err
+	}
+	if err := SettleSpaceInvites(ctx, q, spaceID, userID, ""); err != nil { // answered by being in it
 		return err
 	}
 	if role != "owner" {
@@ -95,6 +99,12 @@ func refuseViewerOwner(ctx context.Context, q Q, spaceID, userID string) error {
 	if err := lockRow(ctx, q, "users", userID); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
+	return ViewerCannotOwn(ctx, q, spaceID, userID)
+}
+
+// ViewerCannotOwn is refuseViewerOwner without its locks, for an invitation to own a
+// space: accepting it asks again.
+func ViewerCannotOwn(ctx context.Context, q Q, spaceID, userID string) error {
 	var n int
 	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users u, spaces s WHERE u.id = ? AND u.deleted_at IS NULL AND s.id = ? AND s.personal_of IS NULL
 		AND EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = s.tenant_id AND m.user_id = u.id AND m.role = 'viewer')`, userID, spaceID).Scan(&n); err != nil {
@@ -342,10 +352,14 @@ func SetMemberRole(ctx context.Context, q Q, spaceID, userID, role string) error
 	return settleOwner(ctx, q, spaceID)
 }
 
-// RemoveMember removes a member from a space.
+// RemoveMember removes a member from a space, and what was sent to their addresses
+// meanwhile is no way back (hideInvites). Call it inside Tx.
 func RemoveMember(ctx context.Context, q Q, spaceID, userID string) error {
 	res, err := q.Exec(ctx, `DELETE FROM space_members WHERE space_id = ? AND user_id = ?`, spaceID, userID)
 	if err := oneRow(res, err); err != nil {
+		return err
+	}
+	if err := hideInvites(ctx, q, spaceID, "", userID); err != nil {
 		return err
 	}
 	return settleOwner(ctx, q, spaceID)
@@ -451,7 +465,7 @@ func EnsureLocal(ctx context.Context, q Q, spaceID, spaceName string, now time.T
 		ON CONFLICT (id) DO NOTHING`, LocalUserID, ms(now), FoldName("Local user")); err != nil {
 		return err
 	}
-	if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, personal_of, created) VALUES (?, ?, ?, ?, ?)
+	if _, err := q.Exec(ctx, `INSERT INTO spaces(id, name, name_key, personal_of, created, attachments) VALUES (?, ?, ?, ?, ?, 'git')
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_key = excluded.name_key`, spaceID, spaceName, FoldName(spaceName), LocalUserID, ms(now)); err != nil {
 		return err
 	}

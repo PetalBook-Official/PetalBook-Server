@@ -14,7 +14,7 @@ func TestRemotes(t *testing.T) {
 		mkUser(t, st, "A", "a", "admin")
 		now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
 		for _, id := range []string{"S1", "S2"} {
-			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -85,7 +85,7 @@ func TestPutRemoteIsAtomic(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.Q().Exec(ctx, `DROP TABLE repo_leftovers`); err != nil {
@@ -112,7 +112,7 @@ func TestRemotesAreKeyedBySpaceAndRole(t *testing.T) {
 		now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
 		mkUser(t, st, "A", "a", "member")
 		mkProvider(t, st, "forge", store.ProviderSite, "")
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		link := store.Remote{SpaceID: "S1", URL: "https://forge.example.test/o/s1.git", Branch: "main", CredType: store.CredConnection, Provider: "forge",
@@ -150,7 +150,13 @@ func TestRemotesAreKeyedBySpaceAndRole(t *testing.T) {
 		if err != nil || c.URL != link.URL || c.State != store.RemoteOK || c.Used != 0 || c.JobID != "" {
 			t.Fatalf("%+v %v", c, err)
 		}
-		if err := store.MarkAssetsMoved(ctx, q, "S1"); err != nil {
+		if err := store.MarkAssetsMoved(ctx, q, "S1", "J0"); err != nil { // a move before the last
+			t.Fatal(err)
+		}
+		if a, _ := store.GetRemote(ctx, q, "S1", store.RoleAssets); a.Moved() {
+			t.Fatal("an earlier move changed what the last one says")
+		}
+		if err := store.MarkAssetsMoved(ctx, q, "S1", "J1"); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.MarkAssetsUsed(ctx, q, "S1"); err != nil { // never undoes "moved"
@@ -187,17 +193,17 @@ func TestAnotherAttachmentRepositoryStartsUnused(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		q := st.Q()
 		now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		a := store.Remote{SpaceID: "S1", Role: store.RoleAssets, URL: "https://example.test/a.git", Branch: "main", CredType: "token", State: store.RemoteOK, Updated: now}
 		if err := store.PutRemote(ctx, q, a); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.MarkAssetsMoved(ctx, q, "S1"); err != nil {
+		if err := store.SetAssetsMoveJob(ctx, q, "S1", "J1"); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.SetAssetsMoveJob(ctx, q, "S1", "J1"); err != nil {
+		if err := store.MarkAssetsMoved(ctx, q, "S1", "J1"); err != nil {
 			t.Fatal(err)
 		}
 		a.URL = "https://example.test/b.git"
@@ -206,6 +212,39 @@ func TestAnotherAttachmentRepositoryStartsUnused(t *testing.T) {
 		}
 		if got, err := store.GetRemote(ctx, q, "S1", store.RoleAssets); err != nil || got.Used != store.AssetsUnused || got.JobID != "" || got.URL != a.URL {
 			t.Fatalf("%+v %v", got, err)
+		}
+	})
+}
+
+// A move that is found to have landed after another was asked for says nothing
+// about where the attachments are now.
+func TestOnlyTheLastMoveIntoTheBucketIsRecorded(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		q := st.Q()
+		now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PlaceSpaceBucket(ctx, q, "S1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetBucketMoveJob(ctx, q, "S1", "J2"); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			job        string
+			used, want int
+		}{{"J1", store.AssetsUnused, store.AssetsUnused}, {"J2", store.AssetsUnused, store.AssetsMoved}, {"J2", store.AssetsBack, store.AssetsBack}, {"", store.AssetsUsed, store.AssetsMoved}} {
+			if _, err := q.Exec(ctx, `UPDATE spaces SET attachments_used = ?, attachments = ? WHERE id = 'S1'`, c.used, map[bool]string{true: "git", false: "bucket"}[c.used == store.AssetsBack]); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.MarkBucketMoved(ctx, q, "S1", c.job); err != nil {
+				t.Fatal(err)
+			}
+			if sb, err := store.GetSpaceBucket(ctx, q, "S1"); err != nil || sb.Used != c.want {
+				t.Fatalf("%+v: %+v %v", c, sb, err)
+			}
 		}
 	})
 }

@@ -224,8 +224,13 @@ type deleteUserIn struct {
 	Reason    string
 	Bulk      string
 	// Self: the person's own deletion of their account (accountdeletion.go), carried out by the server: Actor is
-	// the person, Access is not read, and the blockers are the ones the request checked.
-	Self bool
+	// the person, Access is not read, and the blockers are the ones the request checked. With a Cause
+	// (store.DeletionByApple) the person did not ask for it, and there is no Actor.
+	Self  bool
+	Cause string
+	// Still, with a Cause, says once the account is disabled, and before anything of it goes, whether the reason still
+	// holds (an error when not): from then on the deletion only goes on.
+	Still func(context.Context) error
 }
 
 // deletedUser is what deleting a person did.
@@ -278,9 +283,18 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 	}
 	// What the person was before the first attempt (a deletion asked again after
 	// a failure finds them disabled by it) is recorded before anything is done.
-	pending, began, err := store.BeginUserDeletion(ctx, s.opt.Store.Q(), id, target.Disabled)
+	pending, began, err := store.BeginUserDeletion(ctx, s.opt.Store.Q(), id, target.Disabled, in.Cause)
 	if err != nil {
 		return nil, err
+	}
+	if in.Cause != "" && (pending.WasDisabled || pending.Cause != in.Cause) {
+		// An administrator disabled the person, or began to delete them, since the caller looked.
+		if began {
+			if err := store.ForgetUserDeletion(ctx, s.opt.Store.Q(), id); err != nil {
+				return nil, err
+			}
+		}
+		return nil, &appleStoppedError{auth.AppleOnHold}
 	}
 	// 1. disabled at once: sessions end, tokens and grants answer 401. The person's own deletion is carried out
 	// by the server, as an administrator's would be (nobody is its actor: a person never disables themself).
@@ -300,6 +314,14 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 	}
 	if err := s.spaces.StepHook("delete-user:disabled"); err != nil {
 		return nil, err
+	}
+	if in.Still != nil && !pending.Sure {
+		if err := in.Still(ctx); err != nil {
+			return nil, err
+		}
+		if err := store.SureUserDeletion(ctx, s.opt.Store.Q(), id); err != nil {
+			return nil, err
+		}
 	}
 	// 2. transfers, then memberships removed, each a transaction of its own.
 	out := &deletedUser{}
@@ -360,6 +382,16 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 	if s.pub != nil {
 		s.pub.SealCredentialsOf(ctx, id)
 	}
+	by := "admin"
+	if in.Self {
+		by = "self"
+	}
+	if in.Cause != "" {
+		by = "system"
+	}
+	if err := s.endAppsOf(ctx, in.Actor.ID, in.IP, id, by); err != nil {
+		return nil, err // as below
+	}
 	if err := s.revokeUserAccess(ctx, id); err != nil {
 		return nil, err // the deletion goes on from here when it is asked for again
 	}
@@ -377,7 +409,9 @@ func (s *server) deleteUser(ctx context.Context, in deleteUserIn, id string) (*d
 			ids = []string{}
 		}
 		detail := map[string]any{"item": item.ID, "user": id, "username": target.Username, "transfers": transfersDetail(out.Transfers), "recycled": ids, "reason": in.Reason, "bulk": in.Bulk}
-		if in.Self {
+		if in.Cause != "" {
+			detail["by"] = in.Cause
+		} else if in.Self {
 			detail["self"] = true // the person's own deletion of their account (an administrator's has no such key)
 		}
 		s.auth.AuditIn(ctx, auth.AuditEvent{Kind: "user_deleted", Actor: in.Actor.ID, User: id, Username: target.Username, Tenant: store.DefaultTenantID, IP: in.IP,

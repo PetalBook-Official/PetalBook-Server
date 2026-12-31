@@ -214,7 +214,8 @@ type RegisterParams struct {
 func closedErr() *Error { return coded(403, "registration_closed", "Registration is not open.") }
 
 // Register takes a registration. It answers nil whether or not a message goes
-// out (see docs/api.md): the caller says 202 either way.
+// out (see docs/api.md): the caller says 202 either way, and what depends on
+// who holds the address runs after the answer.
 func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	// 1. the address's requests this minute
 	if err := s.allow(ctx, p.IP); err != nil {
@@ -313,6 +314,10 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	if !p.AcceptTerms {
 		return coded(400, "terms_required", "Accept the terms or the content rules to register.")
 	}
+	// The names, before anything is counted.
+	if err := s.checkNames(ctx, chosenName{field: FieldName, value: name}, chosenName{field: FieldOrgName, value: orgName}, chosenName{field: FieldOrgSlug, value: orgSlug}); err != nil {
+		return err
+	}
 	// 7. the tenant's hour and its pending registrations. Every request counts,
 	// whether or not the address already has an account, so the answer is the same.
 	// An organisation's caps are checked before anything is written; over one,
@@ -343,10 +348,6 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		return err
 	}
 	lang := s.mailLang(ctx, p.TenantID, nil, p.Lang)
-	decoy, exists, err := s.heldAddress(ctx, email)
-	if err != nil {
-		return err
-	}
 	// The address's allowance, then the registration is stored, whether or not
 	// the address has an account: for one that has, it is a decoy whose link is
 	// never sent, so the work and the answer are the same either way.
@@ -361,16 +362,30 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 	if !org {
 		s.chargeMail(p.TenantID)
 	}
+	// The holder of the address is looked up after the answer, so that neither
+	// the answer nor its time depends on it. send is the message of an address
+	// nobody holds.
+	forHolder := func(send func(context.Context)) {
+		s.afterAnswer(ctx, "registration", func(ctx context.Context) error {
+			decoy, exists, err := s.heldAddress(ctx, email)
+			switch {
+			case err != nil:
+				return err
+			case exists != nil:
+				return s.mailExisting(ctx, *exists, lang, p.IP)
+			case !decoy:
+				send(ctx)
+			}
+			return nil
+		})
+	}
 	if capped {
 		// Nothing is held: not even the slug.
-		if exists != nil {
-			return s.mailExisting(ctx, *exists, lang, p.IP)
-		}
-		if !decoy {
+		forHolder(func(context.Context) {
 			if err := s.sendMail("", mail.KindRegisterOrgRefused, lang, email, mail.Vars{Org: orgName}); err != nil {
 				s.log.Warn("could not queue a message", "reason", err.Error())
 			}
-		}
+		})
 		return nil
 	}
 	// What the person agrees to by registering: the versions in force of every layer that applies to them.
@@ -399,26 +414,22 @@ func (s *Service) Register(ctx context.Context, p RegisterParams) error {
 		}
 		return err
 	}
-	if exists != nil {
-		return s.mailExisting(ctx, *exists, lang, p.IP)
-	}
-	if decoy {
-		return nil
-	}
-	kind := mail.KindRegister
-	switch {
-	case org:
-		kind = mail.KindRegisterOrg
-	case joinMode == store.JoinModeRequest || p.TenantID != store.DefaultTenantID && s.approvalOn(ctx, p.TenantID):
-		kind, orgName = mail.KindRegisterJoinRequest, s.tenantName(p.TenantID)
-	case !org && s.approvalOn(ctx, p.TenantID):
-		kind = mail.KindRegisterJoinRequest // the site's own, held for its administrators: no organisation named
-	case joining:
-		kind, orgName = mail.KindRegisterJoin, s.tenantName(p.TenantID)
-	}
-	if err := s.sendMail("", kind, lang, email, mail.Vars{Org: orgName, Link: s.linkIn(p.TenantID, "/register/confirm", tok), Hours: 24}); err != nil {
-		s.log.Warn("could not queue a registration message", "reason", err.Error())
-	}
+	forHolder(func(ctx context.Context) {
+		kind := mail.KindRegister
+		switch {
+		case org:
+			kind = mail.KindRegisterOrg
+		case joinMode == store.JoinModeRequest || p.TenantID != store.DefaultTenantID && s.approvalOn(ctx, p.TenantID):
+			kind, orgName = mail.KindRegisterJoinRequest, s.tenantName(p.TenantID)
+		case !org && s.approvalOn(ctx, p.TenantID):
+			kind = mail.KindRegisterJoinRequest // the site's own, held for its administrators: no organisation named
+		case joining:
+			kind, orgName = mail.KindRegisterJoin, s.tenantName(p.TenantID)
+		}
+		if err := s.sendMail("", kind, lang, email, mail.Vars{Org: orgName, Link: s.linkIn(p.TenantID, "/register/confirm", tok), Hours: 24}); err != nil {
+			s.log.Warn("could not queue a registration message", "reason", err.Error())
+		}
+	})
 	return nil
 }
 
@@ -525,6 +536,7 @@ func (s *Service) emailReleased(ctx context.Context, r store.Released, to store.
 // mailExisting tells an account's stored address, never the address typed,
 // that it already has an account, with a link to reset the password (or to
 // sign in with the provider). The caller has spent the address's allowance.
+// It runs after the answer of a registration.
 //
 // It sends without counting: Register has charged the request already.
 func (s *Service) mailExisting(ctx context.Context, u store.User, lang, ip string) error {
@@ -723,18 +735,7 @@ func (s *Service) RequestEmailVerify(ctx context.Context, u store.User, lang, ip
 			return coded(409, "email_verified", "This address is already verified.")
 		}
 	}
-	if wait, ok := s.mailSlot(u.Email, ip); !ok {
-		return retryAfter(wait)
-	}
-	var tok string
-	err := s.st.Tx(ctx, func(q store.Q) (err error) {
-		tok, err = s.newEmailToken(ctx, q, store.TokenVerify, u.ID, u.Email, verifyTTL)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	return s.sendMail(store.DefaultTenantID, mail.KindVerify, s.mailLang(ctx, store.DefaultTenantID, &u, lang), u.Email, mail.Vars{Name: u.Name, Username: u.Username, Email: u.Email, Link: s.link("/verify-email", tok), Hours: 24})
+	return s.sendOwn(ctx, u, store.TokenVerify, u.Email, lang, ip)
 }
 
 // ConfirmEmail marks the address a link was sent to as verified, by the person
@@ -811,6 +812,7 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 	s.Audit(AuditEvent{Kind: "email_verified", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"email": t.Email, "primary": primary}})
 	// An address of a domain that joins people by itself puts the account in.
 	s.joinByDomain(ctx, u.ID, ip)
+	s.addressProved(ctx, t.Email)
 	return nil
 }
 
@@ -819,6 +821,10 @@ func (s *Service) ConfirmEmail(ctx context.Context, token, ip string) error {
 // it stays as another address), and the old address is told.
 func (s *Service) primaryClaimed(ctx context.Context, old store.User, email string, keptOld bool, ip string) {
 	if keptOld {
+		// A reset link made before the change stops working, as with every change of the address.
+		if err := store.DeleteResetTokens(ctx, s.st.Q(), old.ID); err != nil {
+			s.log.Warn("could not drop the reset links of an account", "error", err)
+		}
 		// As MakePrimaryEmail audits it: the old address stays on the account.
 		s.Audit(AuditEvent{Kind: "email_primary_changed", Actor: old.ID, User: old.ID, Username: old.Username, IP: ip, Detail: map[string]any{"email": email, "old": old.Email}})
 		s.noteAddresses(ctx, store.DefaultTenantID, mail.KindEmailPrimary, s.mailLang(ctx, store.DefaultTenantID, &old, ""), email, email, old.Email)
@@ -826,20 +832,27 @@ func (s *Service) primaryClaimed(ctx context.Context, old store.User, email stri
 	}
 	s.Audit(AuditEvent{Kind: "user_changed", Actor: old.ID, User: old.ID, Username: old.Username, IP: ip, Detail: map[string]any{"email": email, "old": map[string]any{"email": old.Email}}})
 	// A link sent to the old address neither confirms the new one nor resets the password.
-	if err := store.DeleteEmailTokens(ctx, s.st.Q(), old.ID, ""); err != nil {
+	// With several addresses the links of those that wait stay.
+	var err error
+	if s.MultipleEmails(ctx, store.DefaultTenantID) {
+		err = errors.Join(store.DeleteResetTokens(ctx, s.st.Q(), old.ID), store.DeleteEmailTokensFor(ctx, s.st.Q(), old.ID, old.Email))
+	} else {
+		err = store.DeleteEmailTokens(ctx, s.st.Q(), old.ID, "")
+	}
+	if err != nil {
 		s.log.Warn("could not drop the links of the old address", "error", err)
 	}
-	s.NoteEmailChange(old, "", ip)
+	s.NoteEmailChange(old, "")
 }
 
 // NoteEmailChange tells the old, verified address that the account's address
 // was changed. The note has no link; nothing is said when mail is off or the
 // address has had its messages for the hour.
-func (s *Service) NoteEmailChange(old store.User, lang, ip string) {
+func (s *Service) NoteEmailChange(old store.User, lang string) {
 	if !s.MailEnabled() || old.Email == "" || !s.mailable(context.Background(), old.Email) || !old.EmailVerified {
 		return
 	}
-	if _, ok := s.mailSlot(old.Email, ip); !ok {
+	if _, ok := s.holderSlot(old.Email); !ok {
 		return
 	}
 	if err := s.sendMail(store.DefaultTenantID, mail.KindEmailChanged, s.mailLang(context.Background(), store.DefaultTenantID, &old, lang), old.Email, mail.Vars{}); err != nil {
@@ -874,6 +887,16 @@ func (s *Service) Forgot(ctx context.Context, p ForgotParams) error {
 	login := strings.TrimSpace(p.Login)
 	if login == "" || len(login) > 254 {
 		return errf(Invalid, "Login is a username or an email address.")
+	}
+	// The caller's allowance, and that of what was typed, before anything is
+	// looked up: what is left of them never tells whether an account was there.
+	// An address and a username never share a key (no address starts with "@").
+	typed := login
+	if !typedAddress(login) {
+		typed = "@" + strings.ToLower(strings.TrimPrefix(login, "@"))
+	}
+	if _, ok := s.takeMail(askedReset, typed, p.IP); !ok {
+		return nil
 	}
 	// Everything that depends on whether the login names an account (the
 	// lookup, the link, the audit row, the message) runs after the answer, so
@@ -921,7 +944,7 @@ func (s *Service) forgotFor(ctx context.Context, p ForgotParams, login string) e
 		return nil
 	}
 	to := accounts[0].Email
-	if _, ok := s.mailSlot(to, p.IP); !ok {
+	if !s.resetSlot(to) {
 		return nil
 	}
 	lang := s.mailLang(ctx, p.TenantID, &accounts[0], p.Lang)
@@ -1014,7 +1037,8 @@ func (s *Service) resetLinks(ctx context.Context, accounts []store.User, by, act
 }
 
 // providerNameFor is how a message names where an account signs in: the
-// provider of its identity, else the enabled providers, else "single sign-on".
+// provider of its identity, else the enabled providers, else "" (the message
+// then says single sign-on in its own language).
 func (s *Service) providerNameFor(ctx context.Context, u store.User) string {
 	var names []string
 	if ids, err := store.ListLinks(ctx, s.st.Q(), u.ID); err == nil {
@@ -1028,9 +1052,6 @@ func (s *Service) providerNameFor(ctx context.Context, u store.User) string {
 		for _, p := range s.provs.publicList() {
 			names = append(names, p.Name)
 		}
-	}
-	if len(names) == 0 {
-		return "single sign-on"
 	}
 	return strings.Join(names, ", ")
 }
@@ -1108,22 +1129,24 @@ func (s *Service) ResetCheck(ctx context.Context, token, ip string) (username st
 
 // ResetPassword sets a new password with a reset link, ends every session of
 // the account and forgives the failures counted against its name. It starts
-// no session: the person signs in, so the rules of sign-in apply.
-func (s *Service) ResetPassword(ctx context.Context, token, password, ip string) error {
+// no session: the person signs in, so the rules of sign-in apply. The apps on
+// the person's devices are signed out with it, as whoever knew the old password
+// may have one; the caller tells the authorization server of those (AppsEnded).
+func (s *Service) ResetPassword(ctx context.Context, token, password, ip string) (ended []store.AppDevice, err error) {
 	if err := s.gateToken(ctx, ip); err != nil {
-		return err
+		return nil, err
 	}
 	t, u, err := s.findReset(ctx, token)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	s.refundIP(ip) // the link is good: whatever stops it from here on is no failure of the address
 	if err := CheckPassword(password); err != nil {
-		s.refundIP(ip)
-		return err
+		return nil, err
 	}
 	hash, err := s.hasher.hash(ctx, password)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	verifies := t.Kind == store.TokenWelcomeMail && t.Email != "" && t.Email == u.Email
 	err = s.st.Tx(ctx, func(q store.Q) error {
@@ -1144,17 +1167,20 @@ func (s *Service) ResetPassword(ctx context.Context, token, password, ip string)
 		if err := store.DeleteResetTokens(ctx, q, u.ID); err != nil {
 			return err
 		}
+		if ended, err = store.EndAppDevices(ctx, q, u.ID, nil, "self", store.AppSignedOut, s.now()); err != nil {
+			return err
+		}
 		return store.DeleteUserSessions(ctx, q, u.ID, "", store.EndPassword, s.now())
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	s.refundIP(ip)
 	s.evictUser(u.ID, "")
 	if verifies {
 		s.dropUser(u.ID)
 		u.EmailVerified = true
 		s.cfg.Spaces.UserChanged(ctx, *u)
+		s.addressProved(ctx, t.Email)
 	}
 	s.forgetFailures(ctx, u)
 	by := "user"
@@ -1162,7 +1188,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, password, ip string)
 		by = "welcome"
 	}
 	s.Audit(AuditEvent{Kind: "password_reset", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"by": by}})
-	return nil
+	return ended, nil
 }
 
 // AdminPasswordReset sends a reset link to a person's verified address.
@@ -1194,7 +1220,7 @@ func (s *Service) AdminPasswordReset(ctx context.Context, actor store.User, acce
 	if !ok || u.Disabled {
 		return errf(Conflict, "This account has no password it could sign in with.")
 	}
-	if wait, ok := s.mailSlot(u.Email, ""); !ok {
+	if wait, ok := s.holderSlot(u.Email); !ok {
 		return retryAfter(wait)
 	}
 	links, _, err := s.resetLinks(ctx, []store.User{*u}, "admin", actor.ID, ip)
@@ -1295,6 +1321,8 @@ func (s *Service) forgetTyped(keys ...string) {
 	for _, key := range keys {
 		s.failTyped.Reset(key)
 		s.failUser.Reset(key)
-		s.failPair.ResetWhere(func(k string) bool { return strings.HasSuffix(k, "|"+key) })
+		ofKey := func(k string) bool { return strings.HasSuffix(k, "|"+key) }
+		s.failPair.ResetWhere(ofKey)
+		s.tryPair.ResetWhere(ofKey)
 	}
 }

@@ -360,6 +360,9 @@ func (p *Provider) offlineErr(err error) *gitstore.CredentialError {
 	if errors.As(err, &he) && he.Code == connections.CodeRateLimited {
 		msg = p.name() + " is limiting this server for a moment"
 	}
+	if errors.Is(err, connections.ErrHeld) {
+		msg = "this server was restored from a backup and has not been released, so it does not renew the connection this space syncs with; it goes on after the release, or once its owner connects again"
+	}
 	return &gitstore.CredentialError{Msg: msg, Offline: true, Err: err}
 }
 
@@ -544,4 +547,26 @@ func (p *Provider) TestHook(ctx context.Context, r *store.Remote, id string) err
 		return err
 	}
 	return p.d.testHook(ctx, p.c, tok, r.RepoID, owner, name, id)
+}
+
+// FindRepo is the repository at the name, as the person of the plan sees it
+// (connections.RepoFinder).
+func (p *Provider) FindRepo(ctx context.Context, plan *connections.Plan, fullName string) (*connections.Repo, error) {
+	_, tok, err := p.ready(ctx, plan.UserID)
+	if err != nil {
+		return nil, err
+	}
+	i := strings.LastIndex(fullName, "/") // a group may be inside groups
+	if i < 0 {
+		return nil, p.errf(http.StatusBadRequest, connections.CodeInvalid, "The repository is written owner/name.")
+	}
+	var r *repoInfo
+	err = p.asUser(ctx, plan.UserID, tok, func(tok string) (err error) {
+		r, err = p.d.getRepo(ctx, p.c, tok, fullName[:i], fullName[i+1:])
+		return err
+	})
+	if err != nil {
+		return nil, p.userFailed(err)
+	}
+	return repoOf(r), nil
 }

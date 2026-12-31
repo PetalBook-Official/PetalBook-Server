@@ -65,7 +65,7 @@ func TestTheCeilingOfASpaceIsThatOfTheMembershipOfItsTenant(t *testing.T) {
 		f := newTenFx(t, a)
 		// B's administrator shares B's space with the person, who is a member of
 		// B: an editor there. A viewer of B reads only, and is a viewer in B alone.
-		f.admB.do("POST", "/api/spaces/"+f.spaceB+"/members", map[string]any{"username": "dual", "role": "editor"}).want(t, 201, "")
+		f.admB.adds(t, f.spaceB, "dual", "editor")
 		role := func(space string) string {
 			// The lists follow the current organisation: B's, and the personal home's.
 			for _, tenant := range []string{f.tenB, store.DefaultTenantID} {

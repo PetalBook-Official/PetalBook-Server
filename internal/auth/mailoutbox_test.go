@@ -21,6 +21,10 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 	want = append(want, mail.KindTodoReminder)
 	// The mail of reports carries no token or code: the address of the list of reports, and what was decided.
 	want = append(want, mail.KindReportReceived, mail.KindModerationNotice)
+	// The address of the spaces or a shared page, with a mark and no secret, and the link that stops such mail (TestOnlyPlainLinksAreKept).
+	want = append(want, mail.KindSpaceInvite, mail.KindPageInvite)
+	// When and where a sign-in was, and no link.
+	want = append(want, mail.KindNewDevice)
 	var got []string
 	for _, k := range mail.Kinds {
 		if mailKinds[k].durable {
@@ -42,13 +46,13 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 			if strings.Contains(m.Text+m.HTML, secret) {
 				t.Errorf("%s (%s) carries a code or a list of links", k, lang)
 			}
-			if k != mail.KindJoinApproved && k != mail.KindTodoReminder && strings.Contains(m.Text+m.HTML, linkSecret) {
+			if k != mail.KindJoinApproved && k != mail.KindTodoReminder && k != mail.KindSpaceInvite && k != mail.KindPageInvite && strings.Contains(m.Text+m.HTML, linkSecret) {
 				t.Errorf("%s (%s) carries a link", k, lang)
 			}
 		}
 	}
 	// And the ones that carry a token are not.
-	for _, k := range []string{mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindReset, mail.KindRegister, mail.KindRegisterDup, mail.KindInvite, mail.KindWelcome, mail.KindReverifyCode, mail.KindTest} {
+	for _, k := range []string{mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindReset, mail.KindRegister, mail.KindRegisterDup, mail.KindInvite, mail.KindWelcome, mail.KindReverifyCode, mail.KindInviteCode, mail.KindTest} {
 		if mailKinds[k].durable {
 			t.Errorf("%s is kept in the database", k)
 		}
@@ -66,13 +70,37 @@ func TestOnlyPlainLinksAreKept(t *testing.T) {
 		"https://pb.example.test/s/6FAVM4ZE32/p/01FXPLAN04": true,
 		"https://pb.example.test/todos#tok":                 false,
 		"https://pb.example.test/todos?x=1":                 false,
+		"https://pb.example.test/s/S1/p/P1?invited=1":       false,
+		"https://pb.example.test/mail/stop#tok":             false,
+		"https://pb.example.test/s/S1/p/P1?invited=1&t=x":   false,
+		"https://pb.example.test/todos?invited=1":           false,
 		"https://pb.example.test/s/S1/p/P1#tok":             false,
 		"https://pb.example.test/s/S1/p/P1/extra":           false,
 		"https://pb.example.test/verify-email":              false,
 		"https://other.example.test/todos":                  false,
 	} {
-		if got := s.keepable(mail.Message{Text: "Open: " + link + "\n", HTML: `<a href="` + link + `">x</a>`}); got != want {
+		if got := s.keepable(mail.KindTodoReminder, mail.Message{Text: "Open: " + link + "\n", HTML: `<a href="` + link + `">x</a>`}); got != want {
 			t.Errorf("%s: kept %v, want %v", link, got, want)
+		}
+	}
+	// An invitation has links of its own, and only those.
+	for link, want := range map[string]bool{
+		"https://pb.example.test/spaces?invited=1":        true,
+		"https://pb.example.test/s/S1/p/P1?invited=1":     true,
+		"https://pb.example.test/mail/stop#tok":           true,
+		"https://pb.example.test/mail/stop?t=x#tok":       false,
+		"https://pb.example.test/spaces?invited=1&t=x":    false,
+		"https://pb.example.test/spaces?invited=1#tok":    false,
+		"https://pb.example.test/s/S1/p/P1?invited=1&t=x": false,
+		"https://pb.example.test/todos?invited=1":         false,
+		"https://pb.example.test/invite#tok":              false,
+		"https://pb.example.test/login":                   false,
+		"https://other.example.test/mail/stop#tok":        false,
+	} {
+		for _, kind := range []string{mail.KindSpaceInvite, mail.KindPageInvite} {
+			if got := s.keepable(kind, mail.Message{Text: "Open: " + link + "\n", HTML: `<a href="` + link + `">x</a>`}); got != want {
+				t.Errorf("%s %s: kept %v, want %v", kind, link, got, want)
+			}
 		}
 	}
 }
@@ -81,8 +109,8 @@ func TestOnlyPlainLinksAreKept(t *testing.T) {
 // goes in the first lane is listed here on purpose.
 func TestTheUrgencyOfEachKind(t *testing.T) {
 	t.Parallel()
-	want := map[string]mail.Urgency{mail.KindInvite: mail.UrgencySoon}
-	for _, k := range []string{mail.KindSignInCode, mail.KindSignUpCode, mail.KindReverifyCode, mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary,
+	want := map[string]mail.Urgency{mail.KindInvite: mail.UrgencySoon, mail.KindSpaceInvite: mail.UrgencySoon, mail.KindPageInvite: mail.UrgencySoon}
+	for _, k := range []string{mail.KindSignInCode, mail.KindSignUpCode, mail.KindInviteCode, mail.KindReverifyCode, mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindEmailHeld,
 		mail.KindReset, mail.KindResetSSO, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin,
 		mail.KindRegisterJoinRequest, mail.KindAccountNotice, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary,
 		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction,

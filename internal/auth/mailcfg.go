@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/net/idna"
+
 	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/ratelimit"
@@ -35,6 +37,22 @@ type mailStored struct {
 	From     string `json:"from"`
 	FromName string `json:"fromName"`
 	ReplyTo  string `json:"replyTo"`
+}
+
+// mailHello is the name the server gives in EHLO: the host of its public URL, an address in brackets. "" leaves the
+// mailer's own, localhost, which some relays refuse (Google's then offers no STARTTLS).
+func mailHello(host string) string {
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.To4() == nil {
+			return "[IPv6:" + ip.String() + "]"
+		}
+		return "[" + ip.String() + "]"
+	}
+	name, err := idna.Lookup.ToASCII(host)
+	if err != nil || name == "localhost" {
+		return ""
+	}
+	return name
 }
 
 func defaultMail() mailStored { return mailStored{Port: 587, Security: mail.StartTLS} }
@@ -313,31 +331,107 @@ func (s *Service) RunMail(ctx context.Context) { s.mail.Run(ctx) }
 // --- caps --------------------------------------------------------------------
 
 // newHourCaps is a table of counts per key in a fixed window of an hour that
-// starts at the key's first event. A full table refuses a new key and never
+// starts at the key's first event. A full table refuses a new key (unless the
+// table is made Open) and never
 // forgets a live one (that would give a capped key its allowance back); a key
 // whose hour is over makes room.
 func newHourCaps(max int, now ratelimit.Clock) *ratelimit.Window {
 	return ratelimit.NewWindow(max, time.Hour, ratelimit.KeepLive, now)
 }
 
-// MailCapPerAddress and MailCapPerCaller are the caps of docs/api.md ("Abuse basics").
+// The caps of docs/api.md ("Abuse basics"), an hour each.
 const (
 	mailCapPerAddress = 3
 	mailCapPerCaller  = 5
+	mailCapPerAccount = 10
+	// mailCapOwnTo is what an address gets from everybody who types it as their
+	// own (ownSlot). It is above what one account (mailCapPerAddress) and one
+	// caller (mailCapPerCaller) may ask for, so that neither can use it up and
+	// keep the mailbox's owner from proving it, who is not told why.
+	mailCapOwnTo = 6
 )
 
-// mailSlot spends one message of the address's allowance and of the caller's
-// (ip may be "" for a message nobody's address caused). false: nothing may be sent.
+// The counts of mail to an address, each of its own so that one kind of request
+// neither uses up nor shows what another did.
+const (
+	// mailTo counts what is sent to an address for a registration, or somebody
+	// who wants to prove it. Invitations have their own limits (invitemail.go).
+	mailTo = "to:"
+	// askedReset and askedCode count what was typed to ask for a reset or a
+	// sign-in code. Most of it may mail nothing, so it must not take from mailTo:
+	// anyone could keep an address from registering.
+	askedReset = "ask-reset:"
+	askedCode  = "ask-code:"
+	// heldBy counts mail that only the holder of an account is sent. No request
+	// for a typed address may be charged to it: whoever made one could read in
+	// their own allowance that the address had been sent some, and so has an
+	// account.
+	heldBy = "held:"
+)
+
+// mailSlot spends one message of the address's allowance (mailTo) and of the
+// caller's (ip may be "" for a message nobody's address caused). false: nothing
+// may be sent.
 func (s *Service) mailSlot(email, ip string) (time.Duration, bool) {
-	key, ok := store.EmailKey(email)
-	if !ok {
-		key = email
-	}
-	to := ratelimit.Cost{Key: "to:" + key, Limit: mailCapPerAddress}
+	return s.takeMail(mailTo, email, ip)
+}
+
+// takeMail is mailSlot in one of the counts of an address.
+func (s *Service) takeMail(count, email, ip string) (time.Duration, bool) {
+	to := ratelimit.Cost{Key: count + addressKey(email), Limit: mailCapPerAddress}
 	if ip == "" {
 		return s.mailCaps.TakeAll(to)
 	}
 	return s.mailCaps.TakeAll(to, ratelimit.Cost{Key: "by:" + ip, Limit: mailCapPerCaller})
+}
+
+// holderSlot spends one message of those an address is sent because an account
+// holds it, or held it until now (heldBy). Neither the caller nor anything a
+// stranger types counts here, so nobody can keep a notice from its holder.
+func (s *Service) holderSlot(email string) (time.Duration, bool) {
+	return s.takeHeld(heldBy, email)
+}
+
+// takeHeld spends one of the address's allowance in a count of heldCaps.
+func (s *Service) takeHeld(count, email string) (time.Duration, bool) {
+	return s.heldCaps.TakeAll(ratelimit.Cost{Key: count + addressKey(email), Limit: mailCapPerAddress})
+}
+
+// resetSlot holds the reset messages of a mailbox to its hour's allowance,
+// however it was asked for (by the address or a username). The count is its
+// own, which no other request meets: moving a count that a typed address is
+// charged to would tell which username an address belongs to.
+func (s *Service) resetSlot(email string) bool {
+	_, ok := s.takeHeld("reset:", email)
+	return ok
+}
+
+// ownSlot is the allowance of a message to an address a signed-in person has
+// not proved, asked for by that person: theirs for the address, theirs for all
+// addresses, and their caller's address. Over one of those ok is false, with
+// the wait. send is false when the address has had its hour's messages from
+// everybody who typed it: that is said to nobody, as it would tell what others
+// did (a reset of an account by its username would move it, and so name the
+// address as the account's).
+func (s *Service) ownSlot(userID, email, ip string) (wait time.Duration, send, ok bool) {
+	key := addressKey(email)
+	if wait, ok = s.mailCaps.TakeAll(
+		ratelimit.Cost{Key: "own:" + userID + " " + key, Limit: mailCapPerAddress},
+		ratelimit.Cost{Key: "own:" + userID, Limit: mailCapPerAccount},
+		ratelimit.Cost{Key: "by:" + ip, Limit: mailCapPerCaller},
+	); !ok {
+		return wait, false, false
+	}
+	_, send = s.mailCaps.TakeAll(ratelimit.Cost{Key: "own-to:" + key, Limit: mailCapOwnTo})
+	return 0, send, true
+}
+
+// addressKey is the key an address is counted by.
+func addressKey(email string) string {
+	if key, ok := store.EmailKey(email); ok {
+		return key
+	}
+	return email
 }
 
 // UseUsage gives the service the meter that counts the mail of each tenant.
@@ -351,7 +445,9 @@ func (s *Service) UseUsage(m *usage.Meter) { s.meter.Store(m) }
 // mail.useSite says and whatever sender the tenant has: the site is the identity
 // provider, and a tenant's own server must never see what lets anyone in.
 // Only ordinary mail (a notice, an invitation into the tenant that sends it)
-// may go by a tenant's own sender; mail.useSite governs only that. unheld: not
+// may go by a tenant's own sender, and not all of it does (bySite); mail.useSite
+// governs only that. Security mail also has the last places of the site's queue
+// and is not held to a tenant's share of it (mail.Service.EnqueueVia). unheld: not
 // held to rate.mailPerDay (counted all the same), so that anonymous requests
 // cannot use up a tenant's allowance and lock its people out of their passwords.
 // durable: the message is kept in the state database (mail_outbox) while it
@@ -364,7 +460,7 @@ func (s *Service) UseUsage(m *usage.Meter) { s.meter.Store(m) }
 type mailClass struct{ security, unheld, durable bool }
 
 var mailKinds = map[string]mailClass{
-	mail.KindVerify: {true, true, false}, mail.KindEmailClaim: {true, true, false}, mail.KindEmailClaimPrimary: {true, true, false}, mail.KindReset: {true, true, false}, mail.KindResetSSO: {true, true, false},
+	mail.KindVerify: {true, true, false}, mail.KindEmailClaim: {true, true, false}, mail.KindEmailClaimPrimary: {true, true, false}, mail.KindEmailHeld: {true, true, false}, mail.KindReset: {true, true, false}, mail.KindResetSSO: {true, true, false},
 	mail.KindRegister: {true, true, false}, mail.KindRegisterDup: {true, true, false}, mail.KindRegisterOrg: {true, true, false}, mail.KindRegisterOrgRefused: {true, true, false},
 	mail.KindRegisterJoin: {true, true, false}, mail.KindRegisterJoinRequest: {true, true, false},
 	// The administrator's welcome carries the link that sets the password: memory-only. The answers to a
@@ -380,6 +476,8 @@ var mailKinds = map[string]mailClass{
 	// code is never held back (it is the person's own request, and it is a code: memory-only); the notice is
 	// held to the allowance, as the address notices are.
 	mail.KindReverifyCode: {true, true, false}, mail.KindAccountNotice: {true, false, true},
+	// The notice of a sign-in on a new device: kept, and never held back. An account has its own allowance (newdevice.go).
+	mail.KindNewDevice: {true, true, true},
 	// The codes that sign a person in or let them sign up: security mail, never held back, memory-only.
 	mail.KindSignInCode: {true, true, false}, mail.KindSignUpCode: {true, true, false},
 	// The alert to the server's administrators that its storage is nearly full: the site's own sender, never held.
@@ -395,9 +493,14 @@ var mailKinds = map[string]mailClass{
 	// (never held back). Neither has a token.
 	mail.KindReportReceived: {false, false, true}, mail.KindModerationNotice: {true, false, true},
 	mail.KindEmailChanged: {true, false, true}, mail.KindEmailAdded: {true, false, true}, mail.KindEmailRemoved: {true, false, true}, mail.KindEmailPrimary: {true, false, true},
-	// An invitation (its link makes a new account: an address any account holds
-	// cannot be invited) and a test.
+	// An address invited to a space or a page: ordinary mail (anybody can cause many, so it has no claim to the
+	// places of the queue kept for security mail) that goes by the site's sender all the same (bySite), held to the
+	// tenant's allowance, and kept: its links are plain addresses and the one that stops such mail, which opens nothing.
+	mail.KindSpaceInvite: {false, false, true}, mail.KindPageInvite: {false, false, true},
+	// An invitation into an organisation and a test. A link that goes by the organisation's own sender proves
+	// nothing: it asks for a code (mailInvite), which is security mail, never held back, memory-only.
 	mail.KindInvite: {}, mail.KindTest: {},
+	mail.KindInviteCode: {true, true, false},
 }
 
 // securityMail says whether a kind is security mail (mailKinds). A kind nobody
@@ -407,6 +510,15 @@ func securityMail(kind string) bool {
 	return c.security || !ok
 }
 
+// bySite says whether a kind goes by the site's sender whatever the tenant has:
+// security mail, and the invitation of an address to a space or a page (an
+// organisation's own server must not see whom its members invite, nor which of
+// the messages were not sent). It is about the sender only: such an invitation
+// waits in the queue as ordinary mail.
+func bySite(kind string) bool {
+	return securityMail(kind) || kind == mail.KindSpaceInvite || kind == mail.KindPageInvite
+}
+
 // urgencyOf is the lane of the mail queue a kind goes in, so that what a person
 // waits for never stands behind notices. Now: the codes and links somebody has just
 // asked for, and the notices that an account was changed or entered. Soon: an
@@ -414,14 +526,14 @@ func securityMail(kind string) bool {
 // once). Every other notice is ordinary.
 func urgencyOf(kind string) mail.Urgency {
 	switch kind {
-	case mail.KindSignInCode, mail.KindSignUpCode, mail.KindReverifyCode,
-		mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindReset, mail.KindResetSSO,
+	case mail.KindSignInCode, mail.KindSignUpCode, mail.KindInviteCode, mail.KindReverifyCode,
+		mail.KindVerify, mail.KindEmailClaim, mail.KindEmailClaimPrimary, mail.KindEmailHeld, mail.KindReset, mail.KindResetSSO,
 		mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin, mail.KindRegisterJoinRequest,
 		mail.KindAccountNotice, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary,
 		mail.KindEmergencySignin, mail.KindEmergencyUnready, mail.KindEmergencyAction,
 		mail.KindAccountDeletionScheduled, mail.KindAccountDeletionCanceled, mail.KindAccountDeletionBlocked, mail.KindAccountDeleted:
 		return mail.UrgencyNow
-	case mail.KindInvite:
+	case mail.KindInvite, mail.KindSpaceInvite, mail.KindPageInvite:
 		return mail.UrgencySoon
 	}
 	if securityMail(kind) {
@@ -483,16 +595,9 @@ func (s *Service) chargeMail(tenant string) {
 	}
 }
 
-// enqueueFor queues a message for a tenant's account of the day: every message of
-// the site's mailer goes through here, so that it is counted and held to the
-// tenant's limit whichever flow sends it.
-func (s *Service) enqueueFor(tenant, kind string, msg mail.Message) error {
-	return s.enqueueAs(tenant, tenant, kind, msg)
-}
-
-// enqueueAs is enqueueFor for a message of one tenant's sender charged to
-// another's day ("" is none). Security mail (mailKinds) always goes by the site's
-// sender. Ordinary mail goes by the tenant's own sender when it has one in force;
+// enqueueAs queues a message of one tenant's sender charged to a tenant's day (""
+// is none), the same one or another. A kind of the site's (bySite) always goes by its
+// sender. Any other goes by the tenant's own sender when it has one in force;
 // else by the site's, when mail.useSite is in effect for it; else it is not sent
 // (mail.ErrNotEnabled), and that is recorded at most once a day (mail_not_sent)
 // without counting anything. The choice depends on the kind and the tenant,
@@ -506,7 +611,7 @@ func (s *Service) enqueueAs(sender, charged, kind string, msg mail.Message) erro
 func (s *Service) enqueueAsWith(sender, charged, kind string, msg mail.Message, also func(q store.Q) error) error {
 	var route string
 	var ok bool
-	if securityMail(kind) {
+	if bySite(kind) {
 		// The site's, whatever the tenant has or mail.useSite says.
 		ok = s.MailEnabled()
 	} else if route, ok = s.mailRoute(context.Background(), sender); !ok && sender != "" {
@@ -515,6 +620,14 @@ func (s *Service) enqueueAsWith(sender, charged, kind string, msg mail.Message, 
 	if !ok {
 		return mail.ErrNotEnabled
 	}
+	return s.enqueueBy(route, sender, charged, kind, msg, also)
+}
+
+// enqueueBy is enqueueAsWith for a caller that chose the route itself
+// (mailRoute): the message goes by that sender or not at all. Every message goes
+// through here, so that it is counted and held to the limit of the tenant it is
+// charged to, whichever flow sends it.
+func (s *Service) enqueueBy(route, sender, charged, kind string, msg mail.Message, also func(q store.Q) error) error {
 	viaSite := route == ""
 	release, err := s.reserveMail(charged, kind, viaSite)
 	if err != nil {
@@ -540,7 +653,7 @@ func (s *Service) OverLimit(tenant, key string, limit int64) {
 }
 
 // sendMail renders a message and queues it, for a tenant ("" for none): the
-// tenant's mail is held to rate.mailPerDay and counted (see enqueueFor).
+// tenant's mail is held to rate.mailPerDay and counted (see enqueueBy).
 func (s *Service) sendMail(tenant, kind, lang, to string, v mail.Vars) error {
 	return s.sendMailWith(tenant, kind, lang, to, v, nil)
 }

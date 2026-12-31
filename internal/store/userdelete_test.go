@@ -19,7 +19,7 @@ func TestAMemberIsNeverADisabledOrDeletedPerson(t *testing.T) {
 		for _, id := range []string{"OWNER", "OFF", "GONE"} {
 			mkUser(t, st, id, id, "member")
 		}
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S000000001", "Team", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S000000001", "Team", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, st.Q(), "S000000001", "OWNER", "owner", now); err != nil {
@@ -47,7 +47,7 @@ func TestADeletedPersonIsNotAnotherOwner(t *testing.T) {
 		now := time.Now()
 		mkUser(t, st, "LIVE", "live", "member")
 		mkUser(t, st, "GONE", "gone", "member")
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S000000001", "Team", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S000000001", "Team", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		for _, id := range []string{"LIVE", "GONE"} {
@@ -68,6 +68,45 @@ func TestADeletedPersonIsNotAnotherOwner(t *testing.T) {
 	})
 }
 
+// Leaving a space ahead of a deletion hides what was sent to the person's address
+// while they were in it, as being removed does; an account that comes back is not
+// offered the space again. The row stays for who invited.
+func TestLeavingASpaceHidesItsInvitations(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Now()
+		mkUser(t, st, "OWN", "own", "member")
+		mkUser(t, st, "ANN", "ann", "member")
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		must(store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S000000001", "Team", "", "", store.AttachmentsGit, now))
+		must(store.AddMember(ctx, st.Q(), "S000000001", "OWN", "owner", now))
+		must(store.AddMember(ctx, st.Q(), "S000000001", "ANN", "viewer", now))
+		if _, err := store.AddEmail(ctx, st.Q(), "ANN", "ann@example.test", true, "", false, now); err != nil {
+			t.Fatal(err)
+		}
+		must(st.Tx(ctx, func(q store.Q) error {
+			_, err := store.InviteAddresses(ctx, q, []store.ShareInvite{{ID: "I1", Email: "ann@example.test", EmailKey: "ann@example.test", Edit: true, By: "OWN",
+				Created: now.UnixMilli(), Expires: now.Add(store.InviteLifetime).UnixMilli()}}, "S000000001", now)
+			return err
+		}))
+		must(st.Tx(ctx, func(q store.Q) error {
+			_, _, err := store.LeaveSpace(ctx, q, "S000000001", "ANN")
+			return err
+		}))
+		if i, err := store.SpaceInviteFor(ctx, st.Q(), "S000000001", "ANN", now); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("offered again: %+v %v", i, err)
+		}
+		if l, err := store.ListAddressInvites(ctx, st.Q(), "S000000001", now); err != nil || len(l) != 1 {
+			t.Errorf("listed: %+v %v", l, err)
+		}
+	})
+}
+
 // The record of a deletion under way is dropped when the person is enabled
 // again, and a deletion of a person who is not disabled starts afresh: a later
 // deletion never takes an old attempt's "was disabled".
@@ -81,13 +120,13 @@ func TestAStaleDeletionRecordIsNotReused(t *testing.T) {
 		if err := store.SetDisabled(ctx, q, "OLIVE", true); err != nil {
 			t.Fatal(err)
 		}
-		if _, began, err := store.BeginUserDeletion(ctx, q, "OLIVE", true); err != nil || !began {
+		if _, began, err := store.BeginUserDeletion(ctx, q, "OLIVE", true, ""); err != nil || !began {
 			t.Fatalf("%v %v", began, err)
 		}
 		if err := store.SetDisabled(ctx, q, "OLIVE", false); err != nil {
 			t.Fatal(err)
 		}
-		p, began, err := store.BeginUserDeletion(ctx, q, "OLIVE", false)
+		p, began, err := store.BeginUserDeletion(ctx, q, "OLIVE", false, "")
 		if err != nil || !began || p.WasDisabled {
 			t.Fatalf("after enabling: %+v %v %v", p, began, err)
 		}
@@ -97,7 +136,7 @@ func TestAStaleDeletionRecordIsNotReused(t *testing.T) {
 		if _, err := q.Exec(ctx, `UPDATE users SET delete_pending = '{"wasDisabled":true}', disabled = 0 WHERE id = 'OLIVE'`); err != nil {
 			t.Fatal(err)
 		}
-		p, began, err = store.BeginUserDeletion(ctx, q, "OLIVE", false)
+		p, began, err = store.BeginUserDeletion(ctx, q, "OLIVE", false, "")
 		if err != nil || !began || p.WasDisabled {
 			t.Fatalf("enabled with a record: %+v %v %v", p, began, err)
 		}
@@ -110,7 +149,7 @@ func TestAStaleDeletionRecordIsNotReused(t *testing.T) {
 		if err := store.NoteUserDeletion(ctx, q, "OLIVE", &store.UserTransfer{Space: "S1", Name: "Team", To: "X"}, nil); err != nil {
 			t.Fatal(err)
 		}
-		p, began, err = store.BeginUserDeletion(ctx, q, "OLIVE", true)
+		p, began, err = store.BeginUserDeletion(ctx, q, "OLIVE", true, "")
 		if err != nil || began || p.WasDisabled || len(p.Transfers) != 1 {
 			t.Fatalf("under way: %+v %v %v", p, began, err)
 		}
@@ -146,7 +185,7 @@ func TestTheDeletionPlanNamesAnAttachmentRepositoryOnThePersonsConnection(t *tes
 		mkUser(t, st, "EDDIE", "eddie", "member")
 		mkGitHubRow(t, st, now)
 		for _, sid := range []string{"S00000000C", "S00000000A"} {
-			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, sid, sid, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, sid, sid, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.AddMember(ctx, st.Q(), sid, "OLIVE", "owner", now); err != nil {

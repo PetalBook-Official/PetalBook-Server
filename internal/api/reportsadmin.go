@@ -281,7 +281,9 @@ type reportEntryResp struct {
 	User     *store.ReportName `json:"user"`
 	Category string            `json:"category"`
 	Text     string            `json:"text"`
-	Created  string            `json:"created"`
+	// Filter: the word filter's entry, of nobody; the text is the words, one a line.
+	Filter  bool   `json:"filter"`
+	Created string `json:"created"`
 }
 
 type reportFileResp struct {
@@ -383,7 +385,7 @@ func (s *server) reportDetail(c *call, v store.ReportViewer, r *store.Report) (*
 		return nil, err
 	}
 	for _, e := range entries {
-		er := reportEntryResp{Category: e.Category, Text: e.Text, Created: msTime(e.Created)}
+		er := reportEntryResp{Category: e.Category, Text: e.Text, Filter: e.Filter, Created: msTime(e.Created)}
 		if p, ok := people[e.UserID]; ok {
 			er.User = &p
 		}
@@ -610,7 +612,12 @@ func (s *server) addNotices(ctx context.Context, q store.Q, n *reportNotices, r 
 
 // contactFor is the address a notice names for objections.
 func (s *server) contactFor(ctx context.Context, tenant string) string {
-	e, err := s.settings.Get(ctx, tenant, settings.LegalContact)
+	return s.textFor(ctx, tenant, settings.LegalContact)
+}
+
+// textFor is a text setting in effect for a tenant, "" for none or when it cannot be read.
+func (s *server) textFor(ctx context.Context, tenant, key string) string {
+	e, err := s.settings.Get(ctx, tenant, key)
 	if err != nil {
 		return ""
 	}

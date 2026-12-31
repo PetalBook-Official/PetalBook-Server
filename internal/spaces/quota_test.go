@@ -395,7 +395,7 @@ func TestTheSweeperMayNotWriteIntoAReadOnlySpace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := m.MayWrite(ctx, owner.ID, info.ID); err != nil || !ok {
+		if ok, err := m.MayWrite(ctx, owner.ID, info.ID, ""); err != nil || !ok {
 			t.Fatalf("%v %v", ok, err)
 		}
 		var over *ReadOnly
@@ -406,11 +406,11 @@ func TestTheSweeperMayNotWriteIntoAReadOnlySpace(t *testing.T) {
 			return nil
 		}})
 		over = &ReadOnly{Quota: "bytes", Scope: "person", Limit: 1, Used: 2}
-		if ok, err := m.MayWrite(ctx, owner.ID, info.ID); err != nil || ok {
+		if ok, err := m.MayWrite(ctx, owner.ID, info.ID, ""); err != nil || ok {
 			t.Fatalf("a read only space is written into by the sweeper: %v %v", ok, err)
 		}
 		over = nil
-		if ok, err := m.MayWrite(ctx, owner.ID, info.ID); err != nil || !ok {
+		if ok, err := m.MayWrite(ctx, owner.ID, info.ID, ""); err != nil || !ok {
 			t.Fatalf("%v %v", ok, err)
 		}
 	})

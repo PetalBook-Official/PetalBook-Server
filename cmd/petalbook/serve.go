@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -28,16 +29,23 @@ import (
 	"petalbook.app/core/engine/index"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
+	"petalbook.app/server/internal/apphost"
+	"petalbook.app/server/internal/appui"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/avatar"
+	"petalbook.app/server/internal/backup"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/domains"
 	"petalbook.app/server/internal/forge"
 	"petalbook.app/server/internal/github"
 	"petalbook.app/server/internal/githubapp"
 	"petalbook.app/server/internal/hostname"
+	"petalbook.app/server/internal/ipplaces"
 	"petalbook.app/server/internal/oauth"
+	"petalbook.app/server/internal/push"
+	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secret"
+	"petalbook.app/server/internal/secrets"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
@@ -54,10 +62,24 @@ type serveConfig struct {
 	// profile is --profile: the site values to seed when the database is empty.
 	profile   string
 	publicURL string
+	// upgradeCopy is --upgrade-copy, whether a copy of the database is kept before it is
+	// upgraded; upgradeCopies is where (openStore).
+	upgradeCopy   bool
+	upgradeCopies string
+	// schema is that of a later build (tests).
+	schema *store.Schema
+	// web is the web app to serve in place of the one built in (tests).
+	web fs.FS
 	// publishURL is --publish-url: the address that serves public pages alone.
 	publishURL string
+	// interfaceDir is --interface-dir, the folder of the interface updates for
+	// the apps; interfaceKey and interfaceReserve are the public keys of the lists.
+	interfaceDir, interfaceKey, interfaceReserve string
 	// tenantHostBase is --tenant-host-base: {slug}.<base> serves each organisation.
-	tenantHostBase                             string
+	tenantHostBase string
+	// appleApp and androidApps are --apple-app-id and --android-app.
+	appleApp                                   string
+	androidApps                                []string
 	trustedProxies                             []string
 	commitIdle, commitMax, draftIdle, draftMax time.Duration
 	// maxSpaces is how many spaces one user may own (0: no limit); spaceIdle
@@ -152,7 +174,13 @@ DATA/secret.key (made on first use) or in PETALBOOK_SECRET_KEY, and are passed t
 git through its environment, never on a command line or in a log.
 
 --database is a SQLite file path or a postgres:// URL; as it may contain a
-password, prefer PETALBOOK_DATABASE and note that the URL is never logged.`,
+password, prefer PETALBOOK_DATABASE and note that the URL is never logged.
+
+A new version upgrades the state database of an earlier one before it serves:
+wholly or not at all, whatever stops it. It first keeps a copy, for going back, in
+DIR/before-upgrade (single-user mode: in the state directory), and does not start
+when the disk has no room for that; --upgrade-copy=false makes none. A database of
+a newer version is refused and left as it is.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c.nameSet = cmd.Flags().Changed("name")
@@ -172,10 +200,16 @@ password, prefer PETALBOOK_DATABASE and note that the URL is never logged.`,
 	f.StringVar(&c.data, "data", "", "accounts mode: data directory (created if missing)")
 	f.StringVar(&c.listen, "listen", "127.0.0.1:8080", "address to listen on")
 	f.StringVar(&c.database, "database", "", "state database: a SQLite file path or a postgres:// URL (default: DATA/petalbook.db, or state.db in the state directory)")
+	f.BoolVar(&c.upgradeCopy, "upgrade-copy", true, "keep a copy of the state database, for 7 days, before a new version upgrades it; without it, have a backup of your own")
 	f.StringVar(&c.profile, "profile", "", "accounts mode: site defaults to seed on the first start, when the database is empty ("+strings.Join(settings.ProfileNames(), " or ")+"); later starts ignore the same profile and refuse a different one")
 	f.StringVar(&c.publicURL, "public-url", "", "accounts mode: the address people use, e.g. https://notes.example.com (decides whether cookies are Secure, and is accepted as the server's own origin; required for providers)")
 	f.StringVar(&c.publishURL, "publish-url", "", "accounts mode: serve public pages only on this host, e.g. https://pub.example.com (the app's host then sends /p/ there, and the app's cookies never go with a public page; needs --public-url)")
 	f.StringVar(&c.tenantHostBase, "tenant-host-base", "", "accounts mode: serve every organisation also at {slug}.<this host>, e.g. notes.example.com (a wildcard DNS name and certificate the operator provides; needs --public-url); an organisation's administrators may add hosts of their own, which a reverse proxy asks GET /api/tls/allowed?domain= about")
+	f.StringVar(&c.appleApp, "apple-app-id", "", "accounts mode: the PetalBook app for iPhone and iPad that belongs to this server, as TEAMID.bundle.id (without it that app cannot sign in with a provider or a passkey here; needs an https --public-url)")
+	f.StringArrayVar(&c.androidApps, "android-app", nil, "accounts mode: the PetalBook app for Android that belongs to this server, as package:sha256[,sha256] with the fingerprints of its signing certificates (repeatable; without it that app cannot sign in with a provider or a passkey here; needs an https --public-url)")
+	f.StringVar(&c.interfaceDir, "interface-dir", "", "accounts mode: the folder of the signed interface updates for the apps, <platform>.list and <platform>/<version>.zip as Core's scripts/interface makes them; served at /app/ui/ (without it no updates are offered; needs --interface-key)")
+	f.StringVar(&c.interfaceKey, "interface-key", "", "accounts mode: the public key in use for the lists in --interface-dir, 64 hex digits (never the private key: the server does not need it)")
+	f.StringVar(&c.interfaceReserve, "interface-reserve-key", "", "accounts mode: the public key in reserve for the lists in --interface-dir, 64 hex digits; once a list signed with it was offered, lists of --interface-key are refused")
 	f.StringSliceVar(&c.trustedProxies, "trusted-proxy", nil, "address or CIDR of a reverse proxy whose X-Forwarded-For is believed when limiting sign-in attempts (repeatable, or comma-separated)")
 	f.StringVar(&c.name, "name", space.DefaultName, "single-user mode: display name; used when the space is created, otherwise space.yml decides unless this is given")
 	f.StringVar(&c.stateDir, "state-dir", "", "single-user mode: where the index and state database are kept (default: <space>/.git/petalbook-state)")
@@ -225,6 +259,8 @@ type checked struct {
 	publishURL string
 	// tenantHostBase is --tenant-host-base, normalised (host[:port]); "" if none.
 	tenantHostBase string
+	apps           apphost.Apps
+	interfaceKeys  appui.Keys
 	proxies        []netip.Prefix
 	accounts       bool
 }
@@ -302,12 +338,32 @@ func (c serveConfig) check() (*checked, error) {
 		if c.publicURL != "" || len(c.trustedProxies) > 0 || c.publishURL != "" || c.tenantHostBase != "" {
 			return nil, errors.New("--public-url, --publish-url, --tenant-host-base and --trusted-proxy are for accounts mode (--data)")
 		}
+		if c.interfaceDir != "" || c.interfaceKey != "" || c.interfaceReserve != "" {
+			return nil, errors.New("--interface-dir, --interface-key and --interface-reserve-key are for accounts mode (--data)")
+		}
+		if c.appleApp != "" || len(c.androidApps) > 0 {
+			return nil, errors.New("--apple-app-id and --android-app are for accounts mode (--data)")
+		}
 		return &out, nil
+	}
+	if (c.interfaceDir == "") != (c.interfaceKey == "") || c.interfaceDir == "" && c.interfaceReserve != "" {
+		return nil, errors.New("--interface-dir and --interface-key go together; --interface-reserve-key needs both")
+	}
+	if c.interfaceDir != "" {
+		if out.interfaceKeys, err = appui.ParseKeys(c.interfaceKey, c.interfaceReserve); err != nil {
+			return nil, fmt.Errorf("--interface-key and --interface-reserve-key: %w", err)
+		}
 	}
 	if c.publicURL != "" {
 		if out.publicURL, err = parsePublicURL(c.publicURL); err != nil {
 			return nil, err
 		}
+	}
+	if out.apps, err = apphost.Parse(c.appleApp, c.androidApps); err != nil {
+		return nil, err
+	}
+	if (c.appleApp != "" || len(c.androidApps) > 0) && !strings.HasPrefix(out.publicURL, "https://") {
+		return nil, errors.New("--apple-app-id and --android-app need an https --public-url: phones tie an app to no other")
 	}
 	if c.publishURL != "" {
 		if out.publishURL, err = parsePublicURL(c.publishURL); err != nil {
@@ -369,6 +425,52 @@ func parsePublicURL(raw string) (string, error) {
 	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), nil
 }
 
+// hasPublicHost says the public URL is one of another host than this machine:
+// only such a server fetches the address database by itself, so that a server
+// started for tests or development reaches nothing.
+func hasPublicHost(publicURL string) bool {
+	u, err := url.Parse(publicURL)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return !ip.Unmap().IsLoopback() && !ip.IsUnspecified()
+	}
+	return host != "localhost" && !strings.HasSuffix(host, ".localhost")
+}
+
+// openStore opens the state database for a server, which holds the lock of its
+// directory: this is where a database of an earlier version is upgraded. copies is where
+// a copy of it as it was is kept.
+func (c *serveConfig) openStore(ctx context.Context, target, copies string) (*store.Store, error) {
+	c.upgradeCopies = copies
+	o := store.UpgradeOptions{Free: api.DiskFree, Logger: c.logger}
+	if c.upgradeCopy {
+		o.CopyDir = copies
+	}
+	schema := c.schema
+	if schema == nil {
+		schema = store.ThisSchema()
+	}
+	return schema.Open(ctx, target, &o)
+}
+
+// removeOldCopies removes the copies of the database from before an upgrade when their
+// time is over, now and every day.
+func (c *serveConfig) removeOldCopies(ctx context.Context) {
+	for {
+		if err := store.RemoveOldCopies(c.upgradeCopies, time.Now()); err != nil && c.logger != nil {
+			c.logger.Warn("an old copy of the database from before an upgrade could not be removed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(24 * time.Hour):
+		}
+	}
+}
+
 // runServe runs until ctx is cancelled, then stops accepting requests, waits
 // for those in flight, stops the draft sweeper, and flushes the committers so
 // nothing is left uncommitted. Drafts that are not yet applied stay in the
@@ -382,6 +484,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	if err != nil {
 		return err
 	}
+	ratelimit.ForgetIdle()
 	if c.maxRebuilds > 0 {
 		index.SetBigSyncLimit(c.maxRebuilds)
 	}
@@ -397,6 +500,12 @@ func runServe(ctx context.Context, c serveConfig) error {
 		}
 		if releaseLock, err = datalock.Acquire(ctx, c.data, c.lockWait, log); err != nil {
 			return err
+		}
+		// A restore that did not finish (its database is not loaded, or not whole).
+		if _, err := os.Stat(filepath.Join(c.data, backup.RestoringMarker)); err == nil {
+			releaseLock()
+			releaseLock = nil
+			return fmt.Errorf("%s holds a restore that did not finish (the file %s is there): restore again into a new directory and an empty database", c.data, backup.RestoringMarker)
 		}
 	} else {
 		dir, err := datalock.SpaceDir(c.space)
@@ -477,7 +586,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		if target == "" {
 			target = filepath.Join(c.data, "petalbook.db")
 		}
-		if st, err = store.Open(ctx, target); err != nil {
+		if st, err = c.openStore(ctx, target, filepath.Join(c.data, backup.UpgradeCopies)); err != nil {
 			return err
 		}
 		// Before anything writes a site value: the database must still be empty.
@@ -536,7 +645,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		fgs.SetHostAllowed(mgr.HostAllowed)
 		ghm.SetHostAllowed(mgr.HostAllowed)
 		conns.OnChange(func(_, userID string) { mgr.ConnectionFixed(userID) })
-		if svc, err = auth.New(ctx, auth.Config{Store: st, Spaces: mgr, PublicURL: cfg.publicURL, URLFor: hosts.URLFor, ServesHost: hosts.Serves, TrustedProxies: cfg.proxies,
+		if svc, err = auth.New(ctx, auth.Config{Store: st, Spaces: mgr, PublicURL: cfg.publicURL, PasskeyOrigins: cfg.apps.PasskeyOrigins(), AppleAppID: cfg.apps.AppleAppID(), URLFor: hosts.URLFor, ServesHost: hosts.Serves, TrustedProxies: cfg.proxies,
 			HTTPClient: c.oidcHTTPClient, RemoteUnsafe: c.remoteUnsafe, Password: passwordParams, Logger: log, OrgDomains: dom.OfTenant, ManagedDomain: dom.Managed,
 			RouteDomain: dom.Route, RoutedProviders: dom.RoutedProviders, JoinDomain: dom.Join, JoiningTenants: dom.JoiningTenants}); err != nil {
 			return err
@@ -563,7 +672,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		if target == "" {
 			target = filepath.Join(sp.StateDir(), "state.db")
 		}
-		if st, err = store.Open(ctx, target); err != nil {
+		if st, err = c.openStore(ctx, target, filepath.Join(sp.StateDir(), backup.UpgradeCopies)); err != nil {
 			return err
 		}
 		if mgr, err = spaces.NewSingle(ctx, st, sp, log); err != nil {
@@ -588,7 +697,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	// people use: it is the issuer of its tokens.
 	var oauthSvc *oauth.Service
 	if cfg.accounts && cfg.publicURL != "" {
-		if oauthSvc, err = oauth.New(ctx, oauth.Config{Store: st, Secrets: mgr.Secrets(), Users: svc, Gates: svc, Machine: tokenSvc, Issuer: cfg.publicURL,
+		if oauthSvc, err = oauth.New(ctx, oauth.Config{Store: st, Secrets: mgr.Secrets(), Users: svc, Gates: svc, Apps: svc, Machine: tokenSvc, Issuer: cfg.publicURL,
 			ClientIP: svc.ClientAddr, Logger: log}); err != nil {
 			return fmt.Errorf("the authorization server: %w", err)
 		}
@@ -598,14 +707,43 @@ func runServe(ctx context.Context, c serveConfig) error {
 		todoSched = todos.New(todos.Config{Store: st, Spaces: mgr, Mail: todos.FromAuth(svc), Critical: mgr.Critical, Log: log})
 		mgr.SetTodosWake(func() { todoSched.Wake(time.Time{}) })
 	}
-	handler := api.New(api.Options{Todos: todoSched, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
+	// Notices to closed apps and browsers.
+	var pusher *push.Service
+	if cfg.accounts && svc != nil {
+		subject := "mailto:admin@localhost"
+		if strings.HasPrefix(cfg.publicURL, "https://") {
+			subject = cfg.publicURL
+		}
+		pusher = push.New(push.Config{Store: st, Box: mgr.Secrets(), People: svc, Spaces: mgr, Subject: subject, Log: log})
+	}
+	// The places of addresses: a database in the data directory, fetched in the
+	// background. Without it the server serves, only without places.
+	var places *ipplaces.Service
+	if cfg.accounts {
+		dir := filepath.Join(c.data, "ip-places")
+		if places, err = ipplaces.New(ipplaces.Options{Dir: dir, Settings: settings.Of(st), Secrets: secrets.Of(st, mgr.Secrets()), Query: st.Q(),
+			Automatic: hasPublicHost(cfg.publicURL), Unsafe: c.remoteUnsafe, Free: func() (uint64, bool) { return api.DiskFree(dir) }, Logger: log}); err != nil {
+			log.Warn("no places of addresses: their database cannot be kept", "error", err)
+			places = nil
+		}
+	}
+	handler := api.New(api.Options{Places: places, RemoteUnsafe: c.remoteUnsafe, Todos: todoSched, Push: pusher, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, Apps: cfg.apps, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
 		RestrictHost: loopback, AllowOrigins: cfg.origins, Logger: log, Domains: dom, Avatars: avatar.NewFetcher(c.remoteUnsafe)})
 	var webOpts []webui.Option
 	if svc != nil {
 		// The page's policy lets the widget of every captcha provider in force load (the site's and the organisations').
 		webOpts = append(webOpts, webui.WithCaptcha(func(r *http.Request) []string { return svc.CaptchaProviders(r.Context()) }))
+		// What the sign-in page needs is in the page: there in the first frame of a first visit.
+		webOpts = append(webOpts, webui.WithPublicData(handler.PageData))
 	}
-	webApp := webui.New(webFS(log), webOpts...)
+	web := c.web
+	if web == nil {
+		web = webFS(log)
+	}
+	webApp := webui.New(web, webOpts...)
+	// Before the server answers: the files fit the list, or nothing is offered.
+	interfaces := appui.New(appui.Options{Dir: c.interfaceDir, Keys: cfg.interfaceKeys, Store: st, ClientAddr: handler.ClientAddr, Log: log})
+	interfaces.Check(ctx)
 	// Requests still running when the shutdown's grace ends are cancelled,
 	// and the git commands they run (a clone, a push) with them. The cause tells them from those the client
 	// gave up (the log's lines).
@@ -614,7 +752,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	srv := &http.Server{
 		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		// /api/, /mcp and the endpoints of the authorization server are the API's.
-		Handler:           withPublicPages(handler, localapi.WithWebApp(handler, webApp, api.HandlesPath)),
+		Handler:           withPublicPages(handler, localapi.WithWebApp(interfaces, localapi.WithWebApp(handler, webApp, api.HandlesPath), appui.Handles)),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      5 * time.Minute, // a reindex of a large space is slow
@@ -645,6 +783,12 @@ func runServe(ctx context.Context, c serveConfig) error {
 			return err
 		}
 	}
+	// A restored site that no administrator has let go (petalbook backup release).
+	hold, held := st.Held()
+	if held {
+		log.Warn("this is a restored site: mail that waited, reminders, publishing, moves and syncs wait; see what waits with 'petalbook backup held' and let it go with 'petalbook backup release'",
+			"backup", hold.Backup.Format(time.RFC3339), "restored", hold.Since.Format(time.RFC3339))
+	}
 	// Background work stops with this context, before the spaces are closed.
 	bg, stopBg := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -652,28 +796,56 @@ func runServe(ctx context.Context, c serveConfig) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); f(bg) }()
 	}
-	run(drf.Run)
+	// What the server does outward by itself, once nothing is held.
+	runReleased := func(f func(context.Context)) {
+		run(func(ctx context.Context) {
+			if st.WaitReleased(ctx) {
+				f(ctx)
+			}
+		})
+	}
+	if held {
+		run(st.WatchHold)
+		runReleased(func(ctx context.Context) {
+			log.Info("the restored site was let go")
+			if svc == nil {
+				return
+			}
+			if err := svc.ReleaseMail(ctx, hold.Since); err != nil {
+				log.Error("could not queue the notices that waited in the backup", "error", err)
+			}
+		})
+	}
+	runReleased(drf.Run) // the drafts of a backup are all due: they would be saved, and pushed, over what came after them
 	run(tokenSvc.Run)
+	run(c.removeOldCopies)
 	if oauthSvc != nil {
 		run(oauthSvc.Run)
 	}
 	if cfg.accounts {
 		run(mgr.Run)
 		run(mgr.RunPull)
-		run(linkTokens.Run)
-		run(dom.Run)
-		run(hosts.Run)
+		runReleased(linkTokens.Run) // a renewal ends the tokens another server on the same data holds
+		runReleased(dom.Run)        // until the names point at this machine again, a check would find them lost
+		if places != nil {
+			run(places.Run)
+		}
+		runReleased(hosts.Run)
+		run(interfaces.Run)
 		run(fgs.RunReload)
 		run(ghm.RunReload)
 		if mgr.PushEnabled() {
-			run(func(ctx context.Context) { ghm.RunEvents(ctx, 0) })
+			runReleased(func(ctx context.Context) { ghm.RunEvents(ctx, 0) })
 		}
 	}
 	if svc != nil {
 		run(svc.Run)
 		run(svc.WarmProviders)
 		if todoSched != nil {
-			run(todoSched.Run)
+			runReleased(todoSched.Run)
+		}
+		if pusher != nil {
+			runReleased(pusher.Run)
 		}
 	}
 
@@ -701,6 +873,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	// The API's own background work (bulk jobs) ends before what it works on is
 	// closed: a job cut off here reads as interrupted.
 	handler.Close()
+	places.Close()
 	// Requests are done; commit what is pending before exiting.
 	closeErr := func(what string, err error) {
 		if err != nil {
@@ -782,6 +955,10 @@ func withPublicPages(h *api.Handler, rest http.Handler) http.Handler {
 		}
 		if h.ServesPublic(r) {
 			h.ServeHTTP(w, r)
+			return
+		}
+		// The address of a link to a page: the web app, with headers of its own.
+		if h.LinkPage(w, r) {
 			return
 		}
 		rest.ServeHTTP(w, r)

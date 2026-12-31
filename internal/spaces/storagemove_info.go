@@ -11,22 +11,32 @@ import (
 // when they hold the owner role itself, whether directly or through a group),
 // from their cached list; ok is false for one who is no member.
 func (m *Manager) MemberRole(ctx context.Context, userID, spaceID string) (string, bool) {
+	role, ok, _ := m.RoleIn(ctx, userID, spaceID)
+	return role, ok
+}
+
+// RoleIn is MemberRole for a caller that must tell a role that could not be
+// read from none.
+func (m *Manager) RoleIn(ctx context.Context, userID, spaceID string) (string, bool, error) {
 	if m.single != nil {
-		return "", false
+		return "", false, nil
 	}
 	cells, err := m.cellsOf(ctx, userID)
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	cl, ok := findCell(cells, spaceID)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	mt, err := m.metaFor(ctx, spaceID)
-	if err != nil {
-		return "", false
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrNotFound) {
+		return "", false, nil
 	}
-	return m.cellInfo(cl, mt).Role, true
+	if err != nil {
+		return "", false, err
+	}
+	return m.cellInfo(cl, mt).Role, true, nil
 }
 
 // EffectiveStorage is where a new space of the tenant would be made: its mode

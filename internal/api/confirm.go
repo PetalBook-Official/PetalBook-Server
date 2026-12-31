@@ -159,10 +159,17 @@ type confirmRequest struct {
 	// Domain is the domain whose pending requests to join domain_join_off
 	// cancels (with Tenant).
 	Domain string `json:"domain"`
+	// Announcement is the draft send_announcement sends (announcements.go).
+	Announcement string `json:"announcement"`
+	// Rev is the revision of that draft the person was shown.
+	Rev int64 `json:"rev"`
 	// Emergency is what set_emergency would make of the person Users names (with Tenant).
 	Emergency bool `json:"emergency"`
 	// Mode is where move_storage moves the spaces: tenant, site or server.
 	Mode string `json:"mode"`
+	// Attachments "stay": attachments on the server's disk may stay there where the target of
+	// move_storage has no place for them. A space of which that is so is skipped without it.
+	Attachments string `json:"attachments,omitempty"`
 }
 
 // confirmPlan is what an action would do, as the confirmation shows it.
@@ -173,6 +180,8 @@ type confirmPlan struct {
 	Blockers  []any
 	// Hash covers what the plan was made from.
 	Hash string
+	// Count is how many the action reaches, where that is not the number of ids named (nil).
+	Count *int
 }
 
 type confirmResp struct {
@@ -206,6 +215,11 @@ var confirmActions = map[string]string{
 // ids of the request that this action takes.
 func (r confirmRequest) idList() []string {
 	switch confirmActions[r.Action] {
+	case "announcement":
+		if r.Announcement == "" {
+			return nil
+		}
+		return []string{r.Announcement}
 	case "spaces":
 		return r.Spaces
 	case "users":
@@ -284,7 +298,11 @@ func (s *server) adminConfirm(c *call) {
 	if pl == nil {
 		pl = []any{}
 	}
-	writeJSON(c.w, http.StatusOK, confirmResp{Confirm: tok, Expires: rfc3339(s.now().Add(confirmTTL)), Count: len(ids), Plan: pl, Bytes: plan.Bytes, NeedsHeir: nh, Blockers: bl})
+	count := len(ids)
+	if plan.Count != nil {
+		count = *plan.Count
+	}
+	writeJSON(c.w, http.StatusOK, confirmResp{Confirm: tok, Expires: rfc3339(s.now().Add(confirmTTL)), Count: count, Plan: pl, Bytes: plan.Bytes, NeedsHeir: nh, Blockers: bl})
 }
 
 func actionNames() string {
@@ -324,6 +342,8 @@ func (s *server) useConfirm(c *call, tok string, req confirmRequest) bool {
 func (s *server) planFor(c *call, req confirmRequest) (confirmPlan, bool) {
 	sc := c.adminReach()
 	switch confirmActions[req.Action] {
+	case "announcement":
+		return s.planAnnouncement(c, req)
 	case "spaces":
 		return s.planSpaces(c, sc, req)
 	case "items":

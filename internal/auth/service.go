@@ -31,6 +31,7 @@ import (
 	"petalbook.app/core/engine/page"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/clientinfo"
+	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/ratelimit"
@@ -72,6 +73,12 @@ type Config struct {
 	// scheme decides whether cookies are Secure. May be empty (plain http,
 	// loopback or testing) unless a provider is configured.
 	PublicURL string
+	// PasskeyOrigins are the origins besides PublicURL's that a passkey may be used from:
+	// those of the server's own apps (apphost.Apps.PasskeyOrigins).
+	PasskeyOrigins []string
+	// AppleAppID is the server's app for iOS as TEAMID.bundle.id (apphost.Apps.AppleAppID), ""
+	// for none: Sign in with Apple is then taken from the system's own sheet too (apple.go).
+	AppleAppID string
 	// URLFor is the address (scheme://host, no trailing slash) an organisation
 	// is served at: its slug host or a host of its own (5.14). Nil: PublicURL
 	// for everyone. Mail links, callbacks and webhooks of an organisation ask
@@ -83,7 +90,7 @@ type Config struct {
 	ServesHost     func(host string) bool
 	TrustedProxies []netip.Prefix
 	Password       PasswordParams // zero: DefaultPasswordParams
-	// HashConcurrency is how many password hashes may run at once (default 4).
+	// HashConcurrency is how many password hashes may run at once (0: half of the cores, 1 to 8).
 	HashConcurrency int
 	SessionIdle     time.Duration
 	SessionMax      time.Duration
@@ -145,6 +152,12 @@ type Config struct {
 
 // Service is safe for concurrent use.
 type Service struct {
+	// marksOf reads what a person has read of the announcements.
+	marksOf atomic.Pointer[MarksLoader]
+
+	// jobs is the runner of the server's jobs (UseJobs).
+	jobs atomic.Pointer[jobs.Runner]
+
 	cfg    Config
 	st     *store.Store
 	log    *slog.Logger
@@ -165,8 +178,16 @@ type Service struct {
 	// failures by address, by the username or email address typed and by the pair; the starts of single
 	// sign-on have their own allowance.
 	perMin                     *ratelimit.Window
+	proxyUnnamed               sync.Once         // ClientAddr has warned
 	auditIP                    *ratelimit.Window // auditThrottled: one row per address, reason and minute
 	failIP, failUser, failPair *ratelimit.Lockout
+	// tryPair holds the passwords being tried for a name from an address, and those that were wrong (gatePair).
+	tryPair *ratelimit.Lockout
+	// trying counts the passwords being tried now, by address and by pair (a key of failIP or tryPair).
+	trying struct {
+		sync.Mutex
+		n map[string]int
+	}
 	// failTyped counts failed sign-ins by what was typed as failUser does, those with a mailed
 	// code too, for the captcha that asks after failures: a wrong code is no reason to lock a password.
 	failTyped *ratelimit.Lockout
@@ -206,6 +227,9 @@ type Service struct {
 	// not one held for a new password); nil: nobody is told.
 	onSignIn func(ctx context.Context, userID string)
 
+	// appWatch is told of the devices of apps (WatchApps).
+	appWatch atomic.Pointer[AppWatch]
+
 	// adminMu serialises changes that must keep one enabled administrator.
 	adminMu sync.Mutex
 	// credMu serialises changes that must keep one way to sign in, or the
@@ -232,8 +256,13 @@ type Service struct {
 	// for tests (TrustTenantMailForTests).
 	tenantMailMu   sync.Mutex
 	tenantMailOpen atomic.Bool
-	mailCaps       *ratelimit.Window // messages per address and per caller
+	mailCaps       *ratelimit.Window // messages per typed address, per caller, per account for its own addresses
+	heldCaps       *ratelimit.Window // messages that only the holder of an account is sent
+	newDevices     *ratelimit.Window // messages about a new device, by account
+	placeOf        atomic.Pointer[func(ctx context.Context, ip, lang string) mail.Place]
 	testCaps       *ratelimit.Window // test messages
+	invitePairs    *ratelimit.Window // invitation mails of one person to one address, a day (invitemail.go)
+	inviteRunKey   []byte            // stands in for the server's key where there is none (inviteKey)
 	regCaps        *ratelimit.Window // registrations per tenant
 	joinCaps       *ratelimit.Window // requests to join by domain, per address and day
 	emergencyCaps  *ratelimit.Window // emergency entries begun, per account and hour
@@ -244,9 +273,11 @@ type Service struct {
 	// The codes that sign in by mail (emailcode.go): the live codes and sign-up
 	// tickets, the wait between two codes of an address, and its wrong codes.
 	emailCodes *emailCodes
-	codeResend *ratelimit.Window
-	codeDaily  *ratelimit.Window
-	codeFails  *ratelimit.Window
+	// The codes that prove the address of an invitation, and the tokens they gave (invitecode.go).
+	inviteCodes *emailCodes
+	codeResend  *ratelimit.Window
+	codeDaily   *ratelimit.Window
+	codeFails   *ratelimit.Window
 	// unreadyLast is the account an organisation's administrators were last told had stopped being its ready
 	// emergency account, and when (emergency.go: toldJustNow); emergencyLostHook is for tests.
 	unreadyMu         sync.Mutex
@@ -279,7 +310,10 @@ type cachedSession struct {
 	holdBy    string // what a held session waits for: "" a passkey, HoldPassword a new password
 	// restricted: the session of a disabled account (restricted.go).
 	restricted bool
-	loaded     time.Time
+	signIn     bool // of ClientSignIn
+	// device and platform are those of the app whose page's session it is (ClientApp).
+	device, platform string
+	loaded           time.Time
 	// The organisation the session last chose and its proofs (3.7), as read
 	// with the session. The map is replaced whole, never changed in place: a
 	// request holds it without the lock.
@@ -296,8 +330,13 @@ type cachedUser struct {
 	access authz.Subject
 	// terms is what the person agreed to, by layer (version), read when the entry is
 	// loaded (store.TermsAcceptedBy); the map is shared and never changed.
-	terms  map[string]string
-	loaded time.Time
+	terms map[string]string
+	// marks is what the person read of the live announcements
+	// (SetAnnouncementMarks); shared and never changed.
+	marks map[string]bool
+	// marksErr: they could not be read (such a copy is not cached).
+	marksErr error
+	loaded   time.Time
 }
 
 // Principal is who a request is from.
@@ -314,6 +353,12 @@ type Principal struct {
 	// (restricted.go). It reaches only what the API's allow-list names: its own
 	// session, its account data, and signing out.
 	Restricted bool
+	// SignIn: the session is an app's sign-in on its way (apps.go). It reaches only what
+	// finishing that needs.
+	SignIn bool
+	// Device is the device of the app whose page's session it is (apps.go), and Platform
+	// that app's; "" for any other session.
+	Device, Platform string
 	// Access is what the person holds outside the content of spaces: their
 	// permission keys (internal/authz). A grant never widens it, and no route
 	// outside a space takes a grant.
@@ -351,6 +396,11 @@ type Grant struct {
 	// Tenant (see store.APIToken.Proof): what GrantGate judges at a request.
 	Proof store.Proof
 	set   map[string]struct{}
+	// Platform is the platform of an app (GrantApp), and all says that the grant names
+	// every space its person reaches. floor is that of the app's access token.
+	Platform string
+	floor    int64
+	all      bool
 }
 
 // BoundTo sets the tenant the grant acts in, on a grant just made (before it
@@ -389,7 +439,7 @@ func NewGrant(kind, id, name string, write bool, spaceIDs []string) *Grant {
 }
 
 // Names reports whether the grant names the space.
-func (g *Grant) Names(spaceID string) bool { _, ok := g.set[spaceID]; return ok }
+func (g *Grant) Names(spaceID string) bool { _, ok := g.set[spaceID]; return ok || g.all }
 
 // Access is "read" or "write".
 func (g *Grant) Access() string {
@@ -458,6 +508,9 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	}
 	if mo.Logger == nil {
 		mo.Logger = cfg.Logger
+	}
+	if mo.Hello == "" {
+		mo.Hello = mailHello(s.publicHost())
 	}
 	s.mail = mail.New(mo)
 	s.mail.SetEnded(s.mailEnded)
@@ -547,7 +600,18 @@ func (s *Service) markUsersExist() {
 }
 
 // ClientAddr is the client address used for rate limits.
-func (s *Service) ClientAddr(r *http.Request) string { return ClientAddr(r, s.cfg.TrustedProxies) }
+//
+// A proxy nobody named makes one address of everybody behind it, who then share the limits of one: said once in the log.
+func (s *Service) ClientAddr(r *http.Request) string {
+	if len(s.cfg.TrustedProxies) == 0 && r.Header.Get("X-Forwarded-For") != "" {
+		if peer := parseHost(r.RemoteAddr); peer.IsLoopback() || peer.IsPrivate() {
+			s.proxyUnnamed.Do(func() {
+				s.log.Warn("requests seem to come through a proxy that --trusted-proxy does not name: everybody behind it shares the limits of one address", "proxy", peer.String())
+			})
+		}
+	}
+	return ClientAddr(r, s.cfg.TrustedProxies)
+}
 
 // --- cookies -----------------------------------------------------------------
 
@@ -582,6 +646,12 @@ func (s *Service) ClearFlowCookie(base string) *http.Cookie {
 	return s.newCookie(s.cookieName(base), "", -1)
 }
 
+// PathCookie is a cookie for one path of the server only, which no other site's
+// page can make a browser send.
+func (s *Service) PathCookie(name, value, path string, ttl time.Duration) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value, Path: path, MaxAge: int(ttl / time.Second), HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteStrictMode}
+}
+
 // SessionCookie carries a new session token to the browser, for as long as
 // the session may last: the sessions.maxDays of its person's tenant (the
 // site's when the session cannot be found).
@@ -594,8 +664,11 @@ func (s *Service) SessionCookie(ctx context.Context, token string) *http.Cookie 
 				max = m
 			}
 		}
-		if restrictedMethod(row.Method) {
+		switch {
+		case restrictedMethod(row.Method):
 			max = min(max, RestrictedLifetime)
+		case row.Client == ClientApp:
+			max = min(max, AppSessionLifetime)
 		}
 	}
 	return s.newCookie(s.SessionCookieName(), token, int(max/time.Second))
@@ -705,7 +778,7 @@ func errNotASCII() *Error {
 
 // errEmailTaken is an address another account holds.
 func errEmailTaken() *Error {
-	return coded(409, CodeEmailTaken, "Another account has that email address.")
+	return coded(409, "email_taken", "Another account has that email address.")
 }
 
 // emailErr turns store.ErrEmailTaken into its answer.
@@ -848,6 +921,8 @@ type IdentityParams struct {
 	ProviderID, Subject, Label string
 	Email                      string
 	EmailTrusted               bool
+	// Tokens is store.Link's.
+	Tokens string
 }
 
 // errInUse is an account another person has linked already.
@@ -957,13 +1032,17 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			return nil, err
 		}
 	}
+	made := "" // what the username is made from
+	if username == "" {
+		made = s.usernameSource(ctx, name)
+	}
 	taken := 0 // the made usernames that met an account
 	for attempt := 0; ; attempt++ {
 		u.ID = s.newID()
 		cand := u
 		released, stamped, joined = nil, nil, nil
 		if username == "" {
-			cand.Username = s.cfg.MakeUsername(name, taken)
+			cand.Username = s.cfg.MakeUsername(made, taken)
 		}
 		if name == "" {
 			cand.Name = cand.Username
@@ -1113,13 +1192,13 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 			}
 			if p.Identity != nil {
 				if err := store.InsertLink(ctx, q, store.Link{ID: s.newRowID(), ProviderID: p.Identity.ProviderID, UserID: cand.ID, Subject: p.Identity.Subject,
-					Email: p.Identity.Email, EmailTrusted: p.Identity.EmailTrusted, SignIn: true, Label: p.Identity.Label, Created: s.now(), LastUsed: s.now()}); err != nil {
+					Email: p.Identity.Email, EmailTrusted: p.Identity.EmailTrusted, SignIn: true, Label: p.Identity.Label, Created: s.now(), LastUsed: s.now(), Tokens: p.Identity.Tokens}); err != nil {
 					return err
 				}
 			}
 			// A personal space always lives in the default tenant, whatever
 			// organisation the person joins.
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, stg.ID(), stg.Name(), cand.ID, "", s.now()); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, stg.ID(), stg.Name(), cand.ID, "", store.AttachmentsGit, s.now()); err != nil {
 				return err
 			}
 			if err := store.AddMember(ctx, q, stg.ID(), cand.ID, "owner", s.now()); err != nil {
@@ -1171,6 +1250,9 @@ func (s *Service) CreateUser(ctx context.Context, p CreateParams) (*store.User, 
 	s.markUsersExist()
 	if released != nil {
 		s.emailReleased(ctx, *released, u)
+	}
+	if u.EmailVerified {
+		s.addressProved(ctx, u.Email)
 	}
 	if s.onNewUser != nil {
 		touched := []store.Touched{{UserID: u.ID, TenantID: store.DefaultTenantID}}
@@ -1231,7 +1313,8 @@ func FindAccount(ctx context.Context, q store.Q, login string) (*store.User, err
 }
 
 // SetPassword sets a user's password without asking for the old one and ends
-// all their sessions: the command-line tool, for when nobody can sign in. login
+// all their sessions and the sign-ins of their devices, which would make new
+// ones: the command-line tool, for when nobody can sign in. login
 // is an address or a username (FindAccount); it returns the username of the
 // account it found.
 func (s *Service) SetPassword(ctx context.Context, login, password string) (string, error) {
@@ -1246,11 +1329,15 @@ func (s *Service) SetPassword(ctx context.Context, login, password string) (stri
 	if err != nil {
 		return "", err
 	}
+	var ended []store.AppDevice
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.SetPasswordHash(ctx, q, u.ID, hash, s.now()); err != nil {
 			return err
 		}
 		if err := store.DeleteResetTokens(ctx, q, u.ID); err != nil {
+			return err
+		}
+		if ended, err = store.EndAppDevices(ctx, q, u.ID, nil, "admin", store.AppSignedOut, s.now()); err != nil {
 			return err
 		}
 		return store.DeleteUserSessions(ctx, q, u.ID, "", store.EndPassword, s.now())
@@ -1259,6 +1346,7 @@ func (s *Service) SetPassword(ctx context.Context, login, password string) (stri
 		return "", err
 	}
 	s.evictUser(u.ID, "")
+	s.devicesEnded(ended)
 	return u.Username, nil
 }
 

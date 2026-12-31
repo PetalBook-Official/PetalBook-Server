@@ -122,7 +122,7 @@ type TenantTotals struct {
 
 // pinnedBytesSQL is the disk a space keeps on the server when pinned: what the
 // last measurement found of its clone, else what the quotas count of it.
-const pinnedBytesSQL = `COALESCE(size_bytes, usage_bytes, 0)`
+const pinnedBytesSQL = `(COALESCE(size_bytes, usage_bytes, 0) - disk_bytes)`
 
 // PinnedBytes is the disk the pinned spaces of a tenant take, leaving out the
 // space named by except ("" for none): one indexed read.
@@ -130,6 +130,12 @@ func PinnedBytes(ctx context.Context, q Q, tenantID, except string) (int64, erro
 	var n int64
 	err := q.QueryRow(ctx, `SELECT COALESCE(SUM(`+pinnedBytesSQL+`), 0) FROM spaces WHERE pinned <> 0 AND tenant_id = ? AND id <> ?`,
 		tenantID, except).Scan(&n)
+	return n, err
+}
+
+// SpaceUsageBytes is what the space is counted with in the usage of its owner and tenant.
+func SpaceUsageBytes(ctx context.Context, q Q, id string) (n int64, err error) {
+	err = q.QueryRow(ctx, `SELECT usage_bytes FROM spaces WHERE id = ?`, id).Scan(&n)
 	return n, err
 }
 

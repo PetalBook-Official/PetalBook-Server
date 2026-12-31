@@ -123,7 +123,7 @@ func TestACrossingIsAuditedOnceAndEvaluateScopeFindsEveryone(t *testing.T) {
 			}
 			sid := "S" + id
 			if err := st.Tx(ctx, func(q store.Q) error {
-				if err := store.InsertSpace(ctx, q, store.DefaultTenantID, sid, sid, "", "", now); err != nil {
+				if err := store.InsertSpace(ctx, q, store.DefaultTenantID, sid, sid, "", "", store.AttachmentsGit, now); err != nil {
 					return err
 				}
 				return store.AddMember(ctx, q, sid, id, "owner", now)
@@ -277,7 +277,7 @@ func TestADualMembersQuotaIsFoundAndAuditedInTheSpacesTenant(t *testing.T) {
 			bytes  int64
 		}{"SA": {ta, 100}, "SB": {tb, 10}} {
 			if err := st.Tx(ctx, func(q store.Q) error {
-				if err := store.InsertSpace(ctx, q, x.tenant, sid, sid, "", "", now); err != nil {
+				if err := store.InsertSpace(ctx, q, x.tenant, sid, sid, "", "", store.AttachmentsGit, now); err != nil {
 					return err
 				}
 				return store.AddMember(ctx, q, sid, "P1", "owner", now)
@@ -323,9 +323,16 @@ func TestADualMembersQuotaIsFoundAndAuditedInTheSpacesTenant(t *testing.T) {
 }
 
 func TestNearMeansEightyPercentWithoutBeingOver(t *testing.T) {
-	u := store.Usage{Spaces: 8, Bytes: 80, Pages: 100, People: 1}
+	u := store.Usage{Spaces: 10, Bytes: 80, Pages: 100, People: 1}
 	if got := NearPerson(u, Person{Spaces: n(10), Bytes: n(100), Pages: n(100)}); fmt.Sprint(got) != "[spaces bytes pages]" {
 		t.Fatalf("at 80 %% and at the limit are near: %v", got)
+	}
+	// Spaces are few: they are told once the last allowed one is made, not at a share.
+	if got := NearPerson(store.Usage{Spaces: 9}, Person{Spaces: n(10)}); got != nil {
+		t.Fatalf("9 of 10 spaces is not told: %v", got)
+	}
+	if got := NearTenant(store.Usage{Spaces: 3}, Tenant{Spaces: n(3)}); fmt.Sprint(got) != "[spaces]" {
+		t.Fatalf("all of the spaces: %v", got)
 	}
 	if got := NearPerson(store.Usage{Bytes: 79}, Person{Bytes: n(100)}); got != nil {
 		t.Fatalf("79 %% is not near: %v", got)
@@ -351,7 +358,7 @@ func TestNearIsStoredAndClearedWithoutAuditing(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := st.Tx(ctx, func(q store.Q) error {
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sn", "Sn", "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sn", "Sn", "", "", store.AttachmentsGit, now); err != nil {
 				return err
 			}
 			return store.AddMember(ctx, q, "Sn", "Un", "owner", now)

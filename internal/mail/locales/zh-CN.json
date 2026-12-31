@@ -1,0 +1,542 @@
+{
+  "format": {
+    "colon": "：",
+    "decimal": ".",
+    "sizeUnits": [
+      "B",
+      "KiB",
+      "MiB",
+      "GiB",
+      "TiB",
+      "PiB"
+    ],
+    "size": "{value} {unit}",
+    "weekdays": [
+      "星期日",
+      "星期一",
+      "星期二",
+      "星期三",
+      "星期四",
+      "星期五",
+      "星期六"
+    ],
+    "weekdaysShort": [
+      "周日",
+      "周一",
+      "周二",
+      "周三",
+      "周四",
+      "周五",
+      "周六"
+    ],
+    "months": [
+      "1月",
+      "2月",
+      "3月",
+      "4月",
+      "5月",
+      "6月",
+      "7月",
+      "8月",
+      "9月",
+      "10月",
+      "11月",
+      "12月"
+    ],
+    "monthsShort": [
+      "1月",
+      "2月",
+      "3月",
+      "4月",
+      "5月",
+      "6月",
+      "7月",
+      "8月",
+      "9月",
+      "10月",
+      "11月",
+      "12月"
+    ],
+    "codeTime": "{year}-{month2}-{day2} {hour}:{minute} UTC",
+    "deletionTime": "{year} 年 {month} 月 {day} 日 {hour}:{minute}（UTC）",
+    "reminderTime": "{year}年{month}月{day}日 {weekdayShort} {hour}:{minute}",
+    "reminderZone": "{when}（{zone}）",
+    "reminderSpace": "{space} · {when}",
+    "placeOrder": ["country", "region", "city"],
+    "placeSeparator": " "
+  },
+  "common": {
+    "copyHint": "按钮无法打开？请复制此链接：",
+    "account": "{name}（{username}）",
+    "inviter": "{handle} ",
+    "inviterNamed": "{name}（{handle}）",
+    "ignore": "如果不是你本人操作，请忽略这封邮件，不会有任何改动。",
+    "linkOnce": "链接 {hours} 小时内有效，只能使用一次。",
+    "codePreheader": "验证码 {code}，{minutes} 分钟内有效",
+    "requestedFrom": "请求来自 {from}，时间 {at}。",
+    "unknownAddress": "未知地址",
+    "pageCount": "{count} 页",
+    "spaceCount": "{count} 个空间"
+  },
+  "verify": {
+    "subject": "确认你的邮箱地址",
+    "title": "确认邮箱地址",
+    "paragraph": "请确认 {email} 是你在 {site} 上的邮箱。{linkOnce}",
+    "paragraphAccount": "请确认 {email} 是你在 {site} 上的邮箱，对应账号 {account}。{linkOnce}",
+    "button": "确认邮箱",
+    "footer": "{ignore}"
+  },
+  "email_claim": {
+    "subject": "确认把这个邮箱加到账号",
+    "title": "添加邮箱到账号",
+    "paragraph": "有人要把 {email} 添加到 {site} 上的账号 {account}。仅当这是你的邮箱时确认。{linkOnce}",
+    "paragraph2": "如果另一个账号持有此邮箱但未确认过，它会从那个账号移走。",
+    "button": "确认邮箱",
+    "footer": "{ignore}"
+  },
+  "email_claim_primary": {
+    "subject": "确认这个邮箱作为账号的主邮箱",
+    "title": "确认主邮箱",
+    "paragraph": "有人要把 {email} 设为 {site} 上账号 {account} 的主邮箱。确认后，它会成为你登录用的主邮箱，通知也发到这里。{linkOnce}",
+    "paragraphReplaces": "有人要把 {email} 设为 {site} 上账号 {account} 的主邮箱。确认后，它会取代该账号现在的邮箱，成为登录用的主邮箱，通知也发到这里。{linkOnce}",
+    "paragraph2": "如果另一个账号持有此邮箱但未确认过，它会从那个账号移走。",
+    "button": "确认邮箱",
+    "footer": "{ignore}"
+  },
+  "email_held": {
+    "subject": "这个邮箱已被使用",
+    "title": "这个邮箱已被使用",
+    "paragraph": "有人要把 {email} 添加到 {site} 上的一个账号。该邮箱已经属于那里的一个账号，因此没有任何改动，也没有生成链接。",
+    "footer": "如果是你本人操作，请登录持有该邮箱的账号，或先从该账号删除它。否则请忽略这封邮件。"
+  },
+  "register": {
+    "subject": "确认你的注册",
+    "title": "确认注册",
+    "paragraph": "请完成在 {site} 上创建账号。{linkOnce}",
+    "button": "创建账号",
+    "footer": "{ignore}"
+  },
+  "register_org": {
+    "subject": "确认你的注册",
+    "title": "确认注册",
+    "paragraph": "请完成在 {site} 上创建账号和组织「{org}」，你将是这个组织的管理员。{linkOnce}",
+    "button": "创建账号和组织",
+    "footer": "{ignore}"
+  },
+  "register_org_refused": {
+    "subject": "你的组织没有创建",
+    "title": "组织没有创建",
+    "paragraph": "有人要用此邮箱在 {site} 上注册并创建组织「{org}」。目前无法创建组织，因此什么都没有创建。请稍后再试。",
+    "footer": "{ignore}"
+  },
+  "register_join": {
+    "subject": "确认你的注册",
+    "title": "确认注册",
+    "paragraph": "请完成在 {site} 上创建账号。你的邮箱属于组织「{org}」的域名，账号会加入该组织。{linkOnce}",
+    "button": "创建账号",
+    "footer": "{ignore}"
+  },
+  "register_join_request": {
+    "subject": "确认申请加入{org}",
+    "title": "确认加入申请",
+    "paragraph": "请确认你的邮箱，并申请加入 {site} 上的组织「{org}」。组织管理员批准或拒绝后，会发邮件告诉你。{linkOnce}",
+    "button": "确认申请",
+    "footer": "{ignore}",
+    "site": {
+      "subject": "确认你的注册",
+      "title": "确认注册",
+      "paragraph": "请确认你的邮箱和在 {site} 上的注册。站点管理员批准或拒绝后，会发邮件告诉你；批准前不会创建账号。{linkOnce}",
+      "button": "确认注册",
+      "footer": "{ignore}"
+    }
+  },
+  "join_approved": {
+    "subject": "你已加入{org}",
+    "title": "你已加入{org}",
+    "paragraph": "你加入 {site} 上组织「{org}」的申请已获批准。请用账号「{username}」和注册时设置的密码登录。",
+    "button": "登录"
+  },
+  "join_denied": {
+    "subject": "你加入{org}的申请没有通过",
+    "title": "申请没有通过",
+    "paragraph": "你加入 {site} 上组织「{org}」的申请没有获得批准，因此没有创建账号。",
+    "footer": "如果你认为有误，请联系该组织。"
+  },
+  "register_exists": {
+    "subject": "你已经有账号了",
+    "title": "你已经有账号了",
+    "paragraph": "有人要用此邮箱在 {site} 上注册，但它已经有账号了。如果是你，可以重设密码。{linkOnce}",
+    "button": "重设密码",
+    "footer": "{ignore}"
+  },
+  "reset": {
+    "subject": "重设你的密码",
+    "title": "重设密码",
+    "paragraph": "请在 {site} 上设置新密码。{linkOnce}再次申请后，之前的链接失效。",
+    "button": "重设密码",
+    "footer": "如果不是你本人操作，请忽略这封邮件，密码不会改变。",
+    "accounts": {
+      "paragraph": "{site} 上有多个账号使用此邮箱。每个链接 {hours} 小时内有效，只能使用一次；再次申请后，之前的链接失效。",
+      "button": "重设密码"
+    }
+  },
+  "reset_sso": {
+    "subject": "请用 {provider} 登录",
+    "title": "请用 {provider} 登录",
+    "paragraph": "有人要重设你在 {site} 上的账号密码。你的账号通过 {provider} 登录，没有可重设的密码，请直接用 {provider} 登录。",
+    "footer": "{ignore}",
+    "generic": {
+      "subject": "请使用单点登录",
+      "title": "请使用单点登录",
+      "paragraph": "有人要重设你在 {site} 上的账号密码。你的账号通过单点登录进入，没有可重设的密码，请直接使用单点登录。",
+      "footer": "{ignore}"
+    }
+  },
+  "invite": {
+    "subject": "邀请你加入 {site}",
+    "title": "邀请你加入 {site}",
+    "paragraph": "你被邀请加入 {site}。已有账号请登录，没有账号可以创建。链接 {days} 天内有效，只能使用一次。",
+    "button": "接受邀请",
+    "footer": "如果你没有预期这封邀请，请忽略；接受之前不会有任何改动。"
+  },
+  "invite_code": {
+    "subject": "你的邀请验证码：{code}",
+    "title": "邀请验证码",
+    "paragraph": "请输入此验证码，为 {site} 上的一份邀请确认此邮箱。验证码 {minutes} 分钟内有效，只能使用一次。",
+    "footer": "如果不是你本人请求的，请忽略这封邮件：没有验证码的人不能以你的地址使用该邀请。请勿将验证码告诉任何人。"
+  },
+  "welcome": {
+    "subject": "管理员在 {site} 上为你创建了账号",
+    "title": "你的账号已创建",
+    "paragraph": "管理员在 {site} 上为你创建了账号 {account}。请设置密码。链接 {days} 天内有效，只能使用一次。",
+    "button": "设置密码",
+    "footer": "如果你没有预期这封邮件，请忽略；设置密码之前账号无法登录。"
+  },
+  "emergency_signin": {
+    "subject": "紧急账号进入了 {org}",
+    "title": "紧急账号已使用",
+    "paragraph": "{name}（{username}）用紧急账号代替单点登录，进入了 {org}（{site}）。本次进入只能使用组织的管理功能，{hours} 小时后结束。",
+    "footer": "如果这未经同意，请通过单点登录进入，并检查组织的成员和设置。"
+  },
+  "emergency_unready": {
+    "subject": "{org} 的紧急账号不能用了",
+    "title": "没有可用的紧急账号",
+    "paragraph": "{name}（{username}）原本是 {org}（{site}）唯一可用的紧急账号，现在不能用了：其最后一个通行密钥已删除，或账号已停用。",
+    "footer": "该组织要求单点登录，身份提供方出问题时，没有管理员能进入。请指定另一个紧急账号，或请对方重新添加通行密钥。"
+  },
+  "emergency_action": {
+    "subject": "紧急进入改变了 {org} 的进入方式",
+    "title": "登录设置已改动",
+    "paragraph2": "要求单点登录时，紧急进入只能使用管理功能且只有一小时；此改动使这一限制不再生效。",
+    "footer": "如果这未经同意，请检查组织的登录设置和成员。",
+    "sso_only_off": {
+      "paragraph": "{name}（{username}）用紧急账号进入 {org}（{site}）后，关闭了「只许单点登录」。"
+    },
+    "provider_disabled": {
+      "paragraph": "{name}（{username}）用紧急账号进入 {org}（{site}）后，停用了一个登录方式。"
+    },
+    "provider_deleted": {
+      "paragraph": "{name}（{username}）用紧急账号进入 {org}（{site}）后，删除了一个登录方式。"
+    },
+    "sign_in_off": {
+      "paragraph": "{name}（{username}）用紧急账号进入 {org}（{site}）后，做了一项改动，使单点登录无法再登录任何人。"
+    },
+    "other": {
+      "paragraph": "{name}（{username}）用紧急账号进入 {org}（{site}）后，改动了组织的进入方式。"
+    }
+  },
+  "reverify_code": {
+    "subject": "你的验证码：{code}",
+    "title": "身份验证码",
+    "paragraph": "请输入此验证码，在 {site} 上再次验证身份。验证码 {minutes} 分钟内有效。",
+    "footer": "请勿将验证码告诉任何人：它只用于你自己发起操作的页面。如果不是你本人请求的，请忽略这封邮件，不会有任何改动。如果反复收到，请修改密码。"
+  },
+  "signin_code": {
+    "subject": "你的登录验证码：{code}",
+    "title": "登录验证码",
+    "paragraph": "请输入此验证码，登录 {site} 上的账号 {account}。验证码 {minutes} 分钟内有效，只能使用一次。",
+    "footer": "如果不是你本人请求的，请忽略这封邮件：无法访问此邮箱的人不能用它登录。请勿将验证码告诉任何人。"
+  },
+  "signup_code": {
+    "subject": "你的注册验证码：{code}",
+    "title": "注册验证码",
+    "paragraph": "请输入此验证码，在 {site} 上用此邮箱创建账号。验证码 {minutes} 分钟内有效，只能使用一次。",
+    "footer": "如果不是你本人请求的，请忽略这封邮件：没有验证码不会创建账号。请勿将验证码告诉任何人。"
+  },
+  "new_device": {
+    "subject": "新设备登录了你的账号",
+    "title": "新设备登录了你的账号",
+    "paragraph": "有人在一台近期没有用过的设备上登录了你在 {site} 的账号 {account}。",
+    "time": "时间",
+    "device": "设备",
+    "unknownDevice": "未知设备",
+    "app": {
+      "name": "应用",
+      "web": "PetalBook 网页版",
+      "desktop": "PetalBook 电脑版",
+      "ios": "PetalBook iPhone 和 iPad 版",
+      "android": "PetalBook Android 版"
+    },
+    "address": "IP",
+    "place": "大概地区",
+    "advice": "如果不是你本人，请修改密码并退出其他设备。"
+  },
+  "account_notice": {
+    "subject": "你的账号有安全相关的改动",
+    "footer": "如果不是你本人操作，请修改密码并告知管理员。",
+    "password_changed": {
+      "title": "密码已修改",
+      "paragraph": "你账号的密码已修改，其他登录会话已结束。操作发生在 {site}。"
+    },
+    "passkey_added": {
+      "title": "已添加通行密钥",
+      "paragraph": "你的账号添加了一个通行密钥。操作发生在 {site}。"
+    },
+    "passkey_removed": {
+      "title": "已删除通行密钥",
+      "paragraph": "你的账号删除了一个通行密钥。操作发生在 {site}。"
+    },
+    "signin_linked": {
+      "title": "已关联登录方式",
+      "paragraph": "你的账号关联了一个登录方式。操作发生在 {site}。"
+    },
+    "signin_linked_email": {
+      "title": "已关联登录方式",
+      "paragraph": "你的账号关联了一个登录方式，它的邮箱 {email} 已成为账号的已验证邮箱。解除关联后，该邮箱仍会保留，直到将其删除。操作发生在 {site}。"
+    },
+    "signin_unlinked": {
+      "title": "已解除登录方式",
+      "paragraph": "你的账号解除了一个登录方式。操作发生在 {site}。"
+    },
+    "token_created": {
+      "title": "已创建 API 令牌",
+      "paragraph": "你的账号创建了一个 API 令牌。操作发生在 {site}。"
+    },
+    "grant_approved": {
+      "title": "已授权应用",
+      "paragraph": "一个应用获得了访问你账号的授权。操作发生在 {site}。"
+    },
+    "other": {
+      "title": "账号安全改动",
+      "paragraph": "操作发生在 {site}。"
+    }
+  },
+  "storage_alert": {
+    "subject": "{site} 的存储快满了",
+    "title": "存储快满了",
+    "paragraph": "{site} 的存储已用 {percent}%。降下来之前，新附件和新空间暂停；保存文字不受影响。",
+    "paragraph2": "请调高站点的存储预算或增加磁盘。管理后台的「存储与同步」页列出占用最多的组织和空间。",
+    "footer": "这封邮件一天最多发送一次。"
+  },
+  "storage_waits_alert": {
+    "subject": "{site} 上有人在等空间恢复",
+    "title": "有人在等空间恢复",
+    "paragraph": "在 {site} 上，最近 30 天打开的空间里有 {percent}% 需要先恢复，其中最慢的 5% 等了 {seconds} 秒或更久。",
+    "paragraph2": "服务器已放慢回收，等待时间降下来后恢复。请调高站点的存储预算或增加磁盘。管理后台的「存储与同步」页显示等待情况。",
+    "footer": "这封邮件一天最多发送一次。"
+  },
+  "quota_near": {
+    "bytes": {
+      "subject": "{site} 上的存储快到上限了",
+      "title": "存储快到上限了",
+      "paragraphPerson": "在 {site} 上，你的存储已用 {used}，上限是 {limit}。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」的存储已用 {used}，上限是 {limit}。"
+    },
+    "pages": {
+      "subject": "{site} 上的页数快到上限了",
+      "title": "页数快到上限了",
+      "paragraphPerson": "在 {site} 上，你的页数为 {used}，上限是 {limit}。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」的页数为 {used}，上限是 {limit}。"
+    },
+    "spaces": {
+      "subject": "{site} 上的空间数已达上限",
+      "title": "空间数已达上限",
+      "paragraphPerson": "在 {site} 上，你已有 {used}，达到了上限。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」已有 {used}，达到了上限。",
+      "next": "如需新建空间，请先删除一个，或请管理员调高上限。"
+    },
+    "person": {
+      "next": "超过上限后，计入它的空间会变成只读：可以阅读，也可以删除页面和附件，但不能保存或添加。请腾出一些空间，或请管理员调高。"
+    },
+    "tenant": {
+      "next": "超过上限后，计入它的空间会变成只读：可以阅读，也可以删除页面和附件，但不能保存或添加。请腾出一些空间，或请管理员调高。"
+    }
+  },
+  "quota_over": {
+    "bytes": {
+      "subject": "{site} 上的存储超过上限了",
+      "title": "存储超过上限了",
+      "paragraphPerson": "在 {site} 上，你的存储已用 {used}，超过了上限 {limit}。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」的存储已用 {used}，超过了上限 {limit}。"
+    },
+    "pages": {
+      "subject": "{site} 上的页数超过上限了",
+      "title": "页数超过上限了",
+      "paragraphPerson": "在 {site} 上，你的页数为 {used}，超过了上限 {limit}。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」的页数为 {used}，超过了上限 {limit}。"
+    },
+    "spaces": {
+      "subject": "{site} 上的空间数超过上限了",
+      "title": "空间数超过上限了",
+      "paragraphPerson": "在 {site} 上，你的空间数为 {used}，超过了上限 {limit}。",
+      "paragraphTenant": "在 {site} 上，组织「{org}」的空间数为 {used}，超过了上限 {limit}。",
+      "next": "如需新建空间，请先删除一个，或请管理员调高上限。"
+    },
+    "next": "回到上限以内之前，计入它的空间都是只读：可以阅读，也可以删除页面和附件，但不能保存或添加。请删除不需要的内容，把空间移到自己的存储，或请管理员增加额度。"
+  },
+  "terms_changed": {
+    "subject": "{site} 的条款有变更",
+    "title": "条款有变更",
+    "paragraph": "{site} 的服务条款有变更。下次打开 {site} 时，需要先阅读并重新同意才能继续使用。现在无需其他操作。",
+    "paragraphOrg": "{site} 上组织「{org}」的服务条款有变更。下次打开 {site} 时，需要先阅读并重新同意才能继续使用。现在无需其他操作。"
+  },
+  "space_invite": {
+    "subject": "@{username} 邀请你加入空间",
+    "title": "{handle} 邀请你加入空间",
+    "paragraph": "{inviter}邀请你加入 {site} 上的一个空间。请使用邮箱地址为 {email} 的账号登录查看邀请。",
+    "paragraphRegister": "{inviter}邀请你加入 {site} 上的一个空间。请使用邮箱地址为 {email} 的账号登录查看邀请；如果没有账号，请使用此地址注册。",
+    "button": "查看邀请",
+    "footer": "如果你没有预期这封邮件，请忽略。",
+    "stop": "不再接收邀请邮件"
+  },
+  "page_invite": {
+    "subject": "@{username} 与你共享了一个页面",
+    "title": "{handle} 与你共享了一个页面",
+    "paragraph": "{inviter}与你共享了 {site} 上的一个页面。请使用邮箱地址为 {email} 的账号登录打开页面。",
+    "paragraphRegister": "{inviter}与你共享了 {site} 上的一个页面。请使用邮箱地址为 {email} 的账号登录打开页面；如果没有账号，请使用此地址注册。",
+    "button": "打开页面",
+    "footer": "如果你没有预期这封邮件，请忽略。",
+    "stop": "不再接收邀请邮件"
+  },
+  "email_changed": {
+    "subject": "你账号的邮箱地址被改了",
+    "title": "邮箱地址已更改",
+    "paragraph": "你在 {site} 上的账号的邮箱地址已更改。",
+    "footer": "如果不是你本人操作，请告知管理员。"
+  },
+  "email_added": {
+    "subject": "有一个邮箱正在添加到你的账号",
+    "title": "正在添加邮箱",
+    "paragraph": "有请求要把 {email} 添加到你在 {site} 上的账号。打开发给该邮箱的链接后才会添加。",
+    "footer": "如果不是你本人操作，请在个人资料页撤销该请求并修改密码。"
+  },
+  "email_removed": {
+    "subject": "你的账号删掉了一个邮箱",
+    "title": "邮箱已删除",
+    "paragraph": "{email} 已从你在 {site} 上的账号删除。",
+    "footer": "如果不是你本人操作，请告知管理员。"
+  },
+  "email_primary": {
+    "subject": "你账号的主邮箱改了",
+    "title": "主邮箱已更改",
+    "paragraph": "{email} 现在是你在 {site} 上账号的主邮箱：用它登录，通知也发到这里。",
+    "footer": "如果不是你本人操作，请告知管理员。"
+  },
+  "test": {
+    "subject": "测试邮件",
+    "title": "发信正常",
+    "paragraph": "这是来自 {site} 的测试邮件。"
+  },
+  "todo_reminder": {
+    "subject": "提醒",
+    "title": "提醒",
+    "why": "你在 PetalBook 中设置了提醒，因此收到此邮件。",
+    "stop": "管理提醒",
+    "pageGone": "此页面已被删除。",
+    "openPage": "打开页面",
+    "openTodos": "打开待办",
+    "single": "提醒：{title}",
+    "several": "{count} 条提醒",
+    "more": "另有 {count} 条。"
+  },
+  "report_received": {
+    "subject": "{site} 上有新的举报",
+    "title": "新的举报",
+    "button": "查看举报",
+    "site": {
+      "paragraph": "{site} 上有一条发给站点管理员的新举报。请在管理后台查看并处理。"
+    },
+    "org": {
+      "paragraph": "{site} 上有一条发给你所在组织的新举报。请在管理后台查看并处理。"
+    }
+  },
+  "moderation_notice": {
+    "withdrawn": {
+      "subject": "关于「{title}」的处理决定已撤销",
+      "title": "处理决定已撤销",
+      "paragraph": "{site} 的管理员已撤销关于「{title}」的处理决定。"
+    },
+    "taken": {
+      "subject": "管理员对「{title}」采取了措施",
+      "title": "管理员采取了措施",
+      "paragraph": "{site} 的管理员对「{title}」采取了措施：{actions}。原因：{category}。"
+    },
+    "newUsername": "你的新用户名为 {username}，请用它或你的邮箱登录。",
+    "objectFeedback": "如有异议，请通过「反馈」提出。",
+    "objectContact": "如有异议，请联系 {contact}。",
+    "actionSeparator": "；",
+    "category": {
+      "spam": "垃圾信息、欺诈或恶意软件",
+      "harassment": "骚扰、欺凌或威胁",
+      "hate": "针对特定群体的仇恨内容",
+      "sexual": "色情内容",
+      "child_safety": "涉及未成年人的性内容",
+      "violence": "暴力或自我伤害",
+      "privacy": "泄露隐私或冒充他人",
+      "copyright": "未经许可使用",
+      "other": "其他问题或违法内容"
+    },
+    "action": {
+      "warn": "警告",
+      "unpublish_space": "已下线该空间的公开页面",
+      "disable_space": "已停用该空间",
+      "suspend_member": "已暂停你在该组织的成员身份",
+      "clear_profile": "已清除你的头像、姓名和用户名",
+      "disable_account": "已停用你的账号"
+    }
+  },
+  "account_deletion_scheduled": {
+    "subject": "你的账号已计划删除",
+    "title": "账号将被删除",
+    "paragraph": "你已申请删除在 {site} 上的账号 {account}。账号将于 {when} 删除，即申请后 {days} 天。",
+    "paragraph2": "如需取消，请在此之前登录 {site}，无需其他操作。",
+    "paragraph3": "你已在所有设备上退出登录，API 令牌和已连接应用的访问权限均已撤销。",
+    "paragraph4": "账号删除后，你的个人空间、草稿和账号相关数据无法恢复。你在共享空间中编写的页面保留在这些空间中。",
+    "footer": "如果这不是你本人的申请，请登录以取消删除，并修改密码。"
+  },
+  "account_deletion_canceled": {
+    "subject": "你的账号删除已取消",
+    "title": "删除已取消",
+    "paragraph": "由于你已登录，你在 {site} 上账号 {account} 的计划删除已取消，账号保持不变。",
+    "paragraph2": "申请删除时撤销的 API 令牌和应用访问权限仍处于撤销状态。如有需要，请重新创建。",
+    "footer": "如果登录的不是你本人，请修改密码。",
+    "apple": {
+      "subject": "你的账号删除已取消",
+      "title": "删除已取消",
+      "paragraph": "你在 {site} 上的账号 {account} 因“通过 Apple 登录”被终止而计划删除。由于该账号已可重新登录，删除已取消，账号保持不变。"
+    }
+  },
+  "account_deletion_blocked": {
+    "subject": "你的账号未能删除",
+    "title": "账号未能删除",
+    "paragraph2": "如需解决，请登录（登录会取消计划删除），在账号设置中完成相应调整，然后重新申请删除。",
+    "last_admin": {
+      "paragraph": "你在 {site} 上的账号 {account} 原定于 {when} 删除，但未能执行：你是最后一位站点管理员，站点必须至少保留一位。系统每天重试一次。"
+    },
+    "last_org_admin": {
+      "paragraph": "你在 {site} 上的账号 {account} 原定于 {when} 删除，但未能执行：你是某个组织唯一的组织管理员，而该组织还有其他成员。系统每天重试一次。"
+    },
+    "needs_heir": {
+      "paragraph": "你在 {site} 上的账号 {account} 原定于 {when} 删除，但未能执行：你是某个共享空间唯一的所有者，且没有其他成员可以接管。系统每天重试一次。"
+    },
+    "other": {
+      "paragraph": "你在 {site} 上的账号 {account} 原定于 {when} 删除，但未能执行：仍有内容依赖此账号。系统每天重试一次。"
+    }
+  },
+  "account_deleted": {
+    "subject": "你的账号已删除",
+    "title": "账号已删除",
+    "paragraph": "你在 {site} 上的账号 {account} 已按你的申请删除。个人空间、草稿和账号相关数据已移除，此邮箱在 {site} 上不再关联任何账号。",
+    "footer": "这是关于此账号的最后一封邮件。"
+  }
+}

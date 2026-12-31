@@ -6,8 +6,9 @@ The owner's item of 2026-11-24 ([decisions-2026-11-24.md](../decisions-2026-11-2
 "Phase 5 addition"): to-dos in the sidebar, with in-app, email and phone
 reminders through the notification centre, and a calendar connected later. This
 is the contract of **step 1: to-dos, in-app reminders and email reminders.**
-Phone push, repeats, snooze actions and calendars are reserved here (their data
-shape is fixed below) and built in later steps.
+Repeats came after it and are described here too. Phone push, snooze actions and
+calendars are reserved here (their data shape is fixed below) and built in later
+steps.
 
 It is built beside the native-app work (offline copies of server spaces with
 two-way sync, native sign-in, the Electron shell). Section 10 says exactly where
@@ -59,7 +60,7 @@ file's conventions: TEXT `COLLATE "C"`, BIGINT Unix milliseconds, random text id
 -- remind_at is the reminder's time (NULL: none); next_fire is when the
 -- scheduler fires next (NULL: nothing to fire); sort_key orders the open list
 -- the same on both databases (remind_at, or 8e15 for "no time"). tz is the IANA
--- zone the time was chosen in. rrule is reserved for repeats ('' in step 1).
+-- zone the time was chosen in. rrule is how it repeats ('': once).
 -- channels: 1 in-app (always), 2 email, 4 phone push (reserved). rev counts
 -- changes, for clients that edit offline.
 CREATE TABLE todos (
@@ -101,8 +102,8 @@ Why this shape:
 - **`next_fire` apart from `remind_at`.** `remind_at` is what the person chose;
   `next_fire` is the scheduler's work list. After a one-off reminder fires,
   `next_fire` is NULL and the row leaves `todos_due`, so the scheduler's index
-  holds only pending firings, never the history. Repeats (later) set
-  `next_fire` to the next occurrence without touching `remind_at`.
+  holds only pending firings, never the history. One that
+  repeats sets `next_fire` to the next occurrence without touching `remind_at`.
 - **`sort_key`, not `ORDER BY remind_at`:** SQLite sorts NULLs first and
   PostgreSQL last; a NOT NULL key gives the same order and the same cursor on
   both, as `schema.sql` requires of every ordered list.
@@ -113,6 +114,34 @@ Why this shape:
 - **Cost:** about 400 bytes per to-do with its indexes. 100,000 people with 20
   to-dos each is 2 million rows, about 0.8 GB. Every read is one range of one
   index; the scheduler reads only due rows.
+
+**Repeats** (built after step 1; the rule is Core's `client/todos/repeat`, one
+code for this server and a phone's engine, and Core's docs/api.md, "Repeats", is
+its contract):
+
+- `rrule` holds the parts of RFC 5545 that are used, on one line:
+  `DTSTART=2026-12-22T09:00;FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR;UNTIL=2027-06-30`.
+  `FREQ` is `DAILY`, `WEEKLY`, `MONTHLY` or `YEARLY`; `BYDAY` only with weeks;
+  `UNTIL` a day, that day included. `DTSTART` is the first time by the clock of
+  `tz`: the 31st stays the 31st after a short month, and a time that was put off
+  does not move the ones after it. `MOVED=2026-12-26T09:00`, a part of our own, is
+  there while the to-do is at another time than the rule's: the time of the rule it
+  stands for, by the same clock. The rule goes on after that one, so a time moved
+  earlier and finished does not come again. It needs no column. The API gives and takes it as `repeat`; `rrule`
+  in a body is refused.
+- **Finishing moves on.** `done: true` sets `remind_at` to the first time of the
+  rule after now, after the present time and after `MOVED`, and the to-do stays
+  open; with no time left it is done. An app sends the time it worked out at the
+  tick instead, so that a tick that arrives days later finishes one time only. No row is made for a time.
+- **Not finished, it reminds again.** A claim sets `next_fire` to the next time of
+  the rule after now and after `MOVED`, in the statement that ends the firing, so there is one
+  pending time and never a list of them; `remind_at` stays at the time that is
+  overdue. What passed while the server was down is one reminder.
+  The time a reminder names is the rule's, also when a restored server put the
+  firing back to an hour at which no email leaves.
+- **`updated`** changes with every change by the person, also when a to-do moves
+  on, and never with a firing. With `asOf`, the server's time in the answer of the
+  list, a phone and the server can tell which list the phone has.
 
 **Reserved, not created in step 1** (each in its own later step; the shapes are
 fixed now so that nothing above changes):
@@ -125,10 +154,6 @@ fixed now so that nothing above changes):
   milestone only delivers to what is registered. The reserved routes are the ones
   Core's docs/api.md already names: `GET /api/notifications/push` (the VAPID
   public key), `PUT` / `DELETE` of a subscription.
-- **Repeats**: `rrule`, a subset of RFC 5545: `FREQ=DAILY|WEEKLY|MONTHLY|YEARLY`,
-  `INTERVAL`, `BYDAY` (weekly only), `COUNT` or `UNTIL`; nothing else. The wall
-  time is the local time of `remind_at` in `tz`. Step 1 refuses any non-empty
-  value (`400 invalid`).
 - **Snooze**: needs no column. It is a new `remind_at` (and `next_fire`). The
   notification's payload carries the to-do id so that a "Remind me again in 1
   hour" button on the notice (with push, later) is one `PATCH`.
@@ -186,7 +211,7 @@ One goroutine in the server process (`internal/todos`), with an injected clock
   `time.LoadLocation`; the server embeds `time/tzdata` (about 450 KB of binary;
   the alpine image has no zoneinfo, and the desktop build needs the same). A
   one-off reminder is an instant, so daylight saving time does not move it. For
-  repeats (later) the next occurrence is the rule's wall time in `tz`: a wall time
+  repeats the next occurrence is the rule's wall time in `tz`: a wall time
   that does not exist (spring forward) fires at the first minute after the gap; a
   wall time that occurs twice (fall back) fires at the first of the two. `tz`
   also formats the time in the email.
@@ -279,23 +304,25 @@ that organisation's spaces.
 `space` and `page` are null for a to-do with no page. `access` is `ok`, `lost`
 (no `space`, `page` or `pageTitle`: section 4) or `gone` (the page was deleted).
 `emailAllowed` is `todos.email` in effect for the space's tenant (for the site
-when none). `repeat` is always null in step 1.
+when none). `repeat` is the rule (section 2), null for once.
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /api/todos?state=open\|done&cursor=&limit=` | | `{"items": [To-do], "next": "…"}`. `open` (default): by `sort_key`, then id (overdue and upcoming by time, those with no time last); `done`: newest first. `limit` 1 to 100, default 50. Page titles are refreshed from the indexes of spaces that are open (one query per open space, for the ids on the page); closed spaces are not opened. |
+| `GET /api/todos?state=open\|done&cursor=&limit=` | | `{"items": [To-do], "next": "…", "asOf": "…"}`. `open` (default): by `sort_key`, then id (overdue and upcoming by time, those with no time last); `done`: newest first. `limit` 1 to 100, default 50. Page titles are refreshed from the indexes of spaces that are open (one query per open space, for the ids on the page); closed spaces are not opened. |
 | `GET /api/todos/due?before=<RFC 3339>` | | `{"count": n}`: open to-dos with a time before `before` (the client sends the end of its local today), counted on `todos_open`, stopping at 100. The web asks it with the bell's poll. |
-| `POST /api/todos` | `{"title", "remindAt"?, "tz"?, "email"?}` | `201 To-do` with no page. |
+| `POST /api/todos` | `{"title", "id"?, "remindAt"?, "tz"?, "repeat"?, "passed"?, "email"?, "done"?}` | `201 To-do` with no page. `id` is given by the device that makes it; one the person has already is `200` as it is now. |
 | `GET /api/spaces/{space}/pages/{id}/todo` | | `{"todo": To-do \| null}`: the caller's to-do on the page (one seek of `todos_page`). |
-| `PUT /api/spaces/{space}/pages/{id}/todo` | `{"remindAt"?, "tz"?, "email"?, "title"?, "done"?, "rev"?}` | `200 To-do`, made or changed (setting a time on a done one reopens it). Needs read permission in the space; the page must exist. |
+| `PUT /api/spaces/{space}/pages/{id}/todo` | `{"remindAt"?, "tz"?, "repeat"?, "passed"?, "email"?, "title"?, "done"?, "rev"?}` | `200 To-do`, made or changed (setting a time on a done one reopens it). Needs read permission in the space; the page must exist. |
 | `DELETE /api/spaces/{space}/pages/{id}/todo` | | `204`. |
-| `PATCH /api/todos/{id}` | `{"title"?, "remindAt"?: … \| null, "tz"?, "email"?, "done"?: bool, "rev"?}` | `200 To-do`. |
+| `PATCH /api/todos/{id}` | `{"title"?, "remindAt"?: … \| null, "tz"?, "repeat"?: … \| null, "passed"?, "email"?, "done"?: bool, "rev"?}` | `200 To-do`. |
 | `DELETE /api/todos/{id}` | | `204`. |
 | `POST /api/todos/email` | `{"email": false}` | `{"changed": n}`: the email choice of all the caller's open to-dos at once. |
 
 - `remindAt` is RFC 3339 with an offset; it is truncated to the minute and must
   lie between one minute ago and five years ahead. `tz` is required with it.
-  `null` in a `PATCH` removes the reminder (the to-do stays).
+  `null` in a `PATCH` removes the reminder and its rule (the to-do stays).
+- `passed: true` puts an earlier state back ("Undo"): `remindAt` may lie up to five
+  years back, and such a time does not fire.
 - `rev`, when given, must equal the row's (`409 todo_changed` with the current
   To-do otherwise); without it the last write wins. Native clients that edit
   offline send it.
@@ -307,7 +334,7 @@ Errors (each with its translation in both languages, by the existing test):
 
 | Code | Status | When |
 |---|---|---|
-| `invalid` | 400 | a bad title, time, zone, a `repeat` / `rrule`, a scope header |
+| `invalid` | 400 | a bad title, time, zone or `repeat`, an `rrule`, a scope header |
 | `not_found` | 404 | not the caller's, gone, or a space or page the caller cannot read (the same answer for all) |
 | `todo_changed` | 409 | `rev` does not match; the body has the current To-do |
 | `todos_full` | 409 | the caller has 1,000 open to-dos; `{"limit"}` |
@@ -413,7 +440,7 @@ Errors (each with its translation in both languages, by the existing test):
 
 ## 9. Not in step 1
 
-Phone push and Web Push (`push_targets`); repeats (`rrule`); snooze buttons on
+Phone push and Web Push (`push_targets`); snooze buttons on
 the notice and in the email; following a page's date field; marking the page's
 own status done along with the to-do; checklist-line reminders; assigning to
 others; calendars (the feed, then CalDAV / Google); MCP tools; one-click

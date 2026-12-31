@@ -74,6 +74,7 @@ func trafficSite(t *testing.T, a *acc, owner *client, sid, slug, picData, docDat
 func TestWhatAPublicSiteSendsIsCounted(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		a.setup("kazuha", pw)
 		tm := newTeam(t, a)
 		picData, docData := strings.Repeat("P", 1000), strings.Repeat("D", 3000)
@@ -208,6 +209,7 @@ func (w nowhere) Write(p []byte) (int, error) { return len(p), nil }
 func TestTheAllowanceIsOfTheReadersAddress(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		a.setup("kazuha", pw)
 		tm := newTeam(t, a)
 		const size, allowance = 8 << 20, 200 << 20
@@ -311,7 +313,10 @@ func (f trafficFx) order(c *client, query string, want ...string) trafficList {
 }
 
 func eachTraffic(t *testing.T, fn func(t *testing.T, f trafficFx)) {
-	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) { fn(t, trafficFx{newTenFx(t, a), t}) })
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
+		fn(t, trafficFx{newTenFx(t, a), t})
+	})
 }
 
 // The numbers of each period, the days, the series and totals, and the orders.
@@ -654,8 +659,10 @@ func (w *sendWriter) renewed(t *testing.T, before time.Time) {
 func TestALargePublicFileIsSentAtTheReadersPace(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		a.setup("kazuha", pw)
 		tm := newTeam(t, a)
+		keptInItsFiles(t, a, tm.sid) // by their names, to find them below
 		pic, _ := trafficSite(t, a, tm.owner, tm.sid, "handbook", "PNG", "DOC")
 		const big = 64 << 20
 		// The stored files are made large where they are, without their bytes.

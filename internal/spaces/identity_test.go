@@ -117,7 +117,7 @@ func TestAnIdInAPushedCommitIsNoProof(t *testing.T) {
 		if l, err := f.m.List(ctx, victim.ID); err != nil || len(l) != 0 {
 			t.Fatalf("the commit gave its id a space: %+v %v", l, err)
 		}
-		if ok, err := f.m.MayWrite(ctx, victim.ID, in.ID); err != nil || ok {
+		if ok, err := f.m.MayWrite(ctx, victim.ID, in.ID, ""); err != nil || ok {
 			t.Fatalf("the commit gave its id a right: %v %v", ok, err)
 		}
 	})

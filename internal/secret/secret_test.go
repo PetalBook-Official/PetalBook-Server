@@ -2,7 +2,9 @@ package secret
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +44,25 @@ func TestSealOpenAndBinding(t *testing.T) {
 	for _, bad := range []string{string(raw), sealed[:10], "", "!!!not base64!!!"} {
 		if _, err := b.Open("SPACE00001", "token", bad); !errors.Is(err, ErrCannotDecrypt) {
 			t.Errorf("%q: %v", bad, err)
+		}
+	}
+}
+
+// Seal leaves the colon to the formats and the keys that come later: a value without one
+// is known to be of the first (see Seal), and one with it is none of them.
+func TestSealedValuesLeaveRoomForAnotherFormat(t *testing.T) {
+	t.Setenv(EnvKey, "")
+	b := NewBox(t.TempDir())
+	for n := range 100 {
+		sealed, err := b.Seal("S", "token", bytes.Repeat([]byte{0xff}, n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := base64.StdEncoding.Strict().DecodeString(sealed); err != nil || strings.Contains(sealed, ":") {
+			t.Fatalf("%q: %v", sealed, err)
+		}
+		if _, err := b.Open("S", "token", "2:"+sealed); !errors.Is(err, ErrCannotDecrypt) {
+			t.Fatalf("a value of another format: %v", err)
 		}
 	}
 }
@@ -123,5 +144,51 @@ func TestDeriveGivesAKeyForEachPurposeFromTheBoxKey(t *testing.T) {
 	elsewhere, _ := NewBox(t.TempDir()).Derive("one")
 	if !bytes.Equal(a, again) || bytes.Equal(a, other) || bytes.Equal(a, elsewhere) {
 		t.Fatal("a derived key is the box's and the purpose's")
+	}
+}
+
+func TestFingerprintNeverMakesAKey(t *testing.T) {
+	t.Setenv(EnvKey, "")
+	dir := t.TempDir()
+	fp, src, err := Fingerprint(dir)
+	if err != nil || fp != "" || src != SourceNone {
+		t.Fatalf("no key: %q %q %v", fp, src, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Fingerprint made a key file: %v", err)
+	}
+	// With a key file: its source, and the same fingerprint as another box on the same key.
+	if _, err := NewBox(dir).Derive("x"); err != nil {
+		t.Fatal(err)
+	}
+	fp, src, err = Fingerprint(dir)
+	if err != nil || src != SourceFile || len(fp) != 32 {
+		t.Fatalf("file key: %q %q %v", fp, src, err)
+	}
+	if fp2, _, _ := Fingerprint(dir); fp2 != fp {
+		t.Errorf("fingerprint changes: %q %q", fp, fp2)
+	}
+	// The key from the environment wins, and has its own fingerprint.
+	t.Setenv(EnvKey, "a passphrase")
+	fpe, src, err := Fingerprint(t.TempDir())
+	if err != nil || src != SourceEnv || len(fpe) != 32 || fpe == fp {
+		t.Fatalf("env key: %q %q %v", fpe, src, err)
+	}
+}
+
+func TestFingerprintOfFileIgnoresTheEnvironment(t *testing.T) {
+	t.Setenv(EnvKey, "")
+	dir := t.TempDir()
+	if _, err := NewBox(dir).Derive("x"); err != nil {
+		t.Fatal(err)
+	}
+	want, _, _ := Fingerprint(dir)
+	t.Setenv(EnvKey, "another key")
+	got, err := FingerprintOfFile(dir)
+	if err != nil || got != want {
+		t.Fatalf("%q %v, want %q", got, err, want)
+	}
+	if _, err := FingerprintOfFile(t.TempDir()); err == nil {
+		t.Error("no file, no fingerprint")
 	}
 }

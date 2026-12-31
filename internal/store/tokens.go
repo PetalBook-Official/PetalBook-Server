@@ -29,7 +29,11 @@ type APIToken struct {
 	Expires  time.Time
 	LastUsed time.Time
 	Revoked  time.Time
-	Spaces   []TokenSpace
+	// EndReason and EndCopies say why the token ended and what becomes of the
+	// offline copies made with it (offlinecopies.go); "" while it has not, or has
+	// only expired. Only GetAPITokenByHash fills them.
+	EndReason, EndCopies string
+	Spaces               []TokenSpace
 }
 
 // TokenSpace is a space a token names; Name is "" when the space is gone or
@@ -97,7 +101,7 @@ func CountLiveAPITokens(ctx context.Context, q Q, userID string, now time.Time) 
 // ids of its spaces, in one query on the unique index. ErrNotFound when there
 // is none.
 func GetAPITokenByHash(ctx context.Context, q Q, hash string) (*APIToken, error) {
-	rows, err := q.Query(ctx, `SELECT t.id, t.user_id, t.tenant_id, t.proof_method, t.proof_provider, t.proof_at, t.name, t.prefix, t.hash, t.access, t.created, t.expires, t.last_used, t.revoked, ts.space_id
+	rows, err := q.Query(ctx, `SELECT t.id, t.user_id, t.tenant_id, t.proof_method, t.proof_provider, t.proof_at, t.name, t.prefix, t.hash, t.access, t.created, t.expires, t.last_used, t.revoked, t.end_reason, t.end_copies, ts.space_id
 		FROM api_tokens t LEFT JOIN api_token_spaces ts ON ts.token_id = t.id WHERE t.hash = ?`, hash)
 	if err != nil {
 		return nil, err
@@ -108,7 +112,7 @@ func GetAPITokenByHash(ctx context.Context, q Q, hash string) (*APIToken, error)
 		var cur APIToken
 		var created, expires, used, revoked int64
 		var space sql.NullString
-		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.Name, &cur.Prefix, &cur.Hash, &cur.Access, &created, &expires, &used, &revoked, &space); err != nil {
+		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.Name, &cur.Prefix, &cur.Hash, &cur.Access, &created, &expires, &used, &revoked, &cur.EndReason, &cur.EndCopies, &space); err != nil {
 			return nil, err
 		}
 		if t == nil {
@@ -209,7 +213,7 @@ func ListAPITokens(ctx context.Context, q Q, sc Scope, f TokenFilter) ([]TokenRo
 // RevokeAPIToken revokes a token at the given time. It keeps the time of an
 // earlier revocation, and reports whether the token exists.
 func RevokeAPIToken(ctx context.Context, q Q, id string, at time.Time) (bool, error) {
-	if _, err := q.Exec(ctx, `UPDATE api_tokens SET revoked = ? WHERE id = ? AND revoked = 0`, ms(at), id); err != nil {
+	if err := endTokens(ctx, q, at, CredRevoked, CopiesKeep, `id = ?`, id); err != nil {
 		return false, err
 	}
 	var one int
@@ -227,11 +231,20 @@ func TouchAPIToken(ctx context.Context, q Q, id string, at time.Time) error {
 }
 
 // DeleteOldAPITokens removes tokens revoked, or expired, before cutoff, and
-// reports how many.
-func DeleteOldAPITokens(ctx context.Context, q Q, cutoff time.Time) (int64, error) {
-	res, err := q.Exec(ctx, `DELETE FROM api_tokens WHERE (revoked > 0 AND revoked < ?) OR (expires > 0 AND expires < ?)`, ms(cutoff), ms(cutoff))
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+// reports how many. What their refusal says is kept for a while longer
+// (credential_ends).
+func DeleteOldAPITokens(ctx context.Context, q Q, cutoff, now time.Time) (n int64, err error) {
+	const old = `(revoked > 0 AND revoked < ?) OR (expires > 0 AND expires < ?)`
+	err = atomically(ctx, q, func(q Q) error {
+		if err := keepEnds(ctx, q, now, old, ms(cutoff), ms(cutoff)); err != nil {
+			return err
+		}
+		res, err := q.Exec(ctx, `DELETE FROM api_tokens WHERE `+old, ms(cutoff), ms(cutoff))
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
+	return n, err
 }

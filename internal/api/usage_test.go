@@ -70,6 +70,54 @@ func TestAccountUsageIsTheCallersOwnNumbers(t *testing.T) {
 	})
 }
 
+// The spaces behind those numbers: the caller's own, in the tenant they act in, and
+// nobody else's, however they reach them.
+func TestAccountUsageSpacesAreTheCallersOwn(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		list := func(c *client) []any {
+			t.Helper()
+			r := c.do("GET", "/api/account/usage/spaces", nil).want(t, 200, "")
+			if r.body["more"] != false {
+				t.Fatalf("%s", r.raw)
+			}
+			return r.body["items"].([]any)
+		}
+		// An editor of A's space: it counts for its owner, not for them.
+		if l := list(f.memA); len(l) != 0 {
+			t.Fatalf("%v", l)
+		}
+		small := f.memA.do("POST", "/api/spaces", map[string]any{"name": "Small"}).want(t, 201, "").body["id"].(string)
+		large := f.memA.do("POST", "/api/spaces", map[string]any{"name": "Large"}).want(t, 201, "").body["id"].(string)
+		if l := list(f.memA); len(l) != 2 || l[0].(map[string]any)["bytes"] != nil {
+			t.Fatalf("not measured yet: %v", l)
+		}
+		addPages(t, f.memA, large, 5)
+		f.measure(t, f.admA, small)
+		f.measure(t, f.admA, large)
+		l := list(f.memA)
+		first, second := l[0].(map[string]any), l[1].(map[string]any)
+		if first["space"] != large || first["name"] != "Large" || first["pages"] != float64(5) || first["assets"] != float64(0) || first["location"] != "server" || second["space"] != small {
+			t.Fatalf("%v", l)
+		}
+		if sum := first["bytes"].(float64) + second["bytes"].(float64); sum != usedOf(t, usageOf(t, f.memA), "bytes") {
+			t.Fatalf("%v is not the person's own number", sum)
+		}
+		// The administrator of the same tenant, and the person of both: their own.
+		for _, it := range list(f.admA) {
+			if id := it.(map[string]any)["space"]; id == small || id == large {
+				t.Fatalf("a member's space in the administrator's list: %v", it)
+			}
+		}
+		if l := list(f.dualB); len(l) != 0 {
+			t.Fatalf("%v", l)
+		}
+		f.tokA.do("GET", "/api/account/usage/spaces", nil).want(t, 403, "token_scope")
+		a.newClient("").do("GET", "/api/account/usage/spaces", nil).want(t, 401, "")
+	})
+}
+
 // The limit on spaces is a layered setting: the site's, a tenant's own, and a
 // person's own on top; it is the one quota that is refused, with what ran out.
 func TestTheSpaceLimitIsLayeredAndRefused(t *testing.T) {
@@ -502,21 +550,22 @@ func TestCreatingATenantPrefillsTheAdministratorsInvite(t *testing.T) {
 		if chk.body["name"] != "Wu Wei" || chk.body["email"] != "wu@acme.example" || chk.body["role"] != "admin" {
 			t.Fatalf("%s", chk.raw)
 		}
-		// Accepting with the password alone makes the account the invite described.
+		// Accepting with the password alone makes the account the invite described; its address is left out, as
+		// nothing proves it without mail.
 		acc := visitor.do("POST", "/api/invites/accept", map[string]any{"token": inv["token"], "password": pw}).want(t, 201, "")
 		u := acc.user()
-		if u["name"] != "Wu Wei" || u["email"] != "wu@acme.example" || u["emailVerified"] != false || u["role"] != "admin" || u["siteAdmin"] != false {
+		if u["name"] != "Wu Wei" || u["email"] != "" || u["emailVerified"] != false || u["role"] != "admin" || u["siteAdmin"] != false {
 			t.Fatalf("%v", u)
 		}
 		if orgRole(u, "slug", "acme") != "admin" {
 			t.Fatalf("%v", u)
 		}
-		// What the form sends wins over what it was filled in with; the address is the invite's.
+		// What the form sends wins over what it was filled in with.
 		r2 := root.do("POST", "/api/admin/tenants", map[string]any{"slug": "beta", "name": "Beta",
 			"admin": map[string]any{"username": "lee", "name": "Lee", "email": "lee@beta.example"}}).want(t, 201, "")
 		v2 := a.newClient("")
 		u2 := v2.do("POST", "/api/invites/accept", map[string]any{"token": r2.body["invite"].(map[string]any)["token"], "username": "lee2", "name": "Lee Two", "password": pw}).want(t, 201, "").user()
-		if u2["username"] != "lee2" || u2["name"] != "Lee Two" || u2["email"] != "lee@beta.example" {
+		if u2["username"] != "lee2" || u2["name"] != "Lee Two" || u2["email"] != "" {
 			t.Fatalf("%v", u2)
 		}
 		// Without admin there is no invite, and an ordinary invite has nothing filled in.

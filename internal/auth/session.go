@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"petalbook.app/core/engine/locale"
@@ -19,7 +20,13 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	if token == "" || len(token) > 256 {
 		return nil, errf(Unauthenticated, "Sign in to continue.")
 	}
-	id := hashToken(token)
+	return s.authenticateID(ctx, hashToken(token))
+}
+
+// authenticateID is Authenticate by the session's id, for an attempt that kept
+// the id of the session that began it and is finished by a request without the
+// session's cookie (a SAML answer).
+func (s *Service) authenticateID(ctx context.Context, id string) (*Principal, error) {
 	now := s.now()
 	ttl := s.cfg.CacheTTL
 
@@ -62,7 +69,8 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		if err != nil {
 			return nil, err
 		}
-		snap = cachedSession{userID: row.UserID, created: row.Created, lastUsed: row.LastUsed, persisted: row.LastUsed, loaded: now, held: row.Held, holdBy: holdOf(row.Method), restricted: restrictedMethod(row.Method),
+		snap = cachedSession{userID: row.UserID, created: row.Created, lastUsed: row.LastUsed, persisted: row.LastUsed, loaded: now, held: row.Held, holdBy: holdOf(row.Method), restricted: restrictedMethod(row.Method), signIn: row.Client == ClientSignIn,
+			device: row.Device, platform: row.Platform,
 			currentTenant: row.CurrentTenant, proofs: row.Proofs, client: row.Info, clientDay: row.ClientDay}
 	}
 	u, access, err := s.cachedEntry(ctx, snap.userID)
@@ -87,6 +95,12 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 			return nil, ended(store.EndDisabled, "Sign in to continue.")
 		}
 	}
+	if snap.signIn {
+		idle, max = min(idle, SignInLifetime), min(max, SignInLifetime)
+	}
+	if snap.device != "" {
+		idle, max = min(idle, AppSessionLifetime), min(max, AppSessionLifetime)
+	}
 	gap := now.Sub(snap.lastUsed)
 	if gap > idle || now.Sub(snap.created) > max {
 		s.endSession(ctx, id, snap.userID, store.EndExpired)
@@ -98,6 +112,10 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	if u.Disabled && !snap.restricted {
 		s.endSession(ctx, id, u.ID, store.EndDisabled)
 		return nil, ended(store.EndDisabled, "Sign in to continue.")
+	}
+	// The unfinished sign-in of an app is a session nowhere but where it is asked for by name.
+	if snap.signIn && ctx.Value(signInRouteKey{}) == nil {
+		return nil, ErrSignInUnfinished()
 	}
 	// A session that sat idle longer than an organisation lets its people
 	// loses that organisation's proof (not the session). No organisation's
@@ -170,7 +188,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 			s.log.Warn("could not record a person's last use", "error", err)
 		}
 	}
-	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy, Restricted: snap.restricted,
+	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: snap.created, Held: snap.held, HeldBy: snap.holdBy, Restricted: snap.restricted, SignIn: snap.signIn, Device: snap.device, Platform: snap.platform,
 		CurrentTenant: snap.currentTenant, Proofs: snap.proofs}, nil
 }
 
@@ -284,11 +302,13 @@ func (s *Service) entry(ctx context.Context, id string) (cachedUser, error) {
 	if err != nil {
 		return cachedUser{}, err
 	}
-	c := cachedUser{u: *u, access: access, terms: terms, loaded: now}
+	marks, marksErr := s.loadMarks(ctx, id)
+	c := cachedUser{u: *u, access: access, terms: terms, marks: marks, marksErr: marksErr, loaded: now}
 	s.cmu.Lock()
 	// If the user changed while we read, what we read may be the old row:
 	// use it for this request only.
-	if s.gen == gen {
+	// Without the marks of announcements the copy is not kept: they are read again.
+	if s.gen == gen && marksErr == nil {
 		if len(s.users) >= maxCachedSessions {
 			for k := range s.users {
 				delete(s.users, k)
@@ -425,7 +445,6 @@ func (s *Service) endSession(ctx context.Context, id, userID, reason string) {
 // change, disabling).
 func (s *Service) evictUser(userID, keep string) {
 	s.cmu.Lock()
-	defer s.cmu.Unlock()
 	s.gen++
 	delete(s.users, userID)
 	for id, cs := range s.sessions {
@@ -433,6 +452,8 @@ func (s *Service) evictUser(userID, keep string) {
 			delete(s.sessions, id)
 		}
 	}
+	s.cmu.Unlock()
+	s.appChanged(userID, "")
 }
 
 // Forget drops what the service remembers of a person (their sessions and the
@@ -474,6 +495,19 @@ func (s *Service) Logout(ctx context.Context, token string) {
 		return
 	}
 	s.endSession(ctx, hashToken(token), "", "")
+}
+
+// DropAppSessions forgets the cached sessions of the pages in the apps on devices, whose
+// rows ended or changed with the devices'.
+func (s *Service) DropAppSessions(devices ...string) {
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	s.gen++
+	for id, cs := range s.sessions {
+		if cs.device != "" && slices.Contains(devices, cs.device) {
+			delete(s.sessions, id)
+		}
+	}
 }
 
 // SignOutEverywhere ends every session of the user but keep ("" keeps none),
@@ -518,7 +552,7 @@ func SignInLanguage(ctx context.Context) string {
 type clientKey struct{}
 
 // WithClient says, for the sessions that start under ctx, which client signs
-// in: "app" or (the default) "web". It picks the site-set session lifetime in 3.7.
+// in: ClientSignIn, for the sign-in of an app, or (the default) "web".
 func WithClient(ctx context.Context, client string) context.Context {
 	return context.WithValue(ctx, clientKey{}, client)
 }
@@ -547,7 +581,7 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 	now := s.now().UTC()
 	ua, _ := ctx.Value(userAgentKey{}).(string)
 	client, _ := ctx.Value(clientKey{}).(string)
-	if client != "app" {
+	if client != ClientSignIn {
 		client = "web"
 	}
 	// The sign-in is the proof of the personal home, and what every
@@ -566,6 +600,7 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 		scope = sessionScopeOf(ctx)
 	}
 	proof.Only = scope
+	proof.First = s.firstSignIn(ctx, userID)
 	info := ClientInfoFrom(ctx)
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		if err := store.InsertSession(ctx, q, store.Session{ID: hashToken(token), UserID: userID, Created: now, LastUsed: now, Held: held, UserAgent: ua, Method: method,
@@ -581,6 +616,9 @@ func (s *Service) issueSessionFor(ctx context.Context, userID string, held bool,
 	}
 	if err == nil && !held && !restricted {
 		s.afterSignIn(ctx, userID, only)
+	}
+	if err == nil && !held && client == "web" {
+		s.noteBrowser(ctx, userID, proof.First)
 	}
 	return token, err
 }
@@ -617,8 +655,16 @@ func (s *Service) releaseHeld(ctx context.Context, p *Principal) error {
 	s.releaseHold(p.SessionID)
 	if lifted {
 		s.afterSignIn(ctx, p.User.ID, "")
+		s.noteLifted(ctx, p)
 	}
 	return nil
+}
+
+// noteLifted is noteBrowser for a session whose hold has just ended. The sign-in of an app is noted when it is finished.
+func (s *Service) noteLifted(ctx context.Context, p *Principal) {
+	if !p.SignIn {
+		s.noteBrowser(ctx, p.User.ID, p.Proofs[store.DefaultTenantID].First)
+	}
 }
 
 // typedKey is what failed sign-ins are counted by: what was typed, and never

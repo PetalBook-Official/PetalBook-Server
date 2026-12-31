@@ -39,7 +39,7 @@ func (f *gfix) user(id string) store.User {
 
 func (f *gfix) space(id, name, owner string) {
 	f.t.Helper()
-	if err := store.InsertSpace(ctx, f.st.Q(), store.DefaultTenantID, id, name, "", "", time.Now()); err != nil {
+	if err := store.InsertSpace(ctx, f.st.Q(), store.DefaultTenantID, id, name, "", "", store.AttachmentsGit, time.Now()); err != nil {
 		f.t.Fatal(err)
 	}
 	if owner != "" {
@@ -158,7 +158,7 @@ func TestEffectivePermissionIsTheUnionOfDirectAndGroupRoles(t *testing.T) {
 			t.Fatal("cy keeps the space after leaving the group")
 		}
 		// MayWrite (the drafts sweeper) sees the same permission.
-		if ok, _ := f.m.MayWrite(ctx, "bob", "S1"); ok {
+		if ok, _ := f.m.MayWrite(ctx, "bob", "S1", ""); ok {
 			t.Fatal("a viewer may write")
 		}
 	})
@@ -230,7 +230,7 @@ func TestAPersonalSpaceHasNoGroups(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := newGfix(t, st)
 		boss := f.user("boss")
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "P1", "Mine", "boss", "", time.Now()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "P1", "Mine", "boss", "", store.AttachmentsGit, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, st.Q(), "P1", "boss", perm.Owner, time.Now()); err != nil {
@@ -750,7 +750,7 @@ func BenchmarkCacheMissInThousandGroups(b *testing.B) {
 		b.Fatal(err)
 	}
 	for s := 0; s < 200; s++ {
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, fmt.Sprintf("S%04d", s), fmt.Sprintf("Space %d", s), "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, fmt.Sprintf("S%04d", s), fmt.Sprintf("Space %d", s), "", "", store.AttachmentsGit, now); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -794,7 +794,7 @@ func BenchmarkCacheHit(b *testing.B) {
 	}
 	for s := 0; s < 200; s++ {
 		id := fmt.Sprintf("S%04d", s)
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, now); err != nil {
 			b.Fatal(err)
 		}
 		if err := store.AddMember(ctx, st.Q(), id, "u", perm.Editor, now); err != nil {

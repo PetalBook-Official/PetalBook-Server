@@ -79,6 +79,9 @@ func (m *Manager) PrefetchFor(ctx context.Context, userID string, prior *time.Ti
 	if m.single != nil || userID == "" {
 		return
 	}
+	if _, held := m.opt.Store.Held(); held {
+		return // a restored site: a space is fetched when it is opened
+	}
 	adv := m.Storage().Advanced
 	if !adv.Prefetch.Enabled || adv.Prefetch.Concurrency <= 0 {
 		return

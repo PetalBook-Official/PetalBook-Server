@@ -21,7 +21,7 @@ func TestPrefetchSpacesAreTheEvictedAndArchivedOnesWithAnOkRemote(t *testing.T) 
 		}
 		mk := func(id, cache string) {
 			t.Helper()
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", t0); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, t0); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.AddMember(ctx, q, id, "U1", "owner", t0); err != nil {
@@ -194,7 +194,7 @@ func TestTheIdleCandidatesOfOneTenant(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, id := range []string{"A1", "A2", "B1", "B2"} {
-			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", t0); err != nil {
+			if err := store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, t0); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.PutRemote(ctx, q, store.Remote{SpaceID: id, URL: "https://example.test/" + id + ".git", Branch: "main", CredType: "token", State: store.RemoteOK, Updated: t0}); err != nil {

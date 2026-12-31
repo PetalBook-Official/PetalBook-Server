@@ -36,6 +36,7 @@ type Message struct {
 	HTML     string
 	Raw      string
 	Auth     string // "user:password" of the PLAIN login, "" when none
+	Hello    string // the name the sender gave in its last EHLO
 }
 
 // Options of a server.
@@ -47,6 +48,8 @@ type Options struct {
 	User, Password string
 	// FailData answers the end of the message with this code and text instead of accepting it.
 	FailData string
+	// Leave says which accepted messages are not among Messages (nil: none).
+	Leave func(Message) bool
 }
 
 // Server is a fake SMTP server.
@@ -204,7 +207,7 @@ func (s *Server) handle(c net.Conn) {
 	r := bufio.NewReader(c)
 	w := func(format string, a ...any) { fmt.Fprintf(c, format+"\r\n", a...) }
 	w("220 mailtest ready")
-	var from, to, user string
+	var hello, from, to, user string
 	authed, tlsOn := false, s.opt.ImplicitTLS
 	var end Fate
 	for {
@@ -216,6 +219,7 @@ func (s *Server) handle(c net.Conn) {
 		verb := strings.ToUpper(line)
 		switch {
 		case strings.HasPrefix(verb, "EHLO"), strings.HasPrefix(verb, "HELO"):
+			hello = strings.TrimSpace(line[len("EHLO"):])
 			w("250-mailtest")
 			if s.opt.StartTLS && !tlsOn {
 				w("250-STARTTLS")
@@ -280,10 +284,12 @@ func (s *Server) handle(c net.Conn) {
 			}
 			if !end.Refuse {
 				m := parse(b.String())
-				m.From, m.To, m.Auth = from, to, user
-				s.mu.Lock()
-				s.msgs = append(s.msgs, m)
-				s.mu.Unlock()
+				m.Hello, m.From, m.To, m.Auth = hello, from, to, user
+				if s.opt.Leave == nil || !s.opt.Leave(m) {
+					s.mu.Lock()
+					s.msgs = append(s.msgs, m)
+					s.mu.Unlock()
+				}
 			}
 			if end.Drop {
 				return
@@ -316,18 +322,25 @@ func parse(raw string) Message {
 		m.Text = string(b)
 		return m
 	}
-	mr := mimeParts(msg.Body, params["boundary"])
-	for _, p := range mr {
-		if strings.HasPrefix(p.ctype, "text/html") {
-			m.HTML = p.body
-		} else {
-			m.Text = p.body
-		}
-	}
+	m.parts(msg.Body, params["boundary"])
 	return m
 }
 
-type part struct{ ctype, body string }
+// parts takes the text and the HTML from the parts, those of a multipart/related too; a picture is neither.
+func (m *Message) parts(body io.Reader, boundary string) {
+	for _, p := range mimeParts(body, boundary) {
+		switch mt, params, _ := mime.ParseMediaType(p.ctype); {
+		case strings.HasPrefix(mt, "multipart/"):
+			m.parts(strings.NewReader(p.raw), params["boundary"])
+		case mt == "text/html":
+			m.HTML = p.body
+		case mt == "text/plain":
+			m.Text = p.body
+		}
+	}
+}
+
+type part struct{ ctype, body, raw string }
 
 func mimeParts(body io.Reader, boundary string) []part {
 	b, _ := io.ReadAll(body)
@@ -341,7 +354,7 @@ func mimeParts(body io.Reader, boundary string) []part {
 		if !ok {
 			continue
 		}
-		p := part{}
+		p := part{raw: content}
 		for _, l := range strings.Split(hdr, "\r\n") {
 			if strings.HasPrefix(strings.ToLower(l), "content-type:") {
 				p.ctype = strings.TrimSpace(l[len("content-type:"):])

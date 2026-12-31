@@ -27,6 +27,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"petalbook.app/server/internal/assetcache"
+	"petalbook.app/server/internal/periodic"
 	"petalbook.app/server/internal/store"
 )
 
@@ -100,11 +102,14 @@ type Reclaim struct {
 // PressureUsed is what the used bytes are made of.
 type PressureUsed struct {
 	Clones, Indexes, AttachmentCache, Recycle, Exports, Temp int64
+	// Attachments are the files kept on the server's disk: the spaces' own, and the removed
+	// ones in their days. Nothing reclaims them, but the disk is as full with them.
+	Attachments int64
 }
 
 // Total is the sum.
 func (u PressureUsed) Total() int64 {
-	return u.Clones + u.Indexes + u.AttachmentCache + u.Recycle + u.Exports + u.Temp
+	return u.Clones + u.Indexes + u.Attachments + u.AttachmentCache + u.Recycle + u.Exports + u.Temp
 }
 
 // NextCandidate is a space the controller will probably evict next.
@@ -267,6 +272,27 @@ func (m *Manager) attachmentCap() int64 {
 	return max(c, 1)
 }
 
+// attachmentRule is what the attachment cache keeps, by the settings.
+func (m *Manager) attachmentRule() assetcache.Rule {
+	a := m.Storage().Advanced
+	return assetcache.Rule{Mode: a.AttachmentCacheMode, MaxFile: a.AttachmentCacheMaxFileBytes, Days: a.AttachmentCacheDays}
+}
+
+// smallHold is a file so small that room for it is not asked: the pictures of a
+// page are shown also when the disk is down to its reserve.
+const smallHold = 8 << 20
+
+// attachmentRoom says whether the disk has room for a temporary file of an
+// attachment that will have file bytes, more being what all of them still need:
+// the emergency reserve is left alone.
+func (m *Manager) attachmentRoom(file, more int64) bool {
+	if file <= smallHold {
+		return true
+	}
+	_, free, ok := m.diskUsage()
+	return !ok || int64(free)-more >= m.ReserveBytes()
+}
+
 // ReserveBytes is the emergency reserve: advanced.reserveBytes, or the larger
 // of 5% of the budget and 2 GiB. Only text saves and restores someone asked
 // for may use it.
@@ -360,6 +386,8 @@ func (m *Manager) RunPressure(ctx context.Context) {
 	if every < 0 {
 		return
 	}
+	work := periodic.Of(m.opt.Store)
+	work.Add(periodic.Pressure, every, every)
 	m.StampUnused(ctx)
 	if err := m.pressureRound(ctx, false); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not measure the storage pressure", "error", err)
@@ -371,7 +399,7 @@ func (m *Manager) RunPressure(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := m.PressureRound(ctx); err != nil && ctx.Err() == nil {
+			if err := work.Run(ctx, periodic.Pressure, func() error { return m.PressureRound(ctx) }); err != nil && ctx.Err() == nil {
 				m.log.Warn("a round of the storage pressure controller failed", "error", err)
 			}
 		}
@@ -402,6 +430,10 @@ func (m *Manager) pressureRound(ctx context.Context, reclaim bool) error {
 	p, err := m.measure(ctx)
 	if err != nil {
 		return err
+	}
+	if c := m.AssetCache(); reclaim && c != nil {
+		// Its days and what it keeps are settings of their own, in either mode.
+		c.Sweep()
 	}
 	if reclaim && p.Mode == ModeAuto {
 		m.reclaim(ctx)
@@ -444,10 +476,15 @@ func (m *Manager) measure(ctx context.Context) (*Pressure, error) {
 	if err != nil {
 		return nil, err
 	}
+	attachments, err := store.DiskAttachmentBytes(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	p := &Pressure{At: now, Mode: s.Advanced.Mode}
-	p.Used = PressureUsed{Clones: sums.CloneBytes, Indexes: sums.IndexBytes, Recycle: recycle, Exports: exports, Temp: m.tempBytes()}
+	p.Used = PressureUsed{Clones: sums.CloneBytes, Indexes: sums.IndexBytes, Attachments: attachments, Recycle: recycle, Exports: exports, Temp: m.tempBytes()}
 	if c := m.AssetCache(); c != nil {
 		p.Used.AttachmentCache = c.Total()
+		p.Used.Temp += c.HeldBytes()
 	}
 	total, free, ok := m.diskUsage()
 	if ok {
@@ -687,7 +724,8 @@ func (m *Manager) flushReclaimAudit(ctx context.Context) {
 
 // nextToEvict is the ten spaces the controller will probably take next. The
 // evictions come first: the spaces not used for longest (the order a round takes
-// them in) that are not protected, in one query. Archive candidates are the
+// them in, which with more than roundBatch of them takes several rounds) that
+// are not protected, in one query. Archive candidates are the
 // evicted spaces that have gone unopened for the present band's archive days
 // (what a round would archive now), at most five of the ten. Score is bytes
 // freed over the cost of fetching the space again and how likely it is to be
@@ -717,7 +755,7 @@ func (m *Manager) nextFor(ctx context.Context, tenant string) ([]NextCandidate, 
 			Score: round3(scoreOf(c, c.CloneBytes, now.Sub(m.lastUsed(c.LastUsed, c.ID))))})
 	}
 	band := m.Band()
-	acands, err := m.candidatesIn(ctx, tenant, stepArchive, band, adv, nextCandidates)
+	acands, err := m.candidatesIn(ctx, tenant, stepArchive, band, adv, nil, nextCandidates)
 	if err != nil {
 		return out, err
 	}

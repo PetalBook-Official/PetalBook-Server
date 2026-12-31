@@ -279,9 +279,9 @@ func TestEveryKindHasATemplateInEveryContentLanguage(t *testing.T) {
 
 func TestRender(t *testing.T) {
 	for _, lang := range mail.Langs {
-		for _, k := range []string{mail.KindVerify, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin, mail.KindRegisterJoinRequest, mail.KindJoinApproved, mail.KindJoinDenied, mail.KindReset, mail.KindResetSSO, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary, mail.KindInvite, mail.KindWelcome, mail.KindTest} {
+		for _, k := range []string{mail.KindVerify, mail.KindRegister, mail.KindRegisterDup, mail.KindRegisterOrg, mail.KindRegisterOrgRefused, mail.KindRegisterJoin, mail.KindRegisterJoinRequest, mail.KindJoinApproved, mail.KindJoinDenied, mail.KindReset, mail.KindResetSSO, mail.KindEmailChanged, mail.KindEmailAdded, mail.KindEmailRemoved, mail.KindEmailPrimary, mail.KindInvite, mail.KindInviteCode, mail.KindWelcome, mail.KindTest} {
 			m := mail.Render(k, lang, mail.Vars{Site: "notes.example.test", Username: "tang", Email: "t@example.test", Link: "https://notes.example.test/x#tok", Provider: "Okta", Hours: 24})
-			if m.Subject == "" || m.Text == "" || !strings.Contains(m.HTML, "<p>") {
+			if m.Subject == "" || m.Text == "" || !strings.Contains(m.HTML, "</h1>") {
 				t.Fatal(k, lang)
 			}
 		}
@@ -311,6 +311,9 @@ func TestTheNoticesOfALimitSayWhatAndHaveNoLink(t *testing.T) {
 				m := mail.Render(kind, lang, v)
 				if m.Subject == "" || strings.Contains(m.Text, "https://") || strings.Contains(m.Text, "%!") {
 					t.Fatalf("%s %s %+v: %q %q", kind, lang, v, m.Subject, m.Text)
+				}
+				if strings.Contains(m.Text, "%") || strings.Contains(m.Text, "spaces of") {
+					t.Fatalf("%s %s: %q", kind, lang, m.Text)
 				}
 				if v.Quota == "bytes" && !strings.Contains(m.Text, "5.0 MiB") {
 					t.Fatalf("%s %s: the limit is not in %q", kind, lang, m.Text)

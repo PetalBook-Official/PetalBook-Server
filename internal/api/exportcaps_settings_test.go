@@ -46,8 +46,9 @@ func TestTheLimitsOfExportsAreSiteSettingsReadWhenAnExportIsAskedFor(t *testing.
 		f.root.putSetting("exports.bytesPerPerson", 2<<30).want(t, 200, "")
 
 		// The queue of the whole server.
+		later := a.clock.Now().Add(time.Hour) // none starts while they are counted
 		for i := 0; i < 3; i++ {
-			a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "other" + string(rune('a'+i)), Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
+			a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: "other" + string(rune('a'+i)), Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued, NotBefore: later})
 		}
 		f.root.putSetting("exports.queueMax", 2).want(t, 200, "")
 		f.start(t, f.memA, "", "md").want(t, 429, "rate_limited")
@@ -84,6 +85,19 @@ func TestTheDiskShareOfExportsIsASiteSetting(t *testing.T) {
 		// What exports take is a tenth of the room by default and the free room twice what they take:
 		// a tenth of the three is under what they take, so no new one.
 		a.insertExport(t, f.tenA, f.userB, f.spaceB, "done", 1000)
+		// The archives the fixture asked for have ended, so what exports take stays as it is read here.
+		for until := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			var n int
+			if err := a.st.Q().QueryRow(t.Context(), `SELECT COUNT(*) FROM jobs WHERE kind = 'export' AND state IN ('queued', 'running')`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n == 0 {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatal("the fixture's archives did not end")
+			}
+		}
 		used, err := store.ExportBytes(t.Context(), a.st.Q())
 		if err != nil {
 			t.Fatal(err)

@@ -129,7 +129,7 @@ func newUserPasswd() *cobra.Command {
 	var f userFlags
 	cmd := &cobra.Command{
 		Use:   "passwd --data DIR --user EMAIL|USERNAME",
-		Short: "Set a user's password and end their sessions (the password comes from standard input)",
+		Short: "Set a user's password and sign them out everywhere (the password comes from standard input)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			pw, err := readPassword(cmd, "New password: ", true)
@@ -145,7 +145,7 @@ func newUserPasswd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "password set for %s; their sessions ended\n", username)
+			fmt.Fprintf(cmd.OutOrStdout(), "password set for %s; they are signed out everywhere\n", username)
 			return nil
 		},
 	}

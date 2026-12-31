@@ -94,6 +94,7 @@ func (s *server) adminStoragePressure(c *call) {
 	type used struct {
 		Clones          int64 `json:"clones"`
 		Indexes         int64 `json:"indexes"`
+		Attachments     int64 `json:"attachments"`
 		AttachmentCache int64 `json:"attachmentCache"`
 		Recycle         int64 `json:"recycle"`
 		Exports         int64 `json:"exports"`
@@ -148,7 +149,7 @@ func (s *server) adminStoragePressure(c *call) {
 		} `json:"top"`
 		Advanced spaces.StorageAdvanced `json:"advanced"`
 	}{Band: p.Band.String(), Pressure: p.Pressure, Since: rfc3339(p.Since), AllocatedBytes: allocated, Overcommitted: p.Budget > 0 && allocated > p.Budget,
-		UsedBytes: p.Used.Total(), Used: used{p.Used.Clones, p.Used.Indexes, p.Used.AttachmentCache, p.Used.Recycle, p.Used.Exports, p.Used.Temp},
+		UsedBytes: p.Used.Total(), Used: used{p.Used.Clones, p.Used.Indexes, p.Used.Attachments, p.Used.AttachmentCache, p.Used.Recycle, p.Used.Exports, p.Used.Temp},
 		ReserveBytes: p.Reserve, CapBytes: p.AttachmentCap, Mode: p.Mode, Slowed: p.Slowed,
 		Recent: []recent{}, Next: []next{}, PartialSync: []partialHost{}}
 	out.Advanced = s.spaces.Storage().Advanced

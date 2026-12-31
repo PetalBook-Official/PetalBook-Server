@@ -107,17 +107,31 @@ func scanKinds(t *testing.T, root string) map[string]string {
 					}
 				case *ast.CallExpr:
 					switch callName(n.Fun) {
-					case "auditRow", "by", "activity", "auditSiteRepo":
+					case "auditRow", "by", "activity", "auditSiteRepo", "auditCopy", "auditDevice":
 						i := 1
 						if callName(n.Fun) == "by" {
 							i = 0
 						}
 						if len(n.Args) > i {
 							add(n.Args[i], n.Pos())
+							if id, ok := n.Args[i].(*ast.Ident); ok && (callName(n.Fun) == "auditCopy" || callName(n.Fun) == "auditDevice") && fn != nil && fn.Body != nil {
+								for _, s := range assignedLiterals(fn, id.Name) {
+									found[s] = fset.Position(n.Pos()).String()
+								}
+							}
 						}
-					case "auditGroup":
+					case "auditOwn":
+						if len(n.Args) > 3 {
+							add(n.Args[3], n.Pos())
+						}
+					case "auditGroup", "auditPage", "auditPublished":
 						if len(n.Args) > 2 {
 							add(n.Args[2], n.Pos())
+							if id, ok := n.Args[2].(*ast.Ident); ok && fn != nil && fn.Body != nil {
+								for _, s := range assignedLiterals(fn, id.Name) {
+									found[s] = fset.Position(n.Pos()).String()
+								}
+							}
 						}
 					}
 				case *ast.AssignStmt:

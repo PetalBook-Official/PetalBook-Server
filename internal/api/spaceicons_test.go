@@ -49,7 +49,7 @@ func TestSpaceIconLifecycle(t *testing.T) {
 		stranger := a.addUser("oscar", pw, "member")
 		sid := owner.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
 		base := "/api/spaces/" + sid
-		owner.do("POST", base+"/members", map[string]any{"username": "mei", "role": "viewer"}).want(t, 201, "")
+		owner.adds(t, base, "mei", "viewer")
 
 		if ic := spaceIconOf(t, owner, sid); ic != nil {
 			t.Fatalf("a new space has the icon %v", ic)

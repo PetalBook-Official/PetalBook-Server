@@ -49,6 +49,11 @@ var (
 	ErrNotMember = errors.New("not a member of this space")
 	// ErrAlreadyMember: the user is a member already.
 	ErrAlreadyMember = errors.New("already a member of this space")
+	// ErrIsMember: a member cannot be invited; ErrAlreadyInvited: nor can somebody
+	// whose invitation is open; ErrBlockedPerson: nor can somebody the caller blocked.
+	ErrIsMember       = errors.New("a member of this space cannot be invited")
+	ErrAlreadyInvited = errors.New("invited to this space already")
+	ErrBlockedPerson  = errors.New("the caller blocked this person")
 	// ErrPersonal: a personal space is its person's alone.
 	ErrPersonal = errors.New("a personal space cannot be shared")
 	// ErrLastOwner: a space always keeps one owner.
@@ -313,17 +318,27 @@ type Options struct {
 	// Bucket configures the client of the site's bucket for attachments (tries, waits); the
 	// zero value is what the server uses.
 	Bucket assetbucket.Options
-	// BucketRetry is how long a delete in the bucket that failed waits for its next try, by how many
+	// ownFiles makes spaces as they were made before attachments were kept on the server's
+	// disk, with those in their own files (tests: such spaces go on working).
+	ownFiles bool
+	// noSweeper leaves the attachments that are due to calls of SweepAttachments (tests: one that
+	// runs by itself would take what a test has just made due).
+	noSweeper bool
+	// BucketRetry is how long a delete of an attachment that failed waits for its next try, by how many
 	// tries it has had (default: a minute doubling to an hour).
 	BucketRetry func(tries int) time.Duration
 	// PushRetry are the waits between the tries of the first push of a space
 	// made with a new repository (default 1 s, 3 s, 7 s: four tries in 15 s).
 	PushRetry []time.Duration
+	// AttachmentRetry are the waits between the tries for an attachment that an
+	// export or a move needs and cannot be had (default 5 s, 20 s, 60 s: four
+	// tries); each try may take as long as the file needs.
+	AttachmentRetry []time.Duration
 	// PushDeadline bounds the first push of such a space, tries, waits and
 	// each push itself together (default 15 s).
 	PushDeadline time.Duration
-	// ConnectDeadline bounds the upload of a space's history and the switch to
-	// the repository it is connected to, all tries together (default 30 min).
+	// ConnectDeadline bounds one run of a connection's job: the upload of a
+	// space's history and the switch to the repository (default 30 min).
 	ConnectDeadline time.Duration
 	// SyncHook, if set, is told the steps of making a space with a provider's
 	// repository ("repo-created", "connected"), before the next one (tests).
@@ -372,7 +387,10 @@ type opening struct {
 	closing  chan struct{} // set while it is being closed; closed when that is done
 	nextPull time.Time     // when the remote is pulled next; zero for a local space
 	pushed   bool          // a push notification made it due since the pull loop last took it (push.go)
-	own      []string      // the last commits the server pushed itself (push.go)
+	// assetsAsked: a held site has refreshed the attachments for the first person
+	// who used the space (acquireAs).
+	assetsAsked bool
+	own         []string // the last commits the server pushed itself (push.go)
 	// scheduled: the pull that is due was scheduled by the interval, not asked for
 	// by an opening, a connection or a push (push.go: a scheduled pull that
 	// finds new commits means a notification was missed).
@@ -386,6 +404,8 @@ type opening struct {
 type ownerKey struct{ tenant, user string }
 
 type Manager struct {
+	unsettled unsettled // the spaces that are changing what they follow (tips.go)
+
 	// commitHook is told the paths of the commits of every space (SetOnCommit).
 	commitHook atomic.Pointer[func(spaceID string, paths []string)]
 	opt        Options
@@ -393,6 +413,7 @@ type Manager struct {
 	// their organisation by id (guarded by mu; nil until first needed). See
 	// sharing.go.
 	openMu  sync.Mutex
+	staged  stagedBlobs // see stagedblobs.go
 	orgOpen map[string]openSpace
 	// onMembers is told of MembershipChanged (see OnMembershipChanged).
 	onMembers func(userIDs ...string)
@@ -435,12 +456,22 @@ type Manager struct {
 	sizeSem  chan struct{}   // one directory walk at a time (see Resize)
 	walks    atomic.Int64    // directory walks made (Resize), for the tests
 	room     roomState       // the uploads' view of the sizes of spaces near their limit (sizes.go)
-	remoteMu sync.Mutex      // one connect, disconnect or key change at a time
-	pullWake chan struct{}   // a space with a remote was just opened: pull it now
+	du       diskUploads     // what uploads to the disk under way may still add (sizes.go)
+	// pushTimeout replaces moveNetTimeout (tests).
+	pushTimeout time.Duration
+	// remotes has a lock for each space: one connect, disconnect or key change
+	// of it at a time, held over the network. claimMu is held only to see that a
+	// repository is nobody's and to take it.
+	remotes  sync.Map // space id -> *waitLock
+	claimMu  waitLock
+	keyMu    sync.Mutex    // a space's first SSH key is made once; held for no network
+	pullWake chan struct{} // a space with a remote was just opened: pull it now
 	// hookTried is when a space's hook was last tried (push.go; guarded by mu).
 	hookTried map[string]time.Time
 	// hookWG counts the hooks being made in the background (push.go).
 	hookWG sync.WaitGroup
+
+	pages *pageCache // who single pages are open to (pagesharing.go)
 
 	st      storageState   // the storage policy (storage.go) and its caches
 	ev      evictState     // eviction and restoring (evict.go)
@@ -448,9 +479,13 @@ type Manager struct {
 	hc      hostChecks     // the hosts that could not be asked lately (hosts.go)
 	as      assetState     // attachment repositories and their cache (assets.go)
 	bk      bucketState    // the site's bucket for attachments (bucket.go)
+	dk      diskState      // the attachments on the server's disk (disk.go)
 	sm      storageMoves   // the moves between storage modes under way here (storagemove.go)
 	recycle recycleState   // the recycle bin (recycle.go)
 	auto    autoCleanState // the daily cleanup of attachments no page refers to (autoclean.go)
+
+	// moverMay: see SetMoverCheck.
+	moverMay func(ctx context.Context, person, space string, attachments bool) (bool, error)
 
 	// The welcome pages (welcome.go): the rule that names the template, and what tests set: the byte cap, a fault
 	// at a step of a try, and the wait between tries.
@@ -514,6 +549,8 @@ type Manager struct {
 	testID func() string
 	// testOpened, set by tests only, is called with a space openSpace has just opened.
 	testOpened func(*space.Space)
+	// pieceBytes is the size of a piece of a push (pushpieces.go); 0: the default.
+	pieceBytes int64
 }
 
 // at runs the test hook, if any, at a named point.
@@ -555,7 +592,9 @@ func NewAccounts(opt Options) (*Manager, error) {
 	m := newManager(opt, nil)
 	m.lock = lock
 	m.initStorage(context.Background())
-	m.startBucketSweeper() // the deletes the bucket owes from before a stop
+	if !opt.noSweeper {
+		m.startSweeper() // the attachments due, also from before a stop
+	}
 	if opt.Serve {
 		// The exports and the recycle actions a crash cut short are taken up by
 		// the jobs runner when it starts (each kind's Recover), and what a
@@ -571,8 +610,8 @@ func NewAccounts(opt Options) (*Manager, error) {
 			m.log.Info("removed spaces a crash left half made", "count", n)
 		}
 		// No request is in progress at a start: every repository still "made"
-		// belongs to one that ended without finishing.
-		if n, err := store.SweepTargetRepos(context.Background(), m.opt.Store.Q(), m.opt.Now().Add(time.Hour)); err != nil {
+		// belongs to one that ended without finishing, unless a move goes on.
+		if n, err := m.sweepMadeBefore(context.Background(), m.opt.Now().Add(time.Hour)); err != nil {
 			m.log.Warn("could not list the repositories a crash left at storage targets", "error", err)
 		} else if n > 0 {
 			m.log.Info("listed repositories a crash left at storage targets", "count", n)
@@ -630,7 +669,7 @@ func newManager(opt Options, single *space.Space) *Manager {
 	if opt.ConnectDeadline <= 0 {
 		opt.ConnectDeadline = 30 * time.Minute
 	}
-	m := &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pullWake: make(chan struct{}, 1), vs: visitState{noted: map[visitKey]time.Time{}, pending: map[visitKey]time.Time{}, wake: make(chan struct{}, 1)}, sizeSem: make(chan struct{}, 1)}
+	m := &Manager{staging: map[string]bool{}, reserved: map[ownerKey]int{}, reservedT: map[string]int{}, opt: opt, single: single, singleInbox: store.DefaultInbox, log: log, open: map[string]*opening{}, cache: newAccessCache(opt.CacheEntries), pages: newPageCache(), pullWake: make(chan struct{}, 1), vs: visitState{noted: map[visitKey]time.Time{}, pending: map[visitKey]time.Time{}, wake: make(chan struct{}, 1)}, sizeSem: make(chan struct{}, 1)}
 	if single != nil {
 		m.bindDraftRefs(SingleID, single)
 	}
@@ -668,7 +707,7 @@ func (m *Manager) List(ctx context.Context, userID string) ([]Info, error) {
 	if err != nil {
 		return nil, err
 	}
-	return m.withSync(ctx, l), nil
+	return m.withSync(ctx, l)
 }
 
 // ListWithPrefs is List with the user's own pin and last visit of each space
@@ -844,7 +883,9 @@ func (m *Manager) openFor(ctx context.Context, user store.User, access authz.Sub
 			return nil, err // withSync would show it as not switched off
 		}
 	}
-	in = m.withSync(ctx, []Info{in})[0]
+	if in, err = m.withSyncOne(ctx, in); err != nil {
+		return nil, err
+	}
 	if need == needInfo {
 		if in.Disabled {
 			return nil, ErrDisabled
@@ -875,7 +916,7 @@ func (m *Manager) OpenMembership(ctx context.Context, user store.User, spaceID s
 		if err != nil || len(l) == 0 || l[0].ID != spaceID {
 			return nil, ErrNotFound
 		}
-		return &Handle{Info: m.withSync(ctx, []Info{l[0]})[0]}, nil
+		return &Handle{Info: l[0]}, nil
 	}
 	in, found, err := m.infoOf(ctx, user.ID, spaceID)
 	if err != nil {
@@ -884,7 +925,10 @@ func (m *Manager) OpenMembership(ctx context.Context, user store.User, spaceID s
 	if !found {
 		return nil, ErrNotFound
 	}
-	return &Handle{Info: m.withSync(ctx, []Info{in})[0]}, nil
+	if in, err = m.withSyncOne(ctx, in); err != nil {
+		return nil, err
+	}
+	return &Handle{Info: in}, nil
 }
 
 // AdminManages says whether the person reaches the space as an administrator
@@ -1076,6 +1120,17 @@ func (m *Manager) acquireAs(ctx context.Context, id string, admin, quiet bool) (
 		if quiet {
 			return e.sp, func() { once.Do(func() { m.unrefQuiet(e) }) }, nil
 		}
+		if _, held := m.opt.Store.Held(); held && m.single == nil && e.sp.Assets() != nil {
+			// attachAssets left the refresh to whoever uses the space.
+			m.mu.Lock()
+			first := !e.assetsAsked
+			e.assetsAsked = true
+			m.mu.Unlock()
+			if first {
+				sp := e.sp
+				m.goBg(func() { m.refreshAssets(id, sp) })
+			}
+		}
 		return e.sp, func() { once.Do(func() { m.unref(e) }) }, nil
 	}
 }
@@ -1189,6 +1244,18 @@ func (m *Manager) unrefQuiet(e *opening) {
 	m.mu.Unlock()
 }
 
+// OnDisk says whether the space's clone is on this disk, so that opening it asks no remote.
+func (m *Manager) OnDisk(ctx context.Context, id string) (bool, error) {
+	if m.single != nil {
+		return true, nil
+	}
+	if err := m.loadEvicted(ctx); err != nil {
+		return false, err
+	}
+	root, _ := m.paths(id)
+	return !m.isEvicted(id) && hasGit(root), nil
+}
+
 func (m *Manager) paths(id string) (root, state string) {
 	return filepath.Join(m.opt.DataDir, "spaces", id), filepath.Join(m.opt.DataDir, "cache", id)
 }
@@ -1226,29 +1293,47 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	if owner != nil {
 		author = IdentityOf(*owner).String()
 	}
-	var rem *space.RemoteOptions
-	switch r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); {
-	case err == nil && r.Connected():
-		rem = m.remoteOptions(id, r)
-		m.resetLastGood(ctx, id, root, r)
-	case err != nil && !errors.Is(err, store.ErrNotFound):
-		return nil, err
-	}
-	sp, err := space.Open(space.Options{
+	opt := space.Options{
 		Root: root, Name: name, StateDir: state, Committer: m.opt.Committer, Author: author,
-		CommitIdle: m.opt.CommitIdle, CommitMax: m.opt.CommitMax, Logger: m.log.With("space", id), Remote: rem,
-		WriteGate: func() error { return m.CheckWritable(id) }, OnRebuild: onRebuild, SlotContext: m.closedCtx(),
+		CommitIdle: m.opt.CommitIdle, CommitMax: m.opt.CommitMax, Logger: m.log.With("space", id),
+		OnRebuild: onRebuild, SlotContext: m.closedCtx(),
 		// The server holds serve.lock: no other PetalBook process uses the clone.
 		ClearStaleGitLocks: m.opt.Serve,
-	})
+	}
+	// While the database does not say where the attachments are the space must not be
+	// used: it would commit an upload to its own repository.
+	assets, opened, err := m.openAssets(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if opened != nil {
+			opened(nil)
+		}
+	}()
+	opt.Assets = assets
+	switch r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent); {
+	case err == nil && r.Connected():
+		if err := m.readyClone(ctx, id, root, r, opt); err != nil {
+			return nil, err
+		}
+		opt.Remote = m.remoteOptions(id, r)
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		return nil, err
+	}
+	rem := opt.Remote
+	opt.WriteGate = func() error { return m.CheckWritable(id) }
+	sp, err := space.Open(opt)
+	if err != nil {
+		return nil, err
+	}
+	opened(sp)
+	opened = nil
 	// A panic from here on (finishOpen recovers it) must not leave this copy
 	// open: a later open would run a second one, with a second committer.
 	defer func() {
 		if r := recover(); r != nil {
-			sp.Close()
+			m.closeSpace(sp)
 			panic(r)
 		}
 	}()
@@ -1259,9 +1344,10 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	m.watchCommits(id, sp)
 	if rem != nil {
 		m.markCache(id, sp)
-		m.attachAssets(ctx, id, sp)
-	} else if m.bucketPlaced(ctx, id) {
-		m.attachAssets(ctx, id, sp) // the bucket takes a space with no remote too
+	}
+	if err := m.attachAssets(ctx, id, sp); err != nil { // the bucket takes a space with no remote too
+		m.closeSpace(sp)
+		return nil, err
 	}
 	m.refreshIcon(ctx, id, sp)  // a clone that came from elsewhere may have an icon the row does not know
 	m.refreshName(ctx, id, sp)  // ... or a name
@@ -1444,7 +1530,7 @@ func (s *Staged) Commit(ownerID string) {
 	m.bindDraftRefs(s.id, s.sp)
 	m.watchCommits(s.id, s.sp)
 	if closed {
-		s.sp.Close()
+		m.closeSpace(s.sp)
 		return
 	}
 	m.trimSoon()
@@ -1457,9 +1543,16 @@ func (s *Staged) Abort() {
 	}
 	s.done = true
 	root, state := s.m.paths(s.id)
-	s.sp.Close()
+	s.m.closeSpace(s.sp)
 	os.RemoveAll(root)
 	os.RemoveAll(state)
+	// As a purge: it may have been given attachments already.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := s.m.purgeAttachments(ctx, s.id); err != nil {
+		s.m.log.Warn("the attachments of a space that was given up are deleted later", "space", s.id, "error", err)
+		return // the mark stays: sweepStagedMarks tries again
+	}
 	os.Remove(s.m.stagedMark(s.id))
 }
 
@@ -1529,6 +1622,9 @@ func (m *Manager) sweepStagedMarks(ctx context.Context) (int, error) {
 			return n, err
 		}
 		if err := os.RemoveAll(m.assetsDir(id)); err != nil { // the attachment clone is made before the row
+			return n, err
+		}
+		if err := m.purgeAttachments(ctx, id); err != nil {
 			return n, err
 		}
 		os.Remove(m.stagedMark(id))
@@ -1603,8 +1699,17 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 		stg.Abort()
 		return Info{}, err
 	}
+	place := m.newPlace()
+	var disk diskBackend
+	if place == store.AttachmentsDisk {
+		// Read before the row is there: from then on the space must have it.
+		if disk, err = m.diskBackendOf(ctx, stg.ID()); err != nil {
+			stg.Abort()
+			return Info{}, err
+		}
+	}
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
-		if err := store.InsertSpace(ctx, q, tenantID, stg.ID(), stg.Name(), "", inbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, stg.ID(), stg.Name(), "", inbox, place, now); err != nil {
 			return err
 		}
 		if err := storeNewRole(ctx, q, stg.ID(), orgRole); err != nil {
@@ -1615,6 +1720,10 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 	if err != nil {
 		stg.Abort()
 		return Info{}, err
+	}
+	if place == store.AttachmentsDisk {
+		m.notePlace(stg.ID(), place)
+		disk.give(stg.sp)
 	}
 	stg.Commit(userID)
 	m.refreshOpen(ctx, stg.ID())
@@ -1774,6 +1883,7 @@ func (m *Manager) dropListsLocked(userIDs ...string) {
 	m.listGen++
 	for _, id := range userIDs {
 		m.cache.drop(id)
+		m.pages.dropUser(id)
 	}
 }
 
@@ -1845,7 +1955,7 @@ func (m *Manager) Close() error {
 		}
 		<-e.done
 		if e.sp != nil {
-			if err := e.sp.Close(); err != nil {
+			if err := m.closeSpace(e.sp); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -1864,13 +1974,17 @@ func (m *Manager) Close() error {
 
 // Run closes idle spaces once a minute, and measures the sizes of spaces in
 // the background, until ctx ends.
+//
+// On a restored site what reaches outside, purges or mails by itself waits until an
+// administrator lets it go (store.Released): the cleanup of attachments, the
+// eviction of spaces, the recycle bin and the looks at the hosts of remotes.
 func (m *Manager) Run(ctx context.Context) {
 	visited := make(chan struct{})
 	go func() { defer close(visited); m.RunVisits(ctx) }()
 	defer func() { <-visited }()
 	// The daily cleanup of attachments no page refers to also serves the one space of single-user mode.
 	cleaned := make(chan struct{})
-	go func() { defer close(cleaned); m.RunAutoClean(ctx) }()
+	go func() { defer close(cleaned); m.whenReleased(ctx, m.RunAutoClean) }()
 	defer func() { <-cleaned }()
 	if m.single != nil {
 		t := time.NewTicker(time.Minute)
@@ -1889,13 +2003,13 @@ func (m *Manager) Run(ctx context.Context) {
 	go func() { defer close(counted); m.runRecount(ctx) }()
 	defer func() { <-sized; <-counted }()
 	evicted := make(chan struct{})
-	go func() { defer close(evicted); m.RunPressure(ctx) }()
+	go func() { defer close(evicted); m.whenReleased(ctx, m.RunPressure) }()
 	defer func() { <-evicted }()
 	recycled := make(chan struct{})
-	go func() { defer close(recycled); m.RunRecycle(ctx) }()
+	go func() { defer close(recycled); m.whenReleased(ctx, m.RunRecycle) }()
 	defer func() { <-recycled }()
 	hosted := make(chan struct{})
-	go func() { defer close(hosted); m.RunHostChecks(ctx) }()
+	go func() { defer close(hosted); m.whenReleased(ctx, m.RunHostChecks) }()
 	defer func() { <-hosted }()
 
 	t := time.NewTicker(time.Minute)
@@ -1907,6 +2021,13 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-t.C:
 			m.Trim()
 		}
+	}
+}
+
+// whenReleased runs f, once nothing is held.
+func (m *Manager) whenReleased(ctx context.Context, f func(context.Context)) {
+	if m.opt.Store.WaitReleased(ctx) {
+		f(ctx)
 	}
 }
 
@@ -2032,6 +2153,7 @@ func (m *Manager) trim(idle bool) {
 	}
 	if idle {
 		m.trimIndexOnly()
+		m.dropIdleTables()
 	}
 	m.trimMu.Lock()
 	defer m.trimMu.Unlock()
@@ -2070,7 +2192,7 @@ func (m *Manager) refreshCosts() {
 		if m.testCost != nil {
 			costs[i] = m.testCost(it.id, it.e.sp)
 		} else {
-			costs[i] = it.e.sp.MemoryCost()
+			costs[i] = it.e.sp.MemoryCost() + m.tableCost(it.e.sp)
 		}
 	}
 	m.mu.Lock()
@@ -2155,7 +2277,7 @@ func (m *Manager) closeIdle(id string, e *opening) bool {
 	e.closing = make(chan struct{})
 	m.mu.Unlock()
 	m.noteProblems(id, e.sp)
-	if err := e.sp.Close(); err != nil {
+	if err := m.closeSpace(e.sp); err != nil {
 		m.log.Warn("closing an idle space", "space", id, "error", err)
 	}
 	m.mu.Lock()
@@ -2176,4 +2298,35 @@ func holdsInSomeTenant(access authz.Subject, k authz.Key) bool {
 		}
 	}
 	return false
+}
+
+// waitLock is a mutex whose wait can be given up with a context: a job that is
+// cancelled while it waits ends at once.
+type waitLock struct {
+	once sync.Once
+	ch   chan struct{}
+}
+
+func (l *waitLock) slot() chan struct{} {
+	l.once.Do(func() { l.ch = make(chan struct{}, 1) })
+	return l.ch
+}
+
+func (l *waitLock) Lock()   { l.slot() <- struct{}{} }
+func (l *waitLock) Unlock() { <-l.slot() }
+
+// LockContext is Lock, given up when ctx ends.
+func (l *waitLock) LockContext(ctx context.Context) error {
+	select {
+	case l.slot() <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// remoteLock is the lock of the space's remotes.
+func (m *Manager) remoteLock(id string) *waitLock {
+	l, _ := m.remotes.LoadOrStore(id, &waitLock{})
+	return l.(*waitLock)
 }

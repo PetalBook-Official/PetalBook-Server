@@ -1,15 +1,13 @@
 package spaces_test
 
 import (
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -18,25 +16,29 @@ import (
 // draft names is not "unreferenced". In accounts mode the drafts are in the
 // state database, so the manager hands every space it opens a source for them.
 
-// seedOld commits files in the space's repository as of age ago.
-func seedOld(t *testing.T, root string, age time.Duration, files map[string]string) {
+// monthAgo gives the server a clock that is a month behind: what is added is that old.
+func monthAgo(o *spaces.Options) {
+	o.Now = func() time.Time { return time.Now().Add(-30 * 24 * time.Hour) }
+}
+
+// put adds a file to the space and returns its path.
+func put(t *testing.T, h *spaces.Handle, name string) string {
 	t.Helper()
-	for rel, data := range files {
-		p := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	p, err := h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "For " + name}}, Body: "Text.\n"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	d := time.Now().Add(-age).UTC().Format(time.RFC3339)
-	for _, args := range [][]string{{"add", "-A"}, {"commit", "-qm", "seed"}} {
-		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=Seed", "-c", "user.email=seed@example.test", "-c", "commit.gpgsign=false"}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull, "GIT_AUTHOR_DATE="+d, "GIT_COMMITTER_DATE="+d)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
+	a, err := h.Space.PutAsset(space.Author{}, p.ID, name, []byte(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.Rel
+}
+
+func live(t *testing.T, st *store.Store, id, rel string) {
+	t.Helper()
+	if _, err := store.AttachmentAt(ctx, st.Q(), id, strings.TrimPrefix(rel, "assets/")); err != nil {
+		t.Fatalf("%s is gone: %v", rel, err)
 	}
 }
 
@@ -55,11 +57,10 @@ func unreferenced(t *testing.T, sp *space.Space) []string {
 
 func TestAFileOnlyADraftNamesIsKeptInTheListingAndAtCleanup(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		f := newShared(t, st)
+		f := newShared(t, st, monthAgo)
 		h := f.open(f.owner)
 		defer h.Release()
-		const used, loose = "assets/up/drafted.png", "assets/up/loose.png"
-		seedOld(t, h.Space.Root(), 30*24*time.Hour, map[string]string{used: "drafted", loose: "loose"})
+		used, loose := put(t, h, "drafted.png"), put(t, h, "loose.png")
 		// The editor's draft (somebody else's, not the caller's) names one file.
 		eh := f.open(f.editor)
 		defer eh.Release()
@@ -80,9 +81,7 @@ func TestAFileOnlyADraftNamesIsKeptInTheListingAndAtCleanup(t *testing.T) {
 		if len(res.Removed) != 1 || res.Removed[0].Path != loose {
 			t.Fatalf("removed %+v", res.Removed)
 		}
-		if _, err := os.Stat(filepath.Join(h.Space.Root(), filepath.FromSlash(used))); err != nil {
-			t.Fatalf("the drafted file is gone: %v", err)
-		}
+		live(t, st, f.space, used)
 		var why string
 		for _, k := range res.Kept {
 			if k.Path == used {
@@ -97,22 +96,19 @@ func TestAFileOnlyADraftNamesIsKeptInTheListingAndAtCleanup(t *testing.T) {
 
 func TestNothingIsListedOrRemovedWhenTheDraftsCannotBeRead(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		f := newShared(t, st)
+		f := newShared(t, st, monthAgo)
 		// The manager has no way of reading the drafts: it does not know that
 		// none names the file, so it must not say so.
 		f.mgr.SetDraftRefs(nil)
 		h := f.open(f.owner)
 		defer h.Release()
-		const loose = "assets/up/loose.png"
-		seedOld(t, h.Space.Root(), 30*24*time.Hour, map[string]string{loose: "loose"})
+		loose := put(t, h, "loose.png")
 		if _, _, err := h.Space.UnreferencedAttachments(ctx, nil, 0); err == nil {
 			t.Fatal("files were listed without a source of the drafts")
 		}
 		if _, err := h.Space.RemoveUnreferencedAttachments(ctx, space.Author{}, space.CleanupInput{Paths: []string{loose}}); err == nil {
 			t.Fatal("a cleanup ran without a source of the drafts")
 		}
-		if _, err := os.Stat(filepath.Join(h.Space.Root(), filepath.FromSlash(loose))); err != nil {
-			t.Fatalf("the file is gone: %v", err)
-		}
+		live(t, st, f.space, loose)
 	})
 }

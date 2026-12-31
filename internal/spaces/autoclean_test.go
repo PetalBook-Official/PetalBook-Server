@@ -54,9 +54,10 @@ func seedAged(t *testing.T, root string, age time.Duration, files map[string]str
 	}
 }
 
-func newAutoFx(t *testing.T, st *store.Store) *autoFx {
+func newAutoFx(t *testing.T, st *store.Store, mod ...func(*Options)) *autoFx {
 	t.Helper()
-	m := testManager(t, st)
+	// The files are given their age by commits.
+	m := testManager(t, st, append([]func(*Options){func(o *Options) { o.ownFiles = true }}, mod...)...)
 	m.SetDraftRefs(noDrafts)
 	f := &autoFx{t: t, st: st, m: m, owner: addUser(t, st, "U1", "ann")}
 	f.setRule(space.AutoCleanupRule{})
@@ -126,6 +127,62 @@ func (f *autoFx) notices(user string) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// What is on the server's disk has its age from its row, and what is removed can be
+// restored for a time; there is no commit.
+func TestTheDailyPassCleansAttachmentsOnTheDisk(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var ago atomic.Int64
+		f := newAutoFx(t, st, onDisk, func(o *Options) { o.Now = func() time.Time { return time.Now().Add(-time.Duration(ago.Load())) } })
+		in, err := f.m.Create(ctx, f.owner.ID, "Docs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := f.m.Open(ctx, f.owner, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		p, err := h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "Uses"}}, Body: "Text.\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		put := func(name string, age time.Duration) string {
+			ago.Store(int64(age))
+			defer ago.Store(0)
+			a, err := h.Space.PutAsset(space.Author{}, p.ID, name, []byte(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return a.Rel
+		}
+		used, old, young := put("used.png", 60*autoDay), put("old.png", 60*autoDay), put("young.png", 3*autoDay)
+		if _, err := h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "Names it"}}, Body: "![u](" + used + ")\n"}); err != nil {
+			t.Fatal(err)
+		}
+		f.turnOn(in.ID, 30)
+		res, err := f.m.AutoCleanPass(ctx, nil)
+		if err != nil || res.Cleaned != 1 || res.Files != 1 || res.Bytes != int64(len("old.png")) {
+			t.Fatalf("%+v %v", res, err)
+		}
+		state := func(rel string) (s string) {
+			if err := st.Q().QueryRow(ctx, `SELECT state FROM attachments WHERE space_id = ? AND path = ?`, in.ID, below(rel)).Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		if a, b, c := state(used), state(old), state(young); a != "live" || b != "removed" || c != "live" {
+			t.Fatalf("the used one is %s, the old one %s, the young one %s", a, b, c)
+		}
+		if n := f.notices(f.owner.ID); len(n) != 1 || !strings.Contains(n[0], `"count":1`) {
+			t.Fatalf("notices: %v", n)
+		}
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Files != 0 {
+			t.Fatalf("again: %+v %v", res, err)
+		}
+	})
 }
 
 func TestTheDailyPassRemovesOnlyOldUnreferencedFilesAsTheFirstOwnerAndTellsThemOnce(t *testing.T) {

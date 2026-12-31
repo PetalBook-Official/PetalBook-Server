@@ -216,8 +216,8 @@ func TestLeavingHandsNothingOnUnchosen(t *testing.T) {
 		f := newTenFx(t, a)
 		admB := mustUserID(t, a, "adm-b")
 		sp := f.memB.do("POST", "/api/spaces", map[string]any{"name": "Shared"}).want(t, 201, "").body["id"].(string)
-		f.memB.do("POST", "/api/spaces/"+sp+"/members", map[string]any{"username": "dual", "role": "editor"}).want(t, 201, "")
-		f.memB.do("POST", "/api/spaces/"+sp+"/members", map[string]any{"username": "adm-b", "role": "editor"}).want(t, 201, "")
+		f.memB.adds(t, sp, "dual", "editor")
+		f.memB.adds(t, sp, "adm-b", "editor")
 		f.admB.do("PATCH", "/api/admin/tenants/"+f.tenB+"/members/"+f.userDual, map[string]any{"state": "suspended"}).want(t, 200, "")
 
 		f.memB.do("DELETE", "/api/account/tenants/"+f.tenB, nil).want(t, 409, "heir_required")

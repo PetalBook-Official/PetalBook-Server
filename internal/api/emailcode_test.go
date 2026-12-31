@@ -286,7 +286,8 @@ func TestAnEmailCodeSignsUpWhereRegistrationIsOpen(t *testing.T) {
 		}
 		root.do("PUT", "/api/admin/settings/registration.domains", map[string]any{"value": []string{}}).want(t, 200, "")
 		root.do("PUT", "/api/admin/settings/legal.termsUrl", map[string]any{"value": "https://notes.example.test/terms"}).want(t, 200, "")
-		a.clock.Advance(time.Minute)
+		// The two requests that mailed nothing spent the address's allowance too.
+		a.clock.Advance(time.Hour)
 		codeBegin(a.newClient("203.0.113.3"), "New@example.test").want(t, 202, "")
 		code := mailedCode(t, a, srv, "New@example.test", 1)
 		if m := lastTo(t, srv, "New@example.test"); !strings.Contains(m.Subject, "sign-up") {

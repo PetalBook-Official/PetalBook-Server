@@ -89,7 +89,7 @@ func TestEveryWayInMakesTheUsernameFromTheName(t *testing.T) {
 		u = root.do("POST", adminUsers, map[string]any{"name": "Li Wen", "email": "secret.admin@example.test"}).want(t, 201, "").user()
 		check("administrator", u["id"].(string))
 
-		root.do("POST", "/api/admin/providers", idp.providerBody("soc", map[string]any{"enabled": true, "class": "social"})).want(t, 201, "")
+		root.do("POST", "/api/admin/providers", idp.providerBody("soc", map[string]any{"enabled": true, "class": "social", "mergeVerifiedEmail": true})).want(t, 201, "")
 		for _, who := range []string{"li", "bare", "mailname"} {
 			if loc := idp.signIn2(t, a.newClient(""), "soc", who, nil); loc != "/" {
 				t.Fatal(who, loc)
@@ -315,7 +315,7 @@ func TestAnOldUsernameIsFreeAtOnceAndBringsNothing(t *testing.T) {
 		li := a.addUser("li", pw, "member")
 		other := a.addUser("other", pw, "member")
 		sid := root.do("POST", "/api/spaces", map[string]any{"name": "Shared"}).want(t, 201, "").body["id"].(string)
-		root.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "li", "role": "editor"}).want(t, 201, "")
+		root.adds(t, sid, "li", "editor")
 		tok := li.do("POST", "/api/account/tokens", map[string]any{"name": "t", "access": "read", "spaces": []string{sid}}).want(t, 201, "").body["secret"].(string)
 
 		li.do("PATCH", "/api/account", map[string]any{"username": "li-new"}).want(t, 200, "")
@@ -419,10 +419,10 @@ func TestAUsernameMayBeTypedWithItsAt(t *testing.T) {
 		a.addUser("li", pw, "member")
 		a.newClient("").do("POST", "/api/login", map[string]any{"identifier": " @Li ", "password": pw}).want(t, 200, "")
 		sid := root.do("POST", "/api/spaces", map[string]any{"name": "Shared"}).want(t, 201, "").body["id"].(string)
-		root.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "@li", "role": "viewer"}).want(t, 201, "")
+		root.adds(t, sid, "@li", "viewer")
 		a.addUser("wen", pw, "member")
 		r := root.do("POST", "/api/spaces/"+sid+"/members/batch", map[string]any{"rows": []map[string]any{{"user": "@Wen", "role": "viewer"}}}).want(t, 200, "")
-		if !strings.Contains(r.raw, `"status":"ok"`) {
+		if !strings.Contains(r.raw, `"status":"invited"`) {
 			t.Fatal(r.raw)
 		}
 	})

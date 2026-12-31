@@ -17,6 +17,9 @@ import (
 
 	"petalbook.app/core/client/drafts"
 	"petalbook.app/core/client/localapi"
+	"petalbook.app/core/engine/export"
+	"petalbook.app/server/internal/announce"
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/avatar"
@@ -24,9 +27,12 @@ import (
 	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/domains"
 	"petalbook.app/server/internal/github"
+	"petalbook.app/server/internal/ipplaces"
 	"petalbook.app/server/internal/jobs"
+	"petalbook.app/server/internal/moderation"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/pubsite"
+	"petalbook.app/server/internal/push"
 	"petalbook.app/server/internal/quota"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/secret"
@@ -56,13 +62,19 @@ const authBodyLimit = 64 << 10
 // Options configures the handler.
 type Options struct {
 	// Todos is the scheduler of to-do reminders, woken when a write brings a firing forward (nil: none).
-	Todos   *todos.Scheduler
+	Todos *todos.Scheduler
+	// Push sends to closed apps and browsers (accounts mode). The caller runs its Run; one
+	// that sends nothing is made when nil.
+	Push    *push.Service
 	Version string
 	// BuildTime is when the binary was built, injected at build time
 	// (-X main.buildTime=...); empty when it was not. The admin status then
 	// shows it instead of the commit's time.
 	BuildTime string
 	MaxBody   int64 // bytes; DefaultMaxBody when 0
+	// ConnectAnswer is how long PUT …/remote waits for the connection before it
+	// answers 202 with its job; DefaultConnectAnswer when 0.
+	ConnectAnswer time.Duration
 	// BodyTimes are how long a signed-in caller's JSON body may take (localapi.PatientBody).
 	BodyTimes localapi.BodyTimes
 	// DropRecheck is how often an open drop-area stream asks again whether its session and person are still good
@@ -92,6 +104,8 @@ type Options struct {
 	// PublicURL is the address people use in accounts mode; its origin is
 	// accepted as the server's own on any listen address.
 	PublicURL string
+	// Apps are the apps for phones that belong to PublicURL's host.
+	Apps apphost.Apps
 	// PublishURL, when set, is the address that serves public pages alone (5.11):
 	// pages are served on its host, and /p/ on the app's host sends readers there,
 	// so the app's cookies are never sent with a public page. Without it they are
@@ -187,9 +201,18 @@ type Options struct {
 	// Avatars fetches the picture of an account at a provider when a person
 	// takes it (avatar.NewFetcher; the one that refuses private addresses when nil).
 	Avatars *avatar.Fetcher
+	// Places says where addresses are (accounts mode): the caller runs its
+	// Run. Nil: no database and no online details.
+	Places *ipplaces.Service
+	// RemoteUnsafe lets the addresses of the places of addresses be http and
+	// private ones when they are saved (--remote-unsafe).
+	RemoteUnsafe bool
 }
 
 type server struct {
+	// invitations counts the work that follows invitations of addresses, after
+	// their answer.
+	invitations sync.WaitGroup
 	// builtinWelcomeMu makes the built-in welcome call one at a time, the setting's read, write and audit row with it.
 	builtinWelcomeMu sync.Mutex
 	// accountDeletionHook: a test's step between a due deletion's check and the deletion (accountdeletion.go).
@@ -218,8 +241,14 @@ type server struct {
 	featureFault func(tenant, feature string) error
 	// alloc is the sum of the tenants' storage totals, a minute old at most (pressure.go).
 	alloc allocCache
+	// places is where addresses are (nil: none), and detailsGate how often a
+	// person may ask the online provider.
+	places      *ipplaces.Service
+	detailsGate *ratelimit.Bucket
 	// vault is the secrets of the site and of tenants.
 	vault *secrets.Service
+	// push is nil in single-user mode.
+	push *push.Service
 	// quota knows which limits apply and notices crossings (accounts mode).
 	quota *quota.Service
 	// localAccess is what the built-in user of single-user mode holds.
@@ -231,6 +260,9 @@ type server struct {
 	// shared are the handlers the server shares with the engine (Core's client/localapi),
 	// run with serverHost.
 	shared *localapi.Handlers
+	// sharedPages is what reading a page by its sharing needs (sharedpage.go), sharing the locks of changing it.
+	sharedPages *sharedPages
+	sharing     sharingLocks
 	// identity marks every answer under /api/, writes makes a write once however often it is sent (unanswered.go).
 	identity *localapi.Identity
 	writes   *localapi.Writes
@@ -241,6 +273,11 @@ type server struct {
 	views    *viewTable
 	// viewsAs are the views as a person that administrators opened (viewas.go).
 	viewsAs *viewAsTable
+	// announced holds the live announcements (announcements.go); nil in single-user mode.
+	announced *announce.Live
+	// census counts whom an announcement would reach, and tryouts are the drafts administrators show to themselves.
+	census  *announce.Census
+	tryouts announce.Tryouts
 	// drops is what the drop area keeps in memory: its live streams and the uploads running (drop.go).
 	drops *dropState
 	// consoles throttles the record of entering a tenant's scope (scope.go).
@@ -279,11 +316,19 @@ type server struct {
 	todoWrites *ratelimit.Bucket
 	// hookGate limits the deliveries of the webhooks of spaces' remotes per address (hooks.go).
 	hookGate, hookAddrGate *ratelimit.Bucket
+	// appleWarned is when an address was last said to be over a limit of Apple's events (appleevents.go).
+	appleWarned *ratelimit.Bucket
 	// hookPool and appPool bound the bodies of the hooks and of the App's push
 	// events read at once (hooks.go).
 	hookPool, appPool chan struct{}
+	// device is what the routes of devices with offline copies keep in memory (device.go).
+	device  *deviceState
+	copies  *copyLimits  // what the routes about copies keep in memory (copies.go)
+	signIns *appAttempts // the sign-ins that apps began (appsignin.go)
 	// credGate holds each API token and OAuth grant to limits.credentialPerMinute (limits.go).
 	credGate *ratelimit.Bucket
+	// costs are the allowances of a person for the routes that cost the most (costly.go).
+	costs costGates
 	// Background work (the bulk jobs) is started with goBg: it runs with bgCtx,
 	// which Close cancels, and Close waits for it on bg.
 	bgCtx    context.Context
@@ -291,6 +336,7 @@ type server struct {
 	bgMu     sync.Mutex // guards bgClosed and the Adds to bg
 	bgClosed bool       // Close has begun: no background work starts any more
 	bg       sync.WaitGroup
+	names    sync.WaitGroup // the reports of names under way (names.go), for tests
 	// pub is the public pages (public.go); nil in single-user mode.
 	pub *pubsite.Service
 	// hosts is the organisations' hosts (tenanthosts.go); nil in single-user mode.
@@ -485,7 +531,8 @@ func New(opt Options) *Handler {
 	}
 	s.searches.now, s.searches.budget, s.searches.parallel = opt.SearchNow, opt.SearchBudget, opt.SearchParallel
 	now := func() time.Time { return s.now() }
-	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger})
+	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger, LongWrite: pubsite.Paced})
+	s.initAnnouncements()
 	if opt.Spaces != nil {
 		// The daily cleanup of the drop area tells the streams of the people whose items it deleted.
 		opt.Spaces.SetDropSwept(s.drops.hub.resyncUsers)
@@ -494,18 +541,32 @@ func New(opt Options) *Handler {
 		// What the drafts name is not unreferenced (attachments no page refers to).
 		opt.Spaces.SetDraftRefs(opt.Drafts.AssetRefs)
 	}
+	s.places = opt.Places
+	if opt.Auth != nil {
+		opt.Auth.UsePlaces(opt.Places.ForMail)
+	}
+	s.detailsGate = ratelimit.NewBucket(maxGateKeys, detailsPerMinute, detailsPerMinute, now)
 	s.peopleGate = ratelimit.NewBucket(maxGateKeys, peoplePerMinute, peoplePerWindow, now)
 	s.openGate = ratelimit.NewBucket(maxGateKeys, openPerMinute, openPerWindow, now)
 	s.nameGate = ratelimit.NewBucket(maxGateKeys, namePerMinute, namePerWindow, now)
 	s.batchGate = ratelimit.NewBucket(maxGateKeys, batchRowsPerMinute, batchRowsPerWindow, now)
 	s.avatarGate = ratelimit.NewBucket(maxGateKeys, avatarPerMinute, avatarPerWindow, now)
 	s.todoWrites = ratelimit.NewBucket(maxGateKeys, todoWritesPerMinute, todoWritesPerMinute, now)
+	s.costs = newCostGates(now)
 	s.credGate = ratelimit.NewBucket(maxCredentialKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.pingGate = ratelimit.NewBucket(maxGateKeys, pingPerMinute, pingPerMinute, now).OnFull(ratelimit.Overflow)
+	s.device = newDeviceState(now)
+	s.copies = newCopyLimits(now)
+	s.signIns = newAppAttempts(now)
+	s.sharedPages = newSharedPages(opt, now)
+	if !s.single && opt.Spaces != nil && opt.Drafts != nil {
+		opt.Drafts.SetGuard(s.guardDraft)
+	}
 	s.identity = localapi.NewIdentity()
 	s.writes = localapi.NewWrites(localapi.WriteLimits{}, now)
 	s.hookGate = ratelimit.NewBucket(maxGateKeys, hookPerMinute, hookPerMinute, now).OnFull(ratelimit.Overflow)
 	s.hookAddrGate = ratelimit.NewBucket(maxGateKeys, hookAddrPerMinute, hookAddrPerMinute, now).OnFull(ratelimit.Overflow)
+	s.appleWarned = ratelimit.NewBucket(maxGateKeys, 1, 1, now).OnFull(ratelimit.Overflow)
 	s.tlsGate = ratelimit.NewBucket(4, tlsAskAll, tlsAskAll, now).OnFull(ratelimit.Overflow)
 	s.tlsNameGate = ratelimit.NewBucket(maxGateKeys, tlsAskPerName, tlsAskPerName, now).OnFull(ratelimit.Overflow)
 	s.hookPool, s.appPool = make(chan struct{}, hookReaders), make(chan struct{}, appReaders)
@@ -515,6 +576,8 @@ func New(opt Options) *Handler {
 			opt.Auth.Audit(auth.AuditEvent{Kind: "grant_created", Actor: g.UserID, User: g.UserID, Tenant: g.Tenant,
 				Detail: map[string]any{"grant": g.ID, "client": g.ClientName, "scopes": g.Scopes, "spaces": g.Spaces}})
 		})
+		opt.OAuth.OnAppEnded(appEnded(opt.Auth))
+		opt.Auth.WatchApps(watchApps(opt.Auth, opt.OAuth))
 	}
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	if s.log == nil {
@@ -564,7 +627,15 @@ func New(opt Options) *Handler {
 		})
 	}
 	s.vault = secrets.Of(opt.Store, boxOf(opt))
-	s.settings.SetFileCeiling(opt.MaxUpload)
+	if !s.single && opt.Auth != nil {
+		if s.push = opt.Push; s.push == nil {
+			s.push = push.New(push.Config{Store: opt.Store, Box: boxOf(opt), People: opt.Auth, Spaces: opt.Spaces, Log: s.log})
+		}
+		if s.announced != nil {
+			s.push.SetAnnouncements(s.announced.Items)
+		}
+	}
+	s.settings.SetDefault(settings.FilesMaxBytes, opt.MaxUpload)
 	s.bindRecycle()
 	s.bindDraftFileLimit()
 	s.jobs = jobs.New(jobs.Options{Store: opt.Store, Logger: s.log, Now: now, WriteFault: jobWriteFault,
@@ -575,11 +646,17 @@ func New(opt Options) *Handler {
 	s.jobs.Register(store.JobTenantMove, tenantMoveKind{s: s})
 	s.jobs.Register(store.JobTenantMerge, tenantMoveKind{s: s, merge: true})
 	s.jobs.Register(accountDeleteKind, accountDeleteJob{s})
+	if s.auth != nil {
+		s.auth.UseJobs(s.jobs)
+	}
 	if opt.Spaces != nil && opt.Store != nil {
 		// The exports, the actions of the recycle bin and the moves of
 		// attachments run on the same runner.
 		opt.Spaces.UseJobs(s.jobs)
 		opt.Spaces.SetRecycleEnded(s.purgeEnded)
+		if !s.single {
+			opt.Spaces.SetMoverCheck(s.mayStillMove)
+		}
 		// The daily cleanup of attachments no page refers to asks what the layers above a tenant's spaces decide.
 		opt.Spaces.SetAutoCleanRule(s.autoCleanRule)
 	}
@@ -667,7 +744,7 @@ func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOption
 		OwnHost: s.ownHost, OwnOrigin: s.ownOrigin,
 		// The token endpoint takes a form, as RFC 6749 says; it checks the type itself.
 		RawBody: func(r *http.Request) bool {
-			return oauthForm(r) || avatarUpload(r) || spaceIconUpload(r) || isSCIMPath(r)
+			return oauthForm(r) || isAppleEvent(r) || avatarUpload(r) || spaceIconUpload(r) || isSCIMPath(r)
 		},
 		// A refusal of a request for /oauth/* is in the OAuth error shape.
 		Refuse: func(w http.ResponseWriter, r *http.Request, status int, msg string) bool {
@@ -687,9 +764,12 @@ func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOption
 // fromIdentityProvider is true for the requests an identity provider's site
 // sends the browser to, or the provider itself makes: the redirects of
 // OpenID Connect and GitHub, the form posted to a SAML ACS or by form_post, and the metadata.
-// None changes anything unless it matches a sign-in this browser started.
+// None changes anything unless it matches a sign-in this browser started, or Apple signed it.
 func fromIdentityProvider(r *http.Request) bool {
 	p := r.URL.Path
+	if isAppleEvent(r) {
+		return true
+	}
 	switch r.Method {
 	case http.MethodGet:
 		if rest, ok := strings.CutPrefix(p, "/api/auth/"); ok {
@@ -756,6 +836,13 @@ func (s *server) fail(w http.ResponseWriter, err error) {
 	}
 }
 
+// attachmentsStayBody is the answer to a request that would leave attachments on the server.
+type attachmentsStayBody struct {
+	errorBody
+	Files int64 `json:"files"`
+	Bytes int64 `json:"bytes"`
+}
+
 // failServer answers err when it is one of the server's own error types, and
 // reports whether it did. Its cases keep the order they had in the one switch
 // fail was before localapi.Fail took the engine's errors (see there).
@@ -774,14 +861,33 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var riu *spaces.RepoInUseError
 	var hie *spaces.HistoryIncompleteError
 	var rle *spaces.RateLimitedError
+	var cde *spaces.CooldownError
 	var full *spaces.SpaceFullError
+	var bfe *store.BlocksFullError
+	var ife *spaces.InvitesFullError
 	var setErr *settings.Error
 	var secErr *secrets.Error
 	var rst *spaces.RestoringError
 	var rf *spaces.RestoreFailed
 	var efe *exportForbiddenError
 	var ale *spaces.AccountExportLimitError
+	var lle *linkLimitError
+	var word *moderation.Refused
+	var stay *spaces.AttachmentsStayError
+	var notHere *spaces.AttachmentsNotAllowedError
 	switch {
+	case errors.As(err, &notHere):
+		body := map[string]any{"error": notHere.Code(), "message": notHere.Error(), "spaces": notHere.Spaces}
+		writeJSON(w, http.StatusConflict, attachmentsPlan(body, notHere.TenantAttachments))
+	case errors.As(err, &stay):
+		writeJSON(w, http.StatusConflict, attachmentsStayBody{errorBody{Error: "attachments_stay", Message: "The space has attachments on the server, and they would stay there: send the request again with \"attachments\": \"stay\" to go on."}, stay.Files, stay.Bytes})
+	case errors.As(err, &word):
+		writeRefused(w, word)
+	case errors.As(err, &lle):
+		w.Header().Set("Retry-After", retrySeconds(lle.wait))
+		writeError(w, http.StatusTooManyRequests, "link_limit", "This page takes no more changes from you for now; try again later.")
+	case errors.Is(err, export.ErrReference):
+		writeError(w, http.StatusConflict, "share_reference", "The text refers to something that is not in this page.")
 	case errors.As(err, &efe):
 		msg := "Your organization does not allow downloading exports from this space."
 		if efe.managersOnly {
@@ -791,6 +897,12 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, store.ErrProviderGone):
 		// A write that names a provider deleted meanwhile: look again and retry.
 		writeError(w, http.StatusConflict, "conflict", "The GitHub provider was removed while this was being saved: look again and retry.")
+	case errors.As(err, &cde):
+		w.Header().Set("Retry-After", retrySeconds(cde.Until.Sub(s.now())))
+		writeJSON(w, http.StatusConflict, struct {
+			errorBody
+			RetryAt time.Time `json:"retryAt"`
+		}{errorBody{Error: "move_cooldown", Message: cde.Error()}, retryAt(cde.Until)})
 	case errors.Is(err, store.ErrSiteDecision):
 		writeError(w, http.StatusConflict, "site_decision", "The site's administrators decided this: only they change it.")
 	case errors.Is(err, store.ErrOutranked):
@@ -807,6 +919,8 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusInsufficientStorage, "exports_full", "The exports already take the room they may; delete some, or wait for them to expire.")
 	case errors.Is(err, spaces.ErrNoStorage):
 		writeError(w, http.StatusInsufficientStorage, "insufficient_storage", "The server has no room for another export right now. Try again later.")
+	case errors.Is(err, spaces.ErrAttachmentsFull):
+		writeError(w, http.StatusInsufficientStorage, "insufficient_storage", "The server has no room for more attachments right now. Try again later.")
 	case errors.Is(err, spaces.ErrExportPending):
 		writeError(w, http.StatusConflict, "export_pending", "You already have exports being made: wait for one to finish.")
 	case errors.As(err, &ale):
@@ -837,6 +951,10 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusConflict, "conflict", "A personal space is restored with its person: restore the person.")
 	case errors.As(err, &nrs):
 		writeError(w, http.StatusConflict, "conflict", nrs.Error())
+	case errors.Is(err, spaces.ErrNoConnect):
+		writeError(w, http.StatusNotFound, "no_connect", "This space has not been connected to a repository by a job.")
+	case errors.Is(err, spaces.ErrCredentialNeeded):
+		writeError(w, http.StatusConflict, "credential_needed", "The credential of that connection is no longer kept: connect again and enter it.")
 	case errors.As(err, &hie):
 		writeError(w, http.StatusConflict, "history_incomplete", hie.Error())
 	case errors.As(err, &riu):
@@ -962,6 +1080,18 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusNotFound, "user_not_found", "There is no such user.")
 	case errors.Is(err, spaces.ErrNotMember):
 		writeError(w, http.StatusNotFound, "not_found", "That user is not a member of this space.")
+	case errors.Is(err, spaces.ErrIsMember):
+		writeError(w, http.StatusConflict, "already_member", "That person is a member of this space already.")
+	case errors.Is(err, spaces.ErrAlreadyInvited):
+		writeError(w, http.StatusConflict, "already_invited", "There is an open invitation to this space already.")
+	case errors.Is(err, spaces.ErrAddressCannotOwn):
+		writeError(w, http.StatusConflict, "address_cannot_own", "An address cannot be invited as an owner; they can become one after they join.")
+	case errors.Is(err, spaces.ErrBlockedPerson):
+		writeError(w, http.StatusConflict, "blocked_person", "You blocked this person. Unblock them first.")
+	case errors.As(err, &bfe):
+		writeLimit(w, http.StatusConflict, "blocks_full", "You have blocked as many people as you can.", bfe.Limit)
+	case errors.As(err, &ife):
+		writeLimit(w, http.StatusConflict, "invites_full", "This space has as many open invitations as it may. Withdraw some first.", ife.Limit)
 	case errors.Is(err, spaces.ErrAlreadyMember):
 		writeError(w, http.StatusConflict, "exists", "That user is a member of this space already.")
 	case errors.Is(err, spaces.ErrPersonal):
@@ -1058,6 +1188,9 @@ func (s *server) failAuth(w http.ResponseWriter, e *auth.Error) {
 }
 
 // --- resources --------------------------------------------------------------
+
+// DiskFree is the room left on the disk of dir; false where it cannot be said.
+func DiskFree(dir string) (uint64, bool) { return diskFree(dir) }
 
 // boxOf is the server's box of sealed secrets: the space manager's (nil in
 // single-user mode, which has no secrets to keep).

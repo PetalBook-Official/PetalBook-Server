@@ -452,6 +452,51 @@ func TestRefreshTokensRotate(t *testing.T) {
 	})
 }
 
+func TestAGrantIsRefreshedTenTimesAMinute(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		tm := newTeam(t, a)
+		g, other := grant(t, a, tm.owner, "write", tm.sid), grant(t, a, tm.owner, "write", tm.sid)
+		next := g.refresh
+		for range 10 {
+			next = refreshWith(t, a, g.cid, next).want(t, 200, "").body["refresh_token"].(string)
+		}
+		if r := refreshWith(t, a, g.cid, next).want(t, 429, "temporarily_unavailable"); r.resp.Header.Get("Retry-After") == "" {
+			t.Fatal("no Retry-After")
+		}
+		refreshWith(t, a, other.cid, other.refresh).want(t, 200, "")
+		// The token that was refused is still the grant's.
+		a.clock.Advance(time.Minute)
+		refreshWith(t, a, g.cid, next).want(t, 200, "")
+	})
+}
+
+// What a refresh token is refused for costs a look at its grant, which has a limit of its own.
+func TestARefreshTokenIsLookedUpSixtyTimesAMinute(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
+		tm := newTeam(t, a)
+		g, other := grant(t, a, tm.owner, "write", tm.sid), grant(t, a, tm.owner, "write", tm.sid)
+		for range 60 {
+			refreshWith(t, a, g.cid, g.refresh, "resource", "https://other.example/mcp").want(t, 400, "invalid_target")
+		}
+		if r := refreshWith(t, a, g.cid, g.refresh, "resource", "https://other.example/mcp").want(t, 429, "temporarily_unavailable"); r.resp.Header.Get("Retry-After") == "" {
+			t.Fatal("no Retry-After")
+		}
+		refreshWith(t, a, other.cid, other.refresh).want(t, 200, "")
+		a.clock.Advance(time.Minute)
+		refreshWith(t, a, g.cid, g.refresh).want(t, 200, "")
+		// A grant that was revoked is no failure of the address.
+		access := refreshWith(t, a, g.cid, g.refresh).want(t, 200, "").body["access_token"].(string)
+		for _, l := range tm.owner.do("GET", "/api/account/grants", nil).want(t, 200, "").body["grants"].([]any) {
+			tm.owner.do("DELETE", "/api/account/grants/"+l.(map[string]any)["id"].(string), nil).want(t, 204, "")
+		}
+		for range 12 {
+			a.bearer(access, "198.51.100.60").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 401, "token_revoked")
+		}
+	})
+}
+
 func TestRefreshRefusals(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
@@ -649,7 +694,7 @@ func TestAGrantIsNeverMoreThanItsOwner(t *testing.T) {
 		tm.owner.do("DELETE", spacePath(tm.sid)+"/members/"+tm.editorID, nil).want(t, 204, "")
 		wr.tool("page_get", get).refused(t, "not_found")
 		// Back in, it works again.
-		tm.owner.do("POST", spacePath(tm.sid)+"/members", map[string]any{"username": "edith", "role": "editor"}).want(t, 201, "")
+		tm.owner.adds(t, spacePath(tm.sid), "edith", "editor")
 		wr.tool("page_get", get).ok(t)
 		wr.tool("page_update", update(p["rev"], "stale\n")).refused(t, "conflict") // the rev moved: a write, not a refusal
 
@@ -714,7 +759,7 @@ func TestMachineAccessSwitchTurnsOAuthOff(t *testing.T) {
 		tm.owner.do("GET", "/oauth/authorize?"+params(g.cid, ch).query(), nil).want(t, 404, "not_found")
 		form(t, a, "grant_type", "refresh_token", "client_id", g.cid, "refresh_token", g.refresh).want(t, 404, "not_found")
 		anon.do("POST", "/oauth/register", map[string]any{"client_name": "x", "redirect_uris": []string{cbURI}}).want(t, 404, "not_found")
-		anon.do("OPTIONS", "/oauth/token", nil).want(t, 404, "not_found")
+		anon.do("OPTIONS", "/oauth/register", nil).want(t, 404, "not_found") // (the token endpoint is there for the apps: TestAnAppSignsIn)
 		tm.owner.do("GET", "/api/oauth/consent?req=x", nil).want(t, 403, "feature_off")
 		tm.owner.do("POST", "/api/oauth/consent", map[string]any{"req": "x"}).want(t, 403, "feature_off")
 		// /mcp is not there for anybody (404); API tokens on /api are a switch of their own.
@@ -815,7 +860,14 @@ func TestOAuthCrossSiteRules(t *testing.T) {
 		// But nothing of the API is.
 		tm.owner.do("GET", "/api/spaces", nil, site...).want(t, 403, "forbidden")
 		tm.owner.do("GET", "/api/account/grants", nil, site...).want(t, 403, "forbidden")
-		anon.do("POST", "/oauth/authorize", map[string]any{}).want(t, 404, "not_found")
+		// The page of the authorization endpoint that a desktop's sign-in shows is answered by
+		// its own form alone (appask.go).
+		form := []string{"Content-Type", "application/x-www-form-urlencoded"}
+		anon.do("POST", "/oauth/authorize", map[string]any{}).want(t, 415, "")
+		anon.do("POST", "/oauth/authorize", "answer=continue", append(form, site...)...).want(t, 403, "invalid_request")
+		if r := anon.do("POST", "/oauth/authorize", "answer=continue", form...); r.code != 400 || r.resp.Header.Get("Location") != "" {
+			t.Fatalf("%d %s", r.code, r.raw)
+		}
 		// The token endpoint does not take JSON for a form, and leaves no cookie on its answer.
 		anon.do("POST", "/oauth/token", map[string]any{"grant_type": "refresh_token"}).want(t, 400, "invalid_request")
 	})
@@ -1003,8 +1055,13 @@ func TestAccessTokenForgeries(t *testing.T) {
 		for i := 0; i < 12; i++ {
 			a.bearer("a.b.c", "198.51.100.50").tool("folders_list", map[string]any{"space": tm.sid})
 		}
-		a.bearer(g.access, "198.51.100.50").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 429, "rate_limited")
-		a.bearer(g.access, "198.51.100.51").tool("folders_list", map[string]any{"space": tm.sid}).ok(t)
+		a.bearer("a.b.c", "198.51.100.50").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 429, "rate_limited")
+		// They turn no token of this server away, and one that has expired is no failure of its address.
+		a.bearer(g.access, "198.51.100.50").tool("folders_list", map[string]any{"space": tm.sid}).ok(t)
+		a.clock.Advance(20 * time.Minute)
+		for range 12 {
+			a.bearer(g.access, "198.51.100.51").tool("folders_list", map[string]any{"space": tm.sid}).http(t, 401, "token_expired")
+		}
 	})
 }
 

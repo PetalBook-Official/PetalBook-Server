@@ -379,7 +379,7 @@ func TestSearchTenantsAndTokens(t *testing.T) {
 		addSearchPage(t, f.admA, f.spaceA, "A's", word)
 		addSearchPage(t, f.admB, f.spaceB, "B's", word)
 		extra := mkSearchSpace(t, f.admA, "Space A2", word)
-		f.admA.do("POST", "/api/spaces/"+extra+"/members", map[string]any{"username": "mem-a", "role": "viewer"}).want(t, 201, "")
+		f.admA.adds(t, extra, "mem-a", "viewer")
 
 		for name, c := range map[string]*client{"member of A": f.memA, "member of B": f.memB, "administrator of A": f.admA, "A's token": f.tokA} {
 			r := c.do("GET", searchPath(word, ""), nil).want(t, 200, "")

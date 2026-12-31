@@ -71,7 +71,7 @@ func newRbFix(t *testing.T, st *store.Store) *rbFix {
 		t.Fatal(err)
 	}
 	f.dir = filepath.Join(dir, "data")
-	m, err := NewAccounts(Options{Store: st, DataDir: f.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond,
+	m, err := NewAccounts(Options{ownFiles: true, Store: st, DataDir: f.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond,
 		CommitIdle: time.Hour, CommitMax: time.Hour, Now: f.clock, PurgePause: -1, RecycleEvery: -1,
 		RecycleHook: func(step string) error {
 			f.mu.Lock()
@@ -163,6 +163,21 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if _, err := q.Exec(ctx, `INSERT INTO space_prefs(user_id, space_id, pinned_at, visited_at) VALUES (?, ?, ?, NULL)`, editor, info.ID, f.clock().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SetPageOpenTo(ctx, q, info.ID, pg.ID, "Hello", store.OpenToAnyone, false, f.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertShareLink(ctx, q, store.ShareLink{ID: pg.ID, SpaceID: info.ID, PageID: pg.ID, KeyHash: "hash", KeySealed: "sealed", CreatedBy: editor}, f.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.NoteOpener(ctx, q, info.ID, pg.ID, editor, pg.ID, f.clock()); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if err := store.PutPageShare(ctx, q, info.ID, pg.ID, editor, true, owner, f.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := store.PutPageInvite(ctx, q, store.ShareInvite{ID: "INV" + info.ID, SpaceID: info.ID, PageID: pg.ID, Email: "sam@example.test", EmailKey: "sam@example.test"}, f.clock()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.PutDraft(ctx, q, store.Draft{SpaceID: info.ID, PageID: pg.ID, UserID: editor, BaseRev: pg.Rev, Meta: `{"title":"Hello"}`, Body: "unsaved words", Created: f.clock(), Updated: f.clock(), Due: f.clock().Add(time.Hour)}, "", time.Minute, time.Hour); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +193,7 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 		Username: "x", TokenEnc: "sealed-assets-token", State: "ok", Updated: f.clock()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PlaceSpaceBucket(ctx, q, info.ID, f.clock()); err != nil {
+	if err := store.PlaceSpaceBucket(ctx, q, info.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := q.Exec(ctx, `INSERT INTO space_autoclean(space_id, enabled, days) VALUES (?, 1, 14)`, info.ID); err != nil {
@@ -438,8 +453,7 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 		// spaces it may reach (a restore brings its reach back by itself), and the
 		// bin's own row.
 		not := map[string]string{"api_token_spaces": "names spaces a token reaches; no foreign key", "oauth_grant_spaces": "the same for a grant", "recycle_items": "the bin's own",
-			"bucket_objects":       "the rows of the attachments written to the bucket, no foreign key: they stay while the space is in the bin and go with its objects at the purge",
-			"bucket_removed":       "attachments a cleanup removed from the bucket, kept for the undo, no foreign key: as bucket_objects",
+			"attachments":          "the attachment files kept outside the space's repository, no foreign key: their rows stay while the space is in the bin and go with the files at the purge",
 			"space_measure":        "the measurement's queue: a restored space is queued again (RestoreSpaceRows)",
 			"storage_target_repos": "the record of a repository made at a target, no foreign key: it stays while the space is in the bin and goes to released at the purge",
 			"remote_pushes":        "a space's push webhook is deleted at the forge when the space is recycled, and made again when the restored space is next pulled",
@@ -452,6 +466,9 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 			"reports":              "a report outlives the space it is about, its copy kept (no foreign key); it goes with its days",
 			"publish_takedowns":    "an administrator's takedown, kept on purpose with no foreign key and apart from space_publish: it survives the bin and a restore, and only the administrator lifts it",
 			"role_grants":          "a custom role held in a space names it with no foreign key, and is kept while the space is in the bin",
+			"remote_attempts":      "the sealed token of a connection under way or just failed: it goes with the space's row, and a restored space is connected again by hand",
+			"space_invites":        "an invitation waits for an answer about a space that is there: a restored space invites again",
+			"offline_copies":       "which device keeps a copy, no foreign key: it stays while the space is in the bin, so that the device is told that the space is gone, and holds again after a restore",
 			"tenant_move_after":    "what is left to do after a move between organisations: the job that moved the space does it, and a space in the bin needs none of it"}
 		for rows.Next() {
 			var n string
@@ -758,7 +775,7 @@ func TestAPersonalSpaceIsNotRecycledOnItsOwnNorRestoredWithoutItsPerson(t *testi
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := newRbFix(t, st)
 		f.user("olive")
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "0000000P01", "Olive", "olive", "", f.clock()); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "0000000P01", "Olive", "olive", "", store.AttachmentsGit, f.clock()); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, st.Q(), "0000000P01", "olive", perm.Owner, f.clock()); err != nil {

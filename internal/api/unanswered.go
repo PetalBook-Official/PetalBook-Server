@@ -35,7 +35,7 @@ func (s *server) once(c *call, rt route, h func()) {
 		h()
 		return
 	}
-	by := localapi.Writer{Person: c.p.User.ID, Tenant: c.tenant(), Session: "session " + c.p.SessionID, MaxBody: s.opt.MaxBody, MaxUpload: s.opt.MaxUpload}
+	by := localapi.Writer{Person: c.p.User.ID, Tenant: c.tenant(), Session: "session " + c.p.SessionID, MaxBody: s.opt.MaxBody, MaxUpload: s.fileLimit(c)}
 	if g := c.p.Grant; g != nil {
 		by.Session = g.Kind + " " + g.ID
 	}

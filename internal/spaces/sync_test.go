@@ -32,12 +32,25 @@ import (
 type argvRunner struct {
 	mu   sync.Mutex
 	argv [][]string
+	held func(gitstore.Cmd) bool // commands that do not end before their context does
+}
+
+// stall makes the commands held reports wait out their time.
+func (r *argvRunner) stall(held func(gitstore.Cmd) bool) {
+	r.mu.Lock()
+	r.held = held
+	r.mu.Unlock()
 }
 
 func (r *argvRunner) Run(c context.Context, cmd gitstore.Cmd) (string, string, error) {
 	r.mu.Lock()
 	r.argv = append(r.argv, append([]string(nil), cmd.Args...))
+	held := r.held
 	r.mu.Unlock()
+	if held != nil && held(cmd) {
+		<-c.Done()
+		return "", "", c.Err()
+	}
 	return gitstore.RunReal(c, cmd)
 }
 
@@ -95,7 +108,7 @@ func newGHEnv(t *testing.T, st *store.Store, mod ...func(*Options)) *ghEnv {
 		t.Fatal(err)
 	}
 	e := &ghEnv{t: t, st: st, f: f, clk: clk, svc: svc, run: &argvRunner{}, logs: logs, dir: filepath.Join(base, "data")}
-	opt := Options{Store: st, DataDir: e.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour,
+	opt := Options{ownFiles: true, Store: st, DataDir: e.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour,
 		Now: clk.Now, PullInterval: time.Minute, RemoteRunner: e.run, FetchFresh: time.Nanosecond, FailFast: time.Nanosecond, Logger: log, Secrets: box,
 		RemotePolicy: gitstore.Policy{Hosts: []string{"*"}, AllowUnsafe: true}, Connections: connections.NewRegistry(svc, connections.NewGit()), PushRetry: []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond},
 		SyncHook: func(step string) {
@@ -110,6 +123,7 @@ func newGHEnv(t *testing.T, st *store.Store, mod ...func(*Options)) *ghEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { e.m.Close() })
+	partialPolicy(t, st, "allow") // as remoteManager does
 	svc.OnChange(e.m.ConnectionFixed)
 	id := f.ClientID
 	if _, err := svc.Save(ctx, github.SaveRequest{AppID: "424242", PrivateKey: f.KeyPEM(), ClientID: &id, ClientSecret: f.ClientSecret, WebhookSecret: f.WebhookSecret}); err != nil {

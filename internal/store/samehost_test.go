@@ -44,7 +44,7 @@ func TestARepositoryIsKnownByItsIDThroughAnyAppOnItsGitHub(t *testing.T) {
 			must(store.PutStorageTarget(ctx, q, store.StorageTarget{ID: "AT-" + p, Owner: store.SiteOwner, ProviderID: p, InstallationID: int64(i + 1), Namespace: "org", State: store.TargetOK, Created: now, Updated: now}))
 		}
 		for _, id := range []string{"S1", "S2"} {
-			must(store.InsertSpace(ctx, q, "T1", id, id, "", "", now))
+			must(store.InsertSpace(ctx, q, "T1", id, id, "", "", store.AttachmentsGit, now))
 		}
 		must(store.PutTargetRepo(ctx, q, store.TargetRepo{TargetID: "AT-github", RepoID: 7, FullName: "org/notes", Role: store.RoleContent, SpaceID: "S1", State: store.TargetRepoBehind, Created: now}))
 		for p, want := range map[string]int{"github": 1, "second": 1, "corp": 0} {

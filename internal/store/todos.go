@@ -43,6 +43,8 @@ var (
 	ErrTodosFull = errors.New("store: the person has too many open to-dos")
 	// ErrTodoExists: the person has a to-do on the page already.
 	ErrTodoExists = errors.New("store: the person has a to-do on that page")
+	// ErrTodoID: another person's to-do has that id.
+	ErrTodoID = errors.New("store: the id is another to-do's")
 	// ErrTodoChanged: the row is not at the revision the change was made from.
 	ErrTodoChanged = errors.New("store: the to-do was changed")
 )
@@ -58,7 +60,7 @@ type Todo struct {
 	// NextFire is when the scheduler fires the row next (zero: nothing to fire).
 	NextFire time.Time
 	TZ       string
-	RRule    string
+	RRule    string // how it repeats (Core's client/todos/repeat), "" for once
 	Channels int64
 	DoneAt   time.Time
 	FiredAt  time.Time
@@ -87,6 +89,11 @@ func (t Todo) SortKey() int64 {
 
 // NewTodoID is an id for a to-do made at t: it sorts by time.
 func NewTodoID(t time.Time) string { return NewNotificationID(t) }
+
+// ValidTodoID says whether an id has the form of NewTodoID's: 18 hexadecimal digits in lower case.
+func ValidTodoID(id string) bool {
+	return len(id) == 18 && strings.Trim(id, "0123456789abcdef") == ""
+}
 
 const todoColumns = `t.id, t.user_id, t.space_id, t.page_id, t.title, t.page_title, t.remind_at, t.next_fire, t.tz, t.rrule, t.channels, t.done_at, t.fired_at, t.lost_at, t.mail_at, t.late, t.rev, t.created, t.updated`
 
@@ -125,9 +132,33 @@ func openTodos(ctx context.Context, q Q, user string) (n int, err error) {
 	return
 }
 
+// AddTodo adds a row whose id the person's own device may have given it, once however often it is asked: made is false,
+// and nothing is written, when the person has a to-do with that id, which is returned as it is now (also when they hold
+// TodoMaxOpen open ones). ErrTodoID when the id is another person's; the rest as InsertTodo.
+func AddTodo(ctx context.Context, q Q, t Todo) (row Todo, made bool, err error) {
+	err = atomically(ctx, q, func(q Q) error {
+		// The person's lock first: the same id sent twice at once is one after the other.
+		if err := lockRow(ctx, q, "users", t.UserID); err != nil {
+			return err
+		}
+		var err error
+		if row, err = GetTodo(ctx, q, t.UserID, t.ID); err == nil || !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if err := InsertTodo(ctx, q, t); errors.Is(err, ErrTodoExists) && !t.HasPage() {
+			return ErrTodoID
+		} else if err != nil {
+			return err
+		}
+		row, made = t, true
+		return nil
+	})
+	return row, made, err
+}
+
 // InsertTodo adds a row, in one step under the person's lock (their users row; what serialises two connections on
 // PostgreSQL). ErrTodosFull when it is open and the person holds TodoMaxOpen open ones, ErrTodoExists when they have a
-// to-do on the page. A done row is added with the oldest past TodoMaxDone deleted. Nothing is written on a refusal.
+// to-do on the page, or the id is taken. A done row is added with the oldest past TodoMaxDone deleted. Nothing is written on a refusal.
 func InsertTodo(ctx context.Context, q Q, t Todo) error {
 	return atomically(ctx, q, func(q Q) error {
 		if err := lockRow(ctx, q, "users", t.UserID); err != nil {
@@ -144,7 +175,7 @@ func InsertTodo(ctx context.Context, q Q, t Todo) error {
 		}
 		res, err := q.Exec(ctx, `INSERT INTO todos(id, user_id, space_id, page_id, title, page_title, remind_at, next_fire, sort_key, tz, rrule, channels, done_at, fired_at, lost_at, mail_at, late, rev, created, updated)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (space_id, page_id, user_id) DO NOTHING`,
+			ON CONFLICT DO NOTHING`,
 			t.ID, t.UserID, nullSpace(t.SpaceID), t.PageID, t.Title, t.PageTitle, nullMS(t.RemindAt), nullMS(t.NextFire), t.SortKey(), t.TZ, t.RRule, t.Channels,
 			nullMS(t.DoneAt), nullMS(t.FiredAt), nullMS(t.LostAt), nullMS(t.MailAt), b2i(t.Late), max(t.Rev, 1), ms(t.Created), ms(t.Updated))
 		if err != nil {
@@ -177,7 +208,7 @@ func trimDoneTodos(ctx context.Context, q Q, user string) error {
 }
 
 // SaveTodo writes the changed fields of a row that was read as prev: the title, the page title, the time, the next
-// firing, the zone, the channels, done, fired, lost and late, with rev one more. It is one step under the person's
+// firing, the zone, the rule, the channels, done, fired, lost and late, with rev one more. It is one step under the person's
 // lock: ErrTodoChanged when the row is no longer at prev.Rev (or is gone), ErrTodosFull when it was done and is open
 // now and the person holds TodoMaxOpen open ones; a row made done deletes the oldest done ones past TodoMaxDone. The
 // row as it is now is returned.
@@ -196,9 +227,9 @@ func SaveTodo(ctx context.Context, q Q, prev, next Todo) (Todo, error) {
 				return ErrTodosFull
 			}
 		}
-		res, err := q.Exec(ctx, `UPDATE todos SET title = ?, page_title = ?, remind_at = ?, next_fire = ?, sort_key = ?, tz = ?, channels = ?, done_at = ?, fired_at = ?, lost_at = ?, mail_at = ?, late = ?, rev = rev + 1, updated = ?
+		res, err := q.Exec(ctx, `UPDATE todos SET title = ?, page_title = ?, remind_at = ?, next_fire = ?, sort_key = ?, tz = ?, rrule = ?, channels = ?, done_at = ?, fired_at = ?, lost_at = ?, mail_at = ?, late = ?, rev = rev + 1, updated = ?
 			WHERE id = ? AND user_id = ? AND rev = ?`,
-			next.Title, next.PageTitle, nullMS(next.RemindAt), nullMS(next.NextFire), next.SortKey(), next.TZ, next.Channels, nullMS(next.DoneAt), nullMS(next.FiredAt), nullMS(next.LostAt), nullMS(next.MailAt), b2i(next.Late), ms(next.Updated),
+			next.Title, next.PageTitle, nullMS(next.RemindAt), nullMS(next.NextFire), next.SortKey(), next.TZ, next.RRule, next.Channels, nullMS(next.DoneAt), nullMS(next.FiredAt), nullMS(next.LostAt), nullMS(next.MailAt), b2i(next.Late), ms(next.Updated),
 			prev.ID, prev.UserID, prev.Rev)
 		if err != nil {
 			return err
@@ -531,20 +562,22 @@ type TodoClaim struct {
 	// MailAt, when set, leaves the firing's email pending from that time (the mail queue was busy): the notice is
 	// written with the claim and only the email waits (DueTodoMails).
 	MailAt time.Time
+	// Next is the next firing of one that repeats (zero: none).
+	Next time.Time
 }
 
-// ClaimTodo is the firing of a row, as a compare-and-set: it takes the row's next firing (next_fire becomes empty, rev
+// ClaimTodo is the firing of a row, as a compare-and-set: it takes the row's next firing (next_fire becomes c.Next, rev
 // one more, and what c says) only if next_fire is still the time it was read at. Of two claimers, or a firing and an
 // edit, only one gets true; the one that did writes what the firing makes (the notice) in the same transaction.
 func ClaimTodo(ctx context.Context, q Q, id string, seen, now time.Time, c TodoClaim) (bool, error) {
-	res, err := q.Exec(ctx, `UPDATE todos SET next_fire = NULL,
+	res, err := q.Exec(ctx, `UPDATE todos SET next_fire = ?,
 		fired_at = CASE WHEN ? = 1 THEN ? ELSE fired_at END,
 		late = CASE WHEN ? = 1 THEN ? ELSE late END,
 		lost_at = CASE WHEN ? = 1 AND lost_at IS NULL THEN ? ELSE lost_at END,
 		page_title = CASE WHEN ? = 1 THEN '' ELSE page_title END,
 		mail_at = ?,
 		rev = rev + 1 WHERE id = ? AND next_fire = ?`,
-		b2i(c.Fired), ms(now), b2i(c.Fired), b2i(c.Late), b2i(c.Lost), ms(now), b2i(c.Lost), nullMS(c.MailAt), id, ms(seen))
+		nullMS(c.Next), b2i(c.Fired), ms(now), b2i(c.Fired), b2i(c.Late), b2i(c.Lost), ms(now), b2i(c.Lost), nullMS(c.MailAt), id, ms(seen))
 	if err != nil {
 		return false, err
 	}
@@ -556,7 +589,7 @@ func ClaimTodo(ctx context.Context, q Q, id string, seen, now time.Time, c TodoC
 type TodoPerson struct {
 	// Disabled or Deleted: nothing is sent to them.
 	Disabled, Deleted bool
-	// Leaving: they asked for their account to be deleted and the deletion waits (account_deletions). No email goes to
+	// Leaving: the deletion of their account waits (account_deletions). No email goes to
 	// them: its link leads to a sign-in, and signing in cancels the deletion.
 	Leaving bool
 	// Email is the primary address; Verified says it counts (a provider vouched for it, or an administrator, or the

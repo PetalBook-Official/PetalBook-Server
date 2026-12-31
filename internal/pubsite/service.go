@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/server/internal/moderation"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
@@ -87,6 +88,11 @@ type Options struct {
 	Now   func() time.Time
 	Log   *slog.Logger
 
+	// Filter is the word filter; nil: nothing is looked at (single-user mode).
+	Filter *moderation.Filter
+	// Flagged reports published text with flagged words. It is called in the background, never while a space is locked.
+	Flagged func(context.Context, Flag) error
+
 	// Pages is what pushing to GitHub Pages needs of GitHub; nil: no space can.
 	Pages PagesBackend
 	// PagesDelay is the quiet time after the last commit that changes what is
@@ -146,6 +152,8 @@ type Service struct {
 	sites    map[string]siteEntry
 	gen      uint64 // counts the times what was learned of public names was dropped
 	locks    map[string]*sync.Mutex
+	flags    map[flagKey]struct{} // pages whose flagged words are to be reported
+	flagging bool
 	wg       sync.WaitGroup
 	stop     chan struct{}
 	// afterQuery is a test hook, run between a lookup's query and its caching.
@@ -156,6 +164,8 @@ type siteEntry struct {
 	site store.PublishSite
 	ok   bool
 	at   time.Time
+	// asked: the files are missing and were asked for.
+	asked bool
 }
 
 // New makes the service. Nothing runs until Start.
@@ -175,7 +185,7 @@ func New(opt Options) *Service {
 	if opt.Delay == 0 {
 		opt.Delay = defaultDelay
 	}
-	s := &Service{opt: opt, log: opt.Log, pending: map[string]struct{}{}, sites: map[string]siteEntry{}, locks: map[string]*sync.Mutex{}, ctl: map[string]*pushCtl{}, stop: make(chan struct{}), tlocks: map[string]*sync.Mutex{}}
+	s := &Service{opt: opt, log: opt.Log, pending: map[string]struct{}{}, sites: map[string]siteEntry{}, locks: map[string]*sync.Mutex{}, ctl: map[string]*pushCtl{}, stop: make(chan struct{}), flags: map[flagKey]struct{}{}, tlocks: map[string]*sync.Mutex{}}
 	n := opt.PagesConcurrent
 	if n <= 0 {
 		n = 2
@@ -317,6 +327,29 @@ func normHost(h string) string { return hostname.Norm(h) }
 func (s *Service) Start(ctx context.Context) {
 	s.load(ctx)
 	s.sweep(ctx)
+	_, held := s.opt.Store.Held()
+	s.touchActive()
+	if !held {
+		if s.opt.Pages != nil {
+			s.startPages(ctx)
+		}
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if !s.waitReleased(ctx) {
+			return
+		}
+		s.touchActive() // the spaces that had to be fetched first were left out
+		if s.opt.Pages != nil {
+			s.startPages(ctx)
+		}
+	}()
+}
+
+// touchActive has the pages of every space that serves some rendered again.
+func (s *Service) touchActive() {
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.active))
 	for id := range s.active {
@@ -326,22 +359,33 @@ func (s *Service) Start(ctx context.Context) {
 	for _, id := range ids {
 		s.Touch(id)
 	}
-	if s.opt.Pages != nil {
-		s.mu.Lock()
-		ghIDs := make([]string, 0, len(s.gh))
-		for id := range s.gh {
-			ghIDs = append(ghIDs, id)
-		}
-		s.mu.Unlock()
-		sort.Strings(ghIDs)
-		// A push that was due, or a removal not yet made, goes on after a restart; the
-		// spaces are not all asked in the same instant.
-		for i, id := range ghIDs {
-			id := id
-			time.AfterFunc(time.Duration(i)*20*time.Millisecond, func() { s.PagesNow(context.Background(), id) })
-		}
-		go s.sweepPagesEvery(ctx)
+}
+
+// waitReleased waits until a restored site is let go; false when ctx or the service ended first.
+func (s *Service) waitReleased(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+	case <-s.stop:
+	case <-s.opt.Store.Released():
+		return ctx.Err() == nil
 	}
+	return false
+}
+
+// startPages goes on with the pushes to GitHub Pages: one that was due, or a removal
+// not yet made, goes on after a restart; the spaces are not all asked in the same instant.
+func (s *Service) startPages(ctx context.Context) {
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.gh))
+	for id := range s.gh {
+		ids = append(ids, id)
+	}
+	s.mu.Unlock()
+	sort.Strings(ids)
+	for i, id := range ids {
+		time.AfterFunc(time.Duration(i)*20*time.Millisecond, func() { s.PagesNow(context.Background(), id) })
+	}
+	go s.sweepPagesEvery(ctx)
 }
 
 // sweepPagesEvery looks, once in a while, for spaces whose target a layer above
@@ -444,11 +488,15 @@ func (s *Service) Wait() {
 // what names it or the pages around it (the index, the sitemap, the attachment
 // markers and the manifest, which the next pass makes again).
 func (s *Service) revokeFiles(spaceID, slug string) {
+	s.removeShown(spaceID, slug, "index.html", "sitemap.xml", "manifest.json")
+}
+
+func (s *Service) removeShown(spaceID, slug string, files ...string) {
 	dir := s.storeDir(spaceID)
 	if slug != "" {
 		_ = os.Remove(filepath.Join(dir, "pages", fileKey(slug)+".html"))
 	}
-	for _, f := range []string{"index.html", "sitemap.xml", "manifest.json"} {
+	for _, f := range files {
 		_ = os.Remove(filepath.Join(dir, f))
 	}
 	_ = os.RemoveAll(filepath.Join(dir, "refs"))

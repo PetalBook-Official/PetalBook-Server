@@ -262,7 +262,7 @@ func (e *env) space(id, tenant string, readers ...string) {
 			}
 		}
 	}
-	if err := store.InsertSpace(ctx, e.st.Q(), tenant, id, "Space "+id, "", "", t0); err != nil {
+	if err := store.InsertSpace(ctx, e.st.Q(), tenant, id, "Space "+id, "", "", store.AttachmentsGit, t0); err != nil {
 		e.t.Fatal(err)
 	}
 	for _, u := range readers {
@@ -937,7 +937,7 @@ func TestAPersonWhoseDeletionWaitsGetsNoReminderEmail(t *testing.T) {
 			t.Fatalf("%+v", got)
 		}
 		// Signing in cancels the deletion: the next reminder is emailed again.
-		if ok, err := store.CancelAccountDeletion(ctx, st.Q(), "U1"); !ok || err != nil {
+		if _, ok, err := store.CancelAccountDeletion(ctx, st.Q(), "U1"); !ok || err != nil {
 			t.Fatalf("%v %v", ok, err)
 		}
 		e.todo("U1", "", "", time.Minute, true)
@@ -1236,6 +1236,99 @@ func TestAccessThatReturnsClearsTheMark(t *testing.T) {
 		e.pass()
 		if got := e.get(r); !got.LostAt.IsZero() || got.FiredAt.IsZero() {
 			t.Fatalf("%+v", got)
+		}
+	})
+}
+
+// One that repeats reminds at every time of its rule, finished or not; the to-do stays at the time that is overdue, and
+// what passed while nobody looked is one reminder.
+func TestATodoThatRepeatsRemindsAtEachTime(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st)
+		e.user("U1", true)
+		r := e.todo("U1", "", "", 0, true)
+		next := r
+		next.RRule = "DTSTART=2026-12-21T01:00;FREQ=DAILY;INTERVAL=1;UNTIL=2026-12-26"
+		r, err := store.SaveTodo(ctx, st.Q(), r, next)
+		if err != nil || r.RRule != next.RRule {
+			t.Fatalf("%+v %v", r, err)
+		}
+		at := func(days int, want ...string) {
+			t.Helper()
+			e.clock.Set(t0.AddDate(0, 0, days))
+			e.pass()
+			var got []string
+			for _, n := range e.notices() {
+				got = append(got, fmt.Sprint(n.payload["at"]))
+			}
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("day %d: %v, not %v", days, got, want)
+			}
+		}
+		at(0, "2026-12-21T01:00:00Z")
+		if got := e.get(r); !got.NextFire.Equal(t0.AddDate(0, 0, 1)) || !got.RemindAt.Equal(t0) || !got.Updated.Equal(t0) {
+			t.Fatalf("%+v", got)
+		}
+		at(1, "2026-12-21T01:00:00Z", "2026-12-22T01:00:00Z")
+		at(4, "2026-12-21T01:00:00Z", "2026-12-22T01:00:00Z", "2026-12-23T01:00:00Z") // two days are one, late
+		at(5, "2026-12-21T01:00:00Z", "2026-12-22T01:00:00Z", "2026-12-23T01:00:00Z", "2026-12-26T01:00:00Z")
+		if got := e.get(r); !got.NextFire.IsZero() {
+			t.Fatalf("past the last day: %+v", got)
+		}
+		sent := e.mail.Sent()
+		if last := sent[len(sent)-1]; !strings.Contains(last.text, "26") || strings.Contains(last.text, "21") {
+			t.Fatalf("the mail says %s", last.text)
+		}
+	})
+}
+
+// One moved to an earlier time does not remind at the time it was moved from as well.
+func TestATimeThatWasMovedRemindsOnce(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st)
+		e.user("U1", true)
+		r := e.todo("U1", "", "", 0, false)
+		next := r
+		next.RRule = "DTSTART=2026-12-20T01:00;FREQ=DAILY;INTERVAL=3;MOVED=2026-12-23T01:00"
+		r, err := store.SaveTodo(ctx, st.Q(), r, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.pass()
+		if got := e.get(r); !got.NextFire.Equal(t0.AddDate(0, 0, 5)) {
+			t.Fatalf("fires again at %v", got.NextFire)
+		}
+	})
+}
+
+// A backup is released without mail: a reminder that came due then says the time of its rule, not when it was put back to.
+func TestAReminderHeldByARestoreSaysItsOwnTime(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newEnv(t, st)
+		e.user("U1", true)
+		r := e.todo("U1", "", "", 0, true)
+		next := r
+		next.RRule = "DTSTART=2026-12-21T01:00;FREQ=DAILY;INTERVAL=1"
+		if _, err := store.SaveTodo(ctx, st.Q(), r, next); err != nil {
+			t.Fatal(err)
+		}
+		e.pass()
+		// The next day's is due, half an hour ago.
+		now := t0.AddDate(0, 0, 1).Add(30 * time.Minute)
+		if err := st.StartHold(ctx, store.Hold{Since: now, Backup: now}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := st.ReleaseHold(ctx, false, now); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		e.clock.Set(now)
+		e.pass()
+		ns := e.notices()
+		if len(ns) != 2 || ns[1].payload["at"] != "2026-12-22T01:00:00Z" || ns[1].payload["late"] != true {
+			t.Fatalf("%+v", ns)
 		}
 	})
 }

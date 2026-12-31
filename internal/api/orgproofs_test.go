@@ -52,7 +52,7 @@ func newProofFx(t *testing.T, a *acc, idp *fakeIDP) *proofFx {
 	f.join(t, f.tenC, f.duoID, "member")
 	mk := func(adm *client, name string) string {
 		id := adm.do("POST", "/api/spaces", map[string]any{"name": name}).want(t, 201, "").body["id"].(string)
-		adm.do("POST", "/api/spaces/"+id+"/members", map[string]any{"username": "duo", "role": "editor"}).want(t, 201, "")
+		adm.adds(t, id, "duo", "editor")
 		return id
 	}
 	f.spaceB, f.spaceC = mk(f.admB, "Space B"), mk(f.admC, "Space C")
@@ -773,7 +773,7 @@ func TestAPersonOfOneOrganisationWithNoRulesSeesNoChange(t *testing.T) {
 	eachAccounts(t, providersOpts(), func(t *testing.T, a *acc) {
 		f := newProofFx(t, a, idp)
 		f.member(t, f.admB, "bm")
-		f.admB.do("POST", "/api/spaces/"+f.spaceB+"/members", map[string]any{"username": "bm", "role": "editor"}).want(t, 201, "")
+		f.admB.adds(t, f.spaceB, "bm", "editor")
 		solo := a.addUser("solo", pw, "member")
 		bm := f.signIn(t, "bm")
 		if got := spaceNames(bm.do("GET", "/api/spaces", nil).want(t, 200, "")); !sameNames(got, "Space B") {
@@ -835,6 +835,9 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 			"POST /api/session/reverify/passkey/finish": true,
 			"POST /api/session/reverify/email/begin":    true,
 			"POST /api/session/reverify/email/finish":   true,
+			"POST /api/session/reverify/signin/start":   true,
+			// Pages opened by a link are had as any outsider has them: no organisation's proof opens them (TestAnOrganisationsProofAndASharedPage).
+			"GET /api/shared": true, "DELETE /api/shared/{space}/{id}/me": true,
 			// The drop area is the person's own, in no organisation: no organisation's proof is asked for it.
 			"GET /api/drop": true, "POST /api/drop": true, "POST /api/drop/files": true, "GET /api/drop/events": true, "PUT /api/drop/expiry": true,
 			"GET /api/todos": true, "GET /api/todos/due": true, "POST /api/todos": true, "POST /api/todos/email": true, "PATCH /api/todos/{id}": true, "DELETE /api/todos/{id}": true,
@@ -847,7 +850,7 @@ func TestAMemberWithoutTheOrganisationsProofIsRefusedOnEveryRoute(t *testing.T) 
 			if rt.ProofFree != free[key] {
 				t.Errorf("%s: open without the proof is %v here and %v in the server", key, free[key], rt.ProofFree)
 			}
-			if rt.Public {
+			if rt.Public || rt.Device { // no session reaches a device's: device_test.go
 				continue
 			}
 			if key == "DELETE /api/account/tenants/{tenant}" {

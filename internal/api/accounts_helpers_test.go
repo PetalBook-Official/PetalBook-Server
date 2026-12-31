@@ -21,6 +21,7 @@ import (
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/server/internal/api"
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/avatar"
 	"petalbook.app/server/internal/connections"
@@ -105,6 +106,8 @@ type acc struct {
 
 type accOpts struct {
 	public string
+	// apps are the apps for phones of the server.
+	apps apphost.Apps
 	// sso, when set, is made the site provider "sso" (OpenID Connect, named
 	// "Company SSO", on) before the server starts; ssoOpen opens the site's registration
 	// mode, so that its sign-ins make accounts (the default, invite, makes none).
@@ -226,7 +229,8 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	t.Cleanup(func() { os.RemoveAll(base) })
 	dir := filepath.Join(base, "data")
 	sopt := spaces.Options{Store: st, DataDir: dir, Committer: "PetalBook Test <svc@example.test>", CloseWait: 200 * time.Millisecond,
-		CommitIdle: time.Hour, CommitMax: 2 * time.Hour, Now: clk.Now, MaxSpaces: o.maxSpaces}
+		CommitIdle: time.Hour, CommitMax: 2 * time.Hour, Now: clk.Now, MaxSpaces: o.maxSpaces,
+		AttachmentRetry: []time.Duration{5 * time.Millisecond, 5 * time.Millisecond}}
 	var fake, fake2 *githubapptest.Fake
 	var ghsvc *github.Service
 	var ghm *github.Manager
@@ -286,6 +290,13 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { mgr.Close() })
+	// Bare repositories on disk and most fakes do not filter, which the default of storage.partial.unsupported
+	// refuses (partial_policy_test.go): a server that follows them allows complete copies.
+	if sopt.RemotePolicy.AllowUnsafe {
+		if _, err := settings.Of(st).SetSite(ctx, settings.StoragePartialUnsupported, settings.Change{HasValue: true, Value: "allow"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	trusted, err := auth.ParseTrustedProxies(o.proxies)
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +310,7 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 			t.Fatal(err)
 		}
 	}
-	cfg := auth.Config{Logger: log, Store: st, Spaces: mgr, PublicURL: o.public, TrustedProxies: trusted, HTTPClient: o.httpc, RemoteUnsafe: !o.ghStrict,
+	cfg := auth.Config{Logger: log, Store: st, Spaces: mgr, PublicURL: o.public, PasskeyOrigins: o.apps.PasskeyOrigins(), AppleAppID: o.apps.AppleAppID(), TrustedProxies: trusted, HTTPClient: o.httpc, RemoteUnsafe: !o.ghStrict,
 		Password: fastPasswords, Now: clk.Now, OrgDomains: dom.OfTenant, ManagedDomain: dom.Managed,
 		RouteDomain: dom.Route, RoutedProviders: dom.RoutedProviders, JoinDomain: dom.Join, JoiningTenants: dom.JoiningTenants}
 	if hosts != nil {
@@ -374,13 +385,13 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 	tok := api.NewTokens(tokens.Config{Store: st, Now: clk.Now, Logger: log}, svc)
 	var oa *oauth.Service
 	if o.oauth {
-		oa, err = oauth.New(ctx, oauth.Config{Store: st, Secrets: mgr.Secrets(), Users: svc, Gates: svc, Machine: tok, Issuer: o.public, ClientIP: svc.ClientAddr,
+		oa, err = oauth.New(ctx, oauth.Config{Store: st, Secrets: mgr.Secrets(), Users: svc, Gates: svc, Apps: svc, Machine: tok, Issuer: o.public, ClientIP: svc.ClientAddr,
 			Logger: log, Now: clk.Now, CIMDClient: o.cimd})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	opts := api.Options{Logger: log, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tok, OAuth: oa, PublicURL: o.public, Version: "test-1", DailyFetch: o.dailyFetch, Connections: reg, Now: clk.Now, PrefsQuiet: o.prefsQuiet,
+	opts := api.Options{Logger: log, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tok, OAuth: oa, PublicURL: o.public, Apps: o.apps, Version: "test-1", DailyFetch: o.dailyFetch, Connections: reg, Now: clk.Now, PrefsQuiet: o.prefsQuiet,
 		Domains: dom, Avatars: o.avatars, Hosts: hosts, PublishURL: o.publish}
 	if o.maxSpaces > 0 {
 		n := o.maxSpaces // --max-spaces given: the site's quota.spacesPerPerson
@@ -400,7 +411,8 @@ func newAcc(t *testing.T, st *store.Store, o accOpts) *acc {
 
 // client is a browser: it keeps cookies and has an address.
 type client struct {
-	a *acc
+	attempt string // the id of the sign-in of an app that the client is of
+	a       *acc
 	// host is the Host the client addresses (the app's when empty).
 	host    string
 	cookies map[string]*http.Cookie
@@ -513,6 +525,31 @@ func (r result) want(t *testing.T, code int, errCode string) result {
 		t.Fatalf("want %d %s, got %d %s", code, errCode, r.code, r.raw)
 	}
 	return r
+}
+
+// adds makes username a member of the space (its id or path): in the personal home
+// they are invited, and accept.
+func (c *client) adds(t *testing.T, space, username, role string) {
+	t.Helper()
+	space = strings.TrimPrefix(space, "/api/spaces/")
+	r := c.do("POST", "/api/spaces/"+space+"/members", map[string]any{"username": username, "role": role})
+	if r.code == 201 {
+		return
+	}
+	r.want(t, 202, "")
+	l, err := store.ListInvitesOfSpace(context.Background(), c.a.st.Q(), space)
+	who := ""
+	for _, i := range l {
+		if strings.EqualFold(i.User.Username, strings.TrimPrefix(strings.TrimSpace(username), "@")) {
+			who = i.User.ID
+		}
+	}
+	if err != nil || who == "" {
+		t.Fatalf("the invitations after adding %s: %+v %v", username, l, err)
+	}
+	if _, made, err := c.a.mgr.AcceptSpaceInvite(context.Background(), who, space); err != nil || !made {
+		t.Fatalf("%s accepts: %v %v", username, made, err)
+	}
 }
 
 func (r result) user() map[string]any {

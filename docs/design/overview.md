@@ -32,8 +32,9 @@ repositories and separate products.
 
 - Real-time collaborative editing by several people (seeing other people's
   cursors in the same document).
-- Per-page permissions. Permissions go down to the space only (a space may be
-  open to everyone in its organisation; see auth-and-permissions.md).
+- Restricting a page more than its space. What a person may do in a space holds
+  for all of its pages. A page can only be open to more people than its space
+  is, to its organisation or by a link; see auth-and-permissions.md.
 - Layout that Markdown cannot express: text color, columns, arbitrarily nested
   blocks.
 - Horizontal scaling across several instances. The Git working directory is on

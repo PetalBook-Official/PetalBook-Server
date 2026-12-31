@@ -18,20 +18,28 @@ import (
 
 const maxTokenBody = 16 << 10
 
-// token is POST /oauth/token.
-func (s *Service) token(w http.ResponseWriter, r *http.Request) {
+// postedForm reads the form of a request of a client, or answers what is wrong with it.
+func postedForm(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST, OPTIONS")
 		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "use POST")
-		return
+		return false
 	}
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/x-www-form-urlencoded" {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "Content-Type must be application/x-www-form-urlencoded")
-		return
+		return false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTokenBody)
 	if err := r.ParseForm(); err != nil {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "the body is not a valid form")
+		return false
+	}
+	return true
+}
+
+// token is POST /oauth/token.
+func (s *Service) token(w http.ResponseWriter, r *http.Request) {
+	if !postedForm(w, r) {
 		return
 	}
 	// Parameters travel in the body only: ParseForm also reads the URL query,
@@ -39,6 +47,18 @@ func (s *Service) token(w http.ResponseWriter, r *http.Request) {
 	form := r.PostForm
 	if form.Get("client_secret") != "" || form.Get("client_assertion") != "" {
 		oauthError(w, http.StatusBadRequest, "invalid_client", "only public clients are supported: send client_id and no secret")
+		return
+	}
+	if platform, ok := s.platformOf(form.Get("client_id")); ok && s.cfg.Apps != nil {
+		// The apps' sign-in is there whether MCP is on or not.
+		if form.Get("grant_type") != "refresh_token" {
+			oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "grant_type must be refresh_token")
+			return
+		}
+		s.refreshApp(w, r, platform)
+		return
+	}
+	if !s.open(w, r) {
 		return
 	}
 	switch form.Get("grant_type") {
@@ -261,6 +281,10 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is not valid")
 		return
 	}
+	if wait, ok := s.tokenReads.Take(t.reads()); !ok {
+		tooOften(w, wait)
+		return
+	}
 	gid, h := t.gid, hashToken(t.secret)
 	// One refresh at a time per grant: a second request with the same token
 	// waits, then sees the first one's answer. Other grants are not held up.
@@ -349,6 +373,10 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if wait, ok := s.grantRefreshes.Take(gid); !ok {
+		tooOften(w, wait)
+		return
+	}
 	secNew, err := randomToken(32)
 	if err != nil {
 		s.fail(w, "refresh token", err)

@@ -62,6 +62,9 @@ func (f *Fake) serveGitLab(w http.ResponseWriter, r *http.Request, path string) 
 		writeJSON(w, 200, map[string]any{"version": f.Version, "revision": "0123456789a"})
 		return
 	}
+	if f.glFile(w, r, path) {
+		return
+	}
 	me, ok := f.who(w, r)
 	if !ok {
 		return

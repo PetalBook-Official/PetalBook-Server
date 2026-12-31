@@ -84,6 +84,11 @@ func start(t *testing.T, c serveConfig) *running {
 	if c.listen == "" {
 		c.listen = "127.0.0.1:0"
 	}
+	if c.lockWait == 0 {
+		// The lock of a server that stopped just now lasts a moment longer when another test started a process
+		// meanwhile: that one has the file open until it is another program.
+		c.lockWait = 10 * time.Second
+	}
 	ready := make(chan net.Addr, 1)
 	c.onReady = func(a net.Addr) { ready <- a }
 	done := make(chan error, 1)
@@ -167,6 +172,11 @@ func TestServeConfigurationIsCheckedBeforeAnythingIsCreated(t *testing.T) {
 		{"trusted proxy in single mode", []string{"serve", "--space", space, "--trusted-proxy", "10.0.0.0/8"}, "accounts mode"},
 		{"public url with a path", []string{"serve", "--data", data, "--public-url", "https://x.example/notes"}, "--public-url"},
 		{"public url not a url", []string{"serve", "--data", data, "--public-url", "x.example"}, "--public-url"},
+		{"interface updates in single mode", []string{"serve", "--space", space, "--interface-dir", data, "--interface-key", strings.Repeat("ab", 32)}, "accounts mode"},
+		{"interface updates without a key", []string{"serve", "--data", data, "--interface-dir", data}, "go together"},
+		{"an interface key without a folder", []string{"serve", "--data", data, "--interface-key", strings.Repeat("ab", 32)}, "go together"},
+		{"an interface key that is none", []string{"serve", "--data", data, "--interface-dir", data, "--interface-key", "abc"}, "64 hex digits"},
+		{"one interface key twice", []string{"serve", "--data", data, "--interface-dir", data, "--interface-key", strings.Repeat("ab", 32), "--interface-reserve-key", strings.Repeat("AB", 32)}, "the same key"},
 		{"tenant host base in single mode", []string{"serve", "--space", space, "--tenant-host-base", "orgs.example.com"}, "accounts mode"},
 		{"tenant host base without a public url", []string{"serve", "--data", data, "--tenant-host-base", "orgs.example.com"}, "--tenant-host-base needs --public-url"},
 		{"tenant host base with a scheme", []string{"serve", "--data", data, "--public-url", "https://x.example", "--tenant-host-base", "https://orgs.example.com"}, "--tenant-host-base"},
@@ -175,6 +185,10 @@ func TestServeConfigurationIsCheckedBeforeAnythingIsCreated(t *testing.T) {
 		{"tenant host base is the app's host", []string{"serve", "--data", data, "--public-url", "https://x.example", "--tenant-host-base", "X.example."}, "another host"},
 		{"app under the tenant host base", []string{"serve", "--data", data, "--public-url", "https://app.orgs.example.com", "--tenant-host-base", "orgs.example.com"}, "must not be under"},
 		{"publish host under the tenant host base", []string{"serve", "--data", data, "--public-url", "https://x.example", "--publish-url", "https://pub.orgs.example.com", "--tenant-host-base", "orgs.example.com"}, "must not be under"},
+		{"an app in single mode", []string{"serve", "--space", space, "--apple-app-id", "ABCDE12345.org.example.notes"}, "accounts mode"},
+		{"an app without its team", []string{"serve", "--data", data, "--public-url", "https://x.example", "--apple-app-id", "org.example.notes"}, "--apple-app-id"},
+		{"an app without its fingerprint", []string{"serve", "--data", data, "--public-url", "https://x.example", "--android-app", "org.example.notes"}, "--android-app"},
+		{"an app without https", []string{"serve", "--data", data, "--public-url", "http://x.example", "--android-app", "org.example.notes:" + strings.Repeat("ab", 32)}, "https"},
 		{"bad trusted proxy", []string{"serve", "--data", data, "--trusted-proxy", "banana"}, "--trusted-proxy"},
 		{"draft max below idle", []string{"serve", "--data", data, "--draft-idle", "5m", "--draft-max", "1m"}, "--draft-max"},
 		{"negative upload limit", []string{"serve", "--space", space, "--max-upload", "-1"}, "--max-upload"},

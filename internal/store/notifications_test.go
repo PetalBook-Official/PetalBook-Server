@@ -246,7 +246,8 @@ func TestNotificationQueriesUseTheirIndexes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		for i := 0; i < 50; i++ {
+		// Fewer than the list asks for: PostgreSQL then never expects to find them soon by reading everybody's, newest first.
+		for i := 0; i < 10; i++ {
 			notify(t, st, "A", store.NotifyInvite, fmt.Sprint(i), time.Now())
 		}
 		withDearScans(t, st, func(q store.Q) {

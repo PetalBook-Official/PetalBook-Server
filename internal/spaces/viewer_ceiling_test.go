@@ -34,13 +34,13 @@ func TestTheViewerCeilingCapsSharedSpacesAndSparesTheOwnPersonalOne(t *testing.T
 			t.Fatal(err)
 		}
 		// Their own personal space, and another person's (the row says whose).
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S-mine", "Mine", "U-vic", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S-mine", "Mine", "U-vic", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, st.Q(), "S-mine", "U-vic", perm.Owner, now); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S-theirs", "Theirs", "U-owner", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), store.DefaultTenantID, "S-theirs", "Theirs", "U-owner", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, st.Q(), "S-theirs", "U-vic", perm.Editor, now); err != nil {

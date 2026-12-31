@@ -516,7 +516,7 @@ func TestAnotherPersonsConnectionIsNeverBorrowed(t *testing.T) {
 		bob.do("POST", "/api/spaces", map[string]any{"name": "X", "storage": fgSync(kind, map[string]any{"owner": "acme", "name": "bobs-try"})}).want(t, 403, "owner_not_allowed")
 		// Tang's space; Bob is an editor of it.
 		id := member.do("POST", "/api/spaces", map[string]any{"name": "Tang", "storage": fgSync(kind, map[string]any{"owner": "tang-h", "name": "tang-notes"})}).want(t, 201, "").body["id"].(string)
-		member.do("POST", "/api/spaces/"+id+"/members", map[string]any{"username": "bob", "role": "editor"}).want(t, 201, "")
+		member.adds(t, id, "bob", "editor")
 		bob.do("PUT", "/api/spaces/"+id+"/remote", map[string]any{"url": f.URL + "/tang-h/tang-notes.git", "credential": map[string]any{"type": "connection", "provider": kind, "via": "user"}}).want(t, 403, "no_permission")
 		bob.do("POST", "/api/spaces/"+id+"/pages", map[string]any{"meta": map[string]any{"title": "b"}, "body": "bob wrote"}).want(t, 201, "")
 		for _, tok := range f.GitTokens() {

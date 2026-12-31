@@ -14,6 +14,7 @@
 package forgetest
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -21,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -35,6 +37,7 @@ import (
 	"time"
 
 	"petalbook.app/core/engine/gitstore"
+	"petalbook.app/server/internal/connections/conntest"
 )
 
 // Clocker is a source of time; tests give the fake the one the service under
@@ -141,6 +144,8 @@ type Fake struct {
 	NotThisPlatform bool
 	// Redirect makes the API answer a redirect to Redirect (a token must not follow it).
 	Redirect string
+	// Files are the contents the raw file endpoints serve.
+	Files *conntest.Files
 
 	mu      sync.Mutex
 	nextID  int64
@@ -180,7 +185,7 @@ func newFake(t testing.TB, clock Clocker, kind string) *Fake {
 	}
 	f := &Fake{t: t, Clock: clock, Kind: kind, ClientID: "fake-client-id-" + kind, ClientSecret: "fake-client-secret-" + kind + "-0123456789", nextID: 100,
 		users: map[string]*User{}, hooks: map[int64]*Hook{}, groups: map[string]*Group{}, repos: map[string]*Repo{}, access: map[string]*accessToken{}, refresh: map[string]*refreshToken{},
-		codes: map[string]*code{}, gone: map[string]bool{}, admins: map[string]bool{}, gitRoot: t.TempDir()}
+		codes: map[string]*code{}, Files: conntest.NewFiles(), gone: map[string]bool{}, admins: map[string]bool{}, gitRoot: t.TempDir()}
 	switch kind {
 	case "gitlab":
 		f.Version, f.AccessTTL = "16.7.2", 2*time.Hour
@@ -801,6 +806,15 @@ func (f *Fake) serveGit(w http.ResponseWriter, r *http.Request) {
 	}
 	r2 := r.Clone(r.Context())
 	r2.URL.Path = "/" + repoPath + path[idx:]
+	if r2.ContentLength < 0 {
+		// Git sends a large push in chunks, which CGI does not take.
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		r2.Body, r2.ContentLength, r2.TransferEncoding = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
+	}
 	f.git.ServeHTTP(w, r2)
 }
 

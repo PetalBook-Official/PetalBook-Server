@@ -104,6 +104,15 @@ Core 里的全尺寸压力测试（`make test-fullsize`）和网页端测试在 
 main 受保护：所有改动都通过拉取请求进入，唯一必需的检查是 `ci`
 （它汇总上面所有任务，被跳过的任务不算失败）。
 
+## 改动数据库
+
+`internal/store/schema.sql` 是新建状态库所用的结构。第一个正式版本之前，直接改它，再运行 `make schema-sample`，
+并提交它写入 `internal/store/upgrade/samples` 的文件；没有做这一步，测试会失败。这些文件有合并冲突时，再运行一次。
+从第一个正式版本起，改动结构必须改为在 `internal/store/upgrade` 里加一个步骤，测试会说明缺少什么
+（[docs/design/database.md](docs/design/database.md) 5.6）。
+
+从 `v1` 起，每次发布都要在 `upgrade.Released` 里有它的结构的哈希值；没有时，发布的测试会失败，并给出这个值。
+
 ## 依赖升级
 
 只用发布满 7 天的版本：Go 模块、npm 包和 GitHub Actions 都一样。刚发布的版本

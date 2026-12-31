@@ -117,22 +117,21 @@ func ListUserRows(ctx context.Context, q Q, sc Scope, f UserFilter) (out []UserR
 			var disabled, created, verified, required, siteAdmin, exempt int64
 			var active sql.NullInt64
 			var key string
-			if err := rows.Scan(&e.ID, &e.Username, &e.Name, &e.Email, &e.Role, &disabled, &created, &verified, &required, &siteAdmin, &exempt, &e.AvatarVersion, &e.Lang,
+			if err := rows.Scan(&e.ID, &e.Username, &e.Name, &e.Email, &e.Role, &disabled, &created, &verified, &required, &siteAdmin, &exempt, &e.AvatarVersion, &e.Lang, &e.Quota,
 				&key, &active, &e.Quota); err != nil {
 				return 0, err
 			}
 			e.Disabled, e.Created, e.EmailVerified, e.PasskeyRequired = disabled != 0, fromMS(created), verified != 0, required != 0
 			e.SiteAdmin, e.RemoteExempt = siteAdmin != 0, exempt != 0
+			if active.Valid {
+				e.LastActive = fromMS(active.Int64)
+			}
 			var v any
 			switch f.Sort {
 			case "name":
 				v = key
 			case "lastActive":
-				v = int64(0)
-				if active.Valid {
-					e.LastActive = fromMS(active.Int64)
-					v = active.Int64
-				}
+				v = active.Int64 // 0 for never
 			default:
 				v = created
 			}

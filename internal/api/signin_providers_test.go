@@ -376,7 +376,8 @@ func TestASignInNeverAttachesToAnAccountByItsAddress(t *testing.T) {
 		// A person changing their own address clears the mark; an administrator confirming it sets it.
 		off := a.newClient("")
 		off.do("POST", "/api/login", good("off-local")).want(t, 200, "")
-		u := off.do("PATCH", "/api/account", map[string]any{"email": "off2@example.test"}).want(t, 200, "").user()
+		off.unproved("off2@example.test")
+		u := off.do("GET", "/api/session", nil).user()
 		if u["emailVerified"] != false || u["email"] != "off2@example.test" {
 			t.Fatal(u)
 		}

@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/authz"
@@ -168,8 +169,8 @@ func (s *server) checkTargetNow(ctx context.Context, j *store.Job, mp tenantJobP
 	})
 }
 
-// checkMergeRoomNow is the look a merge's job takes at the target's totals when
-// it starts: they may have filled up since the merge was asked. Not once an
+// checkMergeRoomNow is the look a merge's job takes at the target's totals, and at where the
+// attachments of its spaces are, when it starts: either may have changed since the merge was asked. Not once an
 // earlier run of it has begun (the source is switched off by then): stopping
 // there would leave the source in halves.
 func (s *server) checkMergeRoomNow(ctx context.Context, j *store.Job, src, dst string) error {
@@ -185,6 +186,11 @@ func (s *server) checkMergeRoomNow(ctx context.Context, j *store.Job, src, dst s
 	}
 	if quota := s.spaces.TenantRoom(ctx, dst, nsp, nbytes, npages); quota != nil {
 		return quota
+	}
+	if _, sum, err := s.spaces.MergeAttachments(ctx, src, dst, 0); err != nil {
+		return err
+	} else if sum != nil {
+		return sum
 	}
 	return nil
 }
@@ -355,6 +361,10 @@ func (s *server) adminMoveSpaceTenant(c *call) {
 		s.answerQuota(c, pl.Quota)
 		return
 	}
+	if err := pl.Attachments.Refusal(); err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	s.enqueueSpaceMove(c, row.ID, tenantJobParams{Space: row.ID, From: from, To: to, Owner: req.Owner, IP: s.auth.ClientAddr(c.r)})
 }
 
@@ -412,9 +422,22 @@ func (s *server) movePlanResp(pl *spaces.TenantMovePlan) map[string]any {
 		"ownerRequired": pl.Preview.OwnerRequired,
 		"general":       generalOf(pl.Access),
 		"storage":       map[string]any{"move": pl.Storage.Needed, "from": pl.Storage.From, "to": pl.Storage.To, "blocked": pl.Storage.Blocked, "bytes": pl.Bytes},
+		"attachments":   attachmentsPlan(map[string]any{"blocked": pl.Attachments.Blocked}, pl.Attachments),
 		"quota":         quotaResp(pl.Quota),
 		"publishing":    map[string]any{"off": pl.PublishSite || pl.PublishGithub, "site": pl.PublishSite, "githubPages": pl.PublishGithub},
 	}
+}
+
+// attachmentsPlan adds to out where attachments are, and how many; null for what nobody
+// counted.
+func attachmentsPlan(out map[string]any, a spaces.TenantAttachments) map[string]any {
+	out["place"], out["files"], out["bytes"] = a.Place, any(nil), any(nil)
+	if a.Files >= 0 {
+		out["files"], out["bytes"] = a.Files, a.Bytes
+	} else if a.Bytes > 0 {
+		out["bytes"] = a.Bytes
+	}
+	return out
 }
 
 // moveOne moves one space and does what follows: the one thing a space move and a
@@ -434,9 +457,14 @@ func (s *server) moveOne(ctx context.Context, j *store.Job, p *jobs.Progress, mp
 		return s.auditSpaceLost(ctx, q, j, mp, space, moved, via, now)
 	}
 	if audit {
-		// The quota is looked at again, as the totals are now.
-		if pl, err := s.spaces.PlanTenantMove(ctx, space, mp.To, mp.Owner); err == nil && pl.Quota != nil {
-			return pl.Quota
+		// The quota and the place of the attachments are looked at again, as they are now.
+		if pl, err := s.spaces.PlanTenantMove(ctx, space, mp.To, mp.Owner); err == nil {
+			if pl.Quota != nil {
+				return pl.Quota
+			}
+			if err := pl.Attachments.Refusal(); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := s.spaces.MoveToTenant(ctx, mv); err != nil {
@@ -542,7 +570,12 @@ func (s *server) afterSpaceMoved(ctx context.Context, j *store.Job, p *jobs.Prog
 	case need.Needed && need.To == "":
 		serr = &jobError{"no_storage_target", errors.New("the organization allows no storage place the space could go to; it stays where it is and keeps working")}
 	case need.Needed:
-		serr = s.spaces.RunMove(ctx, spaces.MoveRequest{SpaceID: space, To: need.To, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity}, j.ID, nil)
+		if err := s.spaces.RunMove(ctx, spaces.MoveRequest{SpaceID: space, To: need.To, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity}, j.ID, nil); err != nil {
+			// The job says what people may read; the rest is logged.
+			s.log.Warn("moving a space after its organization changed failed", "space", space, "error", gitstore.Scrub(err.Error()))
+			f := spaces.MoveFailure(err)
+			serr = &jobError{f.Code, f}
+		}
 	}
 	if serr != nil {
 		if !single || ctx.Err() != nil {
@@ -659,7 +692,21 @@ func (s *server) adminMergeTenant(c *call) {
 		return
 	}
 	quota := s.spaces.TenantRoom(ctx, req.Target, nsp, nbytes, npages)
+	first, blocked, err := s.spaces.MergeAttachments(ctx, src, req.Target, mergeBlockers)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	if req.DryRun {
+		blockers := make([]map[string]any, 0, len(first))
+		for _, b := range first {
+			code, msg := errorCodeOf(s, b.Refusal())
+			blockers = append(blockers, attachmentsPlan(map[string]any{"space": b.SpaceID, "name": b.Name, "reason": code, "message": msg}, b.TenantAttachments))
+		}
+		blockerCount := 0
+		if blocked != nil {
+			blockerCount = blocked.Spaces
+		}
 		nc, err := store.TenantNotCarried(ctx, q, src)
 		if err != nil {
 			s.fail(c.w, err)
@@ -675,7 +722,7 @@ func (s *server) adminMergeTenant(c *call) {
 			"groups":      map[string]int{"total": counts.Groups, "renamed": counts.Renamed},
 			"spaces":      map[string]int64{"total": nsp, "bytes": nbytes, "pages": npages, "open": nopen},
 			"invitations": counts.Invites, "requests": counts.Requests,
-			"quota": quotaResp(quota),
+			"quota": quotaResp(quota), "blockers": blockers, "blockerCount": blockerCount,
 			"notCarried": map[string]any{"settings": orEmpty(nc.Settings), "providers": provs, "domains": orEmpty(nc.Domains), "hosts": orEmpty(nc.Hosts),
 				"roles": nc.Roles, "storageTargets": nc.Targets},
 		})
@@ -683,6 +730,10 @@ func (s *server) adminMergeTenant(c *call) {
 	}
 	if quota != nil {
 		s.answerQuota(c, quota)
+		return
+	}
+	if blocked != nil {
+		s.fail(c.w, blocked)
 		return
 	}
 	params, _ := json.Marshal(tenantJobParams{From: src, To: req.Target, IP: s.auth.ClientAddr(c.r), SrcDisabled: s.opt.Store.TenantDisabled(src)})
@@ -702,6 +753,9 @@ func (s *server) adminMergeTenant(c *call) {
 }
 
 const mergeBatch = 200
+
+// mergeBlockers is how many of the spaces that keep a merge from being made its dry run lists.
+const mergeBlockers = 200
 
 // runMerge is the job of a merge. Every phase reads what is left to do from the rows.
 func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) error {
@@ -855,8 +909,9 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			err := st.Tx(ctx, func(tx store.Q) error {
-				if _, err := store.MergedMemberGone(ctx, tx, src, m.UserID, now); err != nil {
+			var gone store.Removed
+			err := st.Tx(ctx, func(tx store.Q) (err error) {
+				if gone, err = store.MergedMemberGone(ctx, tx, src, dst, m.UserID, now); err != nil {
 					return err
 				}
 				return store.NotifyUser(ctx, tx, m.UserID, store.NotifyTenantMerged, dst, map[string]any{"from": s.tenantName(src), "to": s.tenantName(dst)}, now)
@@ -868,6 +923,12 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 			}
 			s.auth.Forget(m.UserID)
 			s.spaces.MembershipChanged(m.UserID)
+			if s.tokens != nil {
+				s.tokens.Ended(gone.Tokens)
+			}
+			if s.oauth != nil {
+				s.oauth.Ended(gone.Grants, "the organization was merged into another")
+			}
 			progress++
 			moved++
 			p.Step(1, 0)

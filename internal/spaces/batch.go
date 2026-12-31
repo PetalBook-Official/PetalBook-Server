@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/settings"
 	"strings"
 
 	"petalbook.app/server/internal/store"
@@ -34,6 +35,11 @@ const (
 	// BatchDisabled: a disabled account of the tenant, which nobody may add and
 	// whose address is never invited (it still holds it).
 	BatchDisabled = "disabled"
+	// The rows of a space of the personal home (inviteBatch).
+	BatchInvited        = "invited"
+	BatchAlreadyInvited = "already_invited"
+	BatchBlocked        = "blocked_person"
+	BatchFailed         = "failed"
 )
 
 // hideOutside is what a batch that is not the tenant administrator's tells of a
@@ -51,6 +57,9 @@ func hideOutside(status string) string {
 type BatchRow struct {
 	Key  string
 	Role string
+	// Address is Key read as an email address, the zero value for one that is
+	// none or that this server does not take (a space batch only).
+	Address Address
 }
 
 // BatchResult is what became of one row (Row counts from 1).
@@ -62,6 +71,9 @@ type BatchResult struct {
 	UserID   string
 	Username string
 	Name     string
+	// Detail says why a row failed, and Code is the error code of that, in the
+	// batch of a space of the personal home.
+	Detail, Code string
 }
 
 // Resolved is a row's key looked up: Hit is set for a person of the tenant;
@@ -69,7 +81,11 @@ type BatchResult struct {
 type Resolved struct {
 	Hit    *store.PersonHit
 	Status string
+	named  string // the id of whoever has the username, in any state; "" for an address
 }
+
+// personKey is what a row asked: a username or the key of an address.
+type personKey struct{ Username, Email string }
 
 // ResolveKeys looks the keys up (a key with an @ is an address, any other a
 // username, which may be written with one @ before it) among the people of tenant: one statement per 200 keys of each
@@ -81,10 +97,43 @@ type Resolved struct {
 // only the person who holds it (store.PersonHit.Held): what the row gives must
 // not go to somebody who only typed the address, and nobody is told who did.
 func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) ([]Resolved, error) {
+	return ResolveShownKeys(ctx, q, tenant, keys, nil)
+}
+
+// ResolveShownKeys is ResolveKeys for a caller who is shown only some addresses
+// of the tenant's people: shown says whether the address (its key) is one of
+// them, given the person's primary one ("" when it is another). An address that
+// is not is "not_found", as one nobody has: no row tells whose it is. nil shows all.
+func ResolveShownKeys(ctx context.Context, q store.Q, tenant string, keys []string, shown func(primary, email string) bool) ([]Resolved, error) {
+	out, _, err := lookUp(ctx, q, tenant, keys, shown)
+	if err != nil {
+		return nil, err
+	}
+	markDuplicates(out)
+	return out, nil
+}
+
+// markDuplicates makes a row that names the person of an earlier one "duplicate". A
+// row that is to say nothing of its person is taken out before (resolveRows).
+func markDuplicates(out []Resolved) {
+	seen := map[string]bool{}
+	for i, r := range out {
+		switch {
+		case r.Status != BatchOK:
+		case seen[r.Hit.ID]:
+			out[i] = Resolved{Status: BatchDuplicate}
+		default:
+			seen[r.Hit.ID] = true
+		}
+	}
+}
+
+// lookUp is ResolveKeys before duplicates are looked for, with what each row asked
+// (the zero value for an invalid one). shown is ResolveShownKeys's.
+func lookUp(ctx context.Context, q store.Q, tenant string, keys []string, shown func(primary, email string) bool) ([]Resolved, []personKey, error) {
 	out := make([]Resolved, len(keys))
 	var names, emails []string
-	norm := make([]string, len(keys))
-	isMail := make([]bool, len(keys))
+	asked := make([]personKey, len(keys))
 	for i, k := range keys {
 		k = strings.TrimSpace(k)
 		switch {
@@ -96,29 +145,36 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 				out[i].Status = BatchInvalid
 				continue
 			}
-			norm[i], isMail[i] = key, true
+			asked[i] = personKey{Email: key}
 			emails = append(emails, key)
 		default:
-			norm[i] = asciiLower(strings.TrimPrefix(k, "@"))
-			names = append(names, norm[i])
+			asked[i] = personKey{Username: asciiLower(strings.TrimPrefix(k, "@"))}
+			names = append(names, asked[i].Username)
 		}
 	}
 	byName, byMail, err := store.FindPeople(ctx, q, tenant, names, emails)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	seen := map[string]bool{}
 	for i := range keys {
 		if out[i].Status != "" {
 			continue
 		}
 		var h store.PersonHit
 		var ok bool
-		if isMail[i] {
-			h, ok = byMail[norm[i]]
+		if asked[i].Email != "" {
+			h, ok = byMail[asked[i].Email]
 			ok = ok && h.Held
+			if ok && shown != nil {
+				primary := ""
+				if h.Primary {
+					primary = asked[i].Email
+				}
+				ok = shown(primary, asked[i].Email)
+			}
 		} else {
-			h, ok = byName[norm[i]]
+			h, ok = byName[asked[i].Username]
+			out[i].named = h.ID
 		}
 		switch {
 		case !ok:
@@ -127,14 +183,11 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 			out[i].Status = BatchOtherTenant
 		case h.Disabled:
 			out[i].Status = BatchDisabled
-		case seen[h.ID]:
-			out[i].Status = BatchDuplicate
 		default:
-			seen[h.ID] = true
 			out[i].Hit, out[i].Status = &h, BatchOK
 		}
 	}
-	return out, nil
+	return out, asked, nil
 }
 
 // AddMembersBatch adds the people the rows name to the space. With dry it
@@ -143,31 +196,33 @@ func ResolveKeys(ctx context.Context, q store.Q, tenant string, keys []string) (
 // for who is a member already, and one insert by key per added person, in
 // one transaction per 200 rows (under the space lock like a single add).
 // Another tenant's person and a disabled one are "not_found" (hideOutside).
-func (m *Manager) AddMembersBatch(ctx context.Context, h *Handle, actorID string, rows []BatchRow, dry bool) ([]BatchResult, error) {
+// In a space of the personal home a member invites (inviteBatch): budget pays
+// for the new people, and invited are the invitations of addresses it wrote. In an
+// organisation's space an address finds the colleague who is shown with it.
+func (m *Manager) AddMembersBatch(ctx context.Context, h *Handle, actorID string, rows []BatchRow, dry bool, budget Budget) (results []BatchResult, invited []store.ShareInvite, err error) {
 	if err := m.needMembers(h); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if h.Info.Personal {
-		return nil, ErrPersonal
+		return nil, nil, ErrPersonal
 	}
 	if len(rows) < 1 || len(rows) > MaxBatchRows {
-		return nil, fmt.Errorf("%w: a batch holds 1 to %d rows", ErrInvalid, MaxBatchRows)
+		return nil, nil, fmt.Errorf("%w: a batch holds 1 to %d rows", ErrInvalid, MaxBatchRows)
 	}
 	tenants, err := store.SpaceTenants(ctx, m.opt.Store.Q(), []string{h.Info.ID})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	tenant, ok := tenants[h.Info.ID]
 	if !ok {
-		return nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
-	keys := make([]string, len(rows))
-	for i, r := range rows {
-		keys[i] = r.Key
+	if invites(h) {
+		return m.inviteBatch(ctx, h, actorID, rows, dry, budget)
 	}
-	res, err := ResolveKeys(ctx, m.opt.Store.Q(), tenant, keys)
+	res, err := m.resolveRows(ctx, tenant, rows)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]BatchResult, len(rows))
 	var todo []int
@@ -260,14 +315,74 @@ func (m *Manager) AddMembersBatch(ctx context.Context, h *Handle, actorID string
 			err = m.opt.Store.Tx(ctx, apply)
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if len(added) > 0 {
 			m.MembershipChanged(added...)
 			m.usageMoved(ctx, before, after)
 		}
 	}
-	return out, nil
+	return out, nil, nil
+}
+
+// resolveRows is ResolveKeys for the rows of a space batch. In an organisation an
+// address finds only the colleague who is shown with it, and nobody, without a
+// lookup, while its people do not see each other's addresses. Such an address is
+// taken out before duplicates are looked for: beside a username, "duplicate" would
+// say whose it is.
+func (m *Manager) resolveRows(ctx context.Context, tenant string, rows []BatchRow) ([]Resolved, error) {
+	q := m.opt.Store.Q()
+	keys := make([]string, len(rows))
+	for i, r := range rows {
+		keys[i] = r.Key
+	}
+	if tenant == store.DefaultTenantID {
+		return ResolveKeys(ctx, q, tenant, keys)
+	}
+	rule, err := settings.Of(m.opt.Store).PageRule(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	var at []int // the rows with an address
+	for i, k := range keys {
+		if strings.Contains(strings.TrimPrefix(strings.TrimSpace(k), "@"), "@") {
+			at = append(at, i)
+			if !rule.ShowEmails {
+				keys[i] = ""
+			}
+		}
+	}
+	res, _, err := lookUp(ctx, q, tenant, keys, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !rule.ShowEmails {
+		for _, i := range at {
+			res[i].Status = BatchNotFound
+		}
+		markDuplicates(res)
+		return res, nil
+	}
+	ids := make([]string, len(at)) // "" for nobody, so that those are asked alike
+	for j, i := range at {
+		if res[i].Hit != nil {
+			ids[j] = res[i].Hit.ID
+		}
+	}
+	shown, err := store.ShownEmails(ctx, q, tenant, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, i := range at {
+		if h := res[i].Hit; h != nil {
+			typed, _ := store.EmailKey(rows[i].Key)
+			if seen, ok := store.EmailKey(shown[h.ID]); !ok || seen != typed {
+				res[i] = Resolved{Status: BatchNotFound}
+			}
+		}
+	}
+	markDuplicates(res)
+	return res, nil
 }
 
 // AddGroupPeopleBatch adds the people the keys name to a local group, with

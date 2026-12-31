@@ -28,7 +28,9 @@ func (f *rm) fakeEvicted(id, tenant string, personal bool, usedAgo time.Duration
 		owner = f.user.ID
 	}
 	steps := []func() error{
-		func() error { return store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, owner, "", now) },
+		func() error {
+			return store.InsertSpace(ctx, q, store.DefaultTenantID, id, id, owner, "", store.AttachmentsGit, now)
+		},
 		func() error { return store.AddMember(ctx, q, id, f.user.ID, "owner", now) },
 		func() error {
 			return store.PutRemote(ctx, q, store.Remote{SpaceID: id, URL: "https://example.test/" + id + ".git", Branch: "main", CredType: "token", State: store.RemoteOK, Updated: now})

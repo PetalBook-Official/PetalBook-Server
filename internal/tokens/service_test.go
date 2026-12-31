@@ -311,7 +311,7 @@ func TestOwnerDisabledOrGone(t *testing.T) {
 		f.us.mu.Lock()
 		f.us.gone["A"] = true
 		f.us.mu.Unlock()
-		if got := code(f.auth(secret)); got != "token_invalid" {
+		if got := code(f.auth(secret)); got != "token_owner_disabled" { // a deleted account may come back: its copies are kept
 			t.Fatal(got)
 		}
 	})
@@ -326,7 +326,7 @@ func TestTheLimiterBlocksAfterTenFailures(t *testing.T) {
 				t.Fatalf("attempt %d: %v", i, err)
 			}
 		}
-		// Even the right token is turned away from that address ...
+		// Even the right token is turned away from that address, while this server has not seen it ...
 		_, err := f.svc.Authenticate(ctx, secret, "203.0.113.9")
 		var te *tokens.Error
 		if !errors.As(err, &te) || te.Status != 429 || te.Code != "rate_limited" || te.RetryAfter < time.Second || te.RetryAfter > time.Minute+time.Second {
@@ -336,6 +336,13 @@ func TestTheLimiterBlocksAfterTenFailures(t *testing.T) {
 		if _, err := f.svc.Authenticate(ctx, secret, "203.0.113.10"); err != nil {
 			t.Fatal(err)
 		}
+		// One in use is not turned away for what others behind the address send.
+		if _, err := f.svc.Authenticate(ctx, secret, "203.0.113.9"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.svc.Authenticate(ctx, bad, "203.0.113.9"); code(err) != "rate_limited" {
+			t.Fatal(err)
+		}
 		f.clk.Advance(time.Minute + time.Second)
 		if _, err := f.svc.Authenticate(ctx, secret, "203.0.113.9"); err != nil {
 			t.Fatalf("still blocked after the window: %v", err)
@@ -343,9 +350,50 @@ func TestTheLimiterBlocksAfterTenFailures(t *testing.T) {
 	})
 }
 
+// A token in use is answered for an address with failures also while it is read again.
+func TestATokenInUseIsNotTurnedAwayWhileItIsReadAgain(t *testing.T) {
+	each(t, func(t *testing.T, f *fixture) {
+		_, secret := f.create("A", "read", 90, "S1")
+		const ip = "203.0.113.9"
+		if _, err := f.svc.Authenticate(ctx, secret, ip); err != nil {
+			t.Fatal(err)
+		}
+		bad := "pbk_" + strings.Repeat("q", 43)
+		for round := range 20 {
+			for range 11 {
+				_, _ = f.svc.Authenticate(ctx, bad, ip)
+			}
+			if _, err := f.svc.Authenticate(ctx, bad, ip); code(err) != "rate_limited" {
+				t.Fatal(err)
+			}
+			f.clk.Advance(tokens.DefaultTTL + time.Second)
+			out := make(chan error, 8)
+			for range cap(out) {
+				go func() { _, err := f.svc.Authenticate(ctx, secret, ip); out <- err }()
+			}
+			for range cap(out) {
+				if err := <-out; err != nil {
+					t.Fatalf("round %d: %v", round, err)
+				}
+			}
+		}
+	})
+}
+
 func TestOnlyFailedTokensCount(t *testing.T) {
 	each(t, func(t *testing.T, f *fixture) {
 		_, secret := f.create("A", "read", 90, "S1")
+		ended, old := f.create("A", "read", 90, "S1")
+		if _, err := f.svc.Revoke(ctx, ended.ID); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 30 { // nor is a token that ended: a device goes on asking with it
+			_, err := f.svc.Authenticate(ctx, old, "203.0.113.9")
+			var te *tokens.Error
+			if !errors.As(err, &te) || te.Code != "token_revoked" || te.Of == nil || te.Of.Grant.ID != ended.ID || te.Copies != store.CopiesKeep {
+				t.Fatalf("attempt %d: %+v", i, err)
+			}
+		}
 		f.us.mu.Lock()
 		f.us.disabled["A"] = true
 		f.us.mu.Unlock()
@@ -552,7 +600,8 @@ func TestSweepKeepsEndedTokensForNinetyDays(t *testing.T) {
 			t.Fatalf("%+v", rows)
 		}
 		f3 := tokens.New(tokens.Config{Store: f.st, Users: f.us, Now: f.clk.Now})
-		if _, err := f3.Authenticate(ctx, secret, "ip"); code(err) != "token_invalid" {
+		// A device that was away hears for as long again why it ended.
+		if _, err := f3.Authenticate(ctx, secret, "ip"); code(err) != "token_revoked" {
 			t.Fatal(err)
 		}
 		if _, err := f3.Authenticate(ctx, keepSecret, "ip"); err != nil {

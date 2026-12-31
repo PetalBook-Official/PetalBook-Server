@@ -158,6 +158,8 @@ func (m *Manager) SetDisabled(ctx context.Context, sc store.Scope, id string, di
 	}
 	m.markDisabled(id, disabled)
 	if disabled {
+		m.cancelConnect(ctx, id, false)
+		m.cancelWaitingMove(ctx, id)
 		if err := m.evict(ctx, id); err != nil {
 			m.log.Warn("a disabled space is still open; it is closed when its last request is done", "space", id, "error", err)
 		}

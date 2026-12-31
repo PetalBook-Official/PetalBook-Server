@@ -91,6 +91,56 @@ unused. See docs/api.md, "More than one email address".
     warm permission check makes no query.
   - Moving a space to another organisation ends its sharing. A space restored
     from the recycle bin has the same choice again but is on nobody's list.
+- **One page, to read** (sharing, second part; the contract is "Sharing one
+  page, and links" in Core's docs/api.md): a page may be open to its
+  organisation, to people with an account who have its link, or to anyone who
+  has it (`page_sharing`, `share_links`, `page_openers`).
+  - It never adds to what a person may do in the space. `/api/shared/…` and
+    `/api/links/…` are the only routes that ask it, and one table test calls
+    every route as a person with a link and as nobody signed in: a new route
+    fails it until it is entered.
+  - The access is decided in one place, `spaces.PageAccess`, at each request:
+    the stored step, then `sharing.maxOpen`, a takedown, the end of the link, a
+    block. A warm check makes no query, and opening a page inside its space asks
+    nothing of it. Whatever changes the answer drops what is cached of the space.
+  - The key of a link is in the body of one request. The server keeps its
+    SHA-256, and the key sealed with the secret key to show the link again;
+    without a right key there is one answer whatever the reason.
+  - A person without an account holds a pass: a cookie for the one page's path,
+    with the link's id and a MAC. It is no session, and it is asked again whether
+    the link still opens.
+  - What such a reader gets is written anew: no destination in the text names
+    anything of the space, and a file is sent only when the page's text uses it.
+  - The public site is a switch of the step "anyone", not a second access. When
+    access widens, the row is written before the commit that publishes, and is
+    taken back if that fails; when it narrows, the row is first as well, so a
+    failed commit never leaves a link open.
+  - `members` chooses `members` and `organization`; a link step needs `manage`.
+    An administrator who is not a member may only take access away.
+- **People on one page, and editing with an account** (sharing, third part; the
+  contract is "People added by name", "Editing a page that is shared" and
+  "Editing in the space" in Core's docs/api.md): a page may have people of its
+  own, who read or edit it (`page_shares`), and addresses that were invited
+  (`share_invites`); its organisation and its link may give editing too.
+  - An invitation gives nothing. The right is made for the account that accepts
+    it and holds the address, verified; an address that is not a colleague's
+    shown one is always invited, so the answer never says whether it has an
+    account.
+  - The same function decides (`spaces.PageAccess`), at each request, for
+    somebody from outside and for a member who only reads the space. The routes
+    a page can open to the latter are a list of four (`pageEditRoutes`).
+  - A draft of such a person is asked about again right before it is written, by
+    a commit or by the sweeper: a right that was withdrawn is not used once more
+    by text that was typed earlier.
+  - Somebody from outside the organisation who edits by a link only has a budget
+    of changes and bytes, on the page, over all pages and in the space. It is
+    kept in memory, as the other limits of requests are. People of the
+    organisation and people added by name have none, but nobody from outside can
+    use the last tenth of a quota. The title can be changed only by people who
+    were added by name.
+  - A target that was hidden from the editor comes back as its code and is put
+    back before the text is saved. A code the page does not have, or a file that
+    is neither the page's nor an upload to it, is refused, and nothing is stored.
 - **Groups**: from the group claims of OIDC/SAML (with a mapping), or created
   manually in the app.
 - **What a sign-in reads beyond the ID token** (5.10, decided 2026-12-10): the
@@ -127,6 +177,172 @@ unused. See docs/api.md, "More than one email address".
   tag, view history. Search and listing use the same index. Writes also follow
   the draft and commit rules. The commit author is the person the token
   belongs to, and the commit message notes that it came from MCP.
+
+### 6.4 Apps on devices, and the copies they keep
+
+What an app sends and gets is in Core's `docs/api.md` ("Offline copies: the routes of
+a device") and `docs/design/milestones/native-sign-in.md`. This is how the server does it.
+
+**The sign-in of an app.** `POST /api/app/signin` gives a secret. The person signs in on
+the web's routes, whose requests carry the secret (`PetalBook-Signin`). The session made
+on the way is good for what a sign-in still needs (a new password, a passkey, the terms)
+and is refused everywhere else, by the accounts service itself. `finish` turns it into a
+device: one row of `app_devices`, with one live refresh token. A session of a browser
+cannot be turned into one.
+
+**The session of its page.** `POST /api/app/session` makes it from the access token. It is a
+row of `sessions` with the device's id: it takes the device's proofs with their times, lasts a
+day at most, and ends in the transaction that ends the device, whatever the reason. A device
+has two at most. What the person verifies in the page is written to the device too, or it would
+be lost with the next session; an emergency sign-in never is. An app's session or token has no
+right in a site or an organization, whoever its person is, and opens a space to its members
+alone.
+
+**Through a provider.** The app shows `GET /oauth/authorize` in a sheet of the phone's system,
+which reads no session and makes none. The provider's callback keeps what the provider said
+and sends a code to the app's own address; `POST /api/app/signin/code` takes it with the attempt's
+secret and the verifier, and only there is the account looked up, made or linked. So whoever
+opens the address elsewhere, or sees the code, gets nothing and changes nothing. The attempt
+may be begun with the device's token: to prove an organization's single sign-on, to link a
+provider (with a ticket from a page session that is fresh enough), or to sign the same person in
+again. The proof is then the device's and its pages'.
+
+The app of a desktop opens the same address in the person's own browser and listens on a port of
+`127.0.0.1` or `[::1]` for the answer. Another program there could do the same, so the person is
+always asked: Google, Microsoft and GitHub are sent `prompt=select_account`, Apple asks by itself,
+and before any other provider the server shows a page of its own (`internal/api/appask.go`), whose
+answer is taken once and only from that page in that browser. An answer for an attempt that is
+over ends on a page of the server, never at the port; the `state` a provider is given ends in the
+platform, so it is told from a sign-in of the browser's own. The same address in a second browser
+ends the request for both, and the app has to name its `redirect_uri` again with the code.
+
+A program on a computer may call itself the app of a phone. An iPhone's sheet never asks the server
+for `/app/callback/ios`, so a code that arrives there is void. For Android the page above is shown
+when the browser does not say that it runs on Android.
+
+**Apple's own sheet.** For Sign in with Apple the app for iOS may show the system's sheet
+instead, and sends its answer to `POST /api/app/signin/apple` (`internal/auth/apple.go`). The app
+is a client of its own at Apple (its bundle id, from `--apple-app-id`), whose client secret the
+same key signs. The nonce is made from the attempt's secret, so a token is good in its attempt
+only. The token is checked before the code is exchanged, and both must name the same person;
+from there on it is the code of every provider's answer.
+
+**Apple's tokens and events.** Apple asks that its tokens are revoked when an account is
+deleted. The refresh token of a sign-in is kept, sealed, on the link (`linked_accounts.refresh_enc`,
+one per client), for that alone. Unlinking and the purge of a person put a job (`apple.revoke`)
+in their own transaction, so neither waits for Apple: it is tried for seven days, then a warning
+is logged. A link made again meanwhile ends the job. No list shows these jobs.
+
+`POST /api/auth/apple/{slug}/events` takes what Apple tells of a person (`internal/auth/appleevents.go`);
+only its signature counts. When they ended the consent or deleted the Apple Account, the tokens go,
+and the sessions and devices signed in through Apple end. When a password, a passkey or another
+provider's link signs them in now, the link goes too. Else it stays: Apple gives the same subject when
+they allow it again, which opens their account instead of making a second one. A mailed code does not
+count here, as it may not be sent, or may lead to another account. An event older than the last sign-in with Apple does
+nothing.
+
+When there is no other way in at all (`hasOtherWay`: no password, passkey, other link or address of
+their own, whether or not the settings let it work now), and the account is not disabled, it is also
+scheduled for deletion, 30 days after the event was taken
+(`AppleDeletionDays`), and every session and device ends, so that only a sign-in uses the account
+again and cancels it. It is a row of `account_deletions` with the cause `apple`, carried out by the
+job of a person's own deletion, and its blockers hold. A row that is there already is never touched,
+whoever caused it. When the day comes the job asks once more (`AppleDeletionNow`), and again once it has disabled the
+account and before anything goes, as a sign-in may have come between: with another way in, or a
+sign-in since the event, the row goes and the account stays, enabled. The days run only while the
+person can cancel. While Apple's sign-in does not work here the hourly look holds the rows
+(`HoldAppleDeletions`), and all 30 days start again when it works; they also start again when a
+disabled account is enabled or a deleted one restored. Nobody is mailed that it is scheduled or
+done: who has an address that could be told has another way in. Who deleted the Apple
+Account cannot sign in with it again: the audit row names the event, and the server's log says that
+nothing else signs them in. The answer to Apple is the same whether there is an account or not.
+
+A link that an organization's rule made (`scoped`) opens no session for the whole account, so it is
+not another way, here as when a person removes a method. Events that Apple signed have the limit of
+the hooks' shared senders (1200 a minute for an address); what is not Apple's has 60, and an address
+over a limit is logged.
+
+The same events tell when the forwarding of a hidden address is switched. While it is off the
+address is `undeliverable`, and the queue drops what is addressed to it (`unwanted`), so that a
+code or a reset is answered as for any other address.
+
+- Attempts, codes and tickets are in memory: a restart of the server ends them, and the
+  person starts again.
+- A provider is asked once at a time in an attempt; a new one makes the one before void.
+- `--apple-app-id` and `--android-app` name the apps that belong to the host. The files that
+  tie them to it, the addresses a sign-in returns to and the passkey origins come from these
+  and nothing else. They are not settings of the console: a wrong one lets another app take the
+  sign-ins.
+- Deleting a provider, a logout by an identity provider and a suspension by a directory end
+  the devices whose sign-in came from there, as they end sessions. A logout by a SAML provider
+  where a device only proved an organization's sign-in later takes that proof and ends the
+  sessions of its page; the person stays signed in (`app_device_saml`).
+- The page of an app where somebody is signed in cannot make another session of its own: the
+  routes that sign in refuse it without an attempt of the app (`409 signin_expired`), before
+  anything is done. Such a session would be a browser's, with administration, and outlive the device.
+
+- The device and its sign-in are one row, not a device and an OAuth grant: there is
+  exactly one of each for the other, and every statement about the grants of MCP clients
+  would have had to leave the apps out.
+- The access token (10 minutes, audience `<origin>/api/app`) is accepted on the routes of
+  a device and on `GET /api/session`, nowhere else, `/mcp` included. The token of an MCP
+  client is not accepted there. The app's sign-in does not depend on `features.mcp`.
+- A refresh token that was replaced stays good until the one that replaced it is
+  presented: a phone loses answers. After that, an older one ends the sign-in.
+- The sign-in is the person's and bound to no organization. Its proofs are kept as a
+  session's are, and the same gate (`GateOf`) judges them at every request, so an
+  organization that asks for its single sign-on closes its spaces to an app that did not
+  prove it, and the others stay open.
+- `apps.access` and `apps.platforms` say whether apps may sign in, or enter an
+  organization. `apps.idleDays` and `apps.maxDays` say how long the sign-in lasts.
+  `sessions.idleDays` and `sessions.maxDays` count for apps only where an administrator set
+  them, not by their defaults.
+- Signing out everywhere, a temporary password, a password reset by a mailed link, one set with
+  `petalbook user passwd` and the deletion of the account, by its person or an administrator, end every device of the
+  person, and a restored account does not bring them back. One's own new password does not
+  end them: the person holds the account, and is usually on one of the devices.
+- Anybody may begin a sign-in, so what was begun is bounded: 100 at once for an address
+  and 10,000 in all. Where there are too many, one in which nobody signed in makes room:
+  one of the address that has the most, and of those the oldest.
+
+**The copies.** `offline_copies` has a row for a person, a space and an installation of an
+app. The space is no foreign key: a row outlives it, and so a device is told that a space
+is no longer shared (`unshared`) and not only that the server does not know it (`gone`).
+The reason `membership`, which makes a device delete the copy, is said only when an ending
+of the membership was recorded. The end of a credential says what becomes of the copies
+made with it: `keep`, `release` or `remove`, where the strongest wins and stays, also after
+the row of the credential is gone (`credential_ends`). A removal that an administrator asked
+for is told to the device at every request about the space until the device confirms it, for
+which a credential that has ended will do.
+
+**Which installation is asking** is said by the header `PetalBook-Install`, the id with
+which it registers its copies, on every request of an app. Several installations may use
+one token, and nothing else tells them apart. With the header an answer is about the copies
+of that installation alone, whichever credential they were registered with: a removal asked
+for it is in its next heads, refuses it the content at once, and is named when its
+credential has ended, and the others go on. A registration names the installation in its body
+too, and there the body counts. For a request that names none, or one that is not registered
+for the space, the credential decides: it is told only what is asked of all the copies
+registered with it, as the wrong one must not be told to delete what it keeps. So a removal
+is not got round with an id nobody knows, and a device that lost its id still hears it. Only
+the information about one space (`GET /api/app/copies/{space}`), which has no content, is
+given to an installation that is not registered: it may be about to take its first copy.
+The header is taken as said. It opens nothing: what may be read is decided by the credential.
+An app that registers under another id keeps its access to the space, as one that hides a
+copy does, and that registration is in the organization's list and in its log. Git sends no such header, so its routes, which are
+not built yet, will go by the credential.
+
+**An organization that is closed to the app** is not in the list of what may be copied, and
+none of its names is: its rules keep the app out, it is disabled, or its terms changed and
+the person has not agreed to them. A copy that a device has of it is `disabled` in heads, and
+every other request about it gets the refusal that says what is missing.
+
+`POST /api/app/copies/heads` is asked every minute by every phone. It opens no space and
+starts no git process: the rights are in memory, one query reads the copies and one the
+remotes, and the commit is read from the repository's files. A credential may ask 40 times a
+minute, 100 spaces at a time, which is twice all the copies a person may have (2,000). A
+device that is refused one part of its question keeps the answers to the parts before it,
+and asks for the rest when it is told to.
 
 ## 16. Reserved: custom roles and permissions
 

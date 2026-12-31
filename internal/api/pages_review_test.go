@@ -36,7 +36,7 @@ func (e *pagesEnv) coOwner(t *testing.T, name, gh string) *client {
 	e.a.fake.AddUser(gh)
 	e.a.fake.AddMember("kazuhahub", gh)
 	connectGitHub(t, e.a, c, gh)
-	e.owner.do("POST", "/api/spaces/"+e.sid+"/members", map[string]any{"username": name, "role": "owner"}).want(t, 201, "")
+	e.owner.adds(t, e.sid, name, "owner")
 	return c
 }
 
@@ -297,6 +297,7 @@ func TestOneRepositoryAndBranchBelongToOneSpace(t *testing.T) {
 func TestSizeNeverBlocksARemovalAndWhatDoesNotFitIsLeftOutAndSaid(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pagesOpts(func(o *api.Options) { o.PagesMaxFile = 3000 }), func(t *testing.T, a *acc) {
+		a.setSetting(t, "attachments.types", []string{"*"})
 		e := pagesSetup(t, a, true)
 		e.enable(t, e.target(nil))
 		pa := mkPage(t, e.owner, e.sid, "Alpha", "see it", nil)

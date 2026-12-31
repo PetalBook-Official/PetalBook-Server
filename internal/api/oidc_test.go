@@ -208,7 +208,7 @@ func TestOIDCSetupCreatesTheAdministrator(t *testing.T) {
 		}
 		s := c.do("GET", "/api/session", nil).want(t, 200, "")
 		u := s.user()
-		if u["username"] != "alice" || u["name"] != "Alice A" || u["role"] != "admin" || u["email"] != "alice@example.test" || u["emailVerified"] != false || s.body["setup"] != false {
+		if u["username"] != "alice" || u["name"] != "Alice A" || u["role"] != "admin" || u["email"] != "" || u["emailVerified"] != false || s.body["setup"] != false {
 			t.Fatal(s.raw)
 		}
 		c.personalSpace()
@@ -292,7 +292,7 @@ func TestOIDCNeverMatchesAccountsByEmail(t *testing.T) {
 		eachAccounts(t, f.opts(auto), func(t *testing.T, a *acc) {
 			// A local account whose email is the one the provider reports for alice.
 			c := a.setup("kazuha", pw)
-			c.do("PATCH", "/api/account", map[string]any{"email": "alice@example.test"}).want(t, 200, "")
+			c.unproved("alice@example.test")
 			a.clock.Advance(time.Minute)
 			other := a.newClient("")
 			f.signIn(t, other, "alice", map[string]any{})

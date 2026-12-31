@@ -35,9 +35,9 @@ const (
 	// AssetsMoved: the space's own attachments were moved into it; the space's
 	// repository ignores assets/ from then on.
 	AssetsMoved = 2
-	// AssetsBack: the space's attachments were moved back out of it into the
-	// space's own assets/. It stays connected and untouched, unused, until it
-	// is disconnected; the space reads and writes its attachments itself.
+	// AssetsBack: the space's attachments were moved back out of it, to the
+	// server's disk. It stays connected and untouched, unused, until it
+	// is disconnected.
 	AssetsBack = 3
 )
 
@@ -327,6 +327,39 @@ func RemoteStates(ctx context.Context, q Q) (map[string]string, error) {
 	return out, rows.Err()
 }
 
+// RemoteTip is where a space that follows a remote stands: the branch, and the last
+// commit that the row says the remote has ("" for one that was not reached yet). An open
+// space writes its row when its state changes, and at least every half an hour.
+type RemoteTip struct{ Branch, LastGood string }
+
+// RemoteTips gives those of the spaces that follow a remote.
+func RemoteTips(ctx context.Context, q Q, ids []string) (map[string]RemoteTip, error) {
+	out := map[string]RemoteTip{}
+	for len(ids) > 0 {
+		n := min(len(ids), sizesChunk)
+		rows, err := q.Query(ctx, `SELECT space_id, branch, last_good FROM remotes WHERE role = 'content' AND url <> '' AND space_id IN (`+placeholders(n)+`)`, withStrings(nil, ids[:n])...)
+		if err != nil {
+			return nil, err
+		}
+		ids = ids[n:]
+		for rows.Next() {
+			var id string
+			var t RemoteTip
+			if err := rows.Scan(&id, &t.Branch, &t.LastGood); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = t
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // MarkAssetsUsed records that an attachment has gone to the space's attachment
 // repository: it cannot be removed from the space any more.
 func MarkAssetsUsed(ctx context.Context, q Q, spaceID string) error {
@@ -335,16 +368,10 @@ func MarkAssetsUsed(ctx context.Context, q Q, spaceID string) error {
 }
 
 // MarkAssetsMoved records that the space's own attachments were moved into its
-// attachment repository (the switch landed).
-func MarkAssetsMoved(ctx context.Context, q Q, spaceID string) error {
-	_, err := q.Exec(ctx, `UPDATE remotes SET used = ? WHERE space_id = ? AND role = 'assets' AND url <> ''`, AssetsMoved, spaceID)
-	return err
-}
-
-// MarkAssetsMovedBack records that the attachments were moved back into the
-// space (the switch landed): the space stops using the attachment repository.
-func MarkAssetsMovedBack(ctx context.Context, q Q, spaceID string) error {
-	_, err := q.Exec(ctx, `UPDATE remotes SET used = ? WHERE space_id = ? AND role = 'assets' AND url <> ''`, AssetsBack, spaceID)
+// attachment repository (the switch landed). With a job, only if that is still
+// the space's last move and the space has not left the repository.
+func MarkAssetsMoved(ctx context.Context, q Q, spaceID, jobID string) error {
+	_, err := q.Exec(ctx, `UPDATE remotes SET used = ? WHERE space_id = ? AND role = 'assets' AND url <> '' AND (? = '' OR (job_id = ? AND used <> ?))`, AssetsMoved, spaceID, jobID, jobID, AssetsBack)
 	return err
 }
 

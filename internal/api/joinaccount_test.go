@@ -48,8 +48,6 @@ func TestAnInviteToAnAddressWithAnAccountMakesAMembershipWhenTheyAccept(t *testi
 		tok := r.body["results"].([]any)[0].(map[string]any)["token"].(string)
 		unvTok := r.body["results"].([]any)[2].(map[string]any)["token"].(string)
 
-		// Whoever holds the link is told to sign in to the account, not to make a second one.
-		a.newClient("").do("POST", "/api/invites/accept", map[string]any{"token": tok, "username": "ann2", "password": pw}).want(t, 409, "sign_in_required")
 		// The check names the organisation.
 		if chk := a.newClient("").do("POST", "/api/invites/check", map[string]any{"token": tok}).want(t, 200, ""); chk.body["tenant"].(map[string]any)["slug"] != "acme" {
 			t.Fatal(chk.raw)

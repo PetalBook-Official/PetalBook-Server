@@ -309,7 +309,7 @@ func TestOAuth2SignInReadsTheUserinfoAndMakesAnAccount(t *testing.T) {
 			t.Fatal(h)
 		}
 		u := c.do("GET", "/api/session", nil).user()
-		if u["name"] != "Neo" || u["email"] != "neo@example.test" || u["emailVerified"] != false {
+		if u["name"] != "Neo" || u["email"] != "" || u["emailVerified"] != false {
 			t.Fatal(u)
 		}
 		if _, err := store.FindLink(context.Background(), a.st.Q(), "disco", "4711"); err != nil {
@@ -354,6 +354,8 @@ func TestOAuth2FieldPathsAndSubjects(t *testing.T) {
 		b := g.body("nest", nil)
 		b["oauth2"].(map[string]any)["fields"] = map[string]any{"subject": "data.user.id", "email": "emails.0.email", "emailVerified": "emails.0.verified",
 			"name": "data.user.profile.display"}
+		// The site trusts the addresses, so the one found by the path is kept.
+		b["mergeVerifiedEmail"] = true
 		admin.do("POST", "/api/admin/providers", b).want(t, 201, "")
 		c := a.newClient("")
 		if end := g.signIn(t, c, "nest", "nested", nil); end != "/" || signedInAs(t, c) != "trinity" {

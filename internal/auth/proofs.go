@@ -46,10 +46,10 @@ const (
 
 // ScopedTo is the one organisation a session is for ("" when it is for the
 // account: any other sign-in). Only a session made by that organisation's own
-// single sign-on through a link its domain rule made is scoped; a scoped
-// session is never made for a site administrator.
+// single sign-on through a link its domain rule made is scoped, and the sign-in of an
+// app that was finished from one; a scoped session is never made for a site administrator.
 func ScopedTo(p *Principal) string {
-	if p == nil || p.Grant != nil {
+	if p == nil || p.Grant != nil && p.Grant.Kind != GrantApp {
 		return ""
 	}
 	return p.Proofs[store.DefaultTenantID].Only
@@ -162,8 +162,8 @@ func (s *Service) signInServes(ctx context.Context, home store.Proof, tenant str
 // or grant is bound to.
 //
 // It has nothing to say (an open gate) of the personal home, of a site
-// administrator (never refused by an organisation's rule), of a credential (a
-// token or a grant stands on its own: GrantGate judges it by the proof of the
+// administrator (never refused by an organisation's rule), of a credential but
+// an app's sign-in, which is judged as a session is (a token or a grant stands on its own: GrantGate judges it by the proof of the
 // session that made it) and of a tenant where the person has no active
 // membership: there the membership checks answer, and nothing is told of the tenant.
 func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate {
@@ -173,7 +173,8 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 	if only := ScopedTo(p); only != "" && tenant != only {
 		return Gate{Code: GateScoped, Tenant: tenant}
 	}
-	if p == nil || p.Grant != nil || tenant == "" || tenant == store.DefaultTenantID || p.User.IsSiteAdmin() {
+	platform := p.AppPlatform()
+	if p == nil || p.Grant != nil && platform == "" || tenant == "" || tenant == store.DefaultTenantID || p.User.IsSiteAdmin() {
 		return Gate{}
 	}
 	m, ok := p.Access.Members[tenant]
@@ -182,6 +183,9 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 	}
 	if s.st.TenantDisabled(tenant) {
 		return Gate{Code: GateDisabled, Tenant: tenant}
+	}
+	if platform != "" && s.AppRefused(ctx, tenant, platform) {
+		return Gate{Code: GateApp, Tenant: tenant}
 	}
 	st := s.sec(ctx)
 	home, own, has, sso := s.tenantProofs(ctx, p, tenant)
@@ -210,8 +214,10 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 		return s.gate(ctx, st, GateExpired, tenant, !ssoOnly)
 	case ssoOnly:
 		g := s.gate(ctx, st, GateSSO, tenant, false)
-		g.Emergency = s.emergencyOffered(st, m, home)
-		g.EmergencyPassword = !g.Emergency && s.emergencyAccount(st, m)
+		if platform == "" { // an entry reaches administration, which no app has
+			g.Emergency = s.emergencyOffered(st, m, home)
+			g.EmergencyPassword = !g.Emergency && s.emergencyAccount(st, m)
+		}
 		return g
 	case s.verifierOf(ctx, tenant) != nil:
 		// The sign-in is not one this organisation takes (another's provider, a
@@ -231,7 +237,7 @@ func (s *Service) GateOf(ctx context.Context, p *Principal, tenant string) Gate 
 		return s.gate(ctx, st, GatePasskey, tenant, true)
 	}
 	// sessions.maxDays of the organisation caps how old the proof may be.
-	if _, max := s.lifetimesOf(ctx, st, tenant); s.now().Sub(time.UnixMilli(base.At)) > max {
+	if max := s.proofAge(ctx, st, p, tenant, ssoOnly); max > 0 && s.now().Sub(time.UnixMilli(base.At)) > max {
 		return s.gate(ctx, st, GateExpired, tenant, !ssoOnly)
 	}
 	return Gate{}
@@ -357,7 +363,7 @@ func (s *Service) Started(ctx context.Context, token string) (*Principal, error)
 	if err != nil {
 		return nil, err
 	}
-	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: row.Created, Held: row.Held, HeldBy: holdOf(row.Method), Restricted: restrictedMethod(row.Method),
+	return &Principal{User: *u, Access: access, SessionID: id, SessionCreated: row.Created, Held: row.Held, HeldBy: holdOf(row.Method), Restricted: restrictedMethod(row.Method), SignIn: row.Client == ClientSignIn, Device: row.Device, Platform: row.Platform,
 		CurrentTenant: row.CurrentTenant, Proofs: row.Proofs}, nil
 }
 
@@ -401,6 +407,8 @@ func (g Gate) Error() *Error {
 	switch g.Code {
 	case GateSSO:
 		return coded(403, "tenant_sso_required", "This organization asks you to sign in with its single sign-on to continue. Your personal space is not affected.")
+	case GateApp:
+		return coded(403, "app_refused", "This organization does not allow the PetalBook app on this device. Ask its administrators.")
 	case GatePasskey:
 		return coded(403, "passkey_required", "This organization asks for a passkey to continue. Your personal space is not affected.")
 	case GateScoped:
@@ -465,11 +473,26 @@ func (s *Service) changeProofs(ctx context.Context, id string, change func(map[s
 // while the person is an active member of it (store.ChangeMemberProofs,
 // store.ErrNotMember otherwise).
 func (s *Service) changeProofsAsMember(ctx context.Context, id, tenant string, change func(map[string]store.Proof)) error {
-	_, err := store.ChangeMemberProofs(ctx, s.st.Q(), id, tenant, change)
+	return s.changeProofsWith(ctx, id, tenant, change, nil)
+}
+
+// changeProofsWith is changeProofsAsMember that writes, for the session of a page in an
+// app, what goes with the proof of its device in the same transaction.
+func (s *Service) changeProofsWith(ctx context.Context, id, tenant string, change func(map[string]store.Proof), with func(q store.Q, device string) error) error {
+	var device string
+	err := s.st.Tx(ctx, func(q store.Q) (err error) {
+		if _, device, err = store.ChangeMemberProofs(ctx, q, id, tenant, change); err != nil || device == "" || with == nil {
+			return err
+		}
+		return with(q, device)
+	})
 	s.cmu.Lock()
 	s.gen++
 	delete(s.sessions, id)
 	s.cmu.Unlock()
+	if device != "" {
+		s.appChanged("", device)
+	}
 	return err
 }
 
@@ -651,7 +674,14 @@ func (s *Service) VerifyPasskeyFinish(ctx context.Context, p *Principal, ceremon
 func (s *Service) ssoVerify(ctx context.Context, rt *providerRT, e *pendingEntry, c claimed, sessionToken, ip string) error {
 	tenant := e.tenant
 	var p *Principal
-	if rt.row.Kind == KindSAML {
+	if e.app != nil {
+		// The device that asked: whether it still may is judged where the proof is written.
+		u, access, err := s.cachedEntry(ctx, e.userID)
+		if err != nil || u.Disabled {
+			return ssoErr("expired")
+		}
+		p = &Principal{User: *u, Access: access}
+	} else if rt.row.Kind == KindSAML {
 		// A SAML response is posted from the identity provider's site, where the
 		// session cookie (SameSite=Lax) is not sent: the attempt, which only that
 		// session could start and which SAMLComplete has checked is tied to this
@@ -708,9 +738,27 @@ func (s *Service) ssoVerify(ctx context.Context, rt *providerRT, e *pendingEntry
 		}
 	}
 	at := s.now().UnixMilli()
-	if err := s.changeProofsAsMember(ctx, p.SessionID, tenant, func(m map[string]store.Proof) {
+	write := func(m map[string]store.Proof) {
 		m[tenant] = store.Proof{Method: store.ProofSSO, Provider: rt.row.Slug, ProviderID: rt.row.ID, At: at, Seen: at, After: m[tenant].After}
-	}); err != nil {
+	}
+	saml := c.samlSess
+	if saml != nil {
+		saml.ProviderID = rt.row.ID
+	}
+	if e.app != nil {
+		err = s.st.Tx(ctx, func(q store.Q) error {
+			if err := store.ChangeDeviceProofs(ctx, q, e.app.Device, u.ID, tenant, write); err != nil {
+				return err
+			}
+			return store.KeepDeviceSAML(ctx, q, e.app.Device, tenant, saml)
+		})
+		s.appChanged("", e.app.Device)
+	} else {
+		err = s.changeProofsWith(ctx, p.SessionID, tenant, write, func(q store.Q, device string) error {
+			return store.KeepDeviceSAML(ctx, q, device, tenant, saml)
+		})
+	}
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return ssoErr("expired")
 		}

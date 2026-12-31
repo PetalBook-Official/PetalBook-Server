@@ -50,8 +50,19 @@ func TestMinIOAttachmentsMoveInAndOutAndAreDeletedAtThePurge(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		keys := map[string]string{} // of the object each file had last
 		has := func(rel string) bool {
-			rc, err := client.Get(ctx, client.Key(a.in.ID, strings.TrimPrefix(rel, "assets/")), -1)
+			objs, err := store.LiveAttachments(ctx, st.Q(), a.in.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, o := range objs {
+				keys["assets/"+o.Path] = client.Key(a.in.ID, o.Object)
+			}
+			if keys[rel] == "" {
+				return false
+			}
+			rc, err := client.Get(ctx, keys[rel], -1)
 			if err != nil {
 				return false
 			}
@@ -83,7 +94,7 @@ func TestMinIOAttachmentsMoveInAndOutAndAreDeletedAtThePurge(t *testing.T) {
 		everyAttachmentIsInTheSpace(t, a, want)
 		deadline := time.Now().Add(20 * time.Second)
 		for {
-			a.m.RunBucketDeletes(ctx)
+			a.m.SweepAttachments(ctx)
 			gone := true
 			for rel := range want {
 				gone = gone && !has(rel)
@@ -97,7 +108,7 @@ func TestMinIOAttachmentsMoveInAndOutAndAreDeletedAtThePurge(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 
-		// In again, then the space is deleted and purged: everything under its folder goes.
+		// In again, then the space is deleted and purged: all it has there goes.
 		if _, started, err := a.m.StartMoveTo(ctx, a.h, ToBucket, "", ""); err != nil || !started {
 			t.Fatalf("%v %v", started, err)
 		}
@@ -118,8 +129,8 @@ func TestMinIOAttachmentsMoveInAndOutAndAreDeletedAtThePurge(t *testing.T) {
 		a.m.WaitPurges(ctx)
 		deadline = time.Now().Add(20 * time.Second)
 		for {
-			a.m.RunBucketDeletes(ctx)
-			if n, _ := store.BucketDeletesOwed(ctx, st.Q()); n == 0 {
+			a.m.SweepAttachments(ctx)
+			if n, _ := store.AttachmentDeletesOwed(ctx, st.Q(), store.AttachmentsBucket); n == 0 {
 				break
 			}
 			if time.Now().After(deadline) {
@@ -206,37 +217,5 @@ func TestMinIOClientWritesReadsChecksAndDeletes(t *testing.T) {
 	w, _ := assetbucket.New(cfg, assetbucket.Options{MaxAttempts: 1})
 	if err := w.Check(ctx); assetbucket.KindOf(err) != assetbucket.KindRefused || strings.Contains(err.Error(), cfg.SecretKey) {
 		t.Fatalf("wrong keys: %v", err)
-	}
-}
-
-// A purge lists a space's folder a page of 1000 at a time and deletes every
-// object under it and no other.
-func TestMinIOClientDeletesAPrefixPageByPage(t *testing.T) {
-	cfg := minioClientConfig(t)
-	c, err := assetbucket.New(cfg, assetbucket.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	const n = 1105
-	for i := 0; i < n; i++ {
-		if err := c.Put(ctx, c.Key("spA", fmt.Sprintf("p/%04d", i)), assetbucket.MemorySource([]byte("x"))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := c.Put(ctx, c.Key("spB", "p/keep"), assetbucket.MemorySource([]byte("x"))); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Put(ctx, c.Key("spAA", "p/keep"), assetbucket.MemorySource([]byte("x"))); err != nil {
-		t.Fatal(err)
-	}
-	done, deleted, err := c.DeletePrefix(ctx, c.SpacePrefix("spA"), 5000)
-	if err != nil || !done || deleted != n {
-		t.Fatalf("done %v deleted %d err %v", done, deleted, err)
-	}
-	for _, k := range []string{c.Key("spB", "p/keep"), c.Key("spAA", "p/keep")} {
-		if _, err := c.Get(ctx, k, 1); err != nil {
-			t.Fatalf("%s: %v", k, err)
-		}
-		c.Delete(ctx, k)
 	}
 }

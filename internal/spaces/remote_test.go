@@ -157,20 +157,31 @@ type rm struct {
 
 func remoteManager(t *testing.T, st *store.Store, mod ...func(*Options)) *rm {
 	t.Helper()
+	return remoteManagerAt(t, st, time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC), mod...)
+}
+
+// remoteManagerAt is remoteManager with the time its clock starts at.
+func remoteManagerAt(t *testing.T, st *store.Store, start time.Time, mod ...func(*Options)) *rm {
+	t.Helper()
 	needGit(t)
 	base, err := os.MkdirTemp("", "petalbook-remote-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(base) })
-	f := &rm{t: t, st: st, r: &runner{}, clk: &fakeClock{t: time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)}, dir: filepath.Join(base, "data")}
+	f := &rm{t: t, st: st, r: &runner{}, clk: &fakeClock{t: start}, dir: filepath.Join(base, "data")}
 	f.m = f.open(mod...)
+	// Most remotes here are bare repositories that do not filter; what the default refuses is partial_policy_test.go's.
+	partialPolicy(t, st, "allow")
 	f.user = addUser(t, st, "U1", "kazuha")
 	return f
 }
 
-func (f *rm) open(mod ...func(*Options)) *Manager {
-	opt := Options{Store: f.st, DataDir: f.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour,
+// openBare opens a manager with no jobs runner yet. Its spaces have their attachments in their own
+// files, unless a test asks for the server's disk (onDisk): most here are of spaces that follow a
+// repository, and such a one is made with it.
+func (f *rm) openBare(mod ...func(*Options)) *Manager {
+	opt := Options{ownFiles: true, Store: f.st, DataDir: f.dir, Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour,
 		Now: f.clk.Now, PullInterval: time.Minute, RemoteRunner: f.r, FetchFresh: time.Nanosecond, FailFast: time.Nanosecond,
 		RemotePolicy: gitstore.Policy{Hosts: []string{"*"}, AllowUnsafe: true}}
 	for _, m := range mod {
@@ -180,6 +191,11 @@ func (f *rm) open(mod ...func(*Options)) *Manager {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	return m
+}
+
+func (f *rm) open(mod ...func(*Options)) *Manager {
+	m := f.openBare(mod...)
 	// The server's jobs runner, as the API gives it: the moves of attachments
 	// run on it, and m.Close closes it.
 	r := jobs.New(jobs.Options{Store: f.st})

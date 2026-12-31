@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"weak"
 
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/notify"
@@ -43,7 +44,7 @@ const (
 	emailCodeFailures   = 10
 	emailCodeFailWindow = 15 * time.Minute
 	// emailCodePerDay is how many codes an address is sent in a day, on top of
-	// its messages an hour (mailSlot): it bounds the guesses a day at
+	// its codes an hour (askedCode): it bounds the guesses a day at
 	// emailCodePerDay * emailCodeTries.
 	emailCodePerDay = 10
 	// signupTicketTTL is how long the step that names a new account may take
@@ -69,14 +70,18 @@ func errSignupExpired() *Error {
 // emailCodes holds the live code of each address (by its store.EmailKey), at
 // most one, as a keyed hash (the key is the process's own and never stored),
 // in memory, like the codes of the step-up: a restart forgets them and the
-// person asks again. It also holds the tickets of sign-ups whose code was
-// right, by the hash of the ticket.
+// person asks again. One that is over is forgotten within about a minute. It also holds the tickets of sign-ups whose code was
+// right, by the hash of the ticket. The codes of invitations are in one of their
+// own (Service.inviteCodes, by the invitation's id), so that many of the one
+// kind push out none of the other.
 type emailCodes struct {
 	mu      sync.Mutex
 	codes   map[string]*emailCode
 	tickets map[string]*signupTicket
 	key     []byte
 	now     func() time.Time
+	forgets func() bool // whether what is over goes by itself (ratelimit.ForgetIdle)
+	planned bool        // a round of forgetting is due
 }
 
 type emailCode struct {
@@ -92,8 +97,11 @@ type emailCode struct {
 // signupTicket is a code that was right for an address no account had: the
 // person has proved the mailbox and has a quarter of an hour to name the
 // account. tenant is the organisation the sign-in page was for ("" the site's).
+// invite is set instead in a ticket that stands for an invitation, by its id,
+// whose address a code proved (invitecode.go).
 type signupTicket struct {
 	email, tenant string
+	invite        string
 	expires       time.Time
 }
 
@@ -102,7 +110,52 @@ func newEmailCodes(now func() time.Time) *emailCodes {
 	if _, err := rand.Read(key); err != nil {
 		panic("auth: no randomness: " + err.Error())
 	}
-	return &emailCodes{codes: map[string]*emailCode{}, tickets: map[string]*signupTicket{}, key: key, now: now}
+	return &emailCodes{codes: map[string]*emailCode{}, tickets: map[string]*signupTicket{}, key: key, now: now, forgets: ratelimit.Forgetting}
+}
+
+// dropOver drops the codes and the tickets that are over. The caller holds the lock.
+func (c *emailCodes) dropOver(now time.Time) {
+	for k, v := range c.codes {
+		if !v.expires.After(now) {
+			delete(c.codes, k)
+		}
+	}
+	for k, v := range c.tickets {
+		if !v.expires.After(now) {
+			delete(c.tickets, k)
+		}
+	}
+}
+
+// forgetSoon sees to it that what the table t just kept goes, with its address, within about a
+// minute of its end though nobody asks for it: one timer, for as long as anything is kept, and
+// it does not keep t alive. The caller holds the lock of t, which planned is of.
+func forgetSoon[T any](t *T, planned *bool, forgets func() bool, forget func(*T)) {
+	if *planned || !forgets() {
+		return
+	}
+	*planned = true
+	w := weak.Make(t)
+	time.AfterFunc(time.Minute, func() {
+		if t := w.Value(); t != nil {
+			forget(t)
+		}
+	})
+}
+
+func (c *emailCodes) plan() { forgetSoon(c, &c.planned, c.forgets, (*emailCodes).forget) }
+
+func (c *emailCodes) forget() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.planned = false
+	c.dropOver(c.now())
+	if len(c.codes)+len(c.tickets) > 0 {
+		c.plan()
+		return
+	}
+	// A map keeps the room it once took.
+	c.codes, c.tickets = map[string]*emailCode{}, map[string]*signupTicket{}
 }
 
 func (c *emailCodes) mac(addr, code string) []byte {
@@ -121,11 +174,7 @@ func (c *emailCodes) put(addr, email, code string) {
 	defer c.mu.Unlock()
 	now := c.now()
 	if len(c.codes) >= maxEmailCodes {
-		for k, v := range c.codes {
-			if !v.expires.After(now) {
-				delete(c.codes, k)
-			}
-		}
+		c.dropOver(now)
 		for k := range c.codes {
 			if len(c.codes) < maxEmailCodes {
 				break
@@ -135,6 +184,7 @@ func (c *emailCodes) put(addr, email, code string) {
 	}
 	exact, _ := store.EmailExactKey(email)
 	c.codes[addr] = &emailCode{mac: c.mac(addr, code), expires: now.Add(emailCodeTTL), addr: email, exact: exact}
+	c.plan()
 }
 
 // check compares in constant time, and answers the address the code was
@@ -162,18 +212,14 @@ func (c *emailCodes) check(addr, email, code string) (string, bool) {
 	return "", false
 }
 
-// ticket stores a sign-up ticket and returns its value.
-func (c *emailCodes) ticket(email, tenant string) (string, time.Time) {
+// ticket stores a ticket for ttl and returns its value.
+func (c *emailCodes) ticket(t signupTicket, ttl time.Duration) (string, time.Time) {
 	tok := randomToken()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
 	if len(c.tickets) >= maxEmailCodes {
-		for k, v := range c.tickets {
-			if !v.expires.After(now) {
-				delete(c.tickets, k)
-			}
-		}
+		c.dropOver(now)
 		for k := range c.tickets {
 			if len(c.tickets) < maxEmailCodes {
 				break
@@ -181,9 +227,10 @@ func (c *emailCodes) ticket(email, tenant string) (string, time.Time) {
 			delete(c.tickets, k)
 		}
 	}
-	exp := now.Add(signupTicketTTL)
-	c.tickets[hashToken(tok)] = &signupTicket{email: email, tenant: tenant, expires: exp}
-	return tok, exp
+	t.expires = now.Add(ttl)
+	c.tickets[hashToken(tok)] = &t
+	c.plan()
+	return tok, t.expires
 }
 
 // findTicket is the live ticket of the value, or nil. It stays until it is
@@ -209,6 +256,7 @@ func (c *emailCodes) restoreTicket(tok string, t signupTicket) {
 	defer c.mu.Unlock()
 	if t.expires.After(c.now()) {
 		c.tickets[hashToken(tok)] = &t
+		c.plan()
 	}
 }
 
@@ -316,7 +364,11 @@ func (s *Service) EmailCodeBegin(ctx context.Context, p EmailCodeParams) (time.T
 		return time.Time{}, nil, retryAfter(wait)
 	}
 	at := s.now().UTC()
-	s.afterAnswer(ctx, "sign-in code", func(ctx context.Context) error { return s.emailCodeFor(ctx, p, email, key, at) })
+	// The address's allowance and the caller's, before anything is looked up:
+	// what is left of them never tells whether an account was there.
+	if _, ok := s.takeMail(askedCode, email, p.IP); ok {
+		s.afterAnswer(ctx, "sign-in code", func(ctx context.Context) error { return s.emailCodeFor(ctx, p, email, key, at) })
+	}
 	return at.Add(emailCodeTTL), nil, nil
 }
 
@@ -381,21 +433,16 @@ func (s *Service) emailCodeFor(ctx context.Context, p EmailCodeParams, email, ke
 }
 
 // mailCode mails a new code (it replaces the address's earlier one) when the
-// address and the caller have a message left this hour, and audits it.
+// address has a code left today, and audits it. EmailCodeBegin has spent the
+// hour's allowances.
 func (s *Service) mailCode(ctx context.Context, kind, to, asked, key, lang, ip string, at time.Time, u *store.User) error {
 	day := ratelimit.Cost{Key: "d:" + key, Limit: emailCodePerDay}
 	if _, ok := s.codeDaily.Allows(day); !ok {
 		return nil
 	}
-	if _, ok := s.mailSlot(to, ip); !ok {
-		return nil
-	}
 	s.codeDaily.TakeAll(day)
 	code := newCode()
-	v := mail.Vars{Email: to, Code: code, Minutes: int(emailCodeTTL / time.Minute), From: ip, At: at.Format("2006-01-02 15:04 UTC")}
-	if v.From == "" {
-		v.From = "an unknown address"
-	}
+	v := mail.Vars{Email: to, Code: code, Minutes: int(emailCodeTTL / time.Minute), From: ip, At: at}
 	ev := AuditEvent{Kind: "email_code_sent", IP: ip, Detail: map[string]any{"email": to, "purpose": "signup"}}
 	if u != nil {
 		v.Name, v.Username = u.Name, u.Username
@@ -565,7 +612,7 @@ func (s *Service) EmailCodeFinish(ctx context.Context, email, code, tenant, ip s
 	if err != nil {
 		return nil, err
 	}
-	tok, exp := s.emailCodes.ticket(email, tenant)
+	tok, exp := s.emailCodes.ticket(signupTicket{email: email, tenant: tenant}, signupTicketTTL)
 	step := &SignupStep{Ticket: tok, Email: email, Expires: exp, TermsURL: pl.rules.TermsURL, PrivacyURL: pl.rules.PrivacyURL}
 	if pl.joining {
 		step.Org = s.tenantName(pl.tenant)
@@ -685,6 +732,9 @@ func (s *Service) EmailSignup(ctx context.Context, p EmailSignupParams) (*Regist
 	}
 	if !p.AcceptTerms {
 		return nil, coded(400, "terms_required", "Accept the terms or the content rules to register.")
+	}
+	if err := s.checkNames(ctx, chosenName{field: FieldName, value: name}); err != nil {
+		return nil, err // the ticket stays good for another name
 	}
 	if wait, ok := s.regCaps.TakeAll(ratelimit.Cost{Key: "reg:" + pl.tenant, Limit: pl.rules.PerHour}); !ok {
 		return nil, retryAfter(wait)

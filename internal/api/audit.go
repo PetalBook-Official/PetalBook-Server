@@ -15,6 +15,7 @@ import (
 	"petalbook.app/server/internal/auditlog"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/ipplaces"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/store"
 )
@@ -231,7 +232,9 @@ func (s *server) adminAudit(c *call) {
 		User     any    `json:"user"`
 		Username string `json:"username"`
 		IP       string `json:"ip"`
-		Detail   any    `json:"detail"`
+		// Place is worked out now, never stored.
+		Place  *ipplaces.Place `json:"place,omitempty"`
+		Detail any             `json:"detail"`
 		// Sensitive is the flag stored with the row (always-sensitive kinds, and
 		// the detail-based ones such as member_changed when they qualified).
 		Sensitive bool `json:"sensitive"`
@@ -243,18 +246,31 @@ func (s *server) adminAudit(c *call) {
 		return v
 	}
 	redact, redactAddr, content := s.pathRedactor(c), s.addressRedactor(c), contentRedactor(c)
+	source, credit, online, err := s.places.About(c.r.Context())
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	places := s.places.Places(langOf(c, ""))
+	var about struct {
+		Source  any    `json:"source"`
+		Credit  string `json:"credit"`
+		Details bool   `json:"details"`
+	}
+	about.Source, about.Credit, about.Details = nullable(source), credit, online && c.siteWide(authz.TenantAuditRead)
 	items := make([]item, len(rows))
 	for i, r := range rows {
-		items[i] = item{r.ID, rfc3339(r.At), r.Kind, r.Category, nullable(r.Capacity), nullable(r.Actor), nullable(r.User), r.Username, r.IP, redactAddr(r.Kind, r.User, r.Tenant, redact(r.Kind, content(r.Category, r.Detail))), r.Sensitive}
+		items[i] = item{r.ID, rfc3339(r.At), r.Kind, r.Category, nullable(r.Capacity), nullable(r.Actor), nullable(r.User), r.Username, r.IP, places.Of(r.IP), redactAddr(r.Kind, r.User, r.Tenant, redact(r.Kind, content(r.Category, r.Detail))), r.Sensitive}
 	}
 	var nx any
 	if next != "" {
 		nx = next
 	}
 	writeJSON(c.w, http.StatusOK, struct {
-		Items []item `json:"items"`
-		Next  any    `json:"next"`
-	}{items, nx})
+		Items  []item `json:"items"`
+		Next   any    `json:"next"`
+		Places any    `json:"places"`
+	}{items, nx, about})
 }
 
 // adminAuditKinds is the registry of kinds for the filters: the categories in

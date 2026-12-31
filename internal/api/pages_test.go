@@ -180,7 +180,7 @@ func TestTheTargetIsCheckedWhenSaved(t *testing.T) {
 		// An editor cannot set it.
 		a.fake.AddUser("ed-gh")
 		ed := a.addUser("edwin", pw, "member")
-		e.owner.do("POST", "/api/spaces/"+e.sid+"/members", map[string]any{"username": "edwin", "role": "editor"}).want(t, 201, "")
+		e.owner.adds(t, e.sid, "edwin", "editor")
 		ed.do("PUT", "/api/spaces/"+e.sid+"/publishing", e.section(e.target(nil), nil)).want(t, 403, "")
 	})
 }
@@ -525,6 +525,67 @@ func TestRevocationRemovesAtOnceOnTakedownAndWhenTheTargetIsTurnedOff(t *testing
 	})
 }
 
+// A repository that was emptied while a setting forbade it is filled again once the setting allows it.
+func TestPagesComeBackAfterASettingIsRaisedAgain(t *testing.T) {
+	t.Parallel()
+	for name, set := range map[string]func(a *acc, allowed bool) error{
+		"sharing.maxOpen": func(a *acc, allowed bool) error {
+			v := settings.SharingAnyone
+			if !allowed {
+				v = settings.SharingOrganization
+			}
+			_, err := settings.Of(a.st).SetSite(context.Background(), settings.SharingMaxOpen, settings.Change{HasValue: true, Value: v})
+			return err
+		},
+		"publishing.githubPages": func(a *acc, allowed bool) error {
+			_, err := settings.Of(a.st).SetSite(context.Background(), settings.PublishingGithubPages, settings.Change{HasValue: true, Value: allowed, HasLower: true, Lower: &settings.Lower{Mode: settings.Lock}})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			eachAccounts(t, pagesOpts(), func(t *testing.T, a *acc) {
+				e := pagesSetup(t, a, true)
+				e.put(t, e.target(nil), nil).want(t, 200, "")
+				id := e.publish(t, "Welcome", "words")
+				there := func() bool { return e.files()["welcome/index.html"] != nil }
+				eventually(t, "the push", there)
+				sweep := func() {
+					a.h.WaitPublic()
+					a.h.SweepPages()
+				}
+				if err := set(a, false); err != nil {
+					t.Fatal(err)
+				}
+				sweep()
+				eventually(t, "the removal", func() bool { return !there() })
+				sweep()
+				if err := set(a, true); err != nil {
+					t.Fatal(err)
+				}
+				sweep()
+				eventually(t, "the push after the setting", there)
+				// With nothing public there is nothing to push, and what is there is not pushed again.
+				e.owner.do("PUT", "/api/spaces/"+e.sid+"/pages/"+id+"/publish", map[string]any{"publish": false}).want(t, 200, "")
+				sweep()
+				if err := set(a, false); err != nil {
+					t.Fatal(err)
+				}
+				sweep()
+				if err := set(a, true); err != nil {
+					t.Fatal(err)
+				}
+				sweep()
+				asked := len(a.fake.GitData().Log())
+				sweep()
+				if n := len(a.fake.GitData().Log()); n != asked || there() {
+					t.Fatalf("a space with no public page asked GitHub %d times", n-asked)
+				}
+			})
+		})
+	}
+}
+
 func TestChangingTheRepositoryRemovesTheFilesFromTheOldOne(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pagesOpts(), func(t *testing.T, a *acc) {
@@ -548,7 +609,7 @@ func TestAWorkingPushNeedsManageAndATarget(t *testing.T) {
 		e.owner.do("POST", "/api/spaces/"+e.sid+"/publishing/github-pages/publish", nil).want(t, 409, "publishing_off")
 		e.put(t, e.target(nil), nil).want(t, 200, "")
 		viewer := a.addUser("vic", pw, "member")
-		e.owner.do("POST", "/api/spaces/"+e.sid+"/members", map[string]any{"username": "vic", "role": "viewer"}).want(t, 201, "")
+		e.owner.adds(t, e.sid, "vic", "viewer")
 		viewer.do("POST", "/api/spaces/"+e.sid+"/publishing/github-pages/publish", nil).want(t, 403, "")
 		// A viewer reads the state, never a secret.
 		got := viewer.do("GET", "/api/spaces/"+e.sid+"/publishing", nil).want(t, 200, "")

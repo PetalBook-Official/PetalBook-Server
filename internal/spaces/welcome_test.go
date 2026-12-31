@@ -99,7 +99,7 @@ func (f *welcomeFx) person(id, username string) (store.User, string) {
 		f.t.Fatal(err)
 	}
 	now := time.Now()
-	if err := store.InsertSpace(ctx, f.st.Q(), store.DefaultTenantID, stg.ID(), stg.Name(), u.ID, "", now); err != nil {
+	if err := store.InsertSpace(ctx, f.st.Q(), store.DefaultTenantID, stg.ID(), stg.Name(), u.ID, "", store.AttachmentsGit, now); err != nil {
 		f.t.Fatal(err)
 	}
 	if err := store.AddMember(ctx, f.st.Q(), stg.ID(), u.ID, "owner", now); err != nil {
@@ -541,7 +541,7 @@ func TestWelcomeRespectsTheReadOnlyMarkAndTheRoomOfThePerson(t *testing.T) {
 				}
 				return nil
 			},
-			Room: func(_ context.Context, _, _ string, extra int64, _ bool) (*ReadOnly, error) {
+			Room: func(_ context.Context, _, _ string, extra int64, _ bool, _ int64, _ func(string) (int64, int64)) (*ReadOnly, error) {
 				asked.Add(1)
 				if extra > 10 {
 					return &ReadOnly{Quota: "bytes", Scope: "person", Limit: 10, Used: 0}, nil

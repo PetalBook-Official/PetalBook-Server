@@ -138,7 +138,7 @@ func TestRestoreIsNeverRefusedForAQuotaAndAnOwnerIsNeededWhenNoneIsLeft(t *testi
 		tang := a.addUser("tang", pw, "member")
 		li := a.addUser("li", pw, "member")
 		sid := tang.do("POST", "/api/spaces", map[string]any{"name": "First"}).want(t, 201, "").body["id"].(string)
-		tang.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "li", "role": "editor"}).want(t, 201, "")
+		tang.adds(t, sid, "li", "editor")
 		item := admin.do("DELETE", "/api/admin/spaces/"+sid, nil).want(t, 200, "").body["id"].(string)
 		// The space does not count while it is in the bin: its place under the limit (the personal space and one more) is free.
 		tang.do("POST", "/api/spaces", map[string]any{"name": "Second"}).want(t, 201, "")
@@ -340,6 +340,7 @@ func waitExport(t *testing.T, c *client, id string) map[string]any {
 		if row := exportRow(t, c, id); row != nil {
 			switch row["state"] {
 			case "ready", "failed":
+				waitJob(t, c, id) // the runner lets go of the job a moment after its row says so
 				return row
 			}
 		}
@@ -384,7 +385,7 @@ func unzipped(t *testing.T, raw []byte) map[string]string {
 	return out
 }
 
-func TestAnExportHoldsTheFilesTheDraftsAndTheRemoteAndIsAudited(t *testing.T) {
+func TestAnExportHoldsTheFilesAndTheRemoteAndIsAudited(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newTenFx(t, a)
@@ -416,7 +417,7 @@ func TestAnExportHoldsTheFilesTheDraftsAndTheRemoteAndIsAudited(t *testing.T) {
 			t.Fatalf("the page: %v", files)
 		}
 		var drafts []map[string]any
-		if err := json.Unmarshal([]byte(files[folder+"drafts.json"]), &drafts); err != nil || len(drafts) != 1 || !strings.Contains(drafts[0]["body"].(string), "then ran") || drafts[0]["username"] != "mem-a" {
+		if err := json.Unmarshal([]byte(files[folder+"drafts.json"]), &drafts); err != nil || len(drafts) != 0 {
 			t.Fatalf("%v %s", err, files[folder+"drafts.json"])
 		}
 		if !strings.Contains(files[folder+"REMOTE.txt"], "no remote") {
@@ -471,7 +472,7 @@ func TestAnExportHoldsTheFilesTheDraftsAndTheRemoteAndIsAudited(t *testing.T) {
 			t.Fatalf("%v", done)
 		}
 		xf := unzipped(t, []byte(f.admA.do("GET", "/api/admin/exports/"+exportJob(x)+"/download", nil).raw))
-		if !strings.Contains(xf[folder+"Day one.md"], "we walked") || !strings.Contains(xf[folder+"drafts.json"], "then ran") {
+		if !strings.Contains(xf[folder+"Day one.md"], "we walked") || xf[folder+"drafts.json"] != "[]" {
 			t.Fatalf("%v", keys(xf))
 		}
 	})

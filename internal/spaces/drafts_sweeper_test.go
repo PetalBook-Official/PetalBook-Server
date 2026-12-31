@@ -60,7 +60,7 @@ type sharedFixture struct {
 	page   string
 }
 
-func newShared(t *testing.T, st *store.Store) *sharedFixture {
+func newShared(t *testing.T, st *store.Store, mod ...func(*spaces.Options)) *sharedFixture {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
@@ -70,7 +70,11 @@ func newShared(t *testing.T, st *store.Store) *sharedFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	mgr, err := spaces.NewAccounts(spaces.Options{Store: st, DataDir: filepath.Join(dir, "data"), Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour})
+	opt := spaces.Options{Store: st, DataDir: filepath.Join(dir, "data"), Committer: "Svc <svc@example.test>", CloseWait: 200 * time.Millisecond, CommitIdle: time.Hour, CommitMax: time.Hour}
+	for _, f := range mod {
+		f(&opt)
+	}
+	mgr, err := spaces.NewAccounts(opt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +209,7 @@ func TestSweeperDoesNotApplyADraftOfADisabledUser(t *testing.T) {
 func TestSweeperSeesAUserChangeOnTheNextSweep(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := newShared(t, st)
-		if ok, err := f.mgr.MayWrite(ctx, f.editor.ID, f.space); err != nil || !ok { // fills the cache
+		if ok, err := f.mgr.MayWrite(ctx, f.editor.ID, f.space, ""); err != nil || !ok { // fills the cache
 			t.Fatal(ok, err)
 		}
 		if err := store.SetDisabled(ctx, st.Q(), f.editor.ID, true); err != nil {

@@ -1,7 +1,8 @@
 // Package clientinfo reads what a client says it is (the PetalBook-Client
 // header) and works out the browser from its User-Agent. Anybody can write
-// both: what is read here is for diagnosis and counts, never for a permission,
-// a lifetime or a limit.
+// both: what is read here is for diagnosis, for counts and for which of the
+// site's announcements a device is shown, never for a permission, a lifetime or
+// a limit.
 package clientinfo
 
 import (
@@ -64,6 +65,17 @@ func FromHeader(h http.Header) Client {
 		c.Browser = browserOf(h.Get("User-Agent"))
 	}
 	return c
+}
+
+// ClaimsApp is the platform of the app a request says it comes from, "" for none:
+// also when the rest of what it says is malformed, and Parse knows nothing of it.
+func ClaimsApp(h http.Header) string {
+	platform, _, _ := strings.Cut(h.Get(Header), "/")
+	switch platform {
+	case "desktop", "ios", "android":
+		return platform
+	}
+	return ""
 }
 
 // Parse reads the values of the header: exactly one, well formed, or nothing.
@@ -158,6 +170,25 @@ var browserMarks = []struct{ mark, browser string }{
 	{"SamsungBrowser/", "other"}, {"UCBrowser/", "other"}, {"YaBrowser/", "other"},
 	{"Firefox/", "firefox"}, {"FxiOS/", "firefox"},
 	{"Chrome/", "chrome"}, {"CriOS/", "chrome"}, {"Chromium/", "chrome"},
+}
+
+// systemMarks are looked for in this order: a phone also claims to be the system further down.
+var systemMarks = []struct{ mark, os string }{
+	{"Windows", "windows"}, {"Android", "android"}, {"iPhone", "ios"}, {"iPad", "ios"}, {"iPod", "ios"},
+	{"CrOS", "chromeos"}, {"Macintosh", "macos"}, {"Linux", "linux"},
+}
+
+// OfBrowser is what a User-Agent alone says of a browser, for a request that no page made (the answer of a sign-in
+// provider): its system and its browser, "" for a system that is not known.
+func OfBrowser(ua string) Client {
+	c := Client{Platform: "web", Browser: browserOf(ua)}
+	for _, m := range systemMarks {
+		if strings.Contains(ua, m.mark) {
+			c.OS = m.os
+			break
+		}
+	}
+	return c
 }
 
 func browserOf(ua string) string {

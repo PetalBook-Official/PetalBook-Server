@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"slices"
 	"time"
+
+	"petalbook.app/server/internal/perm"
 )
 
 // The kinds of the jobs that move a space to another organisation and that merge
@@ -190,6 +192,34 @@ func PreviewSpaceMove(ctx context.Context, q Q, spaceID, to, owner string, keepG
 	return p, nil
 }
 
+// ManagesAfterMove says whether the person would manage the space once it is in the tenant:
+// the owner a move names, or a person of the target who has a role of their own that does.
+// The grants of groups end with a move. A merge takes the people and the groups along.
+func ManagesAfterMove(ctx context.Context, q Q, spaceID, to, user, owner string, merge bool) (bool, error) {
+	if merge {
+		ps, disabled, err := MemberStanding(ctx, q, spaceID, user)
+		if errors.Is(err, ErrNotFound) {
+			return false, nil
+		}
+		return err == nil && !disabled && ps.Has(perm.Manage), err
+	}
+	if user == "" {
+		return false, nil
+	}
+	if ok, err := IsTenantPerson(ctx, q, to, user); err != nil || !ok {
+		return false, err
+	}
+	if user == owner {
+		return true, nil
+	}
+	// A role of the old tenant's own becomes viewer, and an owner who is a viewer of the target
+	// an editor.
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM space_members m WHERE m.space_id = ? AND m.user_id = ? AND m.role = 'owner'
+		AND NOT EXISTS (SELECT 1 FROM tenant_members tm WHERE tm.tenant_id = ? AND tm.user_id = m.user_id AND tm.role = 'viewer')`, spaceID, user, to).Scan(&n)
+	return n > 0, err
+}
+
 // SpaceMove is a move of a space from one tenant to another.
 type SpaceMove struct {
 	Space, From, To string
@@ -359,7 +389,14 @@ func MoveSpaceTenant(ctx context.Context, q Q, mv SpaceMove) (SpaceMoved, error)
 		if _, err := q.Exec(ctx, `DELETE FROM space_prefs WHERE space_id = ? AND pinned_at IS NULL AND visited_at IS NULL AND added_at IS NULL`, mv.Space); err != nil {
 			return err
 		}
+		// Nor does what its pages were open to: the people there have not chosen it.
+		if err := clearSpaceSharing(ctx, q, mv.Space, mv.To); err != nil {
+			return err
+		}
 		if _, err := q.Exec(ctx, `UPDATE space_measure SET tenant_id = ? WHERE space_id = ?`, mv.To, mv.Space); err != nil {
+			return err
+		}
+		if err := offlineMoved(ctx, q, mv.Space, mv.To); err != nil {
 			return err
 		}
 		// A credential of a person bound to another tenant no longer reaches it.
@@ -649,9 +686,10 @@ func (s *Store) SetTenantDisabled(ctx context.Context, id string, disabled bool,
 
 // MergedMemberGone takes one person out of the merged tenant after their place
 // is in the target (CopyMembership) and their spaces are: what RemoveMembershipFull
-// does. It reports the credentials it ended.
-func MergedMemberGone(ctx context.Context, q Q, source, user string, now time.Time) (Removed, error) {
-	return RemoveMembershipFull(ctx, q, source, user, false, now)
+// does, but for the copies that devices keep: nobody took the person's access away. It
+// reports the credentials it ended.
+func MergedMemberGone(ctx context.Context, q Q, source, target, user string, now time.Time) (Removed, error) {
+	return removeMembership(ctx, q, source, user, target, false, now)
 }
 
 // NotCarried is what a merge does not bring over from the organisation: its

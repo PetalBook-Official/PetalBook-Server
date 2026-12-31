@@ -18,7 +18,7 @@ import (
 )
 
 // SiteBinding lets a setting's site value live somewhere else than
-// layered_settings: the daily text's switches are in its own record (2.3), and
+// layered_settings: the daily text's switches are in its own record, and
 // "the same record" is what keeps /api/admin/daily and this API one thing. Its
 // Lower still lives here.
 type SiteBinding struct {
@@ -82,8 +82,6 @@ type Service struct {
 	// answers true.
 	boundaryFault func() bool
 
-	ceiling atomic.Int64 // --max-upload, see SetFileCeiling
-
 	// The cache. A site write bumps siteGen, which every snapshot is checked
 	// against; a tenant write bumps only that tenant's slot; a write of a plan's
 	// rules bumps planGen. A snapshot is current while the generations it was
@@ -109,6 +107,9 @@ type Service struct {
 	revCheck  time.Duration
 	lastCheck atomic.Int64 // Unix ms of the last read
 	seenRev   atomic.Int64
+
+	// places is audit.places as last read (PlacesOf).
+	places atomic.Pointer[placesSnapshot]
 
 	// Who is told when cached values are dropped (see OnInvalidate).
 	lmu       sync.Mutex
@@ -156,6 +157,8 @@ type snapshot struct {
 	// plan and no rows of their own, by plan id.
 	follow, all map[string]*Effective
 	plans       sync.Map
+	// In the site's snapshot only: the site's links as the app and as the pages before it read them.
+	appLinks, publicLinks []PublicLink
 }
 
 // Of returns the settings of a store: one for every package that reads them, so
@@ -178,36 +181,10 @@ func New(st *store.Store) *Service {
 	return s
 }
 
-// SetFileCeiling makes max (--max-upload) the site's value of files.maxBytes,
-// which no request can change, and the largest value a tenant may set: the
-// site's lower rule is "restrict, at most max" until a site administrator
-// says otherwise. Whatever the rules are, the value in effect never goes
-// above max (see FileLimit).
-func (s *Service) SetFileCeiling(max int64) {
-	d := s.byK[FilesMaxBytes]
-	d.Default = max
-	d.Lower = Lower{Mode: Restrict, Max: &max}
-	s.Bind(FilesMaxBytes, SiteBinding{
-		Get:      func(context.Context, store.Q) (any, error) { return max, nil },
-		Set:      func(context.Context, store.Q, any) error { return errors.New("set by --max-upload") },
-		ReadOnly: func() bool { return true },
-	})
-	s.ceiling.Store(max)
-	s.Invalidate()
-}
-
-// FileLimit is files.maxBytes in effect for a tenant: the settings cache's
-// value (one map lookup), at most the ceiling. 0 when no ceiling was set.
+// FileLimit is files.maxBytes in effect for a tenant, read from the cache (one
+// map lookup): 0 when it cannot be read.
 func (s *Service) FileLimit(ctx context.Context, tenant string) int64 {
-	ceil := s.ceiling.Load()
-	e, err := s.Get(ctx, tenant, FilesMaxBytes)
-	if err != nil {
-		return ceil
-	}
-	n, ok := e.Value.(int64)
-	if !ok || n <= 0 || (ceil > 0 && n > ceil) {
-		return ceil
-	}
+	n, _ := s.LimitOf(ctx, tenant, FilesMaxBytes)
 	return n
 }
 
@@ -236,7 +213,7 @@ func (s *Service) binding(key string) (SiteBinding, bool) {
 	return b, ok
 }
 
-// Bind attaches a site binding to a key.
+// Bind attaches a site binding to a key; values read before it are dropped.
 func (s *Service) Bind(key string, b SiteBinding) {
 	if _, ok := s.byK[key]; !ok {
 		panic("settings: no setting " + key)
@@ -244,6 +221,7 @@ func (s *Service) Bind(key string, b SiteBinding) {
 	s.bmu.Lock()
 	s.bind[key] = b
 	s.bmu.Unlock()
+	s.Invalidate() // what was read before did not go through b
 }
 
 // SetDefault makes v the value of a setting until a site administrator sets one
@@ -329,6 +307,8 @@ type SiteView struct {
 	Value    any   `json:"value"`
 	Lower    Lower `json:"lower"`
 	FromFlag bool  `json:"fromFlag,omitempty"`
+	// Set says that somebody chose the value, an administrator or the server's flags: it is not the default.
+	Set bool `json:"-"`
 }
 
 // TenantView is a tenant's layer of a setting.
@@ -635,6 +615,11 @@ func (s *Service) computeSite(ctx context.Context, now time.Time) (*snapshot, er
 			p.all[d.Key] = e
 		}
 	}
+	links, _, err := readLinks(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	p.appLinks, p.publicLinks = publicLinks(links, true), publicLinks(links, false)
 	return p, nil
 }
 
@@ -658,7 +643,9 @@ func (s *Service) siteView(ctx context.Context, q store.Q, d *Def, r *store.Laye
 		}
 		v.Value = val
 		v.FromFlag = b.ReadOnly != nil && b.ReadOnly()
+		v.Set = true
 	case r != nil && r.Value != "":
+		v.Set = true
 		val, err := decode(r.Value)
 		if err != nil {
 			return v, err
@@ -671,8 +658,7 @@ func (s *Service) siteView(ctx context.Context, q store.Q, d *Def, r *store.Laye
 	}
 	if r != nil && r.Lower != "" {
 		// Into a value of its own: v.Lower starts as a copy of d.Lower, whose
-		// Max and Options point at memory every request shares (for files.maxBytes,
-		// the --max-upload ceiling itself).
+		// Max and Options point at memory every request shares.
 		var l Lower
 		if err := json.Unmarshal([]byte(r.Lower), &l); err != nil {
 			return v, err
@@ -743,6 +729,9 @@ func (s *Service) SetSite(ctx context.Context, key string, ch Change) (affected 
 	}
 	if !ok {
 		return 0, &Error{Code: CodeNotFound, Msg: "no such setting"}
+	}
+	if err := d.refuseGeneric(); err != nil {
+		return 0, err
 	}
 	if b, _ := s.binding(key); b.Lock != nil {
 		b.Lock.Lock()

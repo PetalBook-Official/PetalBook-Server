@@ -184,7 +184,8 @@ func stampTried(ctx context.Context, q Q, spaceID string, at time.Time) error {
 // written only when the size changed.
 func SetSpaceSize(ctx context.Context, q Q, id string, bytes int64, at time.Time) error {
 	return withSpace(ctx, q, id, func(q Q) error {
-		if _, err := q.Exec(ctx, `UPDATE spaces SET size_bytes = ? WHERE id = ? AND (size_bytes IS NULL OR size_bytes <> ?)`, bytes, id, bytes); err != nil {
+		// bytes are the space's directory; the attachments on the disk are beside it.
+		if _, err := q.Exec(ctx, `UPDATE spaces SET size_bytes = ? + disk_bytes WHERE id = ? AND (size_bytes IS NULL OR size_bytes <> ? + disk_bytes)`, bytes, id, bytes); err != nil {
 			return err
 		}
 		return stampMeasured(ctx, q, id, at)
@@ -273,6 +274,9 @@ func TransferOwnership(ctx context.Context, q Q, spaceID, newOwner string, now t
 	if err := oneRow(res, err); err != nil {
 		return nil, err
 	}
+	if err := SettleSpaceInvites(ctx, q, spaceID, newOwner, ""); err != nil {
+		return nil, err
+	}
 	if _, err := q.Exec(ctx, `UPDATE space_members SET role = 'editor' WHERE space_id = ? AND role = 'owner' AND user_id <> ?`, spaceID, newOwner); err != nil {
 		return nil, err
 	}
@@ -312,6 +316,12 @@ func DeleteSpace(ctx context.Context, q Q, sc Scope, id string) (members []strin
 		`DELETE FROM space_prefs WHERE space_id = ?`,
 		`DELETE FROM space_daily WHERE space_id = ?`,
 		`DELETE FROM space_autoclean WHERE space_id = ?`,
+		`DELETE FROM share_links WHERE space_id = ?`,
+		`DELETE FROM page_openers WHERE space_id = ?`,
+		`DELETE FROM page_shares WHERE space_id = ?`,
+		`DELETE FROM share_invites WHERE space_id = ?`,
+		`DELETE FROM space_invites WHERE space_id = ?`,
+		`DELETE FROM page_sharing WHERE space_id = ?`,
 		`DELETE FROM public_redirects WHERE space_id = ?`,
 		`DELETE FROM public_pages WHERE space_id = ?`,
 		`DELETE FROM space_publish WHERE space_id = ?`,

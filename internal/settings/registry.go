@@ -9,11 +9,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"petalbook.app/core/engine/filetypes"
 	"petalbook.app/core/engine/locale"
+	"petalbook.app/server/internal/clientinfo"
 	"petalbook.app/server/internal/store"
 )
 
-// Keys of the settings of 3.3.
+// Keys of the settings.
 const (
 	// RegistrationMode is who may make an account: open, invite or closed. The
 	// site's value governs the people who belong to no organisation (the default
@@ -23,15 +25,15 @@ const (
 	RegistrationPerHour = "registration.perHour"
 	// RegistrationApproval holds every new membership that someone starts themselves
 	// (a registration, a single sign-on that would join, a domain's automatic join,
-	// an account joining by domain) as a request its administrators decide (5.14).
+	// an account joining by domain) as a request its administrators decide.
 	RegistrationApproval = "registration.approval"
-	// GroupsAdminsAppoint lets a group's administrators mark and unmark the group's administrators (5.10 part 4).
+	// GroupsAdminsAppoint lets a group's administrators mark and unmark the group's administrators.
 	// Off, only the organisation's administrators do.
 	GroupsAdminsAppoint = "groups.adminsAppoint"
 	LegalTermsURL       = "legal.termsUrl"
 	LegalPrivacyURL     = "legal.privacyUrl"
 	// LegalVersion names the version of a layer's terms: when it changes, everyone
-	// the layer applies to agrees again (5.14). At most MaxLegalVersion characters.
+	// the layer applies to agrees again. At most MaxLegalVersion characters.
 	LegalVersion = "legal.version"
 	// LegalContact is where people reach whoever runs the layer: an email address
 	// or an https page, "" for none.
@@ -41,13 +43,16 @@ const (
 	// the app as them: "none", "after" (told when the view starts) or "before"
 	// (asked first). AdminViewAsApproval is whether a view as a person, and an
 	// administrator's export of a person's data, needs a second administrator's
-	// approval (5.14, part 4). Site and tenant.
+	// approval. Site and tenant.
 	AdminViewAsNotify   = "admin.viewAs.notify"
 	AdminViewAsApproval = "admin.viewAs.approval"
 	DailyOwn            = "daily.own"
 	DailyAPI            = "daily.api"
 	DailyDefault        = "daily.default"
 
+	// AttachmentsTypes is which types of files may be attached: the list
+	// filetypes.Normalize accepts.
+	AttachmentsTypes = "attachments.types"
 	// AttachmentsAutoCleanup is whether the server removes, once a day, the
 	// attachments of a space that no page refers to, and AttachmentsAutoCleanupDays
 	// how old a file must be (since it came into the space) before it goes: site,
@@ -59,31 +64,47 @@ const (
 
 	// PublishingSite is whether a space's public pages may be served by this
 	// server, and PublishingGithubPages whether they may be pushed to GitHub
-	// Pages (5.11, Core's docs/api.md, "Public pages"): site, tenant and space,
+	// Pages (Core's docs/api.md, "Public pages"): site, tenant and space,
 	// off by default. A layer sets the default for the ones below or locks it. The
 	// space layer is the publish section of the space's space.yml (its copy in
 	// the state database is store.GetPublish).
 	PublishingSite        = "publishing.site"
 	PublishingGithubPages = "publishing.githubPages"
 
-	// SharingMaxOpen and SharingMaxEdit are the widest a space may be opened and
-	// edited, and SharingSpaceDefault what a space of an organisation is open to
+	// SharingMaxOpen is the widest step a page may be opened to (for a space every
+	// value but members is the same), SharingMaxEdit who may be given
+	// more than reading (in a space and on a page), and SharingSpaceDefault what a space of an organisation is open to
 	// when it is made (Core's docs/api.md, "Sharing"). See sharing.go.
 	SharingMaxOpen      = "sharing.maxOpen"
 	SharingMaxEdit      = "sharing.maxEdit"
 	SharingSpaceDefault = "sharing.spaceDefault"
+	// SharingNewPeoplePerHour is how many new people and addresses one person may
+	// share pages with in an hour, SharingPeoplePerPage how many a page has at most,
+	// and PeopleShowEmails whether the people of an organisation see each other's
+	// addresses.
+	SharingNewPeoplePerHour = "sharing.newPeoplePerHour"
+	SharingPeoplePerPage    = "sharing.peoplePerPage"
+	PeopleShowEmails        = "people.showEmails"
+	// PeopleHomeSearch is whom the people search of the personal home lists: all, or
+	// only those one shares a space with. A whole username or address finds its person
+	// either way.
+	PeopleHomeSearch = "people.homeSearch"
+	PeopleAll        = "all"
+	PeopleKnown      = "known"
 
+	SharingAnyone           = "anyone"
+	SharingSignedIn         = "signedIn"
 	SharingOrganization     = "organization"
 	SharingMembers          = "members"
 	SharingOrganizationRead = "organizationRead"
 	SharingOrganizationEdit = "organizationEdit"
 
-	// FilesMaxBytes is the largest file a write may create or replace (3.5):
+	// FilesMaxBytes is the largest file a write may create or replace:
 	// site and tenant. The site's value is --max-upload and its lower rule
 	// restricts a tenant to at most that (see Service.SetFileCeiling).
 	FilesMaxBytes = "files.maxBytes"
 
-	// RecycleDays is how long an item stays in the recycle bin (3.5); ExportsDays
+	// RecycleDays is how long an item stays in the recycle bin; ExportsDays
 	// and ExportsMaxBytes how long an export is kept and how much room all of them
 	// may take. Site only: they use the server's disk. ExportsDays may be forced
 	// for one tenant (an export's expiry is set for the tenant that made it);
@@ -125,12 +146,12 @@ const (
 	JobsPerTenant  = "jobs.perTenant"
 	// UsersEmailNonASCII is whether an address with characters outside ASCII
 	// (an internationalised address: a Unicode local part, an IDN domain) may
-	// be set (3.6). Site only: addresses are unique on the whole server. Off,
+	// be set. Site only: addresses are unique on the whole server. Off,
 	// such an address is refused (400 email_not_ascii); on, it is compared in
 	// store.EmailKey form. Mail to one needs a relay with SMTPUTF8.
 	UsersEmailNonASCII = "users.emailNonAscii"
 	// AccountsMultipleEmails is whether a person may have more than one address
-	// on their account (3.6): add one (it counts once its link is followed),
+	// on their account: add one (it counts once its link is followed),
 	// make a verified one primary, remove one that is not. On by default; the
 	// site allows, restricts or locks it and a tenant decides inside. Off,
 	// the extra addresses are kept but neither shown nor used to sign
@@ -189,13 +210,27 @@ const (
 	// nothing; on again, they give what they gave.
 	FeatureCustomRoles = "features.customRoles"
 	// FeatureSCIM is whether an organisation's identity provider may provision
-	// its people and groups through /scim/v2/ (5.10). Off until an
+	// its people and groups through /scim/v2/. Off until an
 	// organisation, or the site for it, turns it on.
 	FeatureSCIM = "features.scim"
 	// FeatureFeedback is whether people may send feedback from inside the app, to
 	// their organisation's administrators or the site's (item 7). On unless an
 	// organisation, or the site for it, turns it off; what was sent stays readable.
 	FeatureFeedback = "features.feedback"
+	// FeatureOffline is whether devices may take in what changed in an
+	// organisation's spaces, to keep copies of them. Off, what they wrote before
+	// is still accepted (POST /api/app/spaces/{space}/apply).
+	FeatureOffline = "features.offline"
+	// The apps people sign in to (native sign-in). AppsAccess is whether they may, AppsPlatforms on which
+	// platforms: at the site for signing in at all, in an organisation for entering it from an app. A sign-in
+	// ends after AppsIdleDays without use, and AppsMaxDays after it was made (null: never for that); an
+	// organisation's say how long the sign-in proves the person to it.
+	AppsAccess    = "apps.access"
+	AppsPlatforms = "apps.platforms"
+	AppsIdleDays  = "apps.idleDays"
+	AppsMaxDays   = "apps.maxDays"
+	// AppsMinVersion and a platform is the lowest version of that app the server talks to ("": any).
+	AppsMinVersion = "apps.minVersion."
 	// FeedbackPublicURL is the address of the project's public discussion site,
 	// which the feedback dialog offers for ideas and votes ("" for none).
 	FeedbackPublicURL = "feedback.publicUrl"
@@ -204,6 +239,11 @@ const (
 	// closed report is kept.
 	ModerationRespondHours = "moderation.respondHours"
 	ModerationKeepDays     = "moderation.keepDays"
+	// ModerationFilter is what the word filter does with public text and names: off, flag or refuse. ModerationWords
+	// are the words an administrator added, a document {refuse, flag, allow} with routes of its own (words.go); an
+	// organisation's are added to the site's.
+	ModerationFilter = "moderation.filter"
+	ModerationWords  = "moderation.words"
 
 	// WelcomeSpace is the space whose pages are copied into each new person's personal space (Core's docs/api.md,
 	// "Welcome pages"): a space id, "" for none. Site and tenant; a lock of the site's forces it everywhere. The
@@ -215,8 +255,11 @@ const (
 	StorageMode = "storage.mode"
 	// StoragePinnedBytes is what the tenant's administrators may pin.
 	StoragePinnedBytes = "storage.pinnedBytes"
+	// StorageMoveCooldownHours is how long after a move of a space the next one
+	// of the same kind waits (0: not at all).
+	StorageMoveCooldownHours = "storage.moveCooldownHours"
 	// StorageTargetCreatesPerHour is how many repositories a tenant's spaces
-	// may make at its storage target in an hour (a burst of 5 at most): the
+	// may make at its storage target in an hour (a burst of 20 at most): the
 	// site's value, which a rule for one tenant may replace.
 	StorageTargetCreatesPerHour = "storage.target.createsPerHour"
 
@@ -243,7 +286,7 @@ const (
 	FeatureTokens = "features.tokens"
 	FeatureMCP    = "features.mcp"
 	// LimitsCredentialPerMinute is how many requests one API token or one OAuth
-	// grant may make a minute (5.9), on top of the tenant's rate.* limits: the
+	// grant may make a minute, on top of the tenant's rate.* limits: the
 	// site's value is the default, a tenant may lower it for its own credentials.
 	LimitsCredentialPerMinute = "limits.credentialPerMinute"
 	// FeatureTenancy is whether tenants besides the default one may exist.
@@ -274,12 +317,12 @@ const (
 
 	// DomainsJoinRole is the role a person gets who joins an organisation by
 	// the domain of their address, automatically or when an administrator
-	// approves the request (3.6 d5): one of store.JoinRoles, never an
+	// approves the request: one of store.JoinRoles, never an
 	// administrator's.
 	DomainsJoinRole = "domains.joinRole"
 
 	// SigninSocial is which of the site's social sign-in providers the people
-	// of a tenant may use (3.6 d3): their slugs, or ["*"] for every one. Site
+	// of a tenant may use: their slugs, or ["*"] for every one. Site
 	// and tenant: the site's value is the default, and its lower rule (or a
 	// lock in a rule for one tenant) says whether a tenant prunes it. It is
 	// read after a sign-in has found its account: an identity of a provider
@@ -288,23 +331,24 @@ const (
 
 	// The sign-in policy, the same for every tenant: the sign-in page comes
 	// before any tenant is known.
-	SigninMode           = "signin.mode" // dual, sso_first, sso_redirect or local_only
-	SigninSSOOnly        = "signin.ssoOnly"
-	SigninEmailCode      = "signin.emailCode"    // sign-in (and sign-up) by a code mailed to the address
-	SigninEmailFirst     = "signin.emailFirst"   // the sign-in page asks for the address first, then decides the next step
-	SigninPasskeyRoles   = "signin.passkeyRoles" // the roles that must hold a passkey: admin, member
-	SigninLockoutEnabled = "signin.lockout.enabled"
-	SigninLockoutMinutes = "signin.lockout.minutes"
-	SigninLockoutScope   = "signin.lockout.scope" // ip_account, ip or account
-	SigninPerMinute      = "signin.perMinute"
-	SigninMaxFailures    = "signin.maxFailures"
-	SigninWindowMinutes  = "signin.windowMinutes"
-	SessionsIdleDays     = "sessions.idleDays"
-	SessionsMaxDays      = "sessions.maxDays"
-	CaptchaProvider      = "captcha.provider" // image, turnstile, recaptcha or hcaptcha
-	CaptchaContexts      = "captcha.contexts" // {login, invite, setup, forgot, register: {on, when, failures}}
+	SigninMode               = "signin.mode" // dual, sso_first, sso_redirect or local_only
+	SigninSSOOnly            = "signin.ssoOnly"
+	SigninEmailCode          = "signin.emailCode"    // sign-in (and sign-up) by a code mailed to the address
+	SigninEmailFirst         = "signin.emailFirst"   // the sign-in page asks for the address first, then decides the next step
+	SigninPasskeyRoles       = "signin.passkeyRoles" // the roles that must hold a passkey: admin, member
+	SigninLockoutEnabled     = "signin.lockout.enabled"
+	SigninLockoutMinutes     = "signin.lockout.minutes"
+	SigninLockoutScope       = "signin.lockout.scope" // ip_account, ip or account
+	SigninPerMinute          = "signin.perMinute"
+	SigninMaxFailures        = "signin.maxFailures" // of what was typed, and of it with the address
+	SigninMaxAddressFailures = "signin.maxAddressFailures"
+	SigninWindowMinutes      = "signin.windowMinutes"
+	SessionsIdleDays         = "sessions.idleDays"
+	SessionsMaxDays          = "sessions.maxDays"
+	CaptchaProvider          = "captcha.provider" // image, turnstile, recaptcha or hcaptcha
+	CaptchaContexts          = "captcha.contexts" // {login, invite, setup, forgot, register: {on, when, failures}}
 
-	// The server's storage policy (3.1): the requirement of a remote, the limit
+	// The server's storage policy: the requirement of a remote, the limit
 	// on spaces that have none, the hosts a remote may be on, and the cache of
 	// clones and attachments on the server's own disk.
 	StorageRemotesRequire   = "storage.remotes.require" // "" (none), "any" or a provider's id
@@ -313,7 +357,7 @@ const (
 	StorageLocalMaxBytes    = "storage.localSpaces.maxBytes"
 	StorageHosts            = "storage.hosts"
 
-	// The storage pressure controller (3.5): the site's storage budget and its
+	// The storage pressure controller: the site's storage budget and its
 	// advanced section (the evict and archive days and prefetch also have a
 	// tenant layer, below, as keys of their own). A limit that is null is
 	// "the default": for the bands and the days, the preset's; for the others,
@@ -331,6 +375,9 @@ const (
 	StorageAdvHysteresis           = "hysteresis"
 	StorageAdvReserveBytes         = "reserveBytes"
 	StorageAdvAttachmentCacheBytes = "attachmentCacheBytes"
+	StorageAdvAttachmentCacheMode  = "attachmentCacheMode"
+	StorageAdvAttachmentCacheMax   = "attachmentCacheMaxFileBytes"
+	StorageAdvAttachmentCacheDays  = "attachmentCacheDays"
 	StorageAdvEvictDays            = "evictDays"
 	StorageAdvEvictDaysElevated    = "evictDaysElevated"
 	StorageAdvArchiveDays          = "archiveDays"
@@ -352,7 +399,7 @@ const (
 	StoragePrefetchEnabled    = "storage.advanced.prefetch.enabled"
 	StoragePrefetchActiveDays = "storage.advanced.prefetch.activeDays"
 
-	// The switches of what a tenant may borrow from the site (3.6): its SMTP
+	// The switches of what a tenant may borrow from the site: its SMTP
 	// when the tenant has no sender of its own (MailUseSite), the daily text's
 	// external interfaces and their allowance (DailyUseSiteAPIs), and the
 	// connections the site configured, such as its GitHub App
@@ -364,9 +411,9 @@ const (
 	ConnectionsUseSiteApps = "connections.useSiteApps"
 
 	// StoragePartialUnsupported is what happens when a space is connected to a
-	// remote that cannot sync partially: "allow" clones it in full, "refuse"
-	// answers 409 partial_unsupported (3.6). Site and tenant; refuse is the
-	// stricter. Reserved: nothing reads it yet.
+	// remote that cannot sync partially: "refuse" (the default) answers 409
+	// partial_unsupported, "allow" clones it in full. Site and tenant; refuse
+	// is the stricter.
 	StoragePartialUnsupported = "storage.partial.unsupported"
 
 	// The outgoing calls made for tenants' own configuration (docs/api.md,
@@ -438,12 +485,12 @@ func baseDefinitions() []*Def {
 		{Key: LegalPrivacyURL, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS},
 		{Key: LegalVersion, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkLegalVersion},
 		{Key: LegalContact, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}, Check: checkContact},
-		// The safeguards of administrators' views of people (5.14, part 4): a tenant may
+		// The safeguards of administrators' views of people: a tenant may
 		// only tighten the site's notice, and the site decides whether it may turn the
 		// approval off.
 		{Key: AdminViewAsNotify, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: ViewAsNone, Choices: []string{ViewAsNone, ViewAsAfter, ViewAsBefore}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
 		{Key: AdminViewAsApproval, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}, Strict: StrictHigher},
-		// What a space may do with the daily text (2.3's allow switches).
+		// What a space may do with the daily text.
 		{Key: DailyOwn, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: DailyAPI, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: true, Lower: Lower{Mode: Allow}},
 		// The automatic cleanup of attachments no page refers to (Core's docs/api.md,
@@ -453,19 +500,28 @@ func baseDefinitions() []*Def {
 		{Key: PublishingSite, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: PublishingGithubPages, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		// Sharing: what a space may be open to (limits) and what a new space gets (Core's docs/api.md, "Sharing").
-		{Key: SharingMaxOpen, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingOrganization, Choices: []string{SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
-		{Key: SharingMaxEdit, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingOrganization, Choices: []string{SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: SharingMaxOpen, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingAnyone, Choices: []string{SharingAnyone, SharingSignedIn, SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: SharingMaxEdit, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: SharingSignedIn, Choices: []string{SharingSignedIn, SharingOrganization, SharingMembers}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
 		{Key: SharingSpaceDefault, Kind: Choice, Layers: []Layer{Site, Tenant, Space}, Default: SharingMembers, Choices: []string{SharingOrganizationEdit, SharingOrganizationRead, SharingMembers}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
+		{Key: SharingNewPeoplePerHour, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(50), Min: 1, Max: 1000, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: SharingPeoplePerPage, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(100), Min: 1, Max: 1000, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: PeopleShowEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: PeopleHomeSearch, Kind: Choice, Layers: []Layer{Site}, Default: PeopleKnown, Choices: []string{PeopleAll, PeopleKnown}, Lower: Lower{Mode: Allow}, Strict: StrictOrder,
+			ServerWide: "the personal home is the site’s own"},
+		// Which types may be attached (docs/api.md, "Which types may be
+		// attached"): ["*"], or extensions, among which "@shown" stands for
+		// what a page can show. Only what is added is judged.
+		{Key: AttachmentsTypes, Kind: List, Layers: []Layer{Site, Tenant}, Default: []string{filetypes.AtShown}, Lower: Lower{Mode: Allow}, Check: checkTypes, Strict: StrictSubset, Expand: filetypes.Expand},
 		{Key: AttachmentsAutoCleanup, Kind: Bool, Layers: []Layer{Site, Tenant, Space}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: AttachmentsAutoCleanupDays, Kind: Limit, Layers: []Layer{Site, Tenant, Space}, Default: int64(30), Min: 7, Max: 365, Lower: Lower{Mode: Allow}},
 		// The default of the daily text: the shape of /api/admin/daily's default;
 		// the tenant's comes between the space's and the site's. Validated by
 		// the daily text's code (see Service.Bind, Check).
 		{Key: DailyDefault, Kind: Doc, Layers: []Layer{Site, Tenant}, Default: nil, Lower: Lower{Mode: Allow}},
-		// The size of one file (3.5). The default and the site's lower rule are the
-		// site's --max-upload, which the server sets (SetFileCeiling).
+		// The size of one file. The server's --max-upload is the default
+		// (SetDefault); a layer below may only be lower until the site says else.
 		{Key: FilesMaxBytes, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(10 << 20), Min: 1, Max: 256 << 20,
-			Lower: Lower{Mode: Restrict, Max: i64(10 << 20)}, Strict: StrictLower},
+			Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		// Attachments are separate by default. The space layer is the owner's
 		// request when the space is made, read by AssetsRule, not a stored
 		// setting. A site administrator may also lock the value for one tenant.
@@ -516,10 +572,13 @@ func baseDefinitions() []*Def {
 		{Key: FeatureMCP, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}, Outward: true},
 		{Key: FeatureSCIM, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: FeatureFeedback, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
+		{Key: FeatureOffline, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeedbackPublicURL, Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS,
 			ServerWide: "the project's discussion site is the server's"},
 		{Key: ModerationRespondHours, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(72), Min: 1, Max: 720, Lower: Lower{Mode: Allow}},
 		{Key: ModerationKeepDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(180), Min: 30, Max: 3650, Lower: Lower{Mode: Allow}},
+		{Key: ModerationFilter, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "refuse", Choices: []string{"off", "flag", "refuse"}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
+		{Key: ModerationWords, Kind: Doc, Layers: []Layer{Site, Tenant}, Default: Words{}.doc(), Lower: Lower{Mode: Allow}, OwnRoute: "/api/admin/moderation/words"},
 		{Key: WelcomeSpace, Kind: Text, Layers: []Layer{Site, Tenant}, Default: "", Lower: Lower{Mode: Allow}},
 		{Key: FeatureTenancy, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
 			ServerWide: "whether tenants besides the default one exist is the server's"},
@@ -552,8 +611,8 @@ func baseDefinitions() []*Def {
 		// allowed, restricted or locked, never tightened. It shapes the page; the
 		// site's ssoOnly is enforced whatever a tenant chooses.
 		{Key: SigninMode, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "dual", Choices: []string{"dual", "sso_first", "sso_redirect", "local_only"}, Lower: Lower{Mode: Allow}},
-		// An organisation may require its own single sign-on of its people
-		// (3.6 d4); it never lifts the site's.
+		// An organisation may require its own single sign-on of its people; it
+		// never lifts the site's.
 		{Key: SigninSSOOnly, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Tighten}, Strict: StrictHigher},
 		// Sign-in by a mailed code: off is stricter. An organisation may turn it
 		// off for its own page, never on where the site has it off.
@@ -565,13 +624,22 @@ func baseDefinitions() []*Def {
 		{Key: SigninLockoutEnabled, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictHigher},
 		{Key: SigninLockoutMinutes, Kind: Limit, Layers: []Layer{Site}, Default: int64(15), Min: 1, Max: 10080, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictHigher},
 		{Key: SigninLockoutScope, Kind: Choice, Layers: []Layer{Site}, Default: "ip_account", Choices: []string{"ip_account", "ip", "account"}, Lower: Lower{Mode: Allow}, ServerWide: signinWhy},
-		{Key: SigninPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(10), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
+		{Key: SigninPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(60), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
 		{Key: SigninMaxFailures, Kind: Limit, Layers: []Layer{Site}, Default: int64(10), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
+		// Many people may share one address, so it has room for more of them than one name has.
+		{Key: SigninMaxAddressFailures, Kind: Limit, Layers: []Layer{Site}, Default: int64(50), Min: 1, Max: 100000, Lower: Lower{Mode: Allow}, ServerWide: signinWhy, Strict: StrictLower},
 		{Key: SigninWindowMinutes, Kind: Limit, Layers: []Layer{Site}, Default: int64(15), Min: 1, Max: 10080, Lower: Lower{Mode: Allow}, ServerWide: signinWhy},
 		// The server's flags are the defaults (SetDefault). An organisation may
 		// shorten the lifetimes of its own people, never lengthen them.
 		{Key: SessionsIdleDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(30), Min: 1, Max: 365, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: SessionsMaxDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(90), Min: 1, Max: 3650, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: AppsAccess, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "allow", Choices: []string{"allow", AppsRefuse}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
+		{Key: AppsPlatforms, Kind: List, Layers: []Layer{Site, Tenant}, Default: []string{"*"}, Lower: Lower{Mode: Allow}, Check: checkPlatforms, Strict: StrictSubset},
+		{Key: AppsIdleDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(90), Min: 1, Max: 90, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: AppsMaxDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: nil, Min: 1, Max: 3650, Nullable: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: AppsMinVersion + "desktop", Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkAppVersion, ServerWide: appVersionWhy},
+		{Key: AppsMinVersion + "ios", Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkAppVersion, ServerWide: appVersionWhy},
+		{Key: AppsMinVersion + "android", Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkAppVersion, ServerWide: appVersionWhy},
 		{Key: CaptchaProvider, Kind: Choice, Layers: []Layer{Site}, Default: "image", Choices: []string{"image", "turnstile", "recaptcha", "hcaptcha"}, Lower: Lower{Mode: Allow}, ServerWide: signinWhy},
 		// Validated and made whole by internal/auth (see its BindSettings).
 		// A tenant holds the forms the request is scoped to a tenant for (login,
@@ -619,7 +687,7 @@ func baseDefinitions() []*Def {
 		{Key: MailUseSite, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: DailyUseSiteAPIs, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: ConnectionsUseSiteApps, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
-		{Key: StoragePartialUnsupported, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "allow", Choices: []string{"allow", "refuse"}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
+		{Key: StoragePartialUnsupported, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "refuse", Choices: []string{"allow", "refuse"}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
 
 		// The outgoing calls made for tenants' configuration (reserved).
 		{Key: OutboundPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(600), Min: 1, Max: 1 << 30, Lower: Lower{Mode: Allow},
@@ -627,7 +695,7 @@ func baseDefinitions() []*Def {
 		{Key: OutboundTenantPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(120), Min: 1, Max: 1 << 30, Lower: Lower{Mode: Allow},
 			ServerWide: "it is each tenant's share of the server's outbound cap"},
 
-		// The features of 3.1: site-wide on, off for one tenant by a rule.
+		// The features: site-wide on, off for one tenant by a rule.
 		{Key: FeatureOwnSSO, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeatureDomains, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeatureIdPAdmins, Kind: Bool, Layers: []Layer{Site}, ForTenant: true, Default: false, Lower: Lower{Mode: Allow}},
@@ -644,7 +712,9 @@ func baseDefinitions() []*Def {
 
 		// Where new spaces may sync; restrict is the modes allowed.
 		{Key: StorageMode, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "server", Choices: []string{"server", "own", "tenant", "site"}, Lower: Lower{Mode: Allow}},
-		{Key: StorageTargetCreatesPerHour, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(20), Min: 0, Max: 100000, Lower: Lower{Mode: Allow}},
+		{Key: StorageMoveCooldownHours, Kind: Limit, Layers: []Layer{Site}, Default: int64(24), Min: 0, Max: 720, Lower: Lower{Mode: Allow},
+			ServerWide: "how often spaces move is for the site's administrators, who bear what a move costs the platform"},
+		{Key: StorageTargetCreatesPerHour, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(100), Min: 0, Max: 100000, Lower: Lower{Mode: Allow}},
 		{Key: StoragePinnedBytes, Kind: Limit, Layers: []Layer{Site}, ForTenant: true, Default: int64(0), Min: 0, Max: 1 << 50, Lower: Lower{Mode: Allow}},
 
 		// The tenant's totals: the site's, for each tenant by a rule (manual,
@@ -727,6 +797,48 @@ func checkLegalVersion(v any) (any, error) {
 		}
 	}
 	return s, nil
+}
+
+// AppsRefuse is the value of AppsAccess that lets no app in, and AppPlatforms the platforms there are apps for.
+const AppsRefuse = "refuse"
+
+var AppPlatforms = []string{"desktop", "ios", "android"}
+
+func checkPlatforms(v any) (any, error) {
+	in := v.([]string)
+	if slices.Contains(in, "*") {
+		return []string{"*"}, nil
+	}
+	out := []string{}
+	for _, p := range in {
+		if !slices.Contains(AppPlatforms, p) {
+			return nil, bad("%q is not a platform (desktop, ios or android)", p)
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+const appVersionWhy = "the oldest app the server still understands is the same for all its organizations"
+
+// checkAppVersion is a version an app can say it has, or "".
+func checkAppVersion(v any) (any, error) {
+	s := strings.TrimSpace(v.(string))
+	if _, ok := clientinfo.ParseVersion(s); s != "" && !ok {
+		return nil, bad("%q is not a version such as 1.2.0", s)
+	}
+	return s, nil
+}
+
+// checkTypes is the list of attachments.types.
+func checkTypes(v any) (any, error) {
+	out, err := filetypes.Normalize(v.([]string))
+	if err != nil {
+		return nil, bad("%s: %v", AttachmentsTypes, err)
+	}
+	return out, nil
 }
 
 // checkSocial is a list of provider slugs, or ["*"] (every provider): "*"

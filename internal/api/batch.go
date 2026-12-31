@@ -63,7 +63,7 @@ func (s *server) findPeople(c *call) {
 		}
 		sc = store.InTenant(g.TenantID)
 	}
-	s.searchPeople(c, sc)
+	s.searchPeople(c, sc, c.r.URL.Query().Get("group") == "" && c.tenant() == store.DefaultTenantID)
 }
 
 // findSpacePeople is the search of a space's dialog of members: the people of
@@ -80,10 +80,12 @@ func (s *server) findSpacePeople(c *call) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such space.")
 		return
 	}
-	s.searchPeople(c, store.InTenant(tenant))
+	s.searchPeople(c, store.InTenant(tenant), tenant == store.DefaultTenantID && !c.sp.Info.ViaAdmin)
 }
 
-func (s *server) searchPeople(c *call, sc store.Scope) {
+// searchPeople searches the scope; home: a person searches the personal home, as a
+// person (searchHome).
+func (s *server) searchPeople(c *call, sc store.Scope, home bool) {
 	q := strings.TrimSpace(c.r.URL.Query().Get("q"))
 	if n := utf8.RuneCountInString(q); n < 2 || n > 80 {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Q is 2 to 80 characters.")
@@ -102,7 +104,13 @@ func (s *server) searchPeople(c *call, sc store.Scope) {
 		writeError(c.w, http.StatusTooManyRequests, "rate_limited", "Searching too often; wait a moment.")
 		return
 	}
-	l, err := store.SearchPeople(c.r.Context(), s.opt.Store.Q(), sc, q, limit)
+	var l []store.PersonRef
+	var err error
+	if home {
+		l, err = s.searchHome(c, q, limit)
+	} else {
+		l, err = store.SearchPeople(c.r.Context(), s.opt.Store.Q(), sc, store.PeopleSearch{}, q, limit)
+	}
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -139,6 +147,7 @@ type batchRowResp struct {
 	Username string `json:"username,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Detail   string `json:"detail,omitempty"`
+	Code     string `json:"code,omitempty"`
 	// Mail and Token are for invitations of a tenant batch: how the invitation
 	// went ("sent", "none", "limited") and the token to hand over when it did
 	// not go by mail (shown once, in this answer only).
@@ -176,7 +185,7 @@ func batchDetail(base map[string]any, rows []batchRowResp) map[string]any {
 func fromSpaceResults(l []spaces.BatchResult) []batchRowResp {
 	out := make([]batchRowResp, len(l))
 	for i, r := range l {
-		out[i] = batchRowResp{Row: r.Row, User: r.Key, Role: r.Role, Status: r.Status, UserID: r.UserID, Username: r.Username, Name: r.Name}
+		out[i] = batchRowResp{Row: r.Row, User: r.Key, Role: r.Role, Status: r.Status, UserID: r.UserID, Username: r.Username, Name: r.Name, Detail: r.Detail, Code: r.Code}
 	}
 	return out
 }
@@ -227,27 +236,24 @@ func (s *server) addMembersBatch(c *call) {
 	rows := make([]spaces.BatchRow, len(req.Rows))
 	for i, r := range req.Rows {
 		rows[i] = spaces.BatchRow{Key: r.User, Role: r.Role}
+		if email, key, ok := s.auth.Address(c.r.Context(), r.User); ok {
+			rows[i].Address = spaces.Address{Email: email, Key: key}
+		}
 	}
-	res, err := s.spaces.AddMembersBatch(c.r.Context(), c.sp, c.user().ID, rows, req.DryRun)
+	res, invited, err := s.spaces.AddMembersBatch(c.r.Context(), c.sp, c.user().ID, rows, req.DryRun, s.budget(c, false))
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	out := fromSpaceResults(res)
 	if !req.DryRun {
-		now := s.now()
 		for _, r := range out {
-			if r.Status != spaces.BatchOK {
-				continue
-			}
-			// Told they were added, as with a single add; a failure is only logged.
-			err := store.NotifyUser(c.r.Context(), s.opt.Store.Q(), r.UserID, store.NotifyInvite, c.sp.Info.ID,
-				map[string]string{"space": c.sp.Info.Name, "role": s.roleLabel(c.r.Context(), r.Role), "by": c.user().Name}, now)
-			if err != nil {
-				s.log.Warn("could not write a notification", "error", err)
+			if (r.Status == spaces.BatchOK || r.Status == spaces.BatchInvited) && r.UserID != "" && r.UserID != c.user().ID {
+				s.tellAdded(c, r.UserID, r.Role, r.Status == spaces.BatchInvited)
 			}
 		}
 	}
+	s.afterInviting(c, invited)
 	// A dry run is audited too: it looks people up as the applied batch does.
 	tenant := ""
 	if t, err := store.SpaceTenants(c.r.Context(), s.opt.Store.Q(), []string{c.sp.Info.ID}); err == nil {
@@ -326,7 +332,9 @@ func (s *server) adminAddMembersBatch(c *call) {
 	if !mayGroup {
 		groupNames = nil
 	}
-	res, err := spaces.ResolveKeys(ctx, s.opt.Store.Q(), tenant, keys)
+	// An address finds a person of the organisation only when it is one the caller is shown for them (as
+	// GET /api/users/{id} shows them): any other is invited as a stranger's, so that no row tells whose it is.
+	res, err := spaces.ResolveShownKeys(ctx, s.opt.Store.Q(), tenant, keys, s.auth.TenantAddressRule(ctx, tenant))
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -416,10 +424,9 @@ func (s *server) adminAddMembersBatch(c *call) {
 	for j, i := range specRow {
 		if errs[j] != nil {
 			out[i].Status, out[i].Detail = spaces.BatchInvalid, errs[j].Error()
-			// An address another account holds, or that has an open invite
-			// already, has its own status.
+			// An address that has an open invite already has its own status.
 			var ae *auth.Error
-			if errors.As(errs[j], &ae) && (ae.Code == auth.CodeEmailTaken || ae.Code == auth.CodeAlreadyInvited) {
+			if errors.As(errs[j], &ae) && ae.Code == auth.CodeAlreadyInvited {
 				out[i].Status = ae.Code
 			}
 			continue
@@ -432,9 +439,7 @@ func (s *server) adminAddMembersBatch(c *call) {
 			continue
 		}
 		out[i].Mail = made[j].Mail
-		if made[j].Mail != auth.MailSent {
-			out[i].Token = made[j].Token
-		}
+		out[i].Token = made[j].Token // "" when it was mailed
 	}
 	if !req.DryRun {
 		caller := c.p.Access

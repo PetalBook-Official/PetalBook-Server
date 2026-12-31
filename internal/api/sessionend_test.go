@@ -114,7 +114,7 @@ func TestAChangedPasswordAnswersPasswordChanged(t *testing.T) {
 		one := a.setup("kazuha", pw)
 		two := a.newClient("")
 		two.do("POST", "/api/login", good("kazuha")).want(t, 200, "")
-		one.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "a brand new password"}).want(t, 204, "")
+		one.changePassword(t, pw, "a brand new password")
 		wantReason(t, two, "password_changed")
 		one.do("GET", "/api/account", nil).want(t, 200, "") // the one that changed it is still in
 	})

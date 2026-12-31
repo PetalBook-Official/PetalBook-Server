@@ -126,6 +126,9 @@ func (s *server) adminGetSettings(c *call) {
 	}
 	out := []siteSettingResp{}
 	for _, d := range s.settings.Defs() {
+		if d.OwnRoute != "" {
+			continue
+		}
 		e := eff[d.Key]
 		out = append(out, siteSettingResp{d.Key, d.Kind, d.Layers, e.Site, d.Choices, d.ForTenant, d.ServerWide, d.Strict, d.TenantDefault != nil})
 	}
@@ -344,7 +347,7 @@ func (s *server) tenantSettingsOf(ctx context.Context, tenant string, showSetBy 
 	}
 	out := []tenantSettingResp{}
 	for _, d := range s.settings.Defs() {
-		if !d.PerTenant() {
+		if !d.PerTenant() || d.OwnRoute != "" {
 			continue
 		}
 		e := eff[d.Key]
@@ -595,6 +598,19 @@ func (s *server) mySettings(c *call) {
 			out = append(out, item{Key: d.Key, Effective: e0(eff[d.Key].Value)})
 			continue
 		}
+		if d.Key == settings.PeopleHomeSearch {
+			// The field that finds people says whom it lists; in an organisation the setting means nothing.
+			if c.tenant() == store.DefaultTenantID {
+				out = append(out, item{Key: d.Key, Effective: eff[d.Key].Value})
+			}
+			continue
+		}
+		if d.Key == settings.StorageRemotesScope || d.Key == settings.StorageMoveCooldownHours {
+			// The site's alone, told so that the web app can word a move: whether a repository of one's
+			// own is asked for, and how long a moved space waits.
+			out = append(out, item{Key: d.Key, Effective: eff[d.Key].Value})
+			continue
+		}
 		if !d.Has(settings.Space) && !d.Has(settings.Person) || strings.HasPrefix(d.Key, "quota.") {
 			continue // the quotas' person layer is an administrator's override, not the person's own
 		}
@@ -618,6 +634,11 @@ func (s *server) mySettings(c *call) {
 		}
 		out = append(out, it)
 	}
+	links, err := s.settings.PublicLinks(ctx, true)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -626,7 +647,9 @@ func (s *server) mySettings(c *call) {
 		Settings []item          `json:"settings"`
 		// Contact is legal.contact in effect for the organisation, "" for none.
 		Contact string `json:"contact"`
-	}{features, out, s.contactFor(ctx, tenant)}); err != nil {
+		// Links are the site's links for the app, the same for every organisation.
+		Links []settings.PublicLink `json:"links"`
+	}{features, out, s.contactFor(ctx, tenant), links}); err != nil {
 		s.fail(c.w, err)
 		return
 	}

@@ -188,7 +188,7 @@ func TestConnectingRepositoriesNeverRemovesTheLastWayIn(t *testing.T) {
 			t.Fatalf("a refused removal changed the link: %v", now)
 		}
 		// With a password, the other account may take the link: the sign-in is not the other's.
-		c.do("POST", "/api/account/password", map[string]any{"new": pw}).want(t, 204, "")
+		c.firstPassword(t, pw)
 		disconnectRepos(t, c, "github")
 		if end := ghLink(t, a, c, "repos", "other-gh"); end != "/settings" {
 			t.Fatalf("%q", end)

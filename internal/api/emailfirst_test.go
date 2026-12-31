@@ -54,7 +54,7 @@ func TestTheStepAfterTheAddressIsTheSameWhateverTheAccount(t *testing.T) {
 		verifiedUser(t, a, "tang", "tang@example.test")
 		verifiedUser(t, a, "gone", "gone@example.test")
 		f.root.do("PATCH", "/api/users/"+mustUserID(t, a, "gone"), map[string]any{"disabled": true}).want(t, 200, "")
-		a.addUser("unver", pw, "member").do("PATCH", "/api/account", map[string]any{"email": "unver@example.test"}).want(t, 200, "")
+		a.addUser("unver", pw, "member").unproved("unver@example.test")
 		addrs := []string{"tang@example.test", "gone@example.test", "unver@example.test", "nobody@example.test"}
 		same := func(name string, call func(i int, addr string) result) {
 			t.Helper()

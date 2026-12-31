@@ -197,9 +197,7 @@ func TestDraftSearchFollowsAccess(t *testing.T) {
 		tm := newTeam(t, a)
 		away := tm.owner.do("POST", "/api/spaces", map[string]any{"name": "Away"}).want(t, 201, "").body["id"].(string)
 		members := "/api/spaces/" + away + "/members"
-		give := func() {
-			tm.owner.do("POST", members, map[string]any{"username": "edith", "role": "editor"}).want(t, 201, "")
-		}
+		give := func() { tm.owner.adds(t, away, "edith", "editor") }
 		take := func() { tm.owner.do("DELETE", members+"/"+tm.editorID, nil).want(t, 204, "") }
 		give()
 		kept, _ := filePages(t, tm.editor, tm.sid)

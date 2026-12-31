@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -110,7 +111,7 @@ type Settings struct {
 	Control func(network, address string, c syscall.RawConn) error
 }
 
-// Message is one mail: plain text and a simple HTML part. FromName, when set,
+// Message is one mail: plain text and an HTML part (layout.go). FromName, when set,
 // replaces the sender's display name for this message (a tenant's name on the
 // site's mailer).
 type Message struct {
@@ -141,6 +142,12 @@ type Stats struct {
 	Waiting        int
 	SentLastHour   int
 	FailedLastHour int
+	// Of the site's own sender alone: Running are the deliveries under way,
+	// SiteWaiting what waits, Later those of them that rest before their next
+	// try. Ready is since when the one that has been due for longest is due
+	// (zero: none is).
+	Running, SiteWaiting, Later int
+	Ready                       time.Time
 }
 
 // Options are for tests: nothing here reaches the settings people can make.
@@ -236,8 +243,10 @@ type Service struct {
 	busy    map[busyKey]bool // tenant routes with a delivery under way in a lane
 	tstatus map[string]Status
 	status  Status
-	sent    []time.Time // times of the last hour's deliveries, oldest first
-	failed  []time.Time
+	// delivering counts the deliveries under way by the site's sender.
+	delivering int
+	sent       []time.Time // times of the last hour's deliveries, oldest first
+	failed     []time.Time
 }
 
 // New makes a service with mail off.
@@ -525,9 +534,23 @@ func (s *Service) Waiting() int {
 func (s *Service) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cut := s.opt.Now().Add(-time.Hour)
+	now := s.opt.Now()
+	cut := now.Add(-time.Hour)
 	s.sent, s.failed = trim(s.sent, cut), trim(s.failed, cut)
-	return Stats{Waiting: len(s.queue), SentLastHour: len(s.sent), FailedLastHour: len(s.failed)}
+	out := Stats{Waiting: len(s.queue), SentLastHour: len(s.sent), FailedLastHour: len(s.failed), Running: s.delivering}
+	for _, q := range s.queue {
+		if q.route != "" {
+			continue // an organisation's own server may be slow without the site's being so
+		}
+		out.SiteWaiting++
+		switch {
+		case q.next.After(now):
+			out.Later++
+		case out.Ready.IsZero() || q.next.Before(out.Ready):
+			out.Ready = q.next
+		}
+	}
+	return out
 }
 
 // LastStatus is the result of the last delivery or test.
@@ -604,6 +627,9 @@ func (s *Service) loop(ctx context.Context, l *lane) {
 				s.deliver(ctx, q)
 				s.mu.Lock()
 				delete(s.busy, busyKey{l, q.route})
+				if l.site {
+					s.delivering--
+				}
 				s.mu.Unlock()
 				<-l.slots
 				l.poke() // it may be waiting for its next attempt now
@@ -661,6 +687,8 @@ func (s *Service) pickLocked(l *lane) (*queued, time.Duration, []string) {
 			s.count(q, -1)
 			if !l.site {
 				s.busy[busyKey{l, q.route}] = true
+			} else {
+				s.delivering++
 			}
 			return q, 0, ids
 		}
@@ -1052,7 +1080,26 @@ func (s *Service) build(c Settings, to string, m Message) ([]byte, error) {
 		b.WriteString("\r\n")
 	}
 	part("text/plain", m.Text)
-	part("text/html", m.HTML)
+	// A message that names the logo carries it beside its HTML (multipart/related); one that does not, such as a
+	// notice kept in the outbox from before, has the two parts alone.
+	if strings.Contains(m.HTML, logoRef) {
+		// It must not begin with the outer boundary (RFC 2046 5.1.1).
+		related := "rel" + boundary
+		b.WriteString("--" + boundary + "\r\nContent-Type: multipart/related; type=\"text/html\"; boundary=" + related + "\r\n\r\n")
+		outer := boundary
+		boundary = related
+		part("text/html", m.HTML)
+		b.WriteString("--" + related + "\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <" + logoID + ">\r\nContent-Disposition: inline; filename=\"petalbook.png\"\r\n\r\n")
+		for enc := base64.StdEncoding.EncodeToString(logoPNG); enc != ""; {
+			n := min(len(enc), 76)
+			b.WriteString(enc[:n] + "\r\n")
+			enc = enc[n:]
+		}
+		b.WriteString("--" + related + "--\r\n")
+		boundary = outer
+	} else {
+		part("text/html", m.HTML)
+	}
 	b.WriteString("--" + boundary + "--\r\n")
 	return []byte(b.String()), nil
 }

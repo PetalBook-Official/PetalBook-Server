@@ -253,11 +253,13 @@ func TestCookieNameFollowsThePublicURL(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{public: "http://localhost:8080"}, func(t *testing.T, a *acc) {
 		c := a.setup("kazuha", pw)
-		if _, ok := c.cookies["petalbook_session"]; !ok || len(c.cookies) != 1 {
-			t.Fatalf("%v", c.cookies)
-		}
-		if c.cookies["petalbook_session"].Secure {
-			t.Fatal("a Secure cookie over plain http would never be sent back")
+		// The session, and the mark that the browser was used (auth/newdevice.go).
+		for _, name := range []string{"petalbook_session", "petalbook_known"} {
+			if ck, ok := c.cookies[name]; !ok || len(c.cookies) != 2 {
+				t.Fatalf("%s: %v", name, c.cookies)
+			} else if ck.Secure {
+				t.Fatalf("%s: a Secure cookie over plain http would never be sent back", name)
+			}
 		}
 	})
 }
@@ -302,7 +304,8 @@ func TestLogoutEndsTheSession(t *testing.T) {
 			copyOf.cookies[k] = v
 		}
 		c.do("POST", "/api/logout", nil).want(t, 204, "")
-		if len(c.cookies) != 0 {
+		// What is left says only that the browser was used (auth/newdevice.go).
+		if delete(c.cookies, knownCookie); len(c.cookies) != 0 {
 			t.Fatal("the cookie was not cleared")
 		}
 		// The token itself is dead, not just forgotten by this browser.
@@ -347,10 +350,7 @@ func TestPasswordChangeEndsOtherSessions(t *testing.T) {
 		two.do("POST", "/api/login", map[string]any{"identifier": "kazuha", "password": pw}).want(t, 200, "")
 		two.do("GET", "/api/account", nil).want(t, 200, "")
 
-		one.do("POST", "/api/account/password", map[string]any{"current": "not it at all", "new": "a brand new password"}).want(t, 403, "forbidden")
-		one.do("POST", "/api/account/password", map[string]any{"new": "a brand new password"}).want(t, 400, "invalid")
-		one.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "short"}).want(t, 400, "invalid")
-		one.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "a brand new password"}).want(t, 204, "")
+		one.changePassword(t, pw, "a brand new password")
 
 		one.do("GET", "/api/account", nil).want(t, 200, "") // the one that asked stays signed in
 		two.do("GET", "/api/account", nil).want(t, 401, "unauthenticated")
@@ -368,8 +368,10 @@ func TestAccountProfile(t *testing.T) {
 		if r.body["hasPassword"] != true || len(c.do("GET", "/api/account/links", nil).want(t, 200, "").body["links"].([]any)) != 0 {
 			t.Fatal(r.raw)
 		}
+		enableMail(t, c, fakeMail(t))
 		r = c.do("PATCH", "/api/account", map[string]any{"name": "Kazuha Z", "email": "k@example.test"}).want(t, 200, "")
-		if r.user()["name"] != "Kazuha Z" || r.user()["email"] != "k@example.test" {
+		// The address is pending until its link is followed.
+		if r.user()["name"] != "Kazuha Z" || r.user()["email"] != "" || r.body["emailPending"] != "k@example.test" {
 			t.Fatal(r.raw)
 		}
 		// The change is visible at once (the user cache was dropped).
@@ -619,9 +621,8 @@ func TestIdentityUnlinkRefusedWhenItIsTheOnlyWayIn(t *testing.T) {
 		pwc := a.newClient("")
 		pwc.do("POST", "/api/login", map[string]any{"identifier": "pw", "password": pw}).want(t, 200, "")
 		pwc.do("DELETE", path, nil).want(t, 404, "not_found")
-		// With a password set (no current needed: there is none) it can go.
-		c.do("POST", "/api/account/password", map[string]any{"current": "x", "new": "a first password"}).want(t, 400, "invalid")
-		c.do("POST", "/api/account/password", map[string]any{"new": "a first password"}).want(t, 204, "")
+		// With a password set it can go.
+		c.firstPassword(t, "a first password")
 		c.do("DELETE", path, nil).want(t, 204, "")
 		if r := c.do("GET", "/api/account/links", nil).want(t, 200, ""); len(r.body["links"].([]any)) != 0 || c.do("GET", "/api/account", nil).want(t, 200, "").body["hasPassword"] != true {
 			t.Fatal(r.raw)

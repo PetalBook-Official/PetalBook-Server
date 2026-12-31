@@ -205,7 +205,8 @@ func SpaceTenantAny(ctx context.Context, q Q, spaceID string) (string, error) {
 // SiteTargetHolds is how many spaces a target of the site is still needed by: the
 // spaces that follow it (live), and the ones that have repositories there that the
 // server keeps record of (in the recycle bin, or repositories a move left there,
-// done or failed, or a purge did and that are to be deleted). A target held by any is never deleted.
+// done or failed, or a purge did and that are to be deleted), or that a move
+// which waits has made. A target held by any is never deleted.
 func SiteTargetHolds(ctx context.Context, q Q, targetID string) (int, error) {
 	var n int
 	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM (
@@ -430,7 +431,8 @@ func (s *Store) SetSiteSpaceSize(ctx context.Context, spaceID string, bytes int6
 		if err := stampMeasured(ctx, q, spaceID, at); err != nil {
 			return err
 		}
-		res, err := q.Exec(ctx, `UPDATE spaces SET usage_bytes = ? WHERE id = ? AND usage_bytes <> ?`, bytes, spaceID, bytes)
+		// Attachments on the server's disk are not in what the provider reports.
+		res, err := q.Exec(ctx, `UPDATE spaces SET usage_bytes = ? + disk_bytes WHERE id = ? AND usage_bytes <> ? + disk_bytes`, bytes, spaceID, bytes)
 		if err != nil {
 			return err
 		}
@@ -466,4 +468,13 @@ func QueueSizeNow(ctx context.Context, q Q, spaceID string) error {
 	}
 	_, err := q.Exec(ctx, `UPDATE space_measure SET size_at = NULL WHERE space_id = ?`, spaceID)
 	return err
+}
+
+// TargetMoveHolds is how many spaces have a repository made at the target that
+// no space follows yet, as a move that waits has: deleting the target would
+// drop its record. One left behind is listed as such and no longer counts.
+func TargetMoveHolds(ctx context.Context, q Q, targetID string) (int, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM storage_target_repos WHERE target_id = ? AND state = ? AND role = ?`, targetID, TargetRepoMade, RoleContent).Scan(&n)
+	return n, err
 }

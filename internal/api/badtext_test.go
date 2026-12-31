@@ -87,7 +87,7 @@ func TestAQueryThatIsNoTextIsRefused(t *testing.T) {
 		for _, b := range badTexts {
 			for _, path := range []string{
 				"/api/users?q=", "/api/people?q=", "/api/groups?q=", "/api/search?q=", "/api/spaces/" + sid + "/search?q=",
-				"/api/admin/spaces?q=", "/api/admin/spaces?owner=", "/api/admin/groups?q=", "/api/admin/tenants?q=", "/api/admin/tokens?user=", "/api/admin/grants?user=",
+				"/api/admin/spaces?q=", "/api/admin/spaces?owner=", "/api/admin/groups?q=", "/api/admin/tenants?q=", "/api/admin/tokens?user=", "/api/admin/grants?user=", "/api/admin/offline-copies?user=", "/api/admin/offline-copies?space=",
 				"/api/admin/audit?user=", "/api/admin/audit?kind=", "/api/admin/usage?tenant=", "/api/admin/publishing/traffic?q=", "/api/drop?cursor=",
 				"/api/admin/jobs?kind=", "/api/admin/recycle?q=", "/api/settings?space=", "/api/auth/providers?tenant=",
 			} {
@@ -139,6 +139,7 @@ func TestACursorThatHoldsNoTextIsRefused(t *testing.T) {
 		}
 		for path, cursors := range map[string][]string{
 			"/api/admin/tokens":                  {"1:a\x00b", "1:a\xff"},
+			"/api/admin/offline-copies":          {"[]", "[\"a\"]", "a"},
 			"/api/admin/grants":                  {"1:a\x00b", "1:a\xff"},
 			"/api/admin/groups/" + g + "/spaces": {"a", "a\x00b\x00c", "a\xff\x00b", "a\x00\xff"},
 		} {

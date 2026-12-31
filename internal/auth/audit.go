@@ -268,10 +268,12 @@ func (s *Service) PurgeAudit(ctx context.Context, p store.AuditPurge, step func(
 	return store.PurgeAudit(ctx, s.st.Q(), p, step)
 }
 
-func (s *Service) trimAudit(ctx context.Context) {
-	if _, err := store.TrimAudit(ctx, s.st.Q(), s.now(), s.AuditRetention(ctx)); err != nil {
+func (s *Service) trimAudit(ctx context.Context) error {
+	_, err := store.TrimAudit(ctx, s.st.Q(), s.now(), s.AuditRetention(ctx))
+	if err != nil {
 		s.log.Warn("could not trim the audit log", "error", err)
 	}
+	return err
 }
 
 // AuditEntry is a row as the API shows it.

@@ -35,7 +35,7 @@ func each(t *testing.T, fn func(t *testing.T, h *harness)) {
 // space makes a space with a connection remote that names the user, as the manager would.
 func (h *harness) space(id, provider, userID string, members map[string]string) {
 	h.t.Helper()
-	if err := store.InsertSpace(ctx, h.st.Q(), store.DefaultTenantID, id, id, "", "", h.now); err != nil {
+	if err := store.InsertSpace(ctx, h.st.Q(), store.DefaultTenantID, id, id, "", "", store.AttachmentsGit, h.now); err != nil {
 		h.t.Fatal(err)
 	}
 	for u, role := range members {

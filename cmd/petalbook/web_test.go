@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -52,5 +53,29 @@ func TestWebStatus(t *testing.T) {
 	}
 	if got := webStatus(fstest.MapFS{"placeholder.txt": {}}, func() error { t.Error("verified without a web app"); return nil }); got != "not built in" {
 		t.Errorf("the placeholder: %q", got)
+	}
+}
+
+// The page of a link has the headers of a shared page, through everything the server puts before the web app.
+func TestThePageOfALinkIsNotKeptAndSendsNoReferrer(t *testing.T) {
+	srv := start(t, serveConfig{data: tempDir(t), web: fstest.MapFS{"index.html": {Data: []byte("<div id=\"root\">")}, "icon.svg": {Data: []byte("<svg/>")}}})
+	for path, want := range map[string][3]string{
+		"/l/01JF6Q2R9T": {"no-store", "no-referrer", "noindex, nofollow, noarchive"},
+		"/s/01JF6Q2R9T": {"no-cache", "same-origin", ""},
+		"/":             {"no-cache", "same-origin", ""},
+		"/icon.svg":     {"no-cache", "same-origin", ""},
+	} {
+		for _, method := range []string{"GET", "HEAD"} {
+			req, _ := http.NewRequest(method, srv.base+path, nil)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			h := resp.Header
+			if got := [3]string{h.Get("Cache-Control"), h.Get("Referrer-Policy"), h.Get("X-Robots-Tag")}; resp.StatusCode != 200 || got != want {
+				t.Errorf("%s %s: %d %q, want %q", method, path, resp.StatusCode, got, want)
+			}
+		}
 	}
 }

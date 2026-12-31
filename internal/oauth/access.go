@@ -35,6 +35,8 @@ type grantEntry struct {
 type verifiedToken struct {
 	gid     string
 	write   bool // the scope claim has write
+	app     bool // of an app's sign-in: gid is the device, floor its RefreshFloor
+	floor   int64
 	expires time.Time
 }
 
@@ -59,27 +61,23 @@ func LooksLikeAccessToken(raw string) bool {
 // signature check; a revocation made through this server takes effect at once,
 // one made by another process within the cache's time to live.
 func (s *Service) Authenticate(ctx context.Context, raw, ip string) (*auth.Principal, error) {
-	if blocked, wait := s.failLimit.Blocked(ip); blocked {
-		return nil, &tokens.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "Too many failed tokens from this address; wait before trying again.",
-			RetryAfter: time.Duration(wait) * time.Second}
-	}
 	now := s.now()
 	v, bad := s.verify(raw, now)
+	if bad == nil && v.app {
+		return nil, refuse(http.StatusForbidden, "token_scope", "The sign-in of an app cannot be used on /mcp.")
+	}
 	if bad != nil {
-		s.failLimit.Fail(ip)
-		return nil, bad
+		return nil, s.refusedToken(ip, bad)
 	}
 	e, err := s.lookupGrant(ctx, v.gid, now)
 	if err != nil {
 		return nil, err
 	}
 	if e == nil {
-		s.failLimit.Fail(ip)
 		return nil, refuse(http.StatusUnauthorized, "token_revoked", "This authorization was revoked.")
 	}
 	u, err := s.cfg.Users.CachedUser(ctx, e.userID)
 	if errors.Is(err, store.ErrNotFound) {
-		s.failLimit.Fail(ip)
 		return nil, refuse(http.StatusUnauthorized, "token_invalid", "This is not a token this server issued.")
 	}
 	if err != nil {
@@ -137,11 +135,20 @@ func (s *Service) verify(raw string, now time.Time) (verifiedToken, *tokens.Erro
 	if h.KeyID != s.key.kid {
 		return verifiedToken{}, invalid
 	}
-	var c accessClaims
+	var c struct {
+		accessClaims
+		Kind   string `json:"kind"`
+		Device string `json:"did"`
+		Floor  int64  `json:"sin"`
+	}
 	if err := tok.Claims(&s.key.priv.PublicKey, &c); err != nil {
 		return verifiedToken{}, invalid
 	}
-	if c.Issuer != s.issuer || !c.Audience.Contains(s.resource) || c.Subject == "" || c.GrantID == "" || c.Expiry == nil {
+	if c.Issuer != s.issuer || c.Subject == "" || c.Expiry == nil {
+		return verifiedToken{}, invalid
+	}
+	app := c.Audience.Contains(s.issuer+AppResource) && c.Kind == auth.GrantApp && c.Device != "" && s.cfg.Apps != nil
+	if !app && (!c.Audience.Contains(s.resource) || c.GrantID == "") {
 		return verifiedToken{}, invalid
 	}
 	exp := c.Expiry.Time()
@@ -152,6 +159,9 @@ func (s *Service) verify(raw string, now time.Time) (verifiedToken, *tokens.Erro
 		return verifiedToken{}, invalid
 	}
 	v = verifiedToken{gid: c.GrantID, write: contains(strings.Fields(c.Scope), scopeWrite), expires: exp}
+	if app {
+		v = verifiedToken{gid: c.Device, app: true, floor: c.Floor, expires: exp}
+	}
 	s.gmu.Lock()
 	if len(s.verified) >= maxVerified {
 		for k, o := range s.verified {
@@ -287,4 +297,21 @@ func (s *Service) Ended(gids []string, why string) {
 		s.dropReplay(gid)
 		s.log.Info("oauth grant ended", "grant", gid, "why", why)
 	}
+}
+
+// refusedToken counts a token this server did not sign as a failure of the address
+// it came from, and is the answer: bad, or past the limit 429. The signature is
+// looked at first and costs little, so a token of ours is never turned away for
+// what others behind the same address send, and one that expired or was revoked is
+// no failure: it is what a client that slept has.
+func (s *Service) refusedToken(ip string, bad *tokens.Error) error {
+	if bad.Code == "token_expired" {
+		return bad
+	}
+	if blocked, wait := s.failLimit.Blocked(ip); blocked {
+		return &tokens.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "Too many failed tokens from this address; wait before trying again.",
+			RetryAfter: time.Duration(wait) * time.Second}
+	}
+	s.failLimit.Fail(ip)
+	return bad
 }

@@ -11,8 +11,7 @@ type AssetsInput struct {
 	// OwnStorage is true for a tenant that stores on a target of its own (its own
 	// organisation or host connection, storage.mode "tenant"). Such a tenant is
 	// not bound by the site's StorageAssets value or lock while the site's
-	// StorageAssetsOwnExempt is on. Nothing sets it before the tenant targets of
-	// 3.6 exist; the callers pass false.
+	// StorageAssetsOwnExempt is on.
 	OwnStorage bool
 }
 

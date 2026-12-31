@@ -187,6 +187,7 @@ func TestAnAttachmentOfAPushThatDidNotLandIsNotTakenAsThere(t *testing.T) {
 				reads.Store(0)
 				alpha.Store("")
 				e := pagesSetup(t, a, true)
+				keptInItsFiles(t, a, e.sid)
 				e.enable(t, e.target(nil))
 				id := mkPage(t, e.owner, e.sid, "Alpha", "x", nil)
 				alpha.Store(id)
@@ -372,7 +373,12 @@ func TestABucketThatHangsDoesNotHoldAPush(t *testing.T) {
 	var hang atomic.Bool
 	release := make(chan struct{})
 	o := bucketOpts()
-	p := pagesOpts(func(o *api.Options) { o.PagesFetchBudget = 200 * time.Millisecond })
+	p := pagesOpts(func(o *api.Options) {
+		o.PagesFetchBudget = 200 * time.Millisecond
+		// Each try waits for its budget. The next must not be due before the state of the last is stored (a few
+		// milliseconds, more on a busy database): the pushes would never rest, and WaitPublic never return.
+		o.PagesBackoff = func(int) time.Duration { return time.Second }
+	})
 	o.github, o.api = true, p.api
 	eachAccounts(t, o, func(t *testing.T, a *acc) {
 		hang.Store(false)

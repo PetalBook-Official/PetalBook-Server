@@ -46,7 +46,7 @@ func TestEachHighRiskActionMailsTheOldPrimaryOneNotice(t *testing.T) {
 			}
 		}
 		// The password: one notice, which also says the other sessions ended.
-		tang.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "another long password"}).want(t, 204, "")
+		tang.changePassword(t, pw, "another long password")
 		want(1, "password")
 		if !strings.Contains(notices(srv)[0].Text, "other sessions were ended") {
 			t.Fatalf("%s", notices(srv)[0].Text)
@@ -128,7 +128,7 @@ func TestANoticeThatCannotBeSentNeverFailsTheAction(t *testing.T) {
 		verified(t, srv, tang, "tang@example.test")
 		srv.SetFailData("554 refused")
 		tang.do("POST", "/api/account/tokens", tokBody(tang, "t")).want(t, 201, "")
-		tang.do("POST", "/api/account/password", map[string]any{"current": pw, "new": "another long password"}).want(t, 204, "")
+		tang.changePassword(t, pw, "another long password")
 		// Mail off.
 		root.do("PUT", "/api/admin/mail", map[string]any{"enabled": false}).want(t, 200, "")
 		tang.do("POST", "/api/account/tokens", tokBody(tang, "t2")).want(t, 201, "")

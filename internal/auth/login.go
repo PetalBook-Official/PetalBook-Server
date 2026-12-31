@@ -33,14 +33,53 @@ func (s *Service) AllowPublic(ctx context.Context, ip string) error { return s.a
 // looked at; the caller gives it back with refundIP when the attempt turns out
 // well. The address's failure cap is judged here.
 func (s *Service) gateIP(st *secState, ip string) error {
-	wait, ok, first := s.failIP.Reserve("ip:"+ip, st.Limits.MaxFailures, st.window)
+	wait, ok, first := s.failIP.Reserve("ip:"+ip, st.Limits.MaxAddressFailures, st.window)
 	if ok {
 		return nil
 	}
 	if first {
 		s.Audit(AuditEvent{Kind: "rate_limited", IP: ip, Detail: map[string]any{"limit": "ip"}})
 	}
-	return retryAfter(wait)
+	return retryAfter(s.waitFor(s.failIP, "ip:"+ip, st.Limits.MaxAddressFailures, st.window, wait))
+}
+
+// try notes a password being tried for a key; the caller calls what it returns when it is over.
+func (s *Service) try(key string) func() {
+	s.trying.Lock()
+	defer s.trying.Unlock()
+	if s.trying.n == nil {
+		s.trying.n = map[string]int{}
+	}
+	s.trying.n[key]++
+	return func() {
+		s.trying.Lock()
+		defer s.trying.Unlock()
+		if s.trying.n[key]--; s.trying.n[key] <= 0 {
+			delete(s.trying.n, key)
+		}
+	}
+}
+
+// waitFor is how long a refused key waits: a moment when it is only the passwords being tried now that fill its cap,
+// as most of them may be right, else what the table says.
+func (s *Service) waitFor(table *ratelimit.Lockout, key string, max int, window, wait time.Duration) time.Duration {
+	s.trying.Lock()
+	now := s.trying.n[key]
+	s.trying.Unlock()
+	if _, locked := table.LockedFor(key, window); !locked && table.Count(key, window)-now < max {
+		return min(wait, 5*time.Second)
+	}
+	return wait
+}
+
+// gatePair is gateIP for one name typed at one address, whose cap is that of a
+// name and so lower: from there no more than that many passwords are tried
+// against it, whether the next is right or not. Elsewhere the name goes on.
+func (s *Service) gatePair(st *secState, pkey string) error {
+	if wait, ok, _ := s.tryPair.Reserve(pkey, st.Limits.MaxFailures, st.window); !ok {
+		return retryAfter(s.waitFor(s.tryPair, pkey, st.Limits.MaxFailures, st.window, wait))
+	}
+	return nil
 }
 
 func (s *Service) refundIP(ip string) { s.failIP.Refund("ip:" + ip) }
@@ -105,6 +144,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: map[string]any{"method": "password", "reason": "rate_limited"}}), "rate_limited")
 		return nil, err
 	}
+	defer s.try("ip:" + ip)()
 	reserved := true
 	defer func() {
 		if reserved {
@@ -142,6 +182,16 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 			}
 		}
 	}
+	if err := s.gatePair(st, pkey); err != nil {
+		s.auditThrottled(stamped(ctx, AuditEvent{Kind: "login_failed", Username: p.Identifier, IP: ip, Detail: map[string]any{"method": "password", "reason": "rate_limited"}}), "rate_limited")
+		return nil, err
+	}
+	defer s.try(pkey)()
+	defer func() {
+		if reserved {
+			s.tryPair.Refund(pkey)
+		}
+	}()
 	if len(p.Password) > MaxPasswordBytes {
 		return nil, s.wrongPassword(ctx, st, p, ukey, pkey, "bad_password", &reserved)
 	}
@@ -196,6 +246,7 @@ func (s *Service) Login(ctx context.Context, p LoginParams) (*LoginResult, error
 	s.failUser.Reset(ukey)
 	s.failTyped.Reset(ukey)
 	s.failPair.Reset(pkey)
+	s.tryPair.Reset(pkey)
 	s.refundIP(ip)
 	reserved = false
 	if rehash && !restricted {
@@ -267,7 +318,7 @@ func (s *Service) wrongPassword(ctx context.Context, st *secState, p LoginParams
 		case "ip_account":
 			lockPair = st.lock
 		case "ip":
-			if s.failIP.LockIfAtCap("ip:"+ip, st.Limits.MaxFailures, st.window, st.lock) {
+			if s.failIP.LockIfAtCap("ip:"+ip, st.Limits.MaxAddressFailures, st.window, st.lock) {
 				s.auditLock(st, p.Identifier, ip)
 			}
 		}
@@ -275,6 +326,9 @@ func (s *Service) wrongPassword(ctx context.Context, st *secState, p LoginParams
 	s.failTyped.Fail(ukey, st.Limits.MaxFailures, st.window, 0)
 	resU := s.failUser.Fail(ukey, st.Limits.MaxFailures, st.window, lockUser)
 	resP := s.failPair.Fail(pkey, st.Limits.MaxFailures, st.window, lockPair)
+	if resU.Locked || resP.Locked {
+		s.tryPair.Reset(pkey) // the lock holds from here, and for as long as it says
+	}
 	detail := map[string]any{"method": "password", "reason": reason}
 	if p.Reverify {
 		detail["method"], detail["reverify"] = "reverify", true
@@ -379,31 +433,58 @@ func (s *Service) inviteGate(ctx context.Context, token, ip string, cap *Captcha
 	if err := s.checkCaptcha(ctx, st, "", CtxInvite, "", ip, cap); err != nil {
 		return nil, nil, err
 	}
-	if err := s.gateIP(st, ip); err != nil {
-		return nil, nil, err
-	}
-	inv, err := s.findInvite(ctx, token)
-	if err == nil {
-		s.refundIP(ip)
-		// A closed tenant makes no account, by an invite either.
-		if s.RegistrationMode(ctx, inv.TenantID) == settings.RegClosed {
-			return nil, st, closedErr()
-		}
-	}
+	inv, err := s.gateInvite(ctx, st, token, ip)
 	return inv, st, err
 }
 
-// CheckInvite tells whether a token names an invite that can still be used.
-func (s *Service) CheckInvite(ctx context.Context, token, ip string, cap *CaptchaAnswer) (*store.Invite, error) {
-	inv, _, err := s.inviteGate(ctx, token, ip, cap)
-	return inv, err
+// gateInvite is the part of inviteGate after the captcha.
+func (s *Service) gateInvite(ctx context.Context, st *secState, token, ip string) (*store.Invite, error) {
+	if err := s.gateIP(st, ip); err != nil {
+		return nil, err
+	}
+	inv, err := s.findInvite(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	s.refundIP(ip)
+	// A closed tenant makes no account, by an invite either.
+	if s.RegistrationMode(ctx, inv.TenantID) == settings.RegClosed {
+		return nil, closedErr()
+	}
+	return inv, nil
 }
 
+// CheckInvite tells whether a token names an invite that can still be used, how
+// it stands with its address, and, once that is proved, whose it is.
+func (s *Service) CheckInvite(ctx context.Context, token, ip string, cap *CaptchaAnswer) (*InviteView, error) {
+	inv, _, err := s.inviteGate(ctx, token, ip, cap)
+	if err != nil {
+		return nil, err
+	}
+	v := &InviteView{Invite: *inv, Proof: s.inviteProof(ctx, inv)}
+	if v.Proof == ProofDone {
+		if v.Account, err = s.inviteHolder(ctx, inv.Email); err != nil {
+			return nil, err
+		}
+	}
+	return v, nil
+}
+
+// findInvite is the usable invite of a token: the one in its link, or the one a
+// right code gave (invitecode.go), which proves the invite's address.
 func (s *Service) findInvite(ctx context.Context, token string) (*store.Invite, error) {
-	if token == "" || len(token) > 256 {
+	if !validToken(token) {
 		return nil, errf(NotFound, "That invite is not valid.")
 	}
-	inv, err := store.FindUsableInvite(ctx, s.st.Q(), hashToken(token), s.now())
+	var inv *store.Invite
+	var err error
+	if t := s.inviteCodes.findTicket(token); t != nil {
+		if inv, err = store.FindUsableInviteByID(ctx, s.st.Q(), t.invite, s.now()); err == nil {
+			inv.Proves = true
+		}
+	} else {
+		inv, err = store.FindUsableInvite(ctx, s.st.Q(), hashToken(token), s.now())
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, errf(NotFound, "That invite is not valid.")
 	}
@@ -412,7 +493,8 @@ func (s *Service) findInvite(ctx context.Context, token string) (*store.Invite, 
 
 // AcceptInvite makes the account an invite is for, and signs it in. While
 // ssoOnly is in effect a member cannot be made with a password: the account
-// could never sign in.
+// could never sign in. An address the invite names is proved first; the account
+// then has it verified, or, where it cannot be proved, has none.
 func (s *Service) AcceptInvite(ctx context.Context, token, name, password, ip string, cap *CaptchaAnswer) (*LoginResult, error) {
 	inv, st, err := s.inviteGate(ctx, token, ip, cap)
 	if err != nil {
@@ -425,19 +507,41 @@ func (s *Service) AcceptInvite(ctx context.Context, token, name, password, ip st
 	if s.localRefused(ctx, st, inv.TenantID, inv.Role, inv.SiteAdmin) {
 		return nil, errLocalRefused()
 	}
-	// An invitation sent to an address an account holds verified is for that
-	// person: they sign in to it and accept there (AcceptInviteAs), and it is not
-	// made into a second account. Said to the holder of the link only.
-	if inv.Email != "" && !inv.ForNewAccountOnly() {
-		if row, err := store.EmailOwner(ctx, s.st.Q(), inv.Email); err == nil && !row.UserDeleted && row.Holds() {
+	email := ""
+	switch s.inviteProof(ctx, inv) {
+	case ProofCode:
+		// Before the name and the password: a bad one must not tell more either.
+		return nil, errInviteCodeRequired()
+	case ProofDone:
+		// The address of an account is that person's: they sign in to it and accept
+		// there (AcceptInviteAs), and it is not made into a second account.
+		holder, err := s.inviteHolder(ctx, inv.Email)
+		if err != nil {
+			return nil, err
+		}
+		switch holder {
+		case HolderExists:
 			return nil, coded(409, "sign_in_required", "An account already has this address: sign in to it to accept this invitation.")
-		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		case HolderDeleted:
+			return nil, coded(409, "account_in_recycle_bin", "The account with this address is in the recycle bin. A site administrator can restore it.")
+		}
+		email = inv.Email
+	}
+	if strings.TrimSpace(name) != "" {
+		chosen, err := cleanDisplayName(name)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkNames(ctx, chosenName{FieldName, chosen, inv.Name}); err != nil {
 			return nil, err
 		}
 	}
-	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Name: name, Email: inv.Email, Role: inv.Role, Password: password, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Groups: inv.Groups, Via: store.ViaInvite})
+	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Name: name, Email: email, EmailVerified: email != "", TakeUnverified: true, Role: inv.Role, Password: password, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Groups: inv.Groups, Via: store.ViaInvite})
 	if err != nil {
 		return nil, err
+	}
+	if u.EmailVerified {
+		s.auditInviteProved(*u, ip)
 	}
 	// A new account has no passkey: held when one is required of it.
 	held := s.passkeyRequiredOf(ctx, st, *u)

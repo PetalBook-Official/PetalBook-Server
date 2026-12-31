@@ -46,6 +46,9 @@ type Config struct {
 	// message, what kind of call); nil logs nothing. It never gets a token, a
 	// key, a code or a request body.
 	Logger *slog.Logger
+	// Proxy is the proxy of a request (http.ProxyFromEnvironment when nil), used
+	// when HTTP is nil, whose requests go by the environment's.
+	Proxy func(*http.Request) (*url.URL, error)
 }
 
 // Client talks to one GitHub. It is safe for concurrent use.
@@ -54,6 +57,11 @@ type Client struct {
 	http     *http.Client
 	now      func() time.Time
 	log      atomic.Pointer[slog.Logger]
+	// ownHTTP: no client was given. stream is that of blob requests (blob.go).
+	ownHTTP bool
+	// proxied: the API is reached through a proxy, by stream too.
+	proxied bool
+	stream  atomic.Pointer[http.Client]
 }
 
 // IsLoopback reports whether host is localhost or a loopback address; plain
@@ -94,13 +102,25 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	ownHTTP := cfg.HTTP == nil
 	if cfg.HTTP == nil {
 		cfg.HTTP = &http.Client{Timeout: 30 * time.Second}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	c := &Client{api: api, web: web, http: cfg.HTTP, now: cfg.Now}
+	c := &Client{api: api, web: web, http: cfg.HTTP, now: cfg.Now, ownHTTP: ownHTTP}
+	if ownHTTP {
+		if cfg.Proxy == nil {
+			cfg.Proxy = http.ProxyFromEnvironment
+		}
+		if hc := proxiedClient(api, cfg.Proxy); hc != nil {
+			c.stream.Store(hc)
+			c.proxied = true
+		} else {
+			c.stream.Store(guardedClient(api))
+		}
+	}
 	if cfg.Logger != nil {
 		c.log.Store(cfg.Logger)
 	}

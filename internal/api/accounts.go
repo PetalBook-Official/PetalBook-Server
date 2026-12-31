@@ -83,12 +83,14 @@ func toNote(n *spaces.RemoteNotice) *remoteNote {
 // is read only over, from the marks in memory (null for none).
 func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 	out := make([]spaceResp, len(in))
+	removed := srv.removedBytes(ctx, in)
 	for i, s := range in {
 		out[i] = spaceResp{ID: s.ID, Name: s.Name, Role: s.Role, Permissions: s.Perms.Names(), CanExport: srv.canExport(ctx, s), Personal: s.Personal, Sync: s.Sync, Inbox: s.Inbox, Disabled: s.Disabled,
 			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups, RoleName: s.RoleName, DirectRoleName: s.DirectRoleName,
 			Icon: localapi.SpaceIconOf(s.ID, s.Icon), Pinned: !s.PinnedAt.IsZero(), PinnedAt: pinnedAtOf(s.PinnedAt), VisitedAt: timeOrNil(s.VisitedAt),
 			ReadOnly:        readOnlyJSON(srv.spaces.ReadOnlyOf(s.ID, s.TenantID)),
-			ViaOrganization: s.ViaOrg, Added: s.Added, OpenTo: openToOf(s.OpenTo)}
+			ViaOrganization: s.ViaOrg, Added: s.Added, OpenTo: openToOf(s.OpenTo),
+			AttachmentTypes: srv.attachmentTypes(ctx, s.TenantID)}
 		if s.Cache != "" {
 			assets := s.Assets
 			if assets == "" {
@@ -97,6 +99,9 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 			st := &spaceStorageResp{Cache: s.Cache, Assets: assets, Remote: toNote(s.RemoteNotice)}
 			if s.SizeBytes != nil && s.Perms.Has(perm.Manage) {
 				st.Bytes = s.SizeBytes
+			}
+			if b, ok := removed[s.ID]; ok {
+				st.RemovedBytes = &b
 			}
 			if !s.ArchivedAt.IsZero() {
 				at := s.ArchivedAt.UTC().Format(time.RFC3339)
@@ -107,6 +112,29 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 			}
 			out[i].Storage = st
 		}
+	}
+	return out
+}
+
+// removedBytes is what the removed attachments of the spaces the person manages still take,
+// for those that have any: one query by index, and none for somebody who manages nothing.
+func (srv *server) removedBytes(ctx context.Context, in []spaces.Info) map[string]int64 {
+	if srv.single {
+		return nil
+	}
+	var ids []string
+	for _, s := range in {
+		if (s.Assets == "disk" || s.Assets == "bucket" || s.Assets == "repository") && s.Perms.Has(perm.Manage) {
+			ids = append(ids, s.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	out, err := store.RemovedBytes(ctx, srv.opt.Store.Q(), ids)
+	if err != nil {
+		srv.log.Warn("could not read what the removed attachments of spaces take", "error", err)
+		return nil
 	}
 	return out
 }
@@ -130,6 +158,9 @@ func (s *server) session(c *call) (any, error) {
 		// Restricted is present (true) while the session is a restricted one: the account was disabled by the
 		// site's administrator and the session reaches only its account data and signing out.
 		Restricted bool `json:"restricted,omitempty"`
+		// Client is signin for the unfinished sign-in of an app and app for the session of
+		// the page in one; absent for a browser's session.
+		Client string `json:"client,omitempty"`
 		// EndedReason is why the session of the request's cookie ended, for a visitor
 		// who is not signed in because of it; absent otherwise.
 		EndedReason string   `json:"endedReason,omitempty"`
@@ -161,7 +192,16 @@ func (s *server) session(c *call) (any, error) {
 		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
 		out.Restricted = c.p.Restricted
-		if g := c.p.Grant; g != nil {
+		switch {
+		case c.p.SignIn:
+			out.Client = auth.ClientSignIn
+		case c.p.Device != "":
+			out.Client = auth.ClientApp
+			for i := range su.Tenants {
+				su.Tenants[i].Host = "" // the app is at one host
+			}
+		}
+		if g := c.p.Grant; g != nil && !isApp(c.p) {
 			out.Token = &struct {
 				ID     string   `json:"id"`
 				Name   string   `json:"name"`
@@ -202,7 +242,20 @@ func (s *server) defaultLanguageOf(c *call) string {
 // startSession sends the cookie of a new session.
 func (s *server) startSession(c *call, token string) {
 	c.started = token
+	if c.signIn != nil {
+		c.signIn.startedIn(s.auth.SessionID(token))
+	}
 	http.SetCookie(c.w, s.auth.SessionCookie(c.r.Context(), token))
+	if c.signIn == nil {
+		s.markBrowser(c, s.auth.KnownCookie(c.r.Context(), c.r, s.auth.SessionID(token), true))
+	}
+}
+
+// markBrowser sends the cookie by which a later sign-in knows the browser, if there is one to send.
+func (s *server) markBrowser(c *call, ck *http.Cookie) {
+	if ck != nil {
+		http.SetCookie(c.w, ck)
+	}
 }
 
 type credentials struct {
@@ -276,11 +329,15 @@ func (s *server) logout(c *call) {
 	// A session made through a SAML provider goes on to the identity provider's
 	// logout, when it has one: the answer then says where (the request is signed).
 	idpLogout := ""
+	var known *http.Cookie
 	if ck, err := c.r.Cookie(s.auth.SessionCookieName()); err == nil {
 		idpLogout = s.auth.SAMLLogoutURL(c.r.Context(), ck.Value)
+		// Its mark is of now: what is ended from elsewhere later makes it a new browser, what was before does not.
+		known = s.auth.KnownCookie(c.r.Context(), c.r, s.auth.SessionID(ck.Value), true)
 		s.auth.Logout(c.r.Context(), ck.Value)
 	}
 	http.SetCookie(c.w, s.auth.ClearSessionCookie())
+	s.markBrowser(c, known)
 	if idpLogout != "" {
 		writeJSON(c.w, http.StatusOK, struct {
 			IdpLogout string `json:"idpLogout"`
@@ -310,7 +367,54 @@ func (s *server) checkInvite(c *call) {
 		Email   string `json:"email"`
 		// Tenant is the organisation the invitation is for (null for none): what the page says it asks of the person.
 		Tenant *tenantRefResp `json:"tenant"`
-	}{inv.Role, rfc3339(inv.Expires), inv.Name, inv.Email, s.inviteTenant(inv)})
+		// Proof says how it stands with Email, and Account whose it is once it is proved (auth/invitecode.go).
+		Proof   string  `json:"proof"`
+		Account *string `json:"account"`
+	}{inv.Role, rfc3339(inv.Expires), inv.Name, inv.Email, s.inviteTenant(&inv.Invite), inv.Proof, orNull(inv.Account)})
+}
+
+// inviteCodeBegin mails a code to the address an invitation names.
+func (s *server) inviteCodeBegin(c *call) {
+	var req struct {
+		Token string `json:"token"`
+		Lang  string `json:"lang"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if !s.tokenOnHost(c, auth.LinkInvite, req.Token) {
+		return
+	}
+	expires, err := s.auth.InviteCodeBegin(c.r.Context(), req.Token, langOf(c, req.Lang), s.auth.ClientAddr(c.r))
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusAccepted, codeSentResp{true, rfc3339(expires), 60})
+}
+
+// inviteCodeFinish checks that code, and gives the page a token of its own that stands for the invitation.
+func (s *server) inviteCodeFinish(c *call) {
+	var req struct {
+		Token string `json:"token"`
+		Code  string `json:"code"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if !s.tokenOnHost(c, auth.LinkInvite, req.Token) {
+		return
+	}
+	res, err := s.auth.InviteCodeFinish(c.r.Context(), req.Token, req.Code, s.auth.ClientAddr(c.r))
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Token   string `json:"token"`
+		Expires string `json:"expires"`
+		Account string `json:"account"`
+	}{res.Token, rfc3339(res.Expires), res.Account})
 }
 
 func (s *server) acceptInvite(c *call) {
@@ -326,6 +430,7 @@ func (s *server) acceptInvite(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	s.flagPersonNames(*res.User, "", res.User.Username)
 	s.startSession(c, res.Token)
 	user, hold, ok := s.signedIn(c, *res.User, res.Held, res.HeldBy)
 	if !ok {
@@ -460,16 +565,19 @@ func (s *server) patchAccount(c *call) {
 		return
 	}
 	u, pending, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, req.Lang, langOf(c, ""), s.auth.ClientAddr(c.r))
+	if u != nil {
+		// Also when the link could not be sent: the names were stored.
+		s.flagPersonNames(*u, old.Name, old.Username)
+	}
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	if req.Email != nil && pending == "" && u.Email != old.Email {
 		// The verified old address is told, with no link in the note.
-		s.auth.NoteEmailChange(old, langOf(c, ""), s.auth.ClientAddr(c.r))
+		s.auth.NoteEmailChange(old, langOf(c, ""))
 	}
-	// EmailPending is an address that waits for its link (another account holds
-	// it without having proved it); the account keeps its own until then.
+	// EmailPending is an address that waits for its link; the account keeps its own until then.
 	writeJSON(c.w, http.StatusOK, struct {
 		User         userResp `json:"user"`
 		EmailPending string   `json:"emailPending,omitempty"`
@@ -478,16 +586,20 @@ func (s *server) patchAccount(c *call) {
 
 func (s *server) changePassword(c *call) {
 	var req struct {
-		Current *string `json:"current"`
-		New     string  `json:"new"`
+		New string `json:"new"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
 	}
-	if err := s.auth.ChangePassword(c.r.Context(), c.p, req.Current, req.New, s.auth.ClientAddr(c.r)); err != nil {
+	if err := s.auth.ChangePassword(c.r.Context(), c.p, req.New); errors.Is(err, auth.ErrNotVerified) {
+		s.reverifyRequired(c, auth.ForPassword) // another change used the verification since the gate
+		return
+	} else if err != nil {
 		s.fail(c.w, err)
 		return
 	}
+	// What this browser had is of before the new password.
+	s.markBrowser(c, s.auth.KnownCookieOf(c.r, c.p, true))
 	// The other sessions ended with it: one notice says both.
 	s.auth.NoteAccount(c.r.Context(), c.user(), mail.NoticePasswordChanged, langOf(c, ""))
 	c.w.WriteHeader(http.StatusNoContent)
@@ -521,9 +633,10 @@ type userEx struct {
 	Passkeys   int    `json:"passkeys"`
 	SSO        int    `json:"sso"`
 	LastActive string `json:"lastActive,omitempty"`
-	// DeletionDue is when the person's own deletion of their account is carried out, while one is scheduled
-	// (accountdeletion.go): for a site administrator only.
-	DeletionDue string `json:"deletionDue,omitempty"`
+	// DeletionDue is when the account is deleted, while that is scheduled (accountdeletion.go), and DeletionCause why
+	// when the person did not ask for it (store.DeletionByApple): for a site administrator only.
+	DeletionDue   string `json:"deletionDue,omitempty"`
+	DeletionCause string `json:"deletionCause,omitempty"`
 }
 
 // userEx is the row of the people list. An organisation's administrators read a member's name and address and nothing
@@ -595,6 +708,12 @@ func (s *server) listUsers(c *call) {
 	} else if present {
 		f.ActiveSince = s.now().Add(-time.Duration(days) * 24 * time.Hour)
 	}
+	wide := c.siteWide(authz.TenantUsersRead)
+	if !wide && (f.Sort == "lastActive" || !f.InactiveBefore.IsZero() || !f.ActiveSince.IsZero()) {
+		// Who is in the answer, or in which order, would say what userEx leaves out.
+		s.refuse(c.w, &accessError{status: http.StatusForbidden, code: "forbidden", key: authz.TenantUsersRead.Name(), msg: "Only a site administrator, across the whole site, sees when people were last active."})
+		return
+	}
 	rows, next, err := store.ListUserRows(c.r.Context(), s.opt.Store.Q(), sc, f)
 	if s.badList(c, err) {
 		return
@@ -604,11 +723,11 @@ func (s *server) listUsers(c *call) {
 		return
 	}
 	out := make([]userEx, len(rows))
-	marks := s.accountDeletionMarks(c.r.Context(), rows, c.siteWide(authz.TenantUsersRead))
+	marks := s.accountDeletionMarks(c.r.Context(), rows, wide)
 	for i, e := range rows {
-		out[i] = s.userEx(e, c.siteWide(authz.TenantUsersRead))
-		if due, ok := marks[e.ID]; ok {
-			out[i].DeletionDue = rfc3339(due)
+		out[i] = s.userEx(e, wide)
+		if m, ok := marks[e.ID]; ok {
+			out[i].DeletionDue, out[i].DeletionCause = rfc3339(m.Due), m.Cause
 		}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
@@ -642,8 +761,8 @@ func (s *server) getUser(c *call) {
 		Emails []emailResp `json:"emails"`
 	}
 	ex := s.userEx(e, c.siteWide(authz.TenantUsersRead))
-	if due, ok := s.accountDeletionMarks(c.r.Context(), []store.UserRow{e}, c.siteWide(authz.TenantUsersRead))[e.ID]; ok {
-		ex.DeletionDue = rfc3339(due)
+	if m, ok := s.accountDeletionMarks(c.r.Context(), []store.UserRow{e}, c.siteWide(authz.TenantUsersRead))[e.ID]; ok {
+		ex.DeletionDue, ex.DeletionCause = rfc3339(m.Due), m.Cause
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		User withEmails `json:"user"`
@@ -711,7 +830,7 @@ func (s *server) patchUser(c *call) {
 	// administrator vouched for it the new one is sent the link that proves it.
 	verification := ""
 	if before != nil && u.Email != before.Email {
-		s.auth.NoteEmailChange(*before, langOf(c, ""), s.auth.ClientAddr(c.r))
+		s.auth.NoteEmailChange(*before, langOf(c, ""))
 		if u.Email != "" && !u.EmailVerified {
 			switch err := s.auth.RequestEmailVerify(c.r.Context(), *u, langOf(c, ""), s.auth.ClientAddr(c.r)); {
 			case err == nil:
@@ -809,6 +928,10 @@ func (s *server) setTemporaryPassword(c *call) {
 	// did. A change of one's own password (POST /api/account/password) keeps
 	// them: the person chose to change it and still holds the account.
 	s.revokeTokensAndGrants(c.r.Context(), id, "an administrator set a temporary password")
+	if err := s.endApps(c, id, "admin"); err != nil {
+		s.fail(c.w, err)
+		return
+	}
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
@@ -930,6 +1053,9 @@ func (s *server) createSpace(c *call) {
 		writeError(c.w, http.StatusForbidden, "forbidden", "Your personal home holds your personal space. Make a space in one of your organizations: switch to it first.")
 		return
 	}
+	if s.nameRefused(c, c.tenant(), req.Name, "") {
+		return
+	}
 	var in spaces.Info
 	var err error
 	sync := req.Storage != nil && req.Storage.Sync != nil
@@ -958,7 +1084,8 @@ func (s *server) createSpace(c *call) {
 	}
 	// Where the attachments go when the site has a bucket (storage.assets "bucket"):
 	// asked for in storage.sync.assets, or the settings' default for a request that
-	// says nothing. The space is placed in the bucket once it is made.
+	// says nothing. A space with no remote keeps its attachments itself, whatever the
+	// settings say.
 	bucket, err := s.bucketForNewSpace(c, req.Storage != nil && req.Storage.Sync != nil, func() json.RawMessage { return req.Storage.Sync.Assets })
 	if err != nil {
 		s.fail(c.w, err)
@@ -969,7 +1096,7 @@ func (s *server) createSpace(c *call) {
 	}
 	if r := req.Remote; r != nil {
 		in, err = s.spaces.CreateWithRemote(ctx, c.user().ID, req.Name, req.Inbox,
-			spaces.ConnectRequest{URL: r.URL, Branch: r.Branch, CredType: r.Credential.Type, Username: r.Credential.Username, Token: r.Credential.Token, Mode: asked})
+			spaces.ConnectRequest{URL: r.URL, Branch: r.Branch, CredType: r.Credential.Type, Username: r.Credential.Username, Token: r.Credential.Token, Mode: asked, Bucket: bucket.use})
 	} else if sync {
 		g := req.Storage.Sync
 		if p, ok := s.registry().Get(g.Provider); !ok || p.Descriptor().Type == connections.GitID {
@@ -996,17 +1123,8 @@ func (s *server) createSpace(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	if bucket.use && (req.Remote != nil || sync) {
-		// A space that follows a remote: one with no remote keeps its attachments in the
-		// space, whatever the settings say.
-		if err := s.spaces.PlaceInBucket(context.WithoutCancel(c.r.Context()), in.ID); err != nil {
-			// The space is made and works; its attachments stay in the space.
-			s.log.Error("could not place a new space's attachments in the bucket", "space", in.ID, "error", err)
-		} else {
-			in.Assets = "bucket"
-		}
-	}
 	c.w.Header().Set("Location", "/api/spaces/"+url.PathEscape(in.ID))
+	s.flagSpaceName(c.tenant(), in, "")
 	writeJSON(c.w, http.StatusCreated, s.toSpaces(c.r.Context(), []spaces.Info{in})[0])
 }
 
@@ -1022,11 +1140,16 @@ func (s *server) renameSpace(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Give a name, an inbox folder, or both.")
 		return
 	}
-	in, err := s.spaces.Update(c.r.Context(), c.user(), c.sp.Info.ID, req.Name, req.Inbox)
+	was := c.sp.Info
+	if req.Name != nil && !was.Personal && s.nameRefused(c, was.TenantID, *req.Name, was.Name) {
+		return
+	}
+	in, err := s.spaces.Update(c.r.Context(), c.user(), was.ID, req.Name, req.Inbox)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
+	s.flagSpaceName(was.TenantID, in, was.Name)
 	if l, err := s.spaces.WithPrefs(c.r.Context(), c.user().ID, []spaces.Info{in}); err == nil {
 		in = l[0]
 	}
@@ -1065,7 +1188,10 @@ func (s *server) bucketForNewSpace(c *call, sync bool, assets func() json.RawMes
 	if !out.asked && rule.Default != "bucket" {
 		return out, nil
 	}
-	has := s.spaces.HasBucket(ctx)
+	has, err := s.spaces.HasBucket(ctx)
+	if err != nil {
+		return out, err
+	}
 	switch {
 	case out.asked && rule.LockedBy != "" && !rule.Allows("bucket"):
 		return out, &settings.Error{Code: settings.CodeLocked, Msg: "Where attachments go is set by the administrators (" + rule.Default + ")."}

@@ -298,12 +298,12 @@ func (s *Service) socialJoin(ctx context.Context, rt *providerRT, c claimed, ema
 // request (a domain that asks, or the tenant holding every new member for
 // approval): the identity is kept, no account is made and nobody is signed in;
 // the error is ssoWaiting with the token of the waiting page, or the refusal.
-// The address is the provider's when it gave one the site accepts; the request
-// says whether the provider vouched for it.
+// The address is the provider's when it vouched for one the site accepts;
+// otherwise the request has none, and says so.
 func (s *Service) holdIdentity(ctx context.Context, rt *providerRT, c claimed, tenant, domain, ip string) error {
 	email, unverified := "", true
-	if e, err := s.cleanEmailFor(ctx, c.email); err == nil && e != "" {
-		email, unverified = e, !c.emailVerified
+	if e, err := s.cleanEmailFor(ctx, c.email); err == nil && e != "" && c.emailVerified {
+		email, unverified = e, false
 	}
 	tok := randomToken()
 	r := store.JoinRequest{TenantID: tenant, Name: madeName(c.name), Email: email, Domain: domain, Lang: locale.ResolveAcceptLanguage(acceptLanguage(ctx)),

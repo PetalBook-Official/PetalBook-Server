@@ -105,7 +105,7 @@ type SyncCreate struct {
 	Assets *SyncAssets
 	// Bucket says the new space's attachments go to the site's bucket (the request
 	// asked for it, or the settings' default is it): no attachment repository is
-	// made, and the caller places the space in the bucket once it is made.
+	// made, and the space is in the bucket from its first moment.
 	Bucket bool
 	// Mode is the storage mode asked for; "" for none.
 	Mode string
@@ -284,7 +284,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		if assetsName != "" {
 			n = 2
 		}
-		took, err := m.takeCreates(ctx, tenantID, n, assetsOptional)
+		took, err := m.takeCreates(ctx, tgt, tenantID, n, assetsOptional)
 		if err != nil {
 			return Info{}, err
 		}
@@ -293,7 +293,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		}
 		// What was reserved for repositories that are not made is given back.
 		reserved := took
-		defer func() { m.refundCreates(ctx, tenantID, reserved-madeRepos) }()
+		defer func() { m.refundCreates(ctx, tgt, tenantID, reserved-madeRepos) }()
 		plan = tgt.plan
 	} else if g.Create {
 		if plan, err = planCreate(ctx, gh, sc, userID, g.Owner); err != nil {
@@ -329,8 +329,13 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	defer func() {
 		if !committed {
 			stg.Abort()
+			m.forgetPlace(stg.ID())
 		}
 	}()
+	attachments, inBucket, err := m.newInBucket(ctx, stg.ID(), g.Bucket)
+	if err != nil {
+		return Info{}, err
+	}
 
 	created := false
 	contentSuffixed := false
@@ -380,6 +385,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 			if rerr := gh.RecordLeftover(ctx, userID, r, name); rerr != nil {
 				m.log.Warn("could not remember a repository left empty by a failed space", "repo", r.FullName, "error", rerr)
 			}
+		}
+		// The server's own rule is passed on as it is (409 partial_unsupported).
+		var part *PartialUnsupportedError
+		if errors.As(err, &part) {
+			return err
 		}
 		// The provider's own refusal (with its code and its wait) is passed on
 		// as it is; anything else is the step's failure.
@@ -480,6 +490,17 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	m.mu.Unlock()
 	endStaging := func() { m.mu.Lock(); delete(m.staging, id); m.mu.Unlock() }
 	defer endStaging()
+	// The repositories are this space's from before the first connection until
+	// its rows are stored.
+	defer m.releaseRepos(id)
+	if err := m.claim(ctx, id, store.RoleContent, g.Provider, repo.ID, gh.RepoURL(repo.Owner, repo.Name)); err != nil {
+		return Info{}, failed(claimFailure(err))
+	}
+	if arepo != nil {
+		if err := m.claim(ctx, id, store.RoleAssets, g.Provider, arepo.ID, gh.RepoURL(arepo.Owner, arepo.Name)); err != nil {
+			return Info{}, failed(claimFailure(err))
+		}
+	}
 	row := store.Remote{SpaceID: id, URL: gh.RepoURL(repo.Owner, repo.Name), Branch: "main", CredType: CredConnection, Provider: g.Provider, State: store.RemoteOK,
 		Via: cred.Via, InstallationID: cred.InstallationID, RepoID: cred.RepoID, CredUserID: cred.UserID, Updated: m.opt.Now()}
 	if tgt != nil {
@@ -491,7 +512,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 			return Info{}, err
 		}
 	}
-	if err := m.connectRemote(ctx, id, &row, !g.Create, func(ro space.RemoteOptions) error { return m.connectRetry(ctx, stg.sp, ro) }); err != nil {
+	filtered, err := m.requireFilter(ctx, tenantID, nil, &row, m.credential(id, &row))
+	if err == nil {
+		err = m.connectRemote(ctx, id, &row, !g.Create, filtered, func(ro space.RemoteOptions) error { return m.connectRetry(ctx, stg.sp, ro) })
+	}
+	if err != nil {
 		return Info{}, failed(connections.CodePushFailed, http.StatusBadGateway, err)
 	}
 	m.hook("connected")
@@ -530,7 +555,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		if err := store.LockProvider(ctx, q, g.Provider); err != nil {
 			return err
 		}
-		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, attachments, now); err != nil {
 			return err
 		}
 		if err := storeNewRole(ctx, q, id, orgRole); err != nil {
@@ -571,6 +596,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	m.createMu.Unlock()
 	endStaging() // the space has its member now: the checks apply from here on
 	committed = true
+	m.madeInBucket(stg.sp, inBucket)
 	stg.Commit(userID)
 	m.refreshOpen(ctx, id)
 	m.usageAdded(ctx, store.Touched{UserID: userID, TenantID: tenantID})
@@ -583,7 +609,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		}
 	}
 	m.schedulePull(id)
-	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: id, Name: stg.Name(), Role: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State, Assets: m.assetsModeOf(arow != nil)}), nil
+	mode := m.assetsModeOf(arow != nil)
+	if inBucket != nil {
+		mode = "bucket"
+	}
+	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: id, Name: stg.Name(), Role: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State, Assets: mode}), nil
 }
 
 func (m *Manager) hook(step string) {
@@ -756,7 +786,7 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 	if err := m.CheckNewSpace(ctx, userID, CredToken, store.ProviderGit); err != nil {
 		return Info{}, err
 	}
-	if err := m.CheckPartialHost(ctx, creator, remote.Host); err != nil {
+	if err := m.CheckPartialHost(ctx, creator, remote); err != nil {
 		return Info{}, err
 	}
 	if err := m.checkRepoFree(ctx, "", store.RoleContent, store.ProviderGit, 0, remote.URL); err != nil {
@@ -807,19 +837,32 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 	if err != nil {
 		return Info{}, err
 	}
+	id := stg.ID()
 	committed := false
 	defer func() {
 		if !committed {
 			stg.Abort()
+			m.forgetPlace(id)
 		}
 	}()
-	id := stg.ID()
+	attachments, inBucket, err := m.newInBucket(ctx, id, req.Bucket)
+	if err != nil {
+		return Info{}, err
+	}
+	defer m.releaseRepos(id)
+	if err := m.claim(ctx, id, store.RoleContent, store.ProviderGit, 0, remote.URL); err != nil {
+		return Info{}, err
+	}
 	enc, err := box.Seal(id, "token", []byte(req.Token))
 	if err != nil {
 		return Info{}, err
 	}
 	row := store.Remote{SpaceID: id, URL: remote.URL, Branch: branch, CredType: CredToken, Provider: store.ProviderGit, Username: user, TokenEnc: enc, State: store.RemoteOK, Updated: m.opt.Now()}
-	if err := m.connectRemote(ctx, id, &row, true, func(ro space.RemoteOptions) error { return stg.sp.Connect(ctx, ro) }); err != nil {
+	filtered, err := m.requireFilter(ctx, creator, nil, &row, m.credential(id, &row))
+	if err != nil {
+		return Info{}, err
+	}
+	if err := m.connectRemote(ctx, id, &row, true, filtered, func(ro space.RemoteOptions) error { return stg.sp.Connect(ctx, ro) }); err != nil {
 		return Info{}, err
 	}
 	st, _ := stg.sp.Remote()
@@ -836,7 +879,7 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 	m.createMu.Lock()
 	unreserve() // the row below takes the place
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
-		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, attachments, now); err != nil {
 			return err
 		}
 		if err := storeNewRole(ctx, q, id, orgRole); err != nil {
@@ -852,13 +895,18 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		return Info{}, err
 	}
 	committed = true
+	m.madeInBucket(stg.sp, inBucket)
 	stg.Commit(userID)
 	m.refreshOpen(ctx, id)
 	m.usageAdded(ctx, store.Touched{UserID: userID, TenantID: tenantID})
 	m.setSync(id, row.State)
 	m.markCache(id, stg.sp)
 	m.schedulePull(id)
-	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: id, Name: stg.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State}), nil
+	mode := ""
+	if inBucket != nil {
+		mode = "bucket"
+	}
+	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: id, Name: stg.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: row.State, Assets: mode}), nil
 }
 
 // planCreate and resolveExisting ask a provider for a space of the scope: one

@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,6 +53,12 @@ func newAcctFx(t *testing.T, a *acc) *acctFx {
 	// The person's own: a passkey, a token, a linked account, a notification, sign-in rows, an address.
 	f.creds["passkeyKey"] = "PASSKEY-PUBLIC-KEY-OF-X"
 	f.creds["passkeyID"] = "PASSKEY-CRED-ID-OF-X"
+	if _, err := store.SignInAppDevice(ctx, a.st.Q(), &store.AppDevice{ID: "dev-x", UserID: f.userX, Platform: "ios", OS: "ios", Name: "Phone of X", Created: now, SignedIn: now, LastSeen: now, RefreshHash: "refresh-of-x"}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutOfflineCopy(ctx, a.st.Q(), store.OfflineCopy{UserID: f.userX, SpaceID: f.spaceA, Install: "install-0001", TenantID: f.tenA, Kind: "app", Credential: "dev-x", DeviceName: "Phone of X"}, now); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.InsertPasskey(ctx, a.st.Q(), store.PasskeyRow{ID: "pk-x", UserID: f.userX, CredentialID: f.creds["passkeyID"], Credential: f.creds["passkeyKey"], Name: "Laptop key", Created: now, LastUsed: now}); err != nil {
 		t.Fatal(err)
 	}
@@ -135,12 +142,12 @@ func TestAccountDataIsMadeAsAJobAndHoldsTheFiles(t *testing.T) {
 			t.Fatalf("headers: %q", cd)
 		}
 		files := unzipped(t, []byte(dl.raw))
-		for _, name := range []string{"account.json", "memberships.json", "notifications.json", "sign-ins.json", "todos.json", "README.txt"} {
+		for _, name := range []string{"account.json", "memberships.json", "notifications.json", "sign-ins.json", "todos.json", "blocks.json", "README.txt"} {
 			if _, ok := files[name]; !ok {
 				t.Fatalf("no %s in %v", name, files)
 			}
 		}
-		if len(files) != 6 {
+		if len(files) != 7 {
 			t.Fatalf("files: %v", files)
 		}
 		if !strings.Contains(files["README.txt"], "English") || !strings.Contains(files["README.txt"], "中文") || !strings.Contains(files["README.txt"], "Export each space") {
@@ -173,6 +180,10 @@ func TestAccountDataIsMadeAsAJobAndHoldsTheFiles(t *testing.T) {
 		toks := acct["apiTokens"].([]any)
 		if len(toks) != 1 || toks[0].(map[string]any)["name"] != "script" || toks[0].(map[string]any)["access"] != "write" || toks[0].(map[string]any)["spaces"].([]any)[0] != f.spaceA {
 			t.Fatalf("tokens: %v", toks)
+		}
+		devices, copies := acct["devices"].([]any), acct["offlineCopies"].([]any)
+		if len(devices) != 1 || devices[0].(map[string]any)["name"] != "Phone of X" || len(copies) != 1 || copies[0].(map[string]any)["space"] != f.spaceA || strings.Contains(files["account.json"], "refresh-of-x") {
+			t.Fatalf("devices: %v, copies: %v", devices, copies)
 		}
 
 		mem := parse("memberships.json")
@@ -513,7 +524,7 @@ func TestAccountDataHoldsThePersonsOwnToDosAndNamesNoPageTheyCannotRead(t *testi
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newAcctFx(t, a)
-		own := f.admA.do("POST", "/api/todos", map[string]any{"title": "ZZMYOWNTODO"}).want(t, 201, "").body
+		own := f.admA.do("POST", "/api/todos", map[string]any{"title": "ZZMYOWNTODO", "remindAt": todoAt(a, time.Hour), "tz": "UTC", "repeat": map[string]any{"unit": "day", "every": 3}}).want(t, 201, "").body
 		other := f.admB.do("POST", "/api/todos", map[string]any{"title": "ZZSOMEONEELSES"}).want(t, 201, "").body
 		// A to-do of a space that the person cannot read (its title was stored while they could).
 		me := mustUserID(t, a, "adm-a")
@@ -538,6 +549,9 @@ func TestAccountDataHoldsThePersonsOwnToDosAndNamesNoPageTheyCannotRead(t *testi
 		}
 		for _, td := range doc.Todos {
 			if td["id"] == "UNREADEXP1" && (td["access"] != "lost" || td["space"] != nil || td["page"] != nil || td["pageTitle"] != nil) {
+				t.Errorf("%v", td)
+			}
+			if td["id"] == own["id"] && fmt.Sprint(td["repeat"]) != fmt.Sprint(own["repeat"]) {
 				t.Errorf("%v", td)
 			}
 			if td["id"] == own["id"] && (td["access"] != "ok" || td["email"] != true) {

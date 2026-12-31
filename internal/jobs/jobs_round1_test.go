@@ -110,7 +110,19 @@ func TestAFailedScanOrClaimIsTriedAgainAfterABackoff(t *testing.T) {
 			if j := waitEnded(t, f.k); j.ID != "J1" || j.State != store.JobDone {
 				t.Fatalf("%+v", j)
 			}
-			// A pass that worked resets the backoff.
+			// A pass that worked resets the backoff. (The job may end before the pass that
+			// claimed it does: a failure in that same pass would still count as the third.)
+			for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+				f.r.mu.Lock()
+				left := f.r.backoff
+				f.r.mu.Unlock()
+				if left == 0 {
+					break
+				}
+				if time.Now().After(end) {
+					t.Fatalf("the backoff stayed at %v after a pass that worked", left)
+				}
+			}
 			fs.set(op, 1)
 			f.enqueue("J2", "")
 			if tm := nextTimer(t, asked); tm.d != time.Second {
@@ -224,7 +236,7 @@ func TestAPanickingKindDoesNotStopTheRunner(t *testing.T) {
 		}
 	}
 	close(f.k.gate("ended"))
-	f.r.recover()
+	f.r.recover(func(*store.Job) bool { return true })
 	if j := f.state("recover"); j.State != store.JobFailed {
 		t.Fatalf("a job whose Recover panicked is %s", j.State)
 	}

@@ -33,6 +33,7 @@ var mailRoutes = []route{
 	{"POST", "/api/account/emails/primary", signedIn.on(settings.AccountsMultipleEmails), true, false, false, (*server).accountEmailPrimary},
 	{"DELETE", "/api/account/emails/{email}", signedIn.on(settings.AccountsMultipleEmails), true, false, false, (*server).accountEmailRemove},
 	{"POST", "/api/email/confirm", public.always(), true, false, false, (*server).emailConfirm},
+	{"POST", "/api/mail/stop", public.always(), true, false, false, (*server).mailStop},
 
 	{"POST", "/api/password/forgot", public.always(), true, false, false, (*server).passwordForgot},
 	{"POST", "/api/password/reset/check", public.always(), true, false, false, (*server).passwordResetCheck},
@@ -291,6 +292,7 @@ func (s *server) registerConfirm(c *call) {
 		}{joinStatusOf(res.Request)})
 		return
 	}
+	s.flagPersonNames(*res.User, "", res.User.Username)
 	s.startSession(c, res.Token)
 	user, hold, ok := s.signedIn(c, *res.User, res.Held, res.HeldBy)
 	if !ok {
@@ -404,12 +406,14 @@ type emailResp struct {
 	// no row until its link is followed, and DELETE withdraws it.
 	Pending bool   `json:"pending,omitempty"`
 	Created string `json:"created"`
+	// Undeliverable: a hidden address of Apple's whose forwarding is off.
+	Undeliverable bool `json:"undeliverable,omitempty"`
 }
 
 func toEmails(rows []store.EmailRow) []emailResp {
 	out := make([]emailResp, len(rows))
 	for i, r := range rows {
-		out[i] = emailResp{r.Email, r.Primary, r.Verified, r.Verified && r.VerifiedBy == store.VerifiedByTenantAdmin, false, rfc3339(r.Created)}
+		out[i] = emailResp{r.Email, r.Primary, r.Verified, r.Verified && r.VerifiedBy == store.VerifiedByTenantAdmin, false, rfc3339(r.Created), r.Undeliverable}
 	}
 	return out
 }
@@ -484,6 +488,32 @@ func (s *server) emailConfirm(c *call) {
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
+// mailStop stops the mail of invitations to the address of a token, or allows it
+// again. A token that is not good is answered alike.
+func (s *server) mailStop(c *call) {
+	var req struct {
+		Token string `json:"token"`
+		Stop  *bool  `json:"stop"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if req.Stop == nil {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Stop is true or false.")
+		return
+	}
+	ctx := c.r.Context()
+	err := s.auth.AllowPublic(ctx, s.auth.ClientAddr(c.r))
+	if err == nil {
+		err = s.auth.StopInviteMail(ctx, req.Token, *req.Stop)
+	}
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	c.w.WriteHeader(http.StatusNoContent)
+}
+
 // --- password reset -------------------------------------------------------------------
 
 func (s *server) passwordForgot(c *call) {
@@ -534,9 +564,19 @@ func (s *server) passwordReset(c *call) {
 	if !s.tokenOnHost(c, "", req.Token) {
 		return
 	}
-	if err := s.auth.ResetPassword(c.r.Context(), req.Token, req.Password, s.auth.ClientAddr(c.r)); err != nil {
+	addr := s.auth.ClientAddr(c.r)
+	ended, err := s.auth.ResetPassword(c.r.Context(), req.Token, req.Password, addr)
+	if err != nil {
 		s.fail(c.w, err)
 		return
+	}
+	if len(ended) > 0 {
+		if s.oauth != nil {
+			s.oauth.AppsEnded(ended)
+		}
+		for _, d := range ended {
+			s.auditDevice(c.r.Context(), "device_signed_out", d.UserID, addr, d, "self")
+		}
 	}
 	c.w.WriteHeader(http.StatusNoContent)
 }

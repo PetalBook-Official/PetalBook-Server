@@ -51,6 +51,8 @@ type IdP struct {
 	// endpoint: it is given the claims of the user the access token was issued
 	// for and answers a status and the document (tests).
 	Userinfo func(user Claims) (int, map[string]any)
+	// Apple, when set, makes it answer as Sign in with Apple (apple.go).
+	Apple *Apple
 
 	key *rsa.PrivateKey
 	kid string
@@ -109,7 +111,14 @@ func (p *IdP) Handler() http.Handler {
 	mux.HandleFunc("GET /authorize", p.authorize)
 	mux.HandleFunc("POST /token", p.token)
 	mux.HandleFunc("GET /userinfo", p.userinfo)
-	return mux
+	mux.HandleFunc("POST /auth/revoke", p.revokeToken)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p.Apple != nil {
+			p.Apple.wrap(mux).ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // UserOf is the user an access token was issued for.
@@ -257,7 +266,11 @@ func (p *IdP) token(w http.ResponseWriter, r *http.Request) {
 	if p.CheckSecret != nil {
 		good = p.CheckSecret(secret)
 	}
-	if id != p.ClientID || !good {
+	known := id == p.ClientID
+	if p.Apple != nil {
+		known, good = known || id == p.Apple.App, p.Apple.goodSecret(id, secret)
+	}
+	if !known || !good {
 		w.WriteHeader(http.StatusUnauthorized)
 		writeJSON(w, map[string]string{"error": "invalid_client"})
 		return
@@ -271,19 +284,13 @@ func (p *IdP) token(w http.ResponseWriter, r *http.Request) {
 	delete(p.codes, r.PostForm.Get("code")) // one use
 	p.mu.Unlock()
 	sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
-	if !ok || time.Now().After(c.expires) || c.redirect != r.PostForm.Get("redirect_uri") ||
-		base64.RawURLEncoding.EncodeToString(sum[:]) != c.challenge {
+	sheet := p.Apple != nil && id == p.Apple.App
+	if !ok || time.Now().After(c.expires) || c.client != id || c.redirect != r.PostForm.Get("redirect_uri") ||
+		!sheet && base64.RawURLEncoding.EncodeToString(sum[:]) != c.challenge {
 		oauthErr(w, "invalid_grant")
 		return
 	}
-	now := time.Now()
-	claims := map[string]any{
-		"iss": p.Issuer, "sub": fmt.Sprint(c.claims["sub"]), "aud": p.ClientID,
-		"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "nonce": c.nonce,
-	}
-	for k, v := range c.claims {
-		claims[k] = v
-	}
+	claims := p.claimsOf(c.claims, id, c.nonce)
 	if p.Mutate != nil {
 		p.Mutate(claims)
 	}
@@ -296,7 +303,23 @@ func (p *IdP) token(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	p.tokens[access] = c.claims
 	p.mu.Unlock()
-	writeJSON(w, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "id_token": idToken})
+	answer := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "id_token": idToken}
+	if p.Apple != nil {
+		answer["refresh_token"] = p.Apple.refreshToken(id)
+	}
+	writeJSON(w, answer)
+}
+
+func (p *IdP) claimsOf(user Claims, client, nonce string) map[string]any {
+	now := time.Now()
+	claims := map[string]any{
+		"iss": p.Issuer, "sub": fmt.Sprint(user["sub"]), "aud": client,
+		"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "nonce": nonce,
+	}
+	for k, v := range user {
+		claims[k] = v
+	}
+	return claims
 }
 
 func oauthErr(w http.ResponseWriter, code string) {

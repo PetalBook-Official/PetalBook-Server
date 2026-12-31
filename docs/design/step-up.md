@@ -77,7 +77,8 @@ calls; one pinned list of the routes that ask (`highRiskRoutes`,
   itself; its entrant can verify again by the routes, which no organisation's
   gate closes.
 - **A held session** (a temporary password, or a first passkey to register) is
-  fresh: it can do only that, and was just signed in.
+  fresh: it can do only that, and was just signed in. For the password this
+  holds for ten minutes ("The password", below).
 - **Where freshness is asked on the way to a mailed code.** Adding an address
   (`POST /api/account/emails`), changing the primary one (`PATCH /api/account`,
   `POST /api/account/emails/primary`) and every administrator's change of an
@@ -158,6 +159,61 @@ calls; one pinned list of the routes that ask (`highRiskRoutes`,
   asks.
 - *`signin.ssoOnly` asks either way.* Turning it off opens the organisation;
   turning it on can shut its people out.
+
+## The password
+
+`POST /api/account/password` takes no current password, so that nobody is asked
+twice who they are. The ten minutes are then not enough for it: with them, whoever
+picks up an unlocked phone soon after a sign-in could change the password and
+keep the account. It asks for a verification made for it, every time
+(`highRiskPurpose`, `auth.FreshFor`).
+
+- **For one purpose.** The way chosen is told the purpose (`password`), and the
+  proof keeps it (`store.Proof.For`, `ForAt`, `ForBy`) beside `Reverified`. A
+  passkey's ceremony and a mailed code keep the purpose they were begun with, so
+  one begun for something else cannot be turned into this.
+- **Used up.** The change takes it from the session's row in its own
+  transaction, under the row's lock, whatever the copy in memory says: a second
+  change, or one at the same moment, is refused. A new password that is refused
+  leaves it.
+- **Five minutes, one session.** It ends with the session, is not copied to the
+  other pages of an app's device, and is not handed on when a sign-in becomes an
+  app's.
+- **Only by a way the account had when the session signed in** (`serves`). A
+  recent sign-in is enough to add a passkey, an address or a provider; without
+  this rule the way just added would verify for the password. A new sign-in may
+  use what was added; the person was mailed a notice of it by then. A link counts
+  from when it became a way to sign in to the whole account
+  (`linked_accounts.signin_since`), not from when it was made for repositories
+  or by an organisation's rule.
+- **At a provider only without a password** (`providerServes`). A browser still
+  signed in at the provider comes back without a question, so whoever sits at an
+  unlocked computer would change a password they do not know. An account with a
+  password gives it, or a passkey or a mailed code. The start and the return both
+  check, as a password may be set in between.
+- **How a provider verifies.** The same session is verified (intent `reverify`),
+  as linking one works. A new sign-in would be a session that nothing ties to the one that
+  asked, and any recent sign-in through a provider would do. In an app the page
+  gets the ticket that a link gets, so the apps need no change.
+- **A new sign-in at the provider** is asked for where OpenID Connect has a way
+  (`prompt=login`, `max_age=0`), and refused when the token says that it was made
+  before (`auth_time`, two minutes for the clocks). Google and Apple have no such
+  parameter and are not sent it; a provider that leaves `auth_time` out is not
+  refused. GitHub, OAuth 2.0 and SAML providers are not asked: the first two have
+  no such request, and the SAML library makes none with `ForceAuthn`. There the
+  provider may answer without a question; that reaches accounts without a
+  password only.
+- **A temporary password** (a session held for a new one): for ten minutes the
+  sign-in stands for the verification, once, as the change lifts the hold. The
+  person has just typed the temporary password and the session does nothing else.
+  The hold is read from the session's row and lifted in the transaction of the
+  change, so a request let in before it does not change the password again.
+  A held session left open longer is asked like any other, and reaches the
+  re-verification routes for it.
+- **A first password** is asked the same: without it, an unlocked device would be
+  enough to add a way in that lasts.
+
+It counts for other actions as any verification does.
 
 ## The web
 

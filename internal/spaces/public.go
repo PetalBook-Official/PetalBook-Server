@@ -53,7 +53,29 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 	below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/")
 	var repo *backend // the attachment repository, when the space has one
 	if isAsset {
-		if m.bucketActive(ctx, id) != nil {
+		if on, err := m.onDisk(ctx, id); err != nil {
+			return nil, 0, "", err
+		} else if on {
+			a, err := m.publicOnDisk(ctx, id, below)
+			if errors.Is(err, errLeftDisk) {
+				return m.OpenPublicAsset(ctx, id, rel)
+			}
+			var now store.Attachment
+			if err == nil {
+				f, now, err = m.openAttachment(ctx, *a)
+			}
+			if errors.Is(err, ErrNotFound) || errors.Is(err, space.ErrNotFound) {
+				f, size, err := m.openOwn(id, rel)
+				return f, size, "", err
+			}
+			if err != nil {
+				return nil, 0, "", err
+			}
+			return f, now.Bytes, now.BlobID, nil
+		}
+		if sb, err := m.bucketActive(ctx, id); err != nil {
+			return nil, 0, "", err
+		} else if sb != nil {
 			b, err := m.bucketBackendOf(ctx, id)
 			if err != nil {
 				return nil, 0, "", err
@@ -70,23 +92,67 @@ func (m *Manager) OpenPublicAsset(ctx context.Context, id, rel string) (f *os.Fi
 			repo = &backend{m, id, r}
 		}
 	}
+	f, size, err = m.openOwn(id, rel)
+	if errors.Is(err, ErrNotFound) {
+		if isAsset && m.cameToDiskNow(ctx, id) {
+			return m.OpenPublicAsset(ctx, id, rel) // in this very moment
+		}
+		if repo != nil && repo.Unknown(below) {
+			if r := repo.repo(); r != nil {
+				m.refreshUnknown(id, r)
+			}
+			return nil, 0, "", errAssetsUnknown()
+		}
+	}
+	return f, size, "", err
+}
+
+// openOwn opens a file of the space's own directory, by the rules of space.OpenFile:
+// ErrNotFound when there is none. Somebody may have committed one in assets/ too, wherever
+// the attachments are kept.
+func (m *Manager) openOwn(id, rel string) (*os.File, int64, error) {
 	root, _ := m.paths(id)
 	f, st, err := space.OpenFileIn(root, rel)
-	if err != nil {
-		// A name longer than a file's can be is the name of no file.
-		if errors.Is(err, space.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) {
-			if repo != nil && repo.Unknown(below) {
-				if r := repo.repo(); r != nil {
-					m.refreshUnknown(id, r)
-				}
-				return nil, 0, "", errAssetsUnknown()
-			}
-			return nil, 0, "", ErrNotFound
-		}
-		return nil, 0, "", err
+	// A name longer than a file's can be is the name of no file.
+	if errors.Is(err, space.ErrNotFound) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) {
+		return nil, 0, ErrNotFound
 	}
-	return f, st.Size(), "", nil
+	if err != nil {
+		return nil, 0, err
+	}
+	return f, st.Size(), nil
 }
+
+// publicOnDisk is the row of an attachment on the disk, for a reader of public pages:
+// from the table when an open space has it, else asked for alone, so that a reader costs
+// no table. ErrNotFound when the space has none at the path.
+func (m *Manager) publicOnDisk(ctx context.Context, id, below string) (*store.Attachment, error) {
+	m.bk.mu.Lock()
+	t := m.bk.tables[id]
+	m.bk.mu.Unlock()
+	if t != nil && !t.doubted() {
+		if a, ok := t.lookup(below); ok {
+			return &a, nil
+		}
+		return nil, ErrNotFound
+	}
+	a, err := store.AttachmentAt(ctx, m.opt.Store.Q(), id, below)
+	if errors.Is(err, store.ErrNotFound) {
+		// Its files may have moved to its repository in this very moment.
+		if place, err := store.SpaceAttachments(ctx, m.opt.Store.Q(), id); err == nil && place != store.AttachmentsDisk {
+			m.notePlace(id, place)
+			return nil, errLeftDisk
+		}
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, errPlaceUnknown(err)
+	}
+	return a, nil
+}
+
+// errLeftDisk: the space keeps its attachments elsewhere since it was asked.
+var errLeftDisk = errors.New("the attachments of the space are not on the disk any more")
 
 // PublicAssetAtHand reports whether OpenPublicAsset would read the attachment
 // without fetching it. Nothing is fetched for the answer.
@@ -95,7 +161,14 @@ func (m *Manager) PublicAssetAtHand(ctx context.Context, id, rel string) bool {
 	if m.single != nil || !isAsset {
 		return true
 	}
-	if m.bucketActive(ctx, id) != nil {
+	if on, err := m.onDisk(ctx, id); err != nil {
+		return false
+	} else if on {
+		return true
+	}
+	if sb, err := m.bucketActive(ctx, id); err != nil {
+		return false
+	} else if sb != nil {
 		b, err := m.bucketBackendOf(ctx, id)
 		if err != nil {
 			return false
@@ -129,8 +202,26 @@ func (m *Manager) PublicAssetID(ctx context.Context, id, rel string) (blob strin
 		return "", 0, false
 	}
 	if below, isAsset := strings.CutPrefix(rel, space.AssetsDir+"/"); isAsset {
+		if on, err := m.onDisk(ctx, id); err != nil {
+			return "", 0, false
+		} else if on {
+			a, err := m.publicOnDisk(ctx, id, below)
+			if errors.Is(err, errLeftDisk) {
+				return m.PublicAssetID(ctx, id, rel)
+			}
+			if errors.Is(err, ErrNotFound) {
+				blob, size, err := m.ownID(id, rel)
+				return blob, size, err == nil
+			}
+			if err != nil {
+				return "", 0, false
+			}
+			return a.BlobID, a.Bytes, true
+		}
 		var backend space.AssetBackend
-		if m.bucketActive(ctx, id) != nil {
+		if sb, err := m.bucketActive(ctx, id); err != nil {
+			return "", 0, false
+		} else if sb != nil {
 			b, err := m.bucketBackendOf(ctx, id)
 			if err != nil {
 				return "", 0, false
@@ -149,18 +240,28 @@ func (m *Manager) PublicAssetID(ctx context.Context, id, rel string) (blob strin
 			}
 		}
 	}
-	root, _ := m.paths(id)
-	f, st, err := space.OpenFileIn(root, rel)
+	blob, size, err := m.ownID(id, rel)
+	if errors.Is(err, ErrNotFound) && strings.HasPrefix(rel, space.AssetsDir+"/") && m.cameToDiskNow(ctx, id) {
+		return m.PublicAssetID(ctx, id, rel)
+	}
+	return blob, size, err == nil
+}
+
+// ownID is the content id and the size of the file openOwn opens.
+func (m *Manager) ownID(id, rel string) (blob string, size int64, err error) {
+	f, size, err := m.openOwn(id, rel)
 	if err != nil {
-		return "", 0, false
+		return "", 0, err
 	}
 	defer f.Close()
 	h := sha1.New() //nolint:gosec // Git's own object names
-	fmt.Fprintf(h, "blob %d\x00", st.Size())
-	if n, err := io.Copy(h, f); err != nil || n != st.Size() {
-		return "", 0, false
+	fmt.Fprintf(h, "blob %d\x00", size)
+	if n, err := io.Copy(h, f); err != nil {
+		return "", 0, err
+	} else if n != size {
+		return "", 0, fmt.Errorf("%s changed while it was read", rel)
 	}
-	return hex.EncodeToString(h.Sum(nil)), st.Size(), true
+	return hex.EncodeToString(h.Sum(nil)), size, nil
 }
 
 func openFrom(b space.AssetBackend, ctx context.Context, below string) (*os.File, int64, string, error) {
@@ -179,7 +280,12 @@ func openFrom(b space.AssetBackend, ctx context.Context, below string) (*os.File
 // hasPublicPages says whether the space has made a page public: it is then not
 // evicted, so what its public pages show stays on the server.
 func (m *Manager) hasPublicPages(ctx context.Context, id string) (bool, error) {
-	return store.HasPublicPages(ctx, m.opt.Store.Q(), id)
+	has, err := store.HasPublicPages(ctx, m.opt.Store.Q(), id)
+	if err != nil || has {
+		return has, err
+	}
+	// Nor is one with a page that anyone opened by a link lately: strangers must not make the server restore it.
+	return store.HasOpenedPages(ctx, m.opt.Store.Q(), id, m.opt.Now().AddDate(0, 0, -linkHoldDays))
 }
 
 // CloseSpace flushes and closes the space if it is open and nobody holds it

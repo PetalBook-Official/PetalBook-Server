@@ -224,7 +224,7 @@ func TestTodoPeopleSayWhoseDeletionWaits(t *testing.T) {
 		if err != nil || !people["U1"].Leaving || people["U2"].Leaving {
 			t.Fatalf("%+v %v", people, err)
 		}
-		if _, err := store.CancelAccountDeletion(ctx, st.Q(), "U1"); err != nil {
+		if _, _, err := store.CancelAccountDeletion(ctx, st.Q(), "U1"); err != nil {
 			t.Fatal(err)
 		}
 		if people, err = store.TodoPeople(ctx, st.Q(), []string{"U1"}); err != nil || people["U1"].Leaving {

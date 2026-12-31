@@ -45,7 +45,7 @@ func twoTenants(t *testing.T, st *store.Store) {
 		if err := storetest.InsertUserIn(ctx, st.Q(), store.User{ID: "U" + x.tag, Username: "user-" + x.tag, Name: "User " + x.tag, Role: "member", Created: now}, x.tenant); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, st.Q(), x.tenant, "S"+x.tag, "Space "+x.tag, "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), x.tenant, "S"+x.tag, "Space "+x.tag, "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.InsertGroup(ctx, st.Q(), store.Group{ID: "G" + x.tag, TenantID: x.tenant, Name: "Group", Source: "local", Created: now, Updated: now}); err != nil {

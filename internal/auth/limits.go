@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/rand"
 	"time"
 
 	"petalbook.app/server/internal/ratelimit"
@@ -28,16 +29,25 @@ func (s *Service) initLimits(now ratelimit.Clock) {
 	s.failIP = ratelimit.NewLockout(maxLimitKeys, now)
 	s.failUser = ratelimit.NewLockout(maxLimitKeys, now)
 	s.failPair = ratelimit.NewLockout(maxLimitKeys, now)
+	s.tryPair = ratelimit.NewLockout(maxLimitKeys, now)
 	s.failTyped = ratelimit.NewLockout(maxLimitKeys, now)
 	s.starts = ratelimit.NewBucket(10_000, 30, 20, now).OnFull(ratelimit.Open) // starts of single sign-on: 30 a minute, a burst of 20
-	s.mailCaps = newHourCaps(maxLimitKeys, now)
+	s.mailCaps = newHourCaps(maxLimitKeys, now).OnFull(ratelimit.Open)
+	s.heldCaps = newHourCaps(maxLimitKeys, now).OnFull(ratelimit.Open)
+	s.newDevices = ratelimit.NewWindow(maxLimitKeys, 24*time.Hour, ratelimit.KeepLive, now).OnFull(ratelimit.Open)
 	s.testCaps = newHourCaps(4, now)
+	// Of one inviter to one address. Full, it still counts each pair in its sketch, and the count of the address
+	// (invited_addresses) stands behind it.
+	s.invitePairs = ratelimit.NewWindow(maxLimitKeys, 24*time.Hour, ratelimit.EvictFree, now).OnFull(ratelimit.Open)
+	s.inviteRunKey = make([]byte, 32)
+	_, _ = rand.Read(s.inviteRunKey) // it never fails (crypto/rand)
 	s.regCaps = newHourCaps(2000, now)
 	s.emergencyCaps = newHourCaps(maxLimitKeys, now)
 	s.reverifyCaps = ratelimit.NewWindow(maxLimitKeys, reverifyTryWindow, ratelimit.KeepLive, now)
 	s.reverifyMail = newHourCaps(maxLimitKeys, now)
 	s.reverifyCodes = newReverifyCodes(now)
 	s.emailCodes = newEmailCodes(now)
+	s.inviteCodes = newEmailCodes(now)
 	// The wait between two codes of an address and its wrong codes let a new address through when the table is full
 	// (as the per-minute allowance does), still held to its own count in the overflow sketch; the code's own tries, the
 	// address's failures and the mail caps stand behind them.

@@ -58,11 +58,14 @@ func (s *server) emailCodeBegin(c *call) {
 		}{sso})
 		return
 	}
-	writeJSON(c.w, http.StatusAccepted, struct {
-		Sent        bool   `json:"sent"`
-		Expires     string `json:"expires"`
-		ResendAfter int    `json:"resendAfter"`
-	}{true, rfc3339(expires), 60})
+	writeJSON(c.w, http.StatusAccepted, codeSentResp{true, rfc3339(expires), 60})
+}
+
+// codeSentResp is the answer to a request for a code, whatever was sent for it.
+type codeSentResp struct {
+	Sent        bool   `json:"sent"`
+	Expires     string `json:"expires"`
+	ResendAfter int    `json:"resendAfter"`
 }
 
 func (s *server) emailCodeFinish(c *call) {
@@ -132,6 +135,7 @@ func (s *server) emailSignup(c *call) {
 		}{joinStatusOf(res.Request)})
 		return
 	}
+	s.flagPersonNames(*res.User, "", res.User.Username)
 	s.startSession(c, res.Token)
 	user, hold, ok := s.signedIn(c, *res.User, res.Held, res.HeldBy)
 	if !ok {

@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
+	"slices"
 
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/settings"
@@ -100,3 +102,19 @@ func (h *Handler) AccountDeletionRound(ctx context.Context) (int, error) {
 // SetAccountDeletionHook runs fn between the blockers' check of a deletion that is due and the deletion itself (nil:
 // none), so a test can change what the deletion's own plan finds.
 func (h *Handler) SetAccountDeletionHook(fn func()) { h.s.accountDeletionHook.Store(&fn) }
+
+// WaitInvitations waits for what follows invitations of addresses after their
+// answer.
+func (h *Handler) WaitInvitations() { h.s.invitations.Wait() }
+
+// WakeJobs makes the runner look at its queue: the test's clock has moved, its timers have not.
+func (h *Handler) WakeJobs() { h.s.jobs.Wake() }
+
+// The allowances of the costly routes, and which routes those are (costly.go).
+const (
+	SearchesBurst   = searchesBurst
+	UploadsBurst    = uploadsBurst
+	SpaceWorksBurst = spaceWorksBurst
+)
+
+func CostlyRoutes() []string { return slices.Collect(maps.Keys(costlyRoutes)) }

@@ -28,10 +28,11 @@ Markdown. See the overview for the status and the goals.
 - [storage-and-sync.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md): storage and sync
   - [§4 Storage and sync](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/storage-and-sync.md#4-storage-and-sync): local and remote modes, credentials, drafts and commits, partial cache, conflicts, two devices, packing, the write journal
 - [database.md](design/database.md): the databases
-  - [§5 Database](design/database.md#5-database): state database, index database, the database baseline (5.3), the no-migration rule (5.4), the memory budget of open spaces and the rebuild limit (5.5)
+  - [§5 Database](design/database.md#5-database): state database, index database, the database baseline (5.3), the no-migration rule (5.4), the memory budget of open spaces and the rebuild limit (5.5), upgrading the database (5.6)
 - [auth-and-permissions.md](design/auth-and-permissions.md): sign-in, roles and permissions
   - [§6 Sign-in and permissions](design/auth-and-permissions.md#6-sign-in-and-permissions): sign-in methods, roles, machine access
   - [§16 Reserved: custom roles and permissions](design/auth-and-permissions.md#16-reserved-custom-roles-and-permissions)
+- [rate-limits.md](design/rate-limits.md): how often somebody may ask, what counts them, where the counts are, and several processes
 - [editor-and-frontend.md](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md): the editor and the frontend
   - [§7 Editor](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#7-editor): editing modes, round-trip and browser findings, server-side rendering
   - [§8 Frontend](https://github.com/PetalBook-Official/PetalBook-Core/blob/main/docs/design/editor-and-frontend.md#8-frontend): frontend stack, layout, page editing, folder view, quick capture, mobile, history and diff

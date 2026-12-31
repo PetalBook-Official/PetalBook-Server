@@ -10,7 +10,8 @@ import (
 )
 
 // What a client says it is (internal/clientinfo). It is kept with its session and written on the rows of
-// sign-ins, for diagnosis and counts; nothing here ever decides a permission, a lifetime or a limit by it.
+// sign-ins, for diagnosis and counts. Which of the site's announcements a device is shown goes by what its request
+// says; nothing ever decides a permission, a lifetime or a limit by it.
 
 // clientEvery is the least time between two changes of what is kept of a session's client.
 const clientEvery = time.Hour

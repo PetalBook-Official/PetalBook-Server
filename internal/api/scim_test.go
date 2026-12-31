@@ -601,7 +601,7 @@ func TestDeletingAPersonWhoOwnsASharedSpaceNeedsAnHeir(t *testing.T) {
 		own.do("POST", "/api/login", map[string]any{"identifier": "own", "password": pw}).want(t, 200, "")
 		own.headers[tenantHeader] = f.tenB
 		sp := own.do("POST", "/api/spaces", map[string]any{"name": "Owned"}).want(t, 201, "").body["id"].(string)
-		own.do("POST", "/api/spaces/"+sp+"/members", map[string]any{"username": "mem-b", "role": "editor"}).want(t, 201, "")
+		own.adds(t, sp, "mem-b", "editor")
 		r := f.b("DELETE", "/Users/"+id, nil)
 		if r.code != 409 || r.body["scimType"] != "mutability" || r.body["error"] != "heir_required" {
 			t.Fatalf("%d %s", r.code, r.raw)

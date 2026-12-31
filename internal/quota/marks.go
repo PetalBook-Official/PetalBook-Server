@@ -182,8 +182,9 @@ func (s *Service) LoadMarks(ctx context.Context) error {
 // or its tenant, over a byte limit: the stored bytes plus extra against the
 // limit, one row each (the space's own, then the person's and the tenant's).
 // It answers the one that would go over, the person's first; nil when there is
-// room or no limit. used is the stored bytes.
-func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64, attachment bool) (*spaces.ReadOnly, error) {
+// room or no limit. used is the stored bytes. Only percent of a limit may be
+// filled.
+func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64, attachment bool, percent int64, under func(userID string) (person, total int64)) (*spaces.ReadOnly, error) {
 	q := s.st.Q()
 	// What is stored where bytes are not counted (a space, or attachments, in storage of the person's own or the
 	// tenant's) adds nothing to a limit.
@@ -194,12 +195,29 @@ func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64,
 	if err != nil {
 		return nil, err
 	}
+	return s.over(ctx, spaceID, extra, percent, under)
+}
+
+// RoomOnDisk is Room for attachments that come to the server's disk, where they count
+// wherever the space's text is.
+func (s *Service) RoomOnDisk(ctx context.Context, spaceID string, extra int64, under func(userID string) (person, total int64)) (*spaces.ReadOnly, error) {
+	return s.over(ctx, spaceID, extra, 100, under)
+}
+
+// over is the limit that extra bytes more in the space, and what is under way (under), would
+// go over.
+func (s *Service) over(ctx context.Context, spaceID string, extra, percent int64, under func(userID string) (person, total int64)) (*spaces.ReadOnly, error) {
+	q := s.st.Q()
 	t, err := store.SpaceCountedFor(ctx, q, spaceID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	var mine, all int64
+	if under != nil {
+		mine, all = under(t.UserID)
 	}
 	if t.UserID != "" {
 		raw, err := store.UserQuota(ctx, q, store.AllTenants(), t.UserID)
@@ -215,7 +233,7 @@ func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64,
 			if err != nil {
 				return nil, err
 			}
-			if u.Bytes+extra > *l.Bytes {
+			if u.Bytes+mine+extra > part(*l.Bytes, percent) {
 				return &spaces.ReadOnly{Quota: Bytes, Scope: "person", Limit: *l.Bytes, Used: u.Bytes}, nil
 			}
 		}
@@ -225,9 +243,12 @@ func (s *Service) Room(ctx context.Context, spaceID, tenant string, extra int64,
 		if err != nil {
 			return nil, err
 		}
-		if u.Bytes+extra > *tl.Bytes {
+		if u.Bytes+all+extra > part(*tl.Bytes, percent) {
 			return &spaces.ReadOnly{Quota: Bytes, Scope: "tenant", Limit: *tl.Bytes, Used: u.Bytes}, nil
 		}
 	}
 	return nil, nil
 }
+
+// part is percent of a limit.
+func part(limit, percent int64) int64 { return limit/100*percent + limit%100*percent/100 }

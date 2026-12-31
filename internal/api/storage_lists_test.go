@@ -135,7 +135,7 @@ func TestAdminSpaceListDeadlineFilters(t *testing.T) {
 		a.clock.Advance(3 * 24 * time.Hour)
 		// The API refuses a new space without a remote now; one made some other way (an import, a restore) is what the deadline is about.
 		fresh := "FRESH00001"
-		if err := store.InsertSpace(context.Background(), a.st.Q(), store.DefaultTenantID, fresh, "Fresh", "", "", a.clock.Now()); err != nil {
+		if err := store.InsertSpace(context.Background(), a.st.Q(), store.DefaultTenantID, fresh, "Fresh", "", "", store.AttachmentsGit, a.clock.Now()); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(context.Background(), a.st.Q(), fresh, mustUserID(t, a, "tang"), "owner", a.clock.Now()); err != nil {
@@ -261,7 +261,7 @@ func TestStoragePeopleListAndItem(t *testing.T) {
 			if m["tenant"] != f.tenB {
 				t.Fatalf("a tenant administrator is shown %v", m)
 			}
-			for _, k := range []string{"user", "tenant", "created", "lastActive", "firstWrite", "dormant", "connected", "spaces", "remoteSpaces", "evictedSpaces", "pinnedSpaces", "graceSpaces", "overdueSpaces", "usageBytes", "heldBytes", "measuredAt"} {
+			for _, k := range []string{"user", "tenant", "created", "dormant", "connected", "spaces", "remoteSpaces", "evictedSpaces", "pinnedSpaces", "graceSpaces", "overdueSpaces", "usageBytes", "heldBytes"} {
 				if _, ok := m[k]; !ok {
 					t.Fatalf("%s is missing: %v", k, m)
 				}
@@ -275,11 +275,14 @@ func TestStoragePeopleListAndItem(t *testing.T) {
 		// B's member has signed in and wrote a page; B's administrator made a space and wrote nothing.
 		f.memB.do("POST", "/api/spaces/"+f.spaceB+"/pages", map[string]any{"meta": map[string]any{"title": "hello"}}).want(t, 201, "")
 		item := f.admB.do("GET", base+"/"+f.userB, nil).want(t, 200, "")
-		if item.body["dormant"] != false || item.body["firstWrite"] == nil || item.body["lastActive"] == nil {
+		if item.body["dormant"] != false {
+			t.Fatalf("%s", item.raw)
+		}
+		if item := f.root.do("GET", base+"/"+f.userB, nil).want(t, 200, ""); item.body["firstWrite"] == nil || item.body["lastActive"] == nil {
 			t.Fatalf("%s", item.raw)
 		}
 		adm := f.admB.do("GET", base+"/"+mustUserID(t, a, "adm-b"), nil).want(t, 200, "")
-		if adm.body["dormant"] != true || adm.body["firstWrite"] != nil || adm.body["spaces"] != float64(1) {
+		if adm.body["dormant"] != true || adm.body["spaces"] != float64(1) {
 			t.Fatalf("%s", adm.raw)
 		}
 		// The spaces counted for them, without their personal one for a tenant administrator.
@@ -414,6 +417,104 @@ func TestStorageDetailsOfTheServerAreForSiteAdministrators(t *testing.T) {
 		}
 		if tenant.body["remotes"] == nil || tenant.body["cache"] != nil {
 			t.Fatalf("a tenant administrator reads more or less than since and the summary: %s", tenant.raw)
+		}
+	})
+}
+
+// When people were here, and since when they write, is told across the site only:
+// to anyone else no item has it, and no filter or order tells.
+func TestStoragePeopleTellActivityAcrossTheSiteOnly(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		home := a.addUser("home", pw, "admin") // administers the default organization alone
+		homeID := mustUserID(t, a, "home")
+		f.root.do("PATCH", "/api/users/"+homeID, map[string]any{"siteAdmin": false}).want(t, 200, "")
+		f.memB.do("POST", "/api/spaces/"+f.spaceB+"/pages", map[string]any{"meta": map[string]any{"title": "hello"}}).want(t, 201, "")
+		base := "/api/admin/storage/people"
+		keys := []string{"lastActive", "firstWrite"}
+		telling := []string{"sort=lastActive", "sort=lastActive&order=asc", "inactiveDays=0", "inactiveDays=1", "q=mem&inactiveDays=1"}
+		for name, as := range map[string]struct {
+			c      *client
+			person string
+			scope  []string
+		}{
+			"the default organization's administrator": {home, homeID, nil},
+			"an organization's administrator":          {f.admB, f.userB, nil},
+			"a site administrator in an organization":  {f.root, f.userB, []string{"PetalBook-Scope", "tenant:" + f.tenB}},
+		} {
+			items := as.c.do("GET", base, nil, as.scope...).want(t, 200, "").body["items"].([]any)
+			if len(items) == 0 {
+				t.Errorf("%s: nobody", name)
+			}
+			items = append(items, any(as.c.do("GET", base+"/"+as.person, nil, as.scope...).want(t, 200, "").body))
+			for _, it := range items {
+				for _, k := range keys {
+					if v, ok := it.(map[string]any)[k]; ok {
+						t.Errorf("%s: %s is %v", name, k, v)
+					}
+				}
+				if _, ok := it.(map[string]any)["dormant"].(bool); !ok {
+					t.Errorf("%s: %v", name, it)
+				}
+			}
+			for _, q := range telling {
+				if r := as.c.do("GET", base+"?"+q, nil, as.scope...); r.code != 403 || r.body["error"] != "forbidden" {
+					t.Errorf("%s: ?%s answered %d %s", name, q, r.code, r.raw)
+				}
+			}
+			as.c.do("GET", base+"?dormant=1&sort=created", nil, as.scope...).want(t, 200, "")
+		}
+		// Across the site both are there, null for never.
+		for _, it := range f.root.do("GET", base+"?limit=200", nil).want(t, 200, "").body["items"].([]any) {
+			for _, k := range keys {
+				if _, ok := it.(map[string]any)[k]; !ok {
+					t.Errorf("%s is missing: %v", k, it)
+				}
+			}
+		}
+		for _, q := range telling {
+			f.root.do("GET", base+"?"+q, nil).want(t, 200, "")
+		}
+	})
+}
+
+// When a person's usage was measured follows what they wrote: it is told across the
+// site only. The totals of an organization keep theirs.
+func TestWhenAPersonWasMeasuredIsToldAcrossTheSiteOnly(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		lists := []string{"/api/admin/usage", "/api/admin/storage/people"}
+		told := func(c *client, path string) (rows, with int) {
+			for _, it := range c.do("GET", path, nil).want(t, 200, "").body["items"].([]any) {
+				rows++
+				if _, ok := it.(map[string]any)["measuredAt"]; ok {
+					with++
+				}
+			}
+			return rows, with
+		}
+		for _, p := range lists {
+			if rows, with := told(f.admB, p); rows == 0 || with != 0 {
+				t.Errorf("%s tells an organization's administrator of %d of %d people", p, with, rows)
+			}
+			for _, q := range []string{"", "?tenant=" + f.tenB} {
+				if rows, with := told(f.root, p+q); rows == 0 || with != rows {
+					t.Errorf("%s%s tells a site administrator of %d of %d people", p, q, with, rows)
+				}
+			}
+		}
+		item := "/api/admin/storage/people/" + f.userB
+		if _, ok := f.admB.do("GET", item, nil).want(t, 200, "").body["measuredAt"]; ok {
+			t.Error("a person's item tells an organization's administrator")
+		}
+		if _, ok := f.root.do("GET", item, nil).want(t, 200, "").body["measuredAt"]; !ok {
+			t.Error("a person's item does not tell a site administrator")
+		}
+		sum := f.admB.do("GET", "/api/admin/storage", nil).want(t, 200, "").body["summary"].(map[string]any)
+		if _, ok := sum["measuredAt"]; !ok {
+			t.Errorf("the organization's summary has lost it: %v", sum)
 		}
 	})
 }

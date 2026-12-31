@@ -160,19 +160,67 @@ func TestTouchLinkWritesEverySignIn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.TouchLink(ctx, st.Q(), l, "a@x.test", false, "a", now.Add(time.Hour)); err != nil {
+		if err := store.TouchLink(ctx, st.Q(), l, "a@x.test", false, "a", "", now.Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		// An unchanged link still records the sign-in: the list of sign-in methods says when each was last used.
 		if l2, _ := store.FindLink(ctx, st.Q(), "p", "s"); !l2.LastUsed.Equal(now.Add(time.Hour)) {
 			t.Fatalf("the use of an unchanged link was not written: %v", l2.LastUsed)
 		}
-		if err := store.TouchLink(ctx, st.Q(), l, "b@x.test", true, "b", now.Add(time.Hour)); err != nil {
+		if err := store.TouchLink(ctx, st.Q(), l, "b@x.test", true, "b", "", now.Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		l2, _ := store.FindLink(ctx, st.Q(), "p", "s")
 		if l2.Email != "b@x.test" || !l2.EmailTrusted || l2.Label != "b" || !l2.LastUsed.After(l.LastUsed) {
 			t.Fatalf("%+v", l2)
 		}
+	})
+}
+
+// SigninSince is when a link became a way to sign in to the whole account, whenever the link itself was made.
+func TestALinkKeepsWhenItBecameAWayToSignIn(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		mkUser(t, st, "U1", "u1", "member")
+		for _, p := range []string{"sso", "org", "repo"} {
+			mkProvider(t, st, p, store.ProviderSite, "")
+		}
+		made := time.Now().Truncate(time.Millisecond)
+		since := func(provider, subject string, want time.Time) {
+			t.Helper()
+			l, err := store.FindLink(ctx, st.Q(), provider, subject)
+			if err != nil || !l.SigninSince.Equal(want) {
+				t.Fatalf("%s: %+v %v, want %v", provider, l, err, want)
+			}
+		}
+		do := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		repo := func(subject string, at time.Time) {
+			t.Helper()
+			_, err := store.PutRepoLink(ctx, st.Q(), store.RepoLink{ID: "L3", ProviderID: "repo", UserID: "U1", Subject: subject, AccessEnc: "x", State: "ok", Connected: at, Updated: at})
+			do(err)
+		}
+		do(store.InsertLink(ctx, st.Q(), store.Link{ID: "L1", ProviderID: "sso", UserID: "U1", Subject: "s", SignIn: true, Created: made}))
+		since("sso", "s", made)
+
+		// One that an organization's rule made is none until the person makes it theirs.
+		do(store.InsertLink(ctx, st.Q(), store.Link{ID: "L2", ProviderID: "org", UserID: "U1", Subject: "s", SignIn: true, Created: made}))
+		do(store.MarkLinkScoped(ctx, st.Q(), "L2"))
+		since("org", "s", time.Time{})
+		do(store.ClearLinkScoped(ctx, st.Q(), "L2", "U1", made.Add(time.Hour)))
+		since("org", "s", made.Add(time.Hour))
+
+		repo("a", made)
+		since("repo", "a", time.Time{})
+		do(store.EnableLinkSignin(ctx, st.Q(), "L3", "U1", "", false, "", made.Add(2*time.Hour)))
+		since("repo", "a", made.Add(2*time.Hour))
+		repo("a", made.Add(3*time.Hour)) // connected again: it signed in before
+		since("repo", "a", made.Add(2*time.Hour))
+		repo("b", made.Add(4*time.Hour)) // another account, which does not sign in
+		since("repo", "b", time.Time{})
 	})
 }

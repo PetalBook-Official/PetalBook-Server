@@ -144,7 +144,7 @@ func TestAStoredNonASCIIAddressGetsNoAccountMail(t *testing.T) {
 			t.Fatalf("%d messages to a non-ASCII address", n)
 		}
 		// An ASCII address works as for anyone.
-		c.do("PATCH", "/api/account", map[string]any{"email": "old@github.test"}).want(t, 200, "")
+		c.unproved("old@github.test")
 		c.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 		srv.Wait(1)
 	})
@@ -241,6 +241,7 @@ func TestAnAddressChangeMakesResetLinksUnusable(t *testing.T) {
 		tok := fresh()
 		c.reverify(t)
 		c.do("PATCH", "/api/account", map[string]any{"email": "tang2@example.test"}).want(t, 200, "")
+		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": lastTo(t, srv, "tang2@example.test").Token(t)}).want(t, 204, "")
 		check("the person's change", tok)
 		// An administrator changes it, even marking the new one verified.
 		tok = fresh()

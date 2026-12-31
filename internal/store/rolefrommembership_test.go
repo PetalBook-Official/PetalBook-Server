@@ -24,7 +24,7 @@ func threeTenants(t *testing.T, st *store.Store) {
 	if err := st.CreateTenant(ctx, store.Tenant{ID: tenC, Slug: "cee", Name: "Cee", Created: now, Updated: now}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.InsertSpace(ctx, st.Q(), tenC, "Sc", "Space c", "", "", now); err != nil {
+	if err := store.InsertSpace(ctx, st.Q(), tenC, "Sc", "Space c", "", "", store.AttachmentsGit, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.InsertGroup(ctx, st.Q(), store.Group{ID: "Gc", TenantID: tenC, Name: "Group", Source: "local", Created: now, Updated: now}); err != nil {
@@ -184,7 +184,7 @@ func TestAPersonIsLinkedToSpacesAndGroupsOfTheirOrganisationsOnly(t *testing.T) 
 		if err := store.InsertUser(ctx, q, store.User{ID: "Uh", Username: "uh", Name: "uh", Role: "member", Created: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sd", "Space d", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sd", "Space d", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, q, "Sd", "Uh", "editor", now); err != nil {
@@ -234,7 +234,7 @@ func TestTheViewerCeilingIsThatOfEachMembership(t *testing.T) {
 		if err := store.AddMember(ctx, q, "Sc", "Ub", "owner", now); !errors.Is(err, store.ErrViewerOwner) {
 			t.Errorf("a viewer of C does not own its space: %v", err)
 		}
-		if err := store.InsertSpace(ctx, q, tenB, "Sb2", "Space b2", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenB, "Sb2", "Space b2", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.AddMember(ctx, q, "Sb2", "Ub", "owner", now); err != nil {

@@ -18,8 +18,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"time"
 
 	"petalbook.app/core/engine/gitstore"
@@ -38,6 +40,9 @@ var commitID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 func (r *Repo) sizeOf(e entry) int64 {
 	if e.size >= 0 {
 		return e.size
+	}
+	if n, ok := r.sizes.Load(e.id); ok {
+		return n.(int64)
 	}
 	if n, ok := r.o.Cache.Size(r.o.Space, e.id); ok {
 		return n
@@ -341,4 +346,65 @@ func (r *Repo) restoreOnce(ctx context.Context, files []space.AssetRestore, mess
 		}
 	}
 	return commit, nil
+}
+
+// TempDir makes a directory for contents on their way elsewhere. The caller removes it; one
+// that a stop left goes when the repository is opened again.
+func (r *Repo) TempDir() (string, error) {
+	if err := os.MkdirAll(r.scratchDir(), 0o755); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(r.scratchDir(), "files-")
+}
+
+// FetchRemoved puts the contents of files a cleanup removed, each as it was in the parent
+// of the commit that removed it, into files of dir. Nothing of the repository is changed.
+// space.ErrNotFound when a commit does not have its file.
+func (r *Repo) FetchRemoved(ctx context.Context, files []space.AssetRestore, dir string) ([]Fetched, error) {
+	r.opMu.Lock()
+	defer r.opMu.Unlock()
+	if r.ctx.Err() != nil {
+		return nil, errClosed()
+	}
+	s, _, done, err := r.readScratch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	if s == nil {
+		return nil, space.ErrNotFound
+	}
+	out, ids := make([]Fetched, len(files)), make([]string, 0, len(files))
+	paths := make(map[string]string, len(files))
+	for i, f := range files {
+		if !commitID.MatchString(f.Commit) || !gitstore.AssetPath(f.Rel) {
+			return nil, fmt.Errorf("%w: %q is not a file that was removed", space.ErrNotFound, f.Rel)
+		}
+		parent := s.CommitOf(ctx, f.Commit+"^")
+		if parent == "" {
+			return nil, space.ErrNotFound
+		}
+		id, err := s.BlobIDAt(ctx, parent, f.Rel)
+		if errors.Is(err, gitstore.ErrNoSuchFile) {
+			return nil, space.ErrNotFound
+		} else if err != nil {
+			return nil, err
+		}
+		if paths[id] == "" {
+			paths[id] = filepath.Join(dir, strconv.Itoa(i))
+			ids = append(ids, id)
+		}
+		out[i] = Fetched{Rel: f.Rel, ID: id, Path: paths[id]}
+	}
+	if err := r.fetchToFiles(ctx, ids, paths); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		fi, err := os.Stat(out[i].Path)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Size = fi.Size()
+	}
+	return out, nil
 }

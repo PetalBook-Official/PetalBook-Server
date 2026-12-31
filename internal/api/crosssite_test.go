@@ -127,7 +127,8 @@ func TestCommitsCarryTheOwnerAsAuthor(t *testing.T) {
 		}
 		// A profile change applies to the next commit of the open space; the
 		// address is not in it.
-		c.do("PATCH", "/api/account", map[string]any{"name": "Kazuha Z", "email": "k@example.test"}).want(t, 200, "")
+		c.unproved("k@example.test")
+		c.do("PATCH", "/api/account", map[string]any{"name": "Kazuha Z"}).want(t, 200, "")
 		c.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"meta": map[string]any{"title": "two"}}).want(t, 201, "")
 		h.Space.Flush()
 		if got := last(); got != person("Kazuha Z") {

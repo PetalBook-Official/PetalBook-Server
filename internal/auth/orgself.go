@@ -49,6 +49,9 @@ func (s *Service) CreateOrganisation(ctx context.Context, u store.User, o OrgPar
 	if err != nil {
 		return store.Tenant{}, err
 	}
+	if err := s.checkNames(ctx, chosenName{field: FieldOrgName, value: name}, chosenName{field: FieldOrgSlug, value: slug}); err != nil {
+		return store.Tenant{}, err
+	}
 	rows, err := s.Emails(ctx, u)
 	if err != nil {
 		return store.Tenant{}, err

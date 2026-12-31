@@ -409,6 +409,9 @@ func LeaveSpace(ctx context.Context, q Q, spaceID, userID string) (Touched, Touc
 	if _, err := q.Exec(ctx, `DELETE FROM space_members WHERE space_id = ? AND user_id = ?`, spaceID, userID); err != nil {
 		return before, after, err
 	}
+	if err := hideInvites(ctx, q, spaceID, "", userID); err != nil {
+		return before, after, err
+	}
 	// The same person's favourites and drafts in the space stay with the
 	// person (they are restored with them); counted for the next owner.
 	if err := settleOwner(ctx, q, spaceID); err != nil {
@@ -457,9 +460,13 @@ type userRecords struct {
 // knew: whether the person was disabled before it disabled them, and the spaces
 // it handed on and left.
 type UserDeletionPending struct {
-	WasDisabled bool           `json:"wasDisabled"`
-	Transfers   []UserTransfer `json:"transfers"`
-	Left        []UserLeft     `json:"left"`
+	WasDisabled bool `json:"wasDisabled"`
+	// Cause is that of a deletion no person asked for (DeletionByApple). Its reason is looked at once more when the
+	// person is disabled, before anything goes: Sure says that it held, and that the deletion only goes on.
+	Cause     string         `json:"cause,omitempty"`
+	Sure      bool           `json:"sure,omitempty"`
+	Transfers []UserTransfer `json:"transfers"`
+	Left      []UserLeft     `json:"left"`
 }
 
 // BeginUserDeletion records that a deletion of the person starts, before
@@ -468,15 +475,16 @@ type UserDeletionPending struct {
 // just begun, or the earlier attempt's), and began when it is this one. A
 // deletion's first step disables the person, so a record on a person who is not
 // disabled is stale (an attempt that never got that far, or one an
-// administrator ended by enabling them): it is replaced, never reused.
-func BeginUserDeletion(ctx context.Context, q Q, userID string, wasDisabled bool) (p UserDeletionPending, began bool, err error) {
-	raw, _ := json.Marshal(UserDeletionPending{WasDisabled: wasDisabled})
+// administrator ended by enabling them): it is replaced, never reused. cause is
+// UserDeletionPending.Cause.
+func BeginUserDeletion(ctx context.Context, q Q, userID string, wasDisabled bool, cause string) (p UserDeletionPending, began bool, err error) {
+	raw, _ := json.Marshal(UserDeletionPending{WasDisabled: wasDisabled, Cause: cause})
 	res, err := q.Exec(ctx, `UPDATE users SET delete_pending = ? WHERE id = ? AND (delete_pending = '' OR disabled = 0) AND deleted_at IS NULL`, string(raw), userID)
 	if err != nil {
 		return p, false, err
 	}
 	n, _ := res.RowsAffected()
-	p, _, err = userDeletionPending(ctx, q, userID)
+	p, _, err = PendingUserDeletion(ctx, q, userID)
 	return p, n == 1, err
 }
 
@@ -487,9 +495,9 @@ func ForgetUserDeletion(ctx context.Context, q Q, userID string) error {
 	return err
 }
 
-// userDeletionPending reads the deletion under way of the person (ok false:
+// PendingUserDeletion reads the deletion under way of the person (ok false:
 // none is).
-func userDeletionPending(ctx context.Context, q Q, userID string) (p UserDeletionPending, ok bool, err error) {
+func PendingUserDeletion(ctx context.Context, q Q, userID string) (p UserDeletionPending, ok bool, err error) {
 	var raw string
 	if err := q.QueryRow(ctx, `SELECT delete_pending FROM users WHERE id = ?`, userID).Scan(&raw); err != nil {
 		return p, false, mapNoRows(err)
@@ -503,10 +511,22 @@ func userDeletionPending(ctx context.Context, q Q, userID string) (p UserDeletio
 	return p, true, nil
 }
 
+// SureUserDeletion notes that the reason of the deletion under way held (UserDeletionPending.Sure).
+func SureUserDeletion(ctx context.Context, q Q, userID string) error {
+	p, ok, err := PendingUserDeletion(ctx, q, userID)
+	if err != nil || !ok {
+		return err
+	}
+	p.Sure = true
+	raw, _ := json.Marshal(p)
+	_, err = q.Exec(ctx, `UPDATE users SET delete_pending = ? WHERE id = ? AND deleted_at IS NULL`, string(raw), userID)
+	return err
+}
+
 // NoteUserDeletion adds a transfer or a membership left to the deletion under
 // way (one at a time, after each is done).
 func NoteUserDeletion(ctx context.Context, q Q, userID string, t *UserTransfer, l *UserLeft) error {
-	p, _, err := userDeletionPending(ctx, q, userID)
+	p, _, err := PendingUserDeletion(ctx, q, userID)
 	if err != nil {
 		return err
 	}
@@ -584,7 +604,7 @@ func FinishUserDeletion(ctx context.Context, q Q, sc Scope, in FinishUserDeletio
 		return nil, err
 	}
 	// What an earlier attempt of this deletion did and knew comes first.
-	pending, ok, err := userDeletionPending(ctx, q, in.UserID)
+	pending, ok, err := PendingUserDeletion(ctx, q, in.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -675,6 +695,9 @@ func RestoreUserRows(ctx context.Context, q Q, it *RecycleItem, now time.Time, m
 	if deleted.Valid && recycleItem == it.ID {
 		res, err := q.Exec(ctx, `UPDATE users SET deleted_at = NULL, recycle_item = '', delete_pending = '', disabled = ? WHERE id = ?`, b2i(rec.WasDisabled), it.UserID)
 		if err := oneRow(res, err); err != nil {
+			return out, err
+		}
+		if err := RestartAppleDeletion(ctx, q, it.UserID, now); err != nil {
 			return out, err
 		}
 		conn, dorm, err := personFlags(ctx, q, it.UserID)
@@ -793,6 +816,13 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		SELECT lower(email) FROM user_emails WHERE user_id = ? UNION SELECT lower(email) FROM users WHERE id = ? AND email <> '')`, userID, userID); err != nil {
 		return err
 	}
+	// Before their tokens go: what the refusal of each says from now on.
+	if err := purgeOffline(ctx, q, userID, now); err != nil {
+		return err
+	}
+	if err := revokeAppleTokens(ctx, q, userID, "", now); err != nil {
+		return err
+	}
 	for _, stmt := range []string{
 		`DELETE FROM passwords WHERE user_id = ?`,
 		`DELETE FROM passkeys WHERE user_id = ?`,
@@ -801,8 +831,18 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM email_tokens WHERE user_id = ?`,
 		`DELETE FROM favorites WHERE user_id = ?`,
 		`DELETE FROM space_prefs WHERE user_id = ?`,
+		`DELETE FROM page_openers WHERE user_id = ?`,
+		`DELETE FROM page_shares WHERE user_id = ?`,
+		`UPDATE page_shares SET shared_by = '' WHERE shared_by = ?`,
+		`DELETE FROM share_invites WHERE invited_by = ? AND page_id = ''`, // a space's go with who sent them
+		`UPDATE share_invites SET invited_by = '' WHERE invited_by = ?`,
+		`DELETE FROM person_blocks WHERE user_id = ?`,
+		`DELETE FROM person_blocks WHERE blocked = ?`,
+		`DELETE FROM space_invites WHERE user_id = ?`,
+		`DELETE FROM space_invites WHERE invited_by = ?`,
 		`DELETE FROM notifications WHERE user_id = ?`,
 		`DELETE FROM notification_seen WHERE user_id = ?`,
+		`DELETE FROM push_targets WHERE user_id = ?`,
 		`DELETE FROM drafts WHERE user_id = ?`,
 		`DELETE FROM feedback WHERE user_id = ?`,
 		// Their reports stay, with no name on what they said.
@@ -826,6 +866,9 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`DELETE FROM user_emails WHERE user_id = ?`,
 		`DELETE FROM awaiting_sso WHERE user_id = ?`,
 		`DELETE FROM terms_acceptances WHERE user_id = ?`,
+		`DELETE FROM announcement_reads WHERE user_id = ?`,
+		`DELETE FROM announcement_failures WHERE user_id = ?`,
+		`DELETE FROM announcement_targets WHERE kind = 'user' AND target_id = ?`,
 	} {
 		if _, err := q.Exec(ctx, stmt, userID); err != nil {
 			return err
@@ -845,7 +888,8 @@ func TombstoneName(id string) string { return "deleted-" + id }
 
 // SweepTombstones hard-deletes the rows of purged people that nothing refers to
 // any more: no audit row names them, they made no invite and used none, no
-// recycle item or job (an export is one) is theirs. It returns how many it deleted. The daily
+// recycle item or job (an export is one) is theirs, no device is still to remove
+// a copy of theirs. It returns how many it deleted. The daily
 // job runs it; the 90 days of the audit log are the usual last reference.
 func SweepTombstones(ctx context.Context, q Q, limit int) (int64, error) {
 	res, err := q.Exec(ctx, `DELETE FROM users WHERE id IN (
@@ -854,6 +898,8 @@ func SweepTombstones(ctx context.Context, q Q, limit int) (int64, error) {
 		AND NOT EXISTS (SELECT 1 FROM invites i WHERE i.created_by = u.id OR i.used_by = u.id)
 		AND NOT EXISTS (SELECT 1 FROM recycle_items r WHERE r.user_id = u.id OR r.deleted_by = u.id)
 		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.made_by = u.id)
+		AND NOT EXISTS (SELECT 1 FROM offline_copies o WHERE o.user_id = u.id)
+		AND NOT EXISTS (SELECT 1 FROM app_devices d WHERE d.user_id = u.id)
 		AND NOT EXISTS (SELECT 1 FROM spaces s WHERE s.personal_of = u.id OR s.usage_user = u.id)
 		LIMIT ?)`, limit)
 	if err != nil {

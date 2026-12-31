@@ -329,6 +329,9 @@ func (s *Service) SetTenant(ctx context.Context, tenant, key string, ch Change) 
 
 // ruleRow checks a rule and makes its row of the layer, layer id and source.
 func (s *Service) ruleRow(ctx context.Context, d *Def, layer, layerID, tenant, source, by string, r *Rule) (*store.LayeredRow, error) {
+	if err := d.refuseGeneric(); err != nil {
+		return nil, err
+	}
 	row := &store.LayeredRow{Layer: layer, LayerID: layerID, Key: d.Key, Source: source, SetBy: by, Updated: s.now()}
 	if r == nil {
 		return row, nil
@@ -402,6 +405,9 @@ func (s *Service) setTenant(ctx context.Context, tenant, key string, ch Change, 
 	d, ok := s.byK[key]
 	if !ok || !d.PerTenant() {
 		return res, nil, &Error{Code: CodeNotFound, Msg: "no such setting"}
+	}
+	if err := d.refuseGeneric(); err != nil {
+		return res, nil, err
 	}
 	eff, err := s.Get(ctx, tenant, key)
 	if err != nil {

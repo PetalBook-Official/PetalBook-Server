@@ -495,7 +495,7 @@ func (m *Manager) rebuildOne(ctx context.Context, t *store.StorageTarget, admin 
 	defer func() { m.mu.Lock(); delete(m.staging, spaceID); m.mu.Unlock() }()
 	row := store.Remote{SpaceID: spaceID, URL: gh.RepoURL(repo.Owner, repo.Name), Branch: "main", CredType: CredConnection, Provider: t.ProviderID, State: store.RemoteOK,
 		Via: cred.Via, InstallationID: cred.InstallationID, RepoID: cred.RepoID, CredUserID: cred.UserID, TargetID: t.ID, Updated: m.opt.Now()}
-	if err := m.connectRemote(ctx, spaceID, &row, true, func(ro space.RemoteOptions) error { return m.connectRetry(ctx, stg.sp, ro) }); err != nil {
+	if err := m.connectRemote(ctx, spaceID, &row, true, false, func(ro space.RemoteOptions) error { return m.connectRetry(ctx, stg.sp, ro) }); err != nil {
 		return nil, fmt.Errorf("the repository could not be read: %w", err)
 	}
 	var arow *store.Remote
@@ -539,7 +539,7 @@ func (m *Manager) rebuildOne(ctx context.Context, t *store.StorageTarget, admin 
 				return errRebuildOverrun
 			}
 		}
-		if err := store.InsertSpace(ctx, q, tenantID, spaceID, stg.Name(), "", inbox, now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenantID, spaceID, stg.Name(), "", inbox, store.AttachmentsGit, now); err != nil {
 			return err
 		}
 		if err := store.AddMember(ctx, q, spaceID, admin.ID, perm.Owner, now); err != nil {

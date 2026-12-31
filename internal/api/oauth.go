@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/oauth"
@@ -24,10 +25,10 @@ import (
 // hands the rest to the app.
 func oauthPath(p string) bool {
 	switch p {
-	case oauth.PathMetadata, oauth.PathResource, oauth.PathResourceMCP, oauth.PathAuthorize, oauth.PathToken, oauth.PathRegister:
+	case oauth.PathMetadata, oauth.PathResource, oauth.PathResourceMCP, oauth.PathAuthorize, oauth.PathToken, oauth.PathRevoke, oauth.PathRegister:
 		return true
 	}
-	return false
+	return apphost.HandlesPath(p)
 }
 
 // HandlesPath says whether a request path is the API's: the API itself and the
@@ -43,12 +44,13 @@ func HandlesPath(p string) bool {
 // person, who is signed in here, to approve it on a page of this server).
 func oauthCrossSite(r *http.Request) bool {
 	switch r.URL.Path {
-	case oauth.PathMetadata, oauth.PathResource, oauth.PathResourceMCP, oauth.PathToken, oauth.PathRegister:
+	case oauth.PathMetadata, oauth.PathResource, oauth.PathResourceMCP, oauth.PathToken, oauth.PathRevoke, oauth.PathRegister:
 		return true
 	case oauth.PathAuthorize:
 		return r.Method == http.MethodGet
 	}
-	return false
+	// The files the systems of phones read, and where a provider's answer goes back to the app.
+	return apphost.HandlesPath(r.URL.Path) && r.Method == http.MethodGet
 }
 
 // oauthRefuse answers a refusal of the checks in front of the handlers in the
@@ -62,18 +64,41 @@ func oauthRefuse(w http.ResponseWriter, r *http.Request, status int, code, desc 
 	return true
 }
 
-// oauthForm is the one POST of the API whose body is a form.
-func oauthForm(r *http.Request) bool { return r.URL.Path == oauth.PathToken }
+// oauthForm: these are the POSTs of the API whose body is a form.
+func oauthForm(r *http.Request) bool {
+	return r.URL.Path == oauth.PathToken || r.URL.Path == oauth.PathRevoke
+}
 
 // mountOAuth registers the endpoints of the authorization server on the mux.
 func (s *server) mountOAuth(mux *http.ServeMux) {
 	if s.oauth == nil {
 		return
 	}
+	apps := s.opt.Apps.Handler(strings.TrimRight(s.opt.PublicURL, "/"))
+	for _, p := range []string{apphost.PathApple, apphost.PathAndroid, apphost.PathCallback, apphost.PathClients} {
+		mux.HandleFunc("GET "+p, func(w http.ResponseWriter, r *http.Request) {
+			if hostTenantOf(r.Context()) != "" {
+				// The apps belong to the one host they were built for.
+				writeError(w, http.StatusNotFound, "not_found", "No such endpoint.")
+				return
+			}
+			if r.URL.Path == apphost.PathCallback+apphost.IOS {
+				s.appCodeLost(w, r, apps)
+				return
+			}
+			apps.ServeHTTP(w, r)
+		})
+	}
 	for p, h := range s.oauth.Public() {
 		mux.Handle(p, h)
 	}
-	mux.Handle("GET "+oauth.PathAuthorize, s.oauth.Gate(http.HandlerFunc(s.oauthAuthorize)))
+	mcp := s.oauth.Gate(http.HandlerFunc(s.oauthAuthorize))
+	mux.HandleFunc("GET "+oauth.PathAuthorize, func(w http.ResponseWriter, r *http.Request) {
+		if !s.appAuthorize(w, r) {
+			mcp.ServeHTTP(w, r)
+		}
+	})
+	mux.HandleFunc("POST "+oauth.PathAuthorize, s.appAsked)
 }
 
 // oauthAuthorize is GET /oauth/authorize. The person must have a session; if

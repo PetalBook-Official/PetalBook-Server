@@ -27,6 +27,9 @@ import (
 // GET /api/meta lists no space of an organisation that is closed.)
 var proofFree = map[string]bool{
 	"PUT /api/session/tenant": true,
+	// The pages a person opened by a link are their own list, whatever organisation they are in.
+	"GET /api/shared":                    true,
+	"DELETE /api/shared/{space}/{id}/me": true,
 	// Carrying the session to another host (5.14) is the session's own; what an organisation asks is asked on the other side.
 	"POST /api/session/handoff": true,
 	// Agreeing to changed terms needs no organisation's proof, whichever the request acts in (terms.go).
@@ -54,6 +57,7 @@ var proofFree = map[string]bool{
 	"POST /api/session/reverify/passkey/finish": true,
 	"POST /api/session/reverify/email/begin":    true,
 	"POST /api/session/reverify/email/finish":   true,
+	"POST /api/session/reverify/signin/start":   true,
 	// Asked from an organisation that closes the way in: the person has no proof of it yet.
 	"POST /api/session/emergency/begin":  true,
 	"POST /api/session/emergency/finish": true,
@@ -73,7 +77,9 @@ var proofFree = map[string]bool{
 var scopedRoutes = map[string]bool{
 	// What is read in the organisation is reported from there.
 	"POST /api/reports": true,
-	"GET /api/meta":     true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
+	// An app that signs in with it, and the routes of its device (below).
+	"POST /api/app/signin": true, appFinishRoute: true,
+	"GET /api/meta": true, "GET /api/session": true, "POST /api/login": true, "POST /api/logout": true,
 	// A session on the organisation's host agrees to its terms there.
 	"POST /api/account/terms": true,
 	"PUT /api/session/tenant": true, "GET /api/spaces": true, "GET /api/search": true,
@@ -92,13 +98,14 @@ var scopedRoutes = map[string]bool{
 // scopedRouteAllowed says whether a session that is for one organisation only
 // (auth.ScopedTo) may use a route at all. It is an allow-list: scopedRoutes,
 // the routes of a space (each entered by its space's organisation, which the
-// gate lets be that one only), and an organisation's administration (a tenant
+// gate lets be that one only), those of a device (which leave out and refuse what the
+// gate closes), and an organisation's administration (a tenant
 // key, acting in the organisation the gate lets in; never a write to an
 // account by its id). A route added later is refused until it is let in here.
 // What acts in an organisation is then the gate's (auth.GateOf).
 func scopedRouteAllowed(rt route) bool {
 	switch {
-	case scopedRoutes[rt.method+" "+rt.pattern], rt.access.kind == kindSpace:
+	case scopedRoutes[rt.method+" "+rt.pattern], rt.access.kind == kindSpace, rt.access.device:
 		return true
 	case rt.access.kind != kindKey:
 		return false
@@ -189,13 +196,22 @@ func (s *server) enter(c *call, tenant string) bool {
 		// An emergency proof is a way into the organisation, not out of its terms (terms.go).
 		return s.termsGate(c, tenant)
 	}
+	refuseGate(c, g)
+	return false
+}
+
+// refuseGate answers what a closed gate refuses. A device is never told so with 401: its
+// credential is good, and would be given up.
+func refuseGate(c *call, g auth.Gate) {
 	e := g.Error()
+	if isApp(c.p) && e.Status == http.StatusUnauthorized {
+		e.Status = http.StatusForbidden
+	}
 	body := errorBody{Error: e.Code, Message: e.Msg, Tenant: g.Tenant, Start: g.Start}
 	if v := toVerify(g); v != nil {
 		body.Verify = v
 	}
 	writeJSON(c.w, e.Status, body)
-	return false
 }
 
 // verifyPasskeyBegin answers POST /api/session/verify/passkey/begin: the

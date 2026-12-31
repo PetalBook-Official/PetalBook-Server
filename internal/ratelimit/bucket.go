@@ -21,12 +21,19 @@ type Bucket struct {
 	full  Full
 	spill budget
 	now   Clock
+	tidy  tidy
 }
 
 // NewBucket makes a table of at most maxKeys keys; a full one gives
 // newcomers the Overflow bucket unless OnFull says otherwise.
 func NewBucket(maxKeys, perMinute, burst int, now Clock) *Bucket {
 	return &Bucket{m: map[string]*entry{}, max: maxKeys, rate: float64(perMinute) / 60, burst: float64(burst), spill: newBudget(maxKeys), now: now}
+}
+
+// NewBudget is NewBucket for amounts over a longer time: n tokens a per, all of
+// them there at the start. A new key waits while the table is full.
+func NewBudget(maxKeys, n int, per time.Duration, now Clock) *Bucket {
+	return &Bucket{m: map[string]*entry{}, max: maxKeys, rate: float64(n) / per.Seconds(), burst: float64(n), full: Closed, spill: newBudget(maxKeys), now: now}
 }
 
 // OnFull sets what a new key gets when there is no room (see the package doc).
@@ -60,6 +67,50 @@ func (b *Bucket) TakeRate(key string, perMinute int) (time.Duration, bool) {
 	return b.takeLocked(key, 1)
 }
 
+// TakeOf spends n tokens of a budget of limit a per, for a limit that is not the
+// same for every key (see TakeRate).
+func (b *Bucket) TakeOf(key string, n, limit int, per time.Duration) (time.Duration, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rate, burst := b.rate, b.burst
+	b.rate, b.burst = float64(max(limit, 1))/per.Seconds(), float64(max(limit, 1))
+	defer func() { b.rate, b.burst = rate, burst }()
+	return b.takeLocked(key, n)
+}
+
+// GiveOf is Give for a budget taken from with TakeOf. The key is held for as
+// long as before: it may have been asked for at another limit too.
+func (b *Bucket) GiveOf(key string, n, limit int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e := b.m[key]; e != nil {
+		e.tokens = min(float64(max(limit, 1)), e.tokens+float64(n))
+	}
+}
+
+// LeftOf is how many tokens of a budget of limit a per the key has, without
+// taking any or making an entry.
+func (b *Bucket) LeftOf(key string, limit int, per time.Duration) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	burst := float64(max(limit, 1))
+	e := b.m[key]
+	if e == nil {
+		return int(burst)
+	}
+	return int(min(burst, e.tokens+b.now().Sub(e.start).Seconds()*burst/per.Seconds()))
+}
+
+// Give puts n tokens back that were taken for something that was not done.
+func (b *Bucket) Give(key string, n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e := b.m[key]; e != nil {
+		e.tokens = min(b.burst, e.tokens+float64(n))
+		e.until = e.start.Add(b.wait(b.burst, e.tokens))
+	}
+}
+
 func (b *Bucket) takeLocked(key string, n int) (time.Duration, bool) {
 	now := b.now()
 	want := float64(n)
@@ -70,8 +121,7 @@ func (b *Bucket) takeLocked(key string, n int) (time.Duration, bool) {
 			if h == nil {
 				break
 			}
-			b.refill(h, now)
-			if h.tokens < b.burst {
+			if now.Before(h.until) {
 				switch {
 				case want > b.burst:
 					return b.wait(want, 0), false
@@ -80,7 +130,7 @@ func (b *Bucket) takeLocked(key string, n int) (time.Duration, bool) {
 				case b.full == Overflow:
 					return b.spill.take(want, now)
 				}
-				return b.wait(b.burst, h.tokens), false
+				return h.until.Sub(now), false
 			}
 			b.order.remove(h)
 			delete(b.m, h.key)
@@ -88,15 +138,39 @@ func (b *Bucket) takeLocked(key string, n int) (time.Duration, bool) {
 		e = &entry{key: key, tokens: b.burst, start: now}
 		b.m[key] = e
 		b.order.push(e)
+		plan(b, &b.tidy)
 	} else {
 		b.order.toBack(e)
 	}
 	b.refill(e, now)
+	b.lasts(e, now)
 	if e.tokens < want {
 		return b.wait(want, e.tokens), false
 	}
 	e.tokens -= want
+	b.lasts(e, now)
 	return 0, true
+}
+
+// forget drops up to n keys that have refilled. They go in the order they were
+// last used, so one that was spent low may hold up others behind it: a key goes
+// no later than an empty bucket takes to refill after its last use.
+func (b *Bucket) forget(n int) forgot {
+	now := b.now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for ; n > 0; n-- {
+		h := b.order.head
+		if h == nil || now.Before(h.until) {
+			break
+		}
+		b.order.remove(h)
+		delete(b.m, h.key)
+	}
+	if len(b.m) == 0 {
+		b.m = map[string]*entry{} // a map does not shrink
+	}
+	return b.tidy.after(n == 0, len(b.m))
 }
 
 // Len is the number of keys held.
@@ -109,6 +183,16 @@ func (b *Bucket) Len() int {
 func (b *Bucket) refill(e *entry, now time.Time) {
 	e.tokens = min(b.burst, e.tokens+now.Sub(e.start).Seconds()*b.rate)
 	e.start = now
+}
+
+// lasts moves the time the key is held for to when it is full again by the
+// limit of this call, whether the call was let through or not. Never to an
+// earlier time: a key asked for at two limits (TakeOf) has to refill under both.
+// At a limit it was not asked for at, a forgotten key starts full.
+func (b *Bucket) lasts(e *entry, now time.Time) {
+	if full := now.Add(b.wait(b.burst, e.tokens)); full.After(e.until) {
+		e.until = full
+	}
 }
 
 // wait is how long until a bucket at tokens has want.

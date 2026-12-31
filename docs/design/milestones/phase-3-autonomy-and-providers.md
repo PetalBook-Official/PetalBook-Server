@@ -469,7 +469,8 @@ Decided:
     those in the recycle bin, released only on purge), verified or not. **There
     are no exceptions.** Changing it to an address someone else already uses
     answers `409 email_taken`, and invitations and admin account creation are the
-    same. When an address is already taken at sign-up, the same `202` as in 3.3 is
+    same (invitations no longer: `docs/design/3-7.md`, "An invitation proves its
+    address"). When an address is already taken at sign-up, the same `202` as in 3.3 is
     answered, and a "you already have an account" email is sent to that account
     (3.3 only looked inside this tenant, now it looks site-wide). An address held
     only "unverified" by another account goes, at sign-up confirmation (or a

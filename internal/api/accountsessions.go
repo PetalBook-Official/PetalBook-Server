@@ -37,16 +37,23 @@ func (s *server) endMySession(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	s.markBrowser(c, s.auth.KnownCookieOf(c.r, c.p, true))
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
-// endMyOtherSessions is DELETE /api/account/sessions.
+// endMyOtherSessions is DELETE /api/account/sessions: everywhere but where it is asked, a
+// browser or an app.
 func (s *server) endMyOtherSessions(c *call) {
 	n, err := s.auth.EndOtherSessions(c.r.Context(), c.p, s.auth.ClientAddr(c.r))
+	if err == nil {
+		err = s.endMyOtherApps(c)
+	}
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
+	// This browser stays known; the marks of before are good no more.
+	s.markBrowser(c, s.auth.KnownCookieOf(c.r, c.p, true))
 	writeJSON(c.w, http.StatusOK, struct {
 		Ended int `json:"ended"`
 	}{n})

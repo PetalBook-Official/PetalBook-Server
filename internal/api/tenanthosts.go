@@ -470,7 +470,7 @@ func (s *server) handoffPage(c *call, status int, ticket, next string, who, curr
 		q.WriteString(fmt.Sprintf(tx[2], esc(who.Name), esc(who.Username)))
 	}
 	var b strings.Builder
-	b.WriteString(`<!doctype html><html lang="` + lang + `"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>` + esc(tx[0]) + `</title>`)
+	b.WriteString(`<!doctype html><html lang="` + lang + `"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>` + esc(tx[0]) + `</title>`)
 	b.WriteString(`<style>body{font:16px system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:Canvas;color:CanvasText}main{max-width:26rem;padding:1.5rem}button,a.b{display:inline-block;box-sizing:border-box;min-height:2.75rem;padding:.6rem 1rem;margin:.25rem .25rem 0 0;font:inherit;border:1px solid;border-radius:.5rem;background:ButtonFace;color:ButtonText;text-decoration:none;cursor:pointer}button.p{background:Highlight;color:HighlightText;border-color:Highlight}@media(color-scheme:dark){:root{color-scheme:dark}}</style>`)
 	b.WriteString(`<main><p>` + q.String() + `</p>`)
 	if current != nil {
@@ -487,6 +487,9 @@ func (s *server) handoffPage(c *call, status int, ticket, next string, who, curr
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Frame-Options", "DENY")
+	// Not no-referrer: the browser would post the form with the origin "null", which is
+	// refused as another site's. Another site learns nothing of the address, and its ticket.
+	h.Set("Referrer-Policy", "same-origin")
 	c.w.WriteHeader(status)
 	_, _ = io.WriteString(c.w, b.String())
 }

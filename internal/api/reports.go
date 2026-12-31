@@ -121,36 +121,54 @@ func (s *server) sendReport(c *call) {
 	}
 	defer t.release()
 
-	to, tenant := store.ReportToOrganisation, t.OrgID
-	if t.siteOnly || tenant == "" || req.Category == store.ReportChildSafety || req.To != nil && *req.To == store.ReportToSite {
-		to = store.ReportToSite
-	}
-	excl := store.ReportExclusion{Person: t.Person, Space: t.SpaceID}
-	if to == store.ReportToOrganisation {
-		// Nobody there could handle it: the site does.
-		ids, err := s.opt.Store.ReportHandlers(ctx, q, tenant, excl, 1)
-		if err != nil {
-			s.fail(c.w, err)
-			return
-		}
-		if len(ids) == 0 {
-			to = store.ReportToSite
-		}
-	}
-	if to == store.ReportToSite {
-		tenant = store.DefaultTenantID
-	}
-	respond, ok := s.settings.LimitOf(ctx, tenant, settings.ModerationRespondHours)
-	if !ok {
-		s.fail(c.w, errors.New("reports: moderation.respondHours cannot be read"))
+	to, tenant, err := s.reportGoes(ctx, t, t.siteOnly || req.Category == store.ReportChildSafety || req.To != nil && *req.To == store.ReportToSite)
+	if err != nil {
+		s.fail(c.w, err)
 		return
 	}
+	sent, respond, err := s.fileReport(ctx, t, to, tenant, store.ReportSend{User: user, Text: text, Category: req.Category, Now: now})
+	if err != nil {
+		s.failReport(c, now, err)
+		return
+	}
+	out := struct {
+		To           string `json:"to"`
+		RespondHours int64  `json:"respondHours"`
+		Reviewed     bool   `json:"reviewed,omitempty"`
+	}{to, respond, sent.Reviewed}
+	status := http.StatusCreated
+	if sent.Reviewed {
+		status = http.StatusOK
+	}
+	writeJSON(c.w, status, out)
+}
+
+// reportGoes is whose administrators handle a report of t, and their tenant: with site, or for a thing of no
+// organisation, the site's, and also when nobody in the organisation could.
+func (s *server) reportGoes(ctx context.Context, t *reported, site bool) (to, tenant string, err error) {
+	if site || t.OrgID == "" {
+		return store.ReportToSite, store.DefaultTenantID, nil
+	}
+	ids, err := s.opt.Store.ReportHandlers(ctx, s.opt.Store.Q(), t.OrgID, store.ReportExclusion{Person: t.Person, Space: t.SpaceID}, 1)
+	if err != nil || len(ids) == 0 {
+		return store.ReportToSite, store.DefaultTenantID, err
+	}
+	return store.ReportToOrganisation, t.OrgID, nil
+}
+
+// fileReport writes a sending (send: who, what they say, the category and when) with a copy of t, and tells those who
+// handle it. It returns the hours they mean to answer in.
+func (s *server) fileReport(ctx context.Context, t *reported, to, tenant string, send store.ReportSend) (sent store.ReportSent, respond int64, err error) {
+	q, now := s.opt.Store.Q(), send.Now
+	respond, ok := s.settings.LimitOf(ctx, tenant, settings.ModerationRespondHours)
+	if !ok {
+		return sent, 0, errors.New("reports: moderation.respondHours cannot be read")
+	}
+	excl := store.ReportExclusion{Person: t.Person, Space: t.SpaceID}
 	files := moderation.FilesIn(s.spaces.DataDir())
-	send := store.ReportSend{User: user, Text: text, Category: req.Category, RespondWithin: time.Duration(respond) * time.Hour, Now: now, Report: t.Report}
+	send.RespondWithin, send.Report = time.Duration(respond)*time.Hour, t.Report
 	send.Report.To, send.Report.Tenant = to, tenant
-	var sent store.ReportSent
 	var told []string
-	var err error
 	for attempt := 0; attempt < 2; attempt++ {
 		send.Copy = store.ReportCopy{Rev: t.rev}
 		var has bool
@@ -184,7 +202,7 @@ func (s *server) sendReport(c *call) {
 			if to == store.ReportToOrganisation {
 				ref = tenant
 			}
-			if told, err = store.ReportReceived(ctx, q, tenant, to, ref, readers, req.Category == store.ReportChildSafety, now); err != nil {
+			if told, err = store.ReportReceived(ctx, q, tenant, to, ref, readers, send.Category == store.ReportChildSafety, now); err != nil {
 				return err
 			}
 			if !sent.Opened {
@@ -192,7 +210,7 @@ func (s *server) sendReport(c *call) {
 			}
 			// No actor and no address: no row says who reported.
 			return notify.WithAudit(ctx, q, notify.ReportReceived, notify.Entry{Tenant: reportAuditTenant(to, tenant), Now: now,
-				Detail: map[string]any{"id": sent.ReportID, "to": to, "kind": t.Kind, "category": req.Category}})
+				Detail: map[string]any{"id": sent.ReportID, "to": to, "kind": t.Kind, "category": send.Category}})
 		})
 		if err == nil {
 			break
@@ -203,8 +221,7 @@ func (s *server) sendReport(c *call) {
 		}
 	}
 	if err != nil {
-		s.failReport(c, now, err)
-		return
+		return sent, 0, err
 	}
 	if !sent.CopyKept {
 		files.Remove(moderation.Named(send.Copy.Files)...)
@@ -213,16 +230,7 @@ func (s *server) sendReport(c *call) {
 	if len(told) > 0 {
 		s.auth.ReportNotice(ctx, tenant, mail.KindReportReceived, told, "/admin/reports", mail.ReportMail{Site: to == store.ReportToSite})
 	}
-	out := struct {
-		To           string `json:"to"`
-		RespondHours int64  `json:"respondHours"`
-		Reviewed     bool   `json:"reviewed,omitempty"`
-	}{to, respond, sent.Reviewed}
-	status := http.StatusCreated
-	if sent.Reviewed {
-		status = http.StatusOK
-	}
-	writeJSON(c.w, status, out)
+	return sent, respond, nil
 }
 
 func (s *server) failReport(c *call, now time.Time, err error) {
@@ -437,28 +445,11 @@ func (s *server) spaceTarget(c *call, req *reportTargetReq) (*reported, error) {
 	}()
 	t.Kind, t.SpaceID, t.SpaceName, t.OrgID = req.Kind, m.Info.ID, m.Info.Name, orgOf(m.Info.TenantID)
 	if req.Kind == store.ReportSpace {
-		t.TargetKey, t.Title = store.ReportKey(req.Kind, m.Info.ID), m.Info.Name
-		owners, err := s.ownerNames(ctx, m.Info.ID)
-		if err != nil {
+		if err := s.spaceFacts(ctx, t, h.Space); err != nil {
 			return nil, err
 		}
-		icon := h.Space.Icon()
-		f := factsCopy{Name: m.Info.Name, Icon: icon.Emoji + icon.Name, Owners: owners}
-		var picture []byte
-		name := "icon.png"
-		if icon.Image {
-			img, _, err := h.Space.IconImage()
-			if err == nil {
-				picture = img.Data
-				if img.Type == "image/webp" {
-					name = "icon.webp"
-				}
-			} else if !errors.Is(err, space.ErrNotFound) {
-				return nil, err
-			}
-		}
 		ok = true
-		return t, t.facts(f, picture, name)
+		return t, nil
 	}
 	p, err := h.Space.Get(*req.Page)
 	if err != nil {
@@ -527,10 +518,6 @@ func (s *server) personTarget(c *call, req *reportTargetReq) (*reported, error) 
 		return nil, err
 	}
 	t := &reported{}
-	t.Kind, t.Person, t.TargetKey, t.Title = store.ReportPerson, u.ID, store.ReportKey(store.ReportPerson, u.ID), u.Name
-	if t.Title == "" {
-		t.Title = u.Username
-	}
 	if org := orgOf(at); org != "" {
 		mem, err := store.GetMembership(ctx, q, org, u.ID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -540,11 +527,44 @@ func (s *server) personTarget(c *call, req *reportTargetReq) (*reported, error) 
 			t.OrgID = org
 		}
 	}
+	return t, s.personFacts(t, u)
+}
+
+// personFacts makes t a report of a person, with what they are called and their picture.
+func (s *server) personFacts(t *reported, u *store.User) error {
+	t.Kind, t.Person, t.TargetKey, t.Title = store.ReportPerson, u.ID, store.ReportKey(store.ReportPerson, u.ID), u.Name
+	if t.Title == "" {
+		t.Title = u.Username
+	}
 	var picture []byte
 	name := "picture.png"
 	b, ext, err := s.avatarFiles().Get(avatar.Users, u.ID)
 	if err == nil {
 		picture, name = b, "picture."+ext
 	}
-	return t, t.facts(factsCopy{Name: u.Name, Username: u.Username}, picture, name)
+	return t.facts(factsCopy{Name: u.Name, Username: u.Username}, picture, name)
+}
+
+// spaceFacts makes t, whose space and its name are set, a report of the space, with its name, picture and owners.
+func (s *server) spaceFacts(ctx context.Context, t *reported, sp *space.Space) error {
+	t.Kind, t.TargetKey, t.Title = store.ReportSpace, store.ReportKey(store.ReportSpace, t.SpaceID), t.SpaceName
+	owners, err := s.ownerNames(ctx, t.SpaceID)
+	if err != nil {
+		return err
+	}
+	icon := sp.Icon()
+	var picture []byte
+	name := "icon.png"
+	if icon.Image {
+		img, _, err := sp.IconImage()
+		if err == nil {
+			picture = img.Data
+			if img.Type == "image/webp" {
+				name = "icon.webp"
+			}
+		} else if !errors.Is(err, space.ErrNotFound) {
+			return err
+		}
+	}
+	return t.facts(factsCopy{Name: t.SpaceName, Icon: icon.Emoji + icon.Name, Owners: owners}, picture, name)
 }

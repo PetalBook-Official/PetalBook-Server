@@ -32,13 +32,16 @@ type pendingEntry struct {
 	samlID string
 	intent string
 	token  string // setup or invite token, held in memory only
-	userID string // link, verify: the user who asked
-	// verify: the session that asked (its id) and the organisation it asked for.
-	sessionID, tenant string
+	userID string // link, verify, reverify: the user who asked
+	// link, verify: the session that asked (its id); verify: the organisation it asked for.
+	// reverify: the session too, and what it verifies itself for.
+	sessionID, tenant, purpose string
 	// linkBinding is the hash of the host-only cookie a SAML link set in the
 	// browser that started it (see samlLinkCookie).
 	linkBinding string
 	ret         string
+	// app is set where the answer goes back to an app (appflow.go).
+	app *AppBegin
 	// formName is the name a provider posted beside its answer (Apple's
 	// form_post user field, at the first sign-in only): kept here with the
 	// attempt, never put in an address, and taken with it.

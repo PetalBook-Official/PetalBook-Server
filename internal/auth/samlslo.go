@@ -45,9 +45,9 @@ const (
 	sloMaxBytes = 64 << 10
 	// sloRequestLife is the validity of the LogoutRequest PetalBook sends.
 	sloRequestLife = 5 * time.Minute
-	// EndIdP is the reason the sign-in page gives for a session the identity
-	// provider ended: the same as being signed out elsewhere.
-	endIdP = store.EndElsewhere
+	// endIdP is the reason kept for a session the identity provider ended. The
+	// sign-in page says the same as for being signed out elsewhere.
+	endIdP = store.EndProvider
 )
 
 // samlSLOURL is the address of the provider's logout endpoint, on the host its
@@ -316,14 +316,23 @@ func (s *Service) SAMLSLO(ctx context.Context, slug string, r *http.Request, ip 
 	}
 	var users []string
 	var n int
+	var apps []store.AppDevice
+	var changed []string
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		var e error
+		if apps, changed, e = store.EndSAMLDevices(ctx, q, rt.row.ID, lr.NameID, lr.SessionIndexes, now); e != nil {
+			return e
+		}
 		users, n, e = store.EndSAMLSessions(ctx, q, rt.row.ID, lr.NameID, lr.SessionIndexes, endIdP, now)
 		return e
 	})
 	if err != nil {
 		s.log.Error("could not end the sessions of a logout request", "provider", slug, "error", err)
 		return SLOAnswer{Err: errf(Unavailable, "Try again in a moment.")}
+	}
+	s.devicesEnded(apps)
+	for _, id := range changed {
+		s.appChanged("", id)
 	}
 	// An organisation's provider is audited in that organisation's log.
 	tenant := store.DefaultTenantID

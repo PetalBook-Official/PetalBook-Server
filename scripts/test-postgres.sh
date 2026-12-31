@@ -16,9 +16,9 @@
 # the Makefile).
 #
 # PETALBOOK_TEST_POSTGRES_GROUP picks a share of those packages, the groups CI
-# runs side by side so that none takes a two-core runner more than a few
-# minutes: api, spaces, or rest (every other package, so a new one is never
-# missed). Unset, all of them run.
+# runs side by side so that none takes a runner more than a few minutes: api (or
+# a part of it, api-1 to api-3: scripts/api-group.sh), spaces, or rest (every
+# other package, so a new one is never missed). Unset, all of them run.
 # When
 # that variable is already set (CI) the database it names is used; otherwise
 # this script makes a cluster in a temporary directory on a free port, runs the
@@ -43,19 +43,23 @@ state_db_packages() {
 # With no arguments: every such package of the group asked for, PostgreSQL
 # half only.
 run_state_db_tests() {
+  part=
   pkgs="$(state_db_packages)"
   [ -n "$pkgs" ] || { echo "no package uses internal/store/storetest: has it moved?" >&2; exit 1; }
   case "${PETALBOOK_TEST_POSTGRES_GROUP:-}" in
     '') ;;
     api | spaces) pkgs="$(echo "$pkgs" | grep -E "/internal/${PETALBOOK_TEST_POSTGRES_GROUP}(/|\$)" || true)" ;;
+    api-*)
+      part="$(bash scripts/api-group.sh "$PETALBOOK_TEST_POSTGRES_GROUP")"
+      pkgs="$(echo "$pkgs" | grep -E '/internal/api(/|$)' || true)" ;;
     rest) pkgs="$(echo "$pkgs" | grep -vE '/internal/(api|spaces)(/|$)' || true)" ;;
-    *) echo "unknown group ${PETALBOOK_TEST_POSTGRES_GROUP}: api, spaces or rest" >&2; exit 1 ;;
+    *) echo "unknown group ${PETALBOOK_TEST_POSTGRES_GROUP}: api, api-1 to api-3, spaces or rest" >&2; exit 1 ;;
   esac
   [ -n "$pkgs" ] || { echo "group ${PETALBOOK_TEST_POSTGRES_GROUP} has no package that uses storetest" >&2; exit 1; }
   echo "packages: $(echo "$pkgs" | tr '\n' ' ')" >&2
   export PETALBOOK_TEST_POSTGRES_ONLY=1
   # shellcheck disable=SC2086
-  go test -race -gcflags=modernc.org/...=-d=checkptr=0 -timeout 20m $pkgs
+  go test -race -gcflags=modernc.org/...=-d=checkptr=0 -timeout 20m $part $pkgs
 }
 
 # A database given from outside (CI's service container) is used as it is.

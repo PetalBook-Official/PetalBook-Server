@@ -3,7 +3,9 @@ package api
 import (
 	"errors"
 	"net/http"
+	"time"
 
+	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/settings"
@@ -22,6 +24,17 @@ type moveResp struct {
 	Bytes     int64  `json:"bytes"`
 	BytesDone int64  `json:"bytesDone"`
 	Error     string `json:"error"`
+	Code      string `json:"code,omitempty"`
+	// Attachment is the one the move failed for, when it was one.
+	Attachment *moveFileResp `json:"attachment,omitempty"`
+	// Waiting: it could not go on, and is tried again at NotBefore.
+	Waiting   bool       `json:"waiting,omitempty"`
+	NotBefore *time.Time `json:"notBefore,omitempty"`
+}
+
+type moveFileResp struct {
+	Path  string `json:"path"`
+	Bytes int64  `json:"bytes"`
 }
 
 // assetsRemoteResp is a Remote with the move.
@@ -33,7 +46,14 @@ type assetsRemoteResp struct {
 func toAssetsRemote(v *spaces.AssetsView) assetsRemoteResp {
 	out := assetsRemoteResp{remoteResp: toRemote(&v.RemoteView)}
 	if m := v.Move; m != nil {
-		out.Move = &moveResp{m.Direction, m.State, m.Files, m.FilesDone, m.Bytes, m.BytesDone, m.Error}
+		out.Move = &moveResp{Direction: m.Direction, State: m.State, Files: m.Files, FilesDone: m.FilesDone, Bytes: m.Bytes, BytesDone: m.BytesDone, Error: m.Error, Code: m.Code}
+		if m.Path != "" {
+			out.Move.Attachment = &moveFileResp{m.Path, m.PathBytes}
+		}
+		if !m.NotBefore.IsZero() {
+			at := m.NotBefore.UTC()
+			out.Move.Waiting, out.Move.NotBefore = true, &at
+		}
 	}
 	return out
 }
@@ -148,7 +168,7 @@ func (s *server) moveAssets(c *call) {
 	if !s.readJSONMax(c.w, c.r, &req, true, authBodyLimit) {
 		return
 	}
-	v, started, err := s.spaces.StartMoveTo(c.r.Context(), c.sp, req.To, c.user().ID, c.user().Username)
+	v, started, err := s.spaces.StartMoveTo(c.r.Context(), c.sp, req.To, c.user().ID, c.user().Username, s.moveOptions(c)...)
 	if errors.Is(err, jobs.ErrClosed) {
 		// The server is stopping: the move is not added (as a bulk action).
 		writeError(c.w, http.StatusServiceUnavailable, "unavailable", "The server is stopping: ask again once it has started.")
@@ -165,13 +185,13 @@ func (s *server) moveAssets(c *call) {
 	writeJSON(c.w, status, toAssetsRemote(v))
 }
 
-// moveAssetsBack moves the attachments of the attachment repository back into
-// assets/ of the space (docs/api.md "POST …/remote/assets/move-back"): 409
+// moveAssetsBack moves the attachments of the attachment repository back to the
+// server's disk, or of the bucket into the space (docs/api.md "POST …/remote/assets/move-back"): 409
 // conflict without an attachment repository, while a move runs, and where the
 // settings leave attachments in a repository of their own (current: the
 // setting).
 func (s *server) moveAssetsBack(c *call) {
-	v, started, err := s.spaces.StartMoveBack(c.r.Context(), c.sp, c.user().ID, c.user().Username)
+	v, started, err := s.spaces.StartMoveBack(c.r.Context(), c.sp, c.user().ID, c.user().Username, s.moveOptions(c)...)
 	switch {
 	case errors.Is(err, jobs.ErrClosed):
 		// The server is stopping: the move is not added (as the move in).
@@ -181,7 +201,7 @@ func (s *server) moveAssetsBack(c *call) {
 		writeError(c.w, http.StatusConflict, "conflict", "This space has no attachment repository.")
 		return
 	case errors.Is(err, spaces.ErrAssetsLocked):
-		writeJSON(c.w, http.StatusConflict, errorBody{Error: "conflict", Message: "The administrators keep attachments in a repository of their own, so they cannot be moved back into the space.",
+		writeJSON(c.w, http.StatusConflict, errorBody{Error: "conflict", Message: "The administrators keep attachments in a repository of their own, so they cannot be moved back.",
 			Current: map[string]string{"setting": "storage.assets"}})
 		return
 	case err != nil:
@@ -193,4 +213,13 @@ func (s *server) moveAssetsBack(c *call) {
 		status = http.StatusAccepted
 	}
 	writeJSON(c.w, status, toAssetsRemote(v))
+}
+
+// moveOptions is how a move of attachments is asked: exempt from the cooldown
+// when an administrator who does not own the space asks.
+func (s *server) moveOptions(c *call) []spaces.MoveOption {
+	if s.single || !s.actsForSomebody(c, c.p.Access.Can(authz.TenantSpacesManage, c.sp.Info.TenantID), c.sp.Info.ID) {
+		return nil
+	}
+	return []spaces.MoveOption{spaces.ExemptFromCooldown}
 }

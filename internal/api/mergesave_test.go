@@ -19,7 +19,7 @@ func TestSavesOfTwoPeopleAreMerged(t *testing.T) {
 		first := a.setup("kazuha", pw)
 		second := a.addUser("mio", pw, "member")
 		sid := first.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
-		first.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "mio", "role": "editor"}).want(t, 201, "")
+		first.adds(t, sid, "mio", "editor")
 		// Each author's changes are a commit of their own, so the text the second
 		// person starts from is in the history when the first has saved.
 		p := second.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"meta": map[string]any{"title": "T"}, "body": mergePage}).want(t, 201, "").body

@@ -54,7 +54,7 @@ func TestAPersonsExportAsksAgainWhatTheyMayExportWhenItRuns(t *testing.T) {
 		lost := a.insertJob(t, store.Job{TenantID: f.tenA, MadeBy: f.userA, MadeByName: "mem-a", Capacity: store.MemberCapacity, Params: memberParams(f.spaceA), State: store.JobQueued})
 		a.restart(t)
 		row := waitMine(t, f.memA, lost)
-		if row["state"] != "failed" || !strings.Contains(row["error"].(string), "no longer") {
+		if row["state"] != "failed" || !strings.Contains(row["error"].(string), "no longer") || row["errorCode"] != "export_forbidden" || row["lacks"] == nil {
 			t.Fatalf("%v", row)
 		}
 		if _, err := os.Stat(a.exportFileOf(lost)); err == nil {
@@ -102,9 +102,17 @@ func TestAnAdministratorsExportAsksAgainWhereTheSpaceIsWhenItRuns(t *testing.T) 
 		if got["state"] != "ready" {
 			t.Fatalf("the site's administrator reaches every space: %v", got)
 		}
+		eventually(t, "the export_failed notification with its code", func() bool {
+			for _, it := range f.root.do("GET", "/api/notifications?kind=export_failed", nil).want(t, 200, "").body["items"].([]any) {
+				if n := it.(map[string]any); n["ref"] == narrowed {
+					return n["payload"].(map[string]any)["errorCode"] == "export_forbidden"
+				}
+			}
+			return false
+		})
 		for _, id := range []string{tenantAdmin, narrowed} {
 			row := waitExport(t, f.root, id)
-			if row["state"] != "failed" || !strings.Contains(row["error"].(string), "no longer") {
+			if row["state"] != "failed" || !strings.Contains(row["error"].(string), "no longer") || row["errorCode"] != "export_forbidden" || row["lacks"] == nil {
 				t.Fatalf("%v", row)
 			}
 			if _, err := os.Stat(a.exportFileOf(id)); err == nil {
@@ -144,7 +152,7 @@ func TestARestartTakesUpAnAdministratorsExport(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if row := waitExport(t, f.root, enough); row["state"] != "failed" {
+		if row := waitExport(t, f.root, enough); row["state"] != "failed" || row["errorCode"] != "interrupted" {
 			t.Fatalf("the fourth try is not made: %v", row)
 		}
 		n := 0
@@ -178,7 +186,7 @@ func TestAnAdministratorsExportAsksAgainWhoAskedWhenItRuns(t *testing.T) {
 		refused := func(what, id string) {
 			t.Helper()
 			row := waitExport(t, f.root, id)
-			if row["state"] != "failed" || !strings.Contains(row["error"].(string), "no longer") {
+			if row["state"] != "failed" || !strings.Contains(row["error"].(string), "no longer") || row["errorCode"] != "export_forbidden" || row["lacks"] == nil {
 				t.Fatalf("%s: %v", what, row)
 			}
 			if _, err := os.Stat(a.exportFileOf(id)); err == nil {

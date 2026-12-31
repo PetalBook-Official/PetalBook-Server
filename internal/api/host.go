@@ -9,6 +9,8 @@ import (
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/client/userstate"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/assetpass"
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/dailyfetch"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/spaces"
@@ -20,13 +22,32 @@ import (
 // asking, their tenant, their permissions, the features, the space), with
 // the call as the shared handlers know it.
 func shared(h func(*localapi.Handlers, *localapi.Call)) func(*server, *call) {
-	return func(s *server, c *call) { h(s.shared, s.localCall(c)) }
+	return func(s *server, c *call) {
+		lc := s.localCall(c)
+		h(s.shared, lc)
+		c.deleted = lc.Deleted
+	}
+}
+
+// getFile is GetFile, with who reads named for the limits on large attachments
+// (internal/assetpass).
+func (s *server) getFile(c *call) {
+	s.nameReader(c)
+	s.shared.GetFile(s.localCall(c))
+}
+
+func (s *server) nameReader(c *call) {
+	key, anonymous := "address "+s.clientAddr(c.r), true
+	if c.p != nil {
+		key, anonymous = c.p.User.ID, false
+	}
+	c.r = c.r.WithContext(assetpass.WithReader(c.r.Context(), key, anonymous))
 }
 
 // localCall is c as the shared handlers see it. Its Host is c itself, which
 // only serverHost reads.
 func (s *server) localCall(c *call) *localapi.Call {
-	lc := &localapi.Call{W: c.w, R: c.r, Tenant: c.tenant(), OwnDrafts: c.ownDrafts(), Host: c}
+	lc := &localapi.Call{W: c.w, R: c.r, Tenant: c.tenant(), TenantOnly: auth.ScopedTo(c.self) != "", OwnDrafts: c.ownDrafts(), Host: c}
 	if c.p != nil {
 		lc.UserID = c.p.User.ID
 	}
@@ -68,15 +89,34 @@ func (h serverHost) Account(c *localapi.Call, email string) (string, bool) {
 
 func (h serverHost) FileLimit(c *localapi.Call) int64 { return h.s.fileLimit(callOf(c)) }
 
+// AttachmentTypes is what may be attached in the call's space; name "" is for many files at once.
+func (h serverHost) AttachmentTypes(c *localapi.Call, _ string) []string {
+	sc := callOf(c)
+	if sc.sp == nil {
+		return nil
+	}
+	return h.s.attachmentTypes(sc.r.Context(), sc.sp.Info.TenantID)
+}
+
 func (h serverHost) Room(c *localapi.Call, extra int64) error {
 	sc := callOf(c)
+	if sc.pageEdit != nil {
+		if err := h.s.askPageEdit(sc); err != nil {
+			return err
+		}
+		if err := h.s.mayAdd(sc.r.Context(), *sc.pageEdit, sc.user().ID, sc.sp.Info.ID, sc.r.PathValue("id"), extra, true); err != nil {
+			return err
+		}
+	}
 	if err := h.s.spaces.CheckRoom(sc.r.Context(), sc.sp, extra); err != nil {
 		return err
 	}
+	// Bringing removed attachments back is adding attachments.
+	attachment := strings.HasSuffix(sc.r.URL.Path, "/assets") || strings.HasSuffix(sc.r.URL.Path, "/attachments/restore")
 	if sc.quotaChecked && strings.HasSuffix(sc.r.URL.Path, "/assets") {
 		return nil // an upload's declared length was judged before the body was read (withinQuota); an import still asks with what it unpacks to
 	}
-	return h.s.spaces.CheckQuotaRoom(sc.r.Context(), sc.sp, extra, strings.HasSuffix(sc.r.URL.Path, "/assets"))
+	return h.s.spaces.CheckQuotaRoom(sc.r.Context(), sc.sp, extra, attachment)
 }
 
 // Opened is the audit of what the caller opened: the row of an administrator's
@@ -98,6 +138,22 @@ func (h serverHost) Opened(c *localapi.Call, what localapi.Read) {
 	case localapi.DownloadFile:
 		h.s.activity(sc, "file_downloaded", "path", what.Subject)
 	}
+}
+
+// PageAccess is what the page lets a reader of the space do.
+func (h serverHost) PageAccess(c *localapi.Call, id string) (*localapi.PageAccess, error) {
+	sc := callOf(c)
+	if h.s.single || sc.viewAs != nil || sc.sp.Info.Perms.Has(perm.Write) {
+		return nil, nil
+	}
+	g, err := h.s.spaces.PageAccess(sc.r.Context(), h.s.readerOf(sc), "", sc.sp.Info.ID, id)
+	if errors.Is(err, spaces.ErrNotFound) || err == nil && !g.Edit {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &localapi.PageAccess{Access: "edit", EditTitle: g.Title}, nil
 }
 
 // DailyOwn says whether the caller's tenant lets spaces have a daily source of

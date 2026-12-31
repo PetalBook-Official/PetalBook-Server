@@ -23,7 +23,7 @@ import (
 // (mailClaimed): they may have been accepted, and a notice is not told twice.
 
 // mailKeep is how long a notice that was not delivered is still sent after a restart.
-const mailKeep = 24 * time.Hour
+const mailKeep = store.MailOutboxKeep
 
 // enqueueKept queues a message by route, keeping it in the database too when its
 // kind is durable. The order is the one that cannot send twice in normal
@@ -45,6 +45,9 @@ func (s *Service) enqueueKept(route, sender, kind string, msg mail.Message) erro
 // kept in the table runs it on its own, after the queue took the message.
 func (s *Service) enqueueKeptWith(route, sender, kind string, msg mail.Message, also func(q store.Q) error) error {
 	msg.Urgency = urgencyOf(kind)
+	if msg.Unwanted == nil {
+		msg.Unwanted = s.unwanted(kind, msg.To)
+	}
 	plain := func() error {
 		if err := s.mail.EnqueueVia(route, sender, securityMail(kind), msg); err != nil {
 			return err
@@ -57,7 +60,7 @@ func (s *Service) enqueueKeptWith(route, sender, kind string, msg mail.Message, 
 	if !mailKinds[kind].durable {
 		return plain()
 	}
-	if !s.keepable(msg) {
+	if !s.keepable(kind, msg) {
 		s.log.Warn("a notice of a durable kind carries a link other than the sign-in page; it is sent from memory only", "kind", kind)
 		return plain()
 	}
@@ -79,16 +82,16 @@ func (s *Service) enqueueKeptWith(route, sender, kind string, msg mail.Message, 
 
 var urlRE = regexp.MustCompile(`https?://[^\s<>"']+`)
 
-// keepable says whether a message may be written to the database: every address
-// in it is the site's sign-in page, plain (no query, no fragment). So a kind
+// keepable says whether a message of the kind may be written to the database:
+// every address in it is one that keepableLink admits. So a kind
 // that is marked durable and later is given a token link by a caller is sent from
 // memory only, as the token must never sit in the table.
-func (s *Service) keepable(m mail.Message) bool {
+func (s *Service) keepable(kind string, m mail.Message) bool {
 	for _, text := range []string{m.Text, m.HTML} {
 		for _, raw := range urlRE.FindAllString(text, -1) {
-			// A sign-in page of the site or of one of its organisations' hosts.
+			// Of the site or of one of its organisations' hosts.
 			u, err := url.Parse(strings.TrimRight(raw, ".,;:)"))
-			if err != nil || !keepableLink(u) || u.RawQuery != "" || u.Fragment != "" || !s.servesHost(u) {
+			if err != nil || !keepableLink(kind, u) || !s.servesHost(u) {
 				return false
 			}
 		}
@@ -138,7 +141,32 @@ func (s *Service) mailClaimed(id string, claimed bool) error {
 // starting over. A row the queue does not take (mail is off, its sender is gone,
 // the queue is full) is left as it is: it is queued at a later start if it is
 // still less than a day old, and the hourly sweep deletes it when it is not.
+//
+// On a restored site that is still held (store.Held) only what was queued since the
+// restore is taken up; ReleaseMail does the rest once an administrator let it go.
 func (s *Service) RestoreMail(ctx context.Context) error {
+	if h, held := s.st.Held(); held {
+		return s.restoreMail(ctx, func(queued time.Time) bool { return !queued.Before(h.Since) })
+	}
+	if err := s.restoreMail(ctx, func(time.Time) bool { return true }); err != nil {
+		return err
+	}
+	// The notices of changed terms that were still going out go on from where they were.
+	s.ResumeTermsNotices(ctx)
+	return nil
+}
+
+// ReleaseMail queues what came with a backup restored at since, when the hold has
+// ended: what is older than a day is not sent, as at any start.
+func (s *Service) ReleaseMail(ctx context.Context, since time.Time) error {
+	if err := s.restoreMail(ctx, func(queued time.Time) bool { return queued.Before(since) }); err != nil {
+		return err
+	}
+	s.ResumeTermsNotices(ctx)
+	return nil
+}
+
+func (s *Service) restoreMail(ctx context.Context, mine func(queued time.Time) bool) error {
 	q := s.st.Q()
 	old, err := store.DeleteMailOutboxBefore(ctx, q, s.now().Add(-mailKeep))
 	if err != nil {
@@ -147,19 +175,22 @@ func (s *Service) RestoreMail(ctx context.Context) error {
 	if old > 0 {
 		s.log.Warn("did not send notices that were queued more than a day before the restart", "count", old)
 	}
-	handed, err := store.DeleteMailOutboxHanded(ctx, q)
-	if err != nil {
-		return err
-	}
-	if handed > 0 {
-		s.log.Warn("did not send again notices that were being handed to the mail server when it stopped; they may have arrived", "count", handed)
-	}
 	rows, err := store.ListMailOutbox(ctx, q)
 	if err != nil {
 		return err
 	}
-	restored, left := 0, 0
+	restored, left, handed := 0, 0, 0
 	for _, r := range rows {
+		if !mine(r.Queued) {
+			continue
+		}
+		if r.Handed {
+			if err := store.DeleteMailOutbox(ctx, q, r.ID); err != nil {
+				return err
+			}
+			handed++
+			continue
+		}
 		m := mail.Message{ID: r.ID, To: r.To, Subject: r.Subject, Text: r.Text, HTML: r.HTML, FromName: r.FromName, Urgency: urgencyOf(r.Kind), Unwanted: s.unwanted(r.Kind, r.To)}
 		// A kind that is not durable has no business in the table.
 		if !mailKinds[r.Kind].durable {
@@ -174,21 +205,24 @@ func (s *Service) RestoreMail(ctx context.Context) error {
 		}
 		restored++
 	}
+	if handed > 0 {
+		s.log.Warn("did not send again notices that were being handed to the mail server when it stopped; they may have arrived", "count", handed)
+	}
 	if left > 0 {
 		s.log.Warn("left notices in the mail outbox that could not be queued (mail is off or their sender is gone); they go at a later start or are swept after a day", "count", left)
 	}
 	if restored > 0 {
 		s.log.Info("queued again the notices that were not delivered before the restart", "count", restored)
 	}
-	// The notices of changed terms that were still going out go on from where they were.
-	s.ResumeTermsNotices(ctx)
 	return nil
 }
 
 // sweepMailOutbox deletes rows that no queue can hold any more: a row is
 // deleted when its message ends, so one left over is from a delete that failed.
-func (s *Service) sweepMailOutbox(ctx context.Context) {
-	if _, err := store.DeleteMailOutboxBefore(ctx, s.st.Q(), s.now().Add(-mailKeep)); err != nil {
+func (s *Service) sweepMailOutbox(ctx context.Context) error {
+	_, err := store.DeleteMailOutboxBefore(ctx, s.st.Q(), s.now().Add(-mailKeep))
+	if err != nil {
 		s.log.Warn("could not delete old notices from the mail outbox", "error", err)
 	}
+	return err
 }

@@ -34,6 +34,7 @@ var featureNames = map[string]string{
 	settings.FeatureCustomRoles:     "custom roles",
 	settings.FeatureSCIM:            "SCIM provisioning",
 	settings.FeatureFeedback:        "feedback",
+	settings.FeatureOffline:         "offline copies",
 	settings.FeaturePasskeys:        "passkeys",
 	settings.MailOwnSender:          "own mail sender",
 	settings.AccountsMultipleEmails: "multiple email addresses",

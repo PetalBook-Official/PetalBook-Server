@@ -4,6 +4,7 @@ import (
 	"sort"
 	"time"
 
+	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/store"
 )
 
@@ -78,6 +79,9 @@ func (s *Service) SiteMailHealth() MailHealth {
 	st, stats := s.mail.LastStatus(), s.mail.Stats()
 	return MailHealth{Failing: !st.Checked.IsZero() && !st.OK || stats.FailedLastHour > 0, Message: st.Message, At: st.Checked, FailedLastHour: stats.FailedLastHour}
 }
+
+// MailStats are the numbers of the mail queue: one look at its memory.
+func (s *Service) MailStats() mail.Stats { return s.mail.Stats() }
 
 // TenantMailHealth is the health of a tenant's own sender; own is false when
 // the tenant has none in force (it then sends by the site's, or not at all).

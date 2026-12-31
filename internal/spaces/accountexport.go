@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"petalbook.app/core/client/todos/repeat"
 	"petalbook.app/server/internal/notify"
 	"strings"
 	"time"
@@ -162,6 +163,7 @@ func (m *Manager) checkAccountExportAsk(ctx context.Context, by string, now time
 // runAccountExport makes the account data, on a thread of its own at the lowest priority.
 func (m *Manager) runAccountExport(ctx context.Context, j *store.Job, p *jobs.Progress) (err error) {
 	lowprio.Run(func() { err = m.accountExport(ctx, j, p) })
+	keepFailure(ctx, p, err)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		m.log.Warn("an export of account data failed", "export", j.ID, "error", err)
 		return errors.New(exportMessage(err))
@@ -313,6 +315,14 @@ func (m *Manager) accountData(ctx context.Context, userID string, gates acctGate
 	if err != nil {
 		return nil, err
 	}
+	devices, err := store.AppDevicesOf(ctx, q, userID)
+	if err != nil {
+		return nil, err
+	}
+	copies, err := store.OfflineCopiesOf(ctx, q, userID)
+	if err != nil {
+		return nil, err
+	}
 
 	type emailOut struct {
 		Email    string `json:"email"`
@@ -366,6 +376,33 @@ func (m *Manager) accountData(ctx context.Context, userID string, gates acctGate
 		}
 		to = append(to, tokOut{t.Name, t.Access, tn.slug(t.Tenant), sp, rfc(t.Created), rfc(t.Expires), rfc(t.LastUsed), t.Revoked})
 	}
+	type devOut struct {
+		Name       string `json:"name"`
+		Platform   string `json:"platform"`
+		System     string `json:"system"`
+		AppVersion string `json:"appVersion,omitempty"`
+		Added      string `json:"added"`
+		SignedIn   string `json:"signedIn"`
+		LastUsed   string `json:"lastUsed"`
+		Ended      string `json:"ended,omitempty"`
+	}
+	do := []devOut{}
+	for _, d := range devices {
+		do = append(do, devOut{d.Name, d.Platform, d.OS, d.AppVersion, rfc(d.Created), rfc(d.SignedIn), rfc(d.LastSeen), rfc(d.Ended)})
+	}
+	type copyOut struct {
+		Space        string `json:"space"`
+		Organization string `json:"organization"`
+		Device       string `json:"device"`
+		Added        string `json:"added"`
+		LastSeen     string `json:"lastSeen"`
+	}
+	co := []copyOut{}
+	for _, c := range copies {
+		if gates.open(c.TenantID) {
+			co = append(co, copyOut{c.SpaceID, tn.slug(c.TenantID), c.DeviceName, rfc(c.Created), rfc(c.Seen)})
+		}
+	}
 	account := map[string]any{
 		"exported": rfc(now),
 		"created":  rfc(u.Created),
@@ -378,6 +415,8 @@ func (m *Manager) accountData(ctx context.Context, userID string, gates acctGate
 		"linkedAccounts": lo,
 		"passkeys":       ko,
 		"apiTokens":      to,
+		"devices":        do,
+		"offlineCopies":  co,
 	}
 
 	memberships, err := m.accountMemberships(ctx, u, tn, gates)
@@ -396,7 +435,21 @@ func (m *Manager) accountData(ctx context.Context, userID string, gates acctGate
 	if err != nil {
 		return nil, err
 	}
-	return []acctFile{{"account.json", account}, {"memberships.json", memberships}, {"notifications.json", notes}, {"sign-ins.json", signins}, {"todos.json", todoDoc}}, nil
+	blocked, err := store.ListBlocks(ctx, q, userID)
+	if err != nil {
+		return nil, err
+	}
+	type blockOut struct {
+		Username string `json:"username"`
+		Name     string `json:"name"`
+		Created  string `json:"created"`
+	}
+	bo := []blockOut{}
+	for _, b := range blocked {
+		bo = append(bo, blockOut{b.Username, b.Name, rfc(time.UnixMilli(b.Created))})
+	}
+	return []acctFile{{"account.json", account}, {"memberships.json", memberships}, {"notifications.json", notes}, {"sign-ins.json", signins}, {"todos.json", todoDoc},
+		{"blocks.json", map[string]any{"blocks": bo}}}, nil
 }
 
 // tenantNames looks organisations up by id, once each.
@@ -525,10 +578,39 @@ func (m *Manager) accountMemberships(ctx context.Context, u *store.User, tn *ten
 		}
 		sp = append(sp, o)
 	}
+	open, err := store.ListInvitesOfPerson(ctx, q, u.ID, store.MaxSpaceInvites, m.opt.Now())
+	if err != nil {
+		return nil, err
+	}
+	type inviteOut struct {
+		Space   string `json:"space"`
+		Name    string `json:"name"`
+		Role    string `json:"role"`
+		By      string `json:"by"`
+		Created string `json:"created"`
+		Email   string `json:"email,omitempty"`
+	}
+	inv := []inviteOut{}
+	var sets map[string]store.SpaceRoleDef
+	for _, i := range open {
+		role := i.Role
+		if !perm.ValidRole(role) {
+			if sets == nil {
+				if sets, err = store.SpaceRoleSets(ctx, q, store.DefaultTenantID); err != nil {
+					return nil, err
+				}
+			}
+			if n := RoleNameOf(sets, role); n != "" {
+				role = n
+			}
+		}
+		inv = append(inv, inviteOut{i.SpaceID, i.SpaceName, role, i.By.Username, rfc(time.UnixMilli(i.Created)), i.Email})
+	}
 	return map[string]any{
 		"personalHome":  map[string]any{"role": u.Role, "groups": home},
 		"organizations": orgs,
 		"spaces":        sp,
+		"invitations":   inv,
 		"note":          "Space contents are not in this archive: export each space from its settings (exportLink, for the spaces you own).",
 	}, nil
 }
@@ -579,24 +661,25 @@ func (m *Manager) accountTodos(ctx context.Context, userID string, gates acctGat
 		Name string `json:"name"`
 	}
 	type todoOut struct {
-		ID        string    `json:"id"`
-		Title     string    `json:"title"`
-		Space     *spaceOut `json:"space"`
-		Page      *string   `json:"page"`
-		PageTitle *string   `json:"pageTitle"`
-		Access    string    `json:"access"`
-		RemindAt  string    `json:"remindAt,omitempty"`
-		TZ        string    `json:"tz,omitempty"`
-		Email     bool      `json:"email"`
-		Done      string    `json:"done,omitempty"`
-		FiredAt   string    `json:"firedAt,omitempty"`
-		Late      bool      `json:"late"`
-		Created   string    `json:"created"`
-		Updated   string    `json:"updated"`
+		ID        string       `json:"id"`
+		Title     string       `json:"title"`
+		Space     *spaceOut    `json:"space"`
+		Page      *string      `json:"page"`
+		PageTitle *string      `json:"pageTitle"`
+		Access    string       `json:"access"`
+		RemindAt  string       `json:"remindAt,omitempty"`
+		TZ        string       `json:"tz,omitempty"`
+		Repeat    *repeat.Rule `json:"repeat,omitempty"`
+		Email     bool         `json:"email"`
+		Done      string       `json:"done,omitempty"`
+		FiredAt   string       `json:"firedAt,omitempty"`
+		Late      bool         `json:"late"`
+		Created   string       `json:"created"`
+		Updated   string       `json:"updated"`
 	}
 	out := []todoOut{}
 	for _, r := range rows {
-		o := todoOut{ID: r.ID, Title: r.Title, Access: "ok", RemindAt: rfc(r.RemindAt), TZ: r.TZ, Email: r.Email(), Done: rfc(r.DoneAt), FiredAt: rfc(r.FiredAt), Late: r.Late, Created: rfc(r.Created), Updated: rfc(r.Updated)}
+		o := todoOut{ID: r.ID, Title: r.Title, Access: "ok", RemindAt: rfc(r.RemindAt), TZ: r.TZ, Repeat: repeat.Parse(r.RRule), Email: r.Email(), Done: rfc(r.DoneAt), FiredAt: rfc(r.FiredAt), Late: r.Late, Created: rfc(r.Created), Updated: rfc(r.Updated)}
 		if r.HasPage() {
 			in, ok, err := m.ReadableSpace(ctx, userID, r.SpaceID)
 			switch {
@@ -784,9 +867,10 @@ var accountReadme = strings.Join([]string{
 	"                      for PetalBook (for example https://notes.example.com + /settings/import?space=ID#space-export-title).",
 	"                      An organization that your session had not signed in to when you asked (one that requires its single sign-on, or that is disabled)",
 	"                      is only named, with \"included\": false and the reason. Its data, groups, spaces and notifications are not here: sign in to that",
-	"                      organization and ask for your account data again to include it.",
+	"                      organization and ask for your account data again to include it. The open invitations to spaces you have are listed too.",
 	"  notifications.json  Your notifications.",
 	"  todos.json          Your to-dos with their reminders. A to-do on a page you can no longer read is listed as lost, without the space or page.",
+	"  blocks.json         The people you blocked, with the date. Nothing here says whether anyone blocked you.",
 	"  sign-ins.json       Your own sign-in and security records of the last 90 days: time, method, address, browser and outcome,",
 	"                      and your sessions that are open now. No one else's records are included.",
 	"Space contents are not in this archive. Export each space on its own: open its settings, General, Export space.",
@@ -802,9 +886,10 @@ var accountReadme = strings.Join([]string{
 	"                      你拥有的空间会被标出，并附有在应用中导出该空间的地址：把它接在你访问 PetalBook 所用的网址之后",
 	"                      （例如 https://notes.example.com + /settings/import?space=ID#space-export-title）。",
 	"                      申请时你这次登录还没有进入过的组织（要求用其单点登录的组织，或已停用的组织）只列出网址标识（slug），并标明 \"included\": false 及原因；",
-	"                      其数据、群组、空间和通知都不在其中：请先登录该组织，再重新申请账号数据，即可包含它。",
+	"                      其数据、群组、空间和通知都不在其中：请先登录该组织，再重新申请账号数据，即可包含它。你收到的尚未处理的空间邀请也会列出。",
 	"  notifications.json  你的通知。",
 	"  todos.json          你的待办及其提醒。位于你已无权阅读的页面上的待办标为 lost，不含空间和页面。",
+	"  blocks.json         你屏蔽的人及屏蔽日期。此处不会说明是否有人屏蔽了你。",
 	"  sign-ins.json       你本人最近 90 天的登录和安全记录：时间、方式、地址、浏览器和结果，以及你当前仍有效的会话。不含他人的记录。",
 	"空间的内容不在此压缩包中，请逐个导出：打开该空间的设置，进入“常规”，使用“导出空间”。",
 	"时间均为 UTC，格式为 RFC 3339。",

@@ -103,6 +103,7 @@ func (s *Service) SCIMSuspend(ctx context.Context, tenant, user string) (store.R
 		return ended, err
 	}
 	s.evictUser(user, "")
+	s.devicesEnded(ended.Devices)
 	return ended, nil
 }
 

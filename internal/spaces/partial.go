@@ -47,6 +47,9 @@ func (m *Manager) recordCache(id, want string) {
 // background, once at a time per space. A failure (the remote cannot be
 // reached) leaves the space as it is; the next time it is opened tries again.
 func (m *Manager) makeFullSoon(id string) {
+	if _, held := m.opt.Store.Held(); held {
+		return // a restored site fetches nothing by itself; the next open tries again
+	}
 	m.ev.mu.Lock()
 	if m.ev.filling == nil {
 		m.ev.filling = map[string]bool{}

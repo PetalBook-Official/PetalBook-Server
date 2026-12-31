@@ -84,7 +84,7 @@ func TestAdminListsEverySpaceWithOwnersAndPages(t *testing.T) {
 		tang := a.addUser("tang", pw, "member")
 		a.addUser("mei", pw, "member")
 		sid := tang.do("POST", "/api/spaces", map[string]any{"name": "Team Rocket"}).want(t, 201, "").body["id"].(string)
-		tang.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "mei", "role": "editor"}).want(t, 201, "")
+		tang.adds(t, sid, "mei", "editor")
 		for i := 0; i < 3; i++ {
 			tang.do("POST", "/api/spaces", map[string]any{"name": fmt.Sprintf("Extra %d", i)}).want(t, 201, "")
 			a.clock.Advance(time.Second)
@@ -151,7 +151,7 @@ func TestAdminGetsOneSpaceAsTheListHasIt(t *testing.T) {
 		tang := a.addUser("tang", pw, "member")
 		a.addUser("mei", pw, "member")
 		sid := tang.do("POST", "/api/spaces", map[string]any{"name": "Team Rocket"}).want(t, 201, "").body["id"].(string)
-		tang.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": "mei", "role": "editor"}).want(t, 201, "")
+		tang.adds(t, sid, "mei", "editor")
 
 		// Every space, the personal ones included, is the same object as its list item.
 		list := admin.do("GET", "/api/admin/spaces", nil).want(t, 200, "").body["items"].([]any)
@@ -282,7 +282,7 @@ func TestAdminTransferOwnership(t *testing.T) {
 		admin := a.setup("kazuha", pw)
 		tm := newTeam(t, a)
 		base := "/api/spaces/" + tm.sid
-		tm.owner.do("POST", base+"/members", map[string]any{"username": "oscar", "role": "owner"}).want(t, 201, "") // a second owner
+		tm.owner.adds(t, base, "oscar", "owner") // a second owner
 
 		// Open now, so the author of an open space is what is tested.
 		h, err := a.mgr.Open(ctx, mustUser(t, a, "kazuha"), tm.sid)

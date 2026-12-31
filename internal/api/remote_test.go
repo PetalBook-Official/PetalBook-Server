@@ -407,6 +407,11 @@ func TestOwnerRoutesAreForOwnersOnly(t *testing.T) {
 				continue
 			}
 			n++
+			// The job of a connection is told to who started it, whatever they
+			// may do by now: the handler asks (TestAConnectionThatIsDoneInTime…).
+			if rt.Method == "GET" && strings.HasSuffix(rt.Pattern, "/remote/job") {
+				continue
+			}
 			if !rt.Space || !rt.AccountsOnly || rt.Perm != perm.Manage {
 				t.Errorf("%s %s: a remote route must ask for the manage permission, in accounts mode", rt.Method, rt.Pattern)
 			}
@@ -420,8 +425,8 @@ func TestOwnerRoutesAreForOwnersOnly(t *testing.T) {
 				}
 			}
 		}
-		if n != 11 { // the six of the remote and the five of the attachment repository
-			t.Fatalf("%d owner routes, want the eleven of the remote and the attachment repository", n)
+		if n != 13 { // the eight of the remote and the five of the attachment repository
+			t.Fatalf("%d owner routes, want the thirteen of the remote and the attachment repository", n)
 		}
 		// Nothing was changed by any of it, and the owner is not refused.
 		tang.do("GET", "/api/spaces/"+tangSpace+"/remote", nil).want(t, 404, "not_found")

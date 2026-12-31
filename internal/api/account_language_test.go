@@ -102,7 +102,7 @@ func TestMailIsInThePersonsLanguageThenTheRequestsThenTheDefault(t *testing.T) {
 		enableMail(t, root, srv)
 		chinese := func(subject string) bool { return strings.Contains(subject, "确认") }
 		c := a.addUser("tang", pw, "member")
-		c.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
+		c.unproved("tang@example.test")
 		send := func(hdr ...string) string {
 			t.Helper()
 			a.clock.Advance(2 * time.Hour) // the address's hourly allowance
@@ -200,7 +200,8 @@ func TestAdminCreatedAccountsAreMailedInTheDefaultLanguage(t *testing.T) {
 		// An organisation whose default is zh-CN: its administrator, writing in English, makes an account mailed in Chinese.
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/language.default", map[string]any{"value": "zh-CN"}).want(t, 200, "")
 		f.admB.headers["Accept-Language"] = "en"
-		if s := mailTo(f.admB, map[string]any{"username": "bob", "email": "bob@example.test"}); !chinese(s) {
+		f.verifyDomain(t, f.admB, f.tenB, "acme.example")
+		if s := mailTo(f.admB, map[string]any{"username": "bob", "email": "bob@acme.example"}); !chinese(s) {
 			t.Fatalf("the organisation's default was not used: %q", s)
 		}
 	})
@@ -239,7 +240,7 @@ func TestTheMailToAnExistingAccountIsInItsOwnLanguage(t *testing.T) {
 		anon.headers["Accept-Language"] = "en"
 		reg(anon, map[string]any{"username": "newname", "email": "owner@example.test"}).want(t, 202, "")
 		m := lastTo(t, srv, "owner@example.test")
-		if !strings.Contains(m.Subject, "账号") && !strings.Contains(m.Text, "重置") {
+		if !strings.Contains(m.Subject, "账号") && !strings.Contains(m.Text, "重设") {
 			t.Fatalf("not in the account's language: %q", m.Subject)
 		}
 	})
@@ -254,14 +255,14 @@ func TestTheForgotMailFallsBackToTheOrganisationsDefault(t *testing.T) {
 		f := newDomFx(t, a)
 		enableMail(t, f.root, srv)
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/language.default", map[string]any{"value": "zh-CN"}).want(t, 200, "")
-		f.admB.do("PATCH", "/api/account", map[string]any{"email": "adm-b@example.test"}).want(t, 200, "")
+		f.admB.unproved("adm-b@example.test")
 		f.admB.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 		tok := srv.Wait(1)[0].Token(t)
 		a.newClient("").do("POST", "/api/email/confirm", map[string]any{"token": tok}).want(t, 204, "")
 		anon := a.newClient("")
 		forgot(anon, "adm-b", "tenant", "acme").want(t, 202, "")
 		m := srv.Wait(2)[1]
-		if !strings.Contains(m.Subject, "重置") {
+		if !strings.Contains(m.Subject, "重设") {
 			t.Fatalf("not in the organisation's default language: %q", m.Subject)
 		}
 	})

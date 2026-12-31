@@ -23,7 +23,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"petalbook.app/server/internal/forge"
-	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -266,9 +265,11 @@ func (s *Service) SAMLMetadata(slug string) ([]byte, error) {
 
 // BeginParams is a request to start a sign-in.
 type BeginParams struct {
-	Intent string // login (default), setup, invite, link or verify
-	Token  string
-	Return string
+	Intent string // login (default), setup, invite, link, verify or reverify
+	// Purpose is what the session verifies itself for, for reverify (ReverifySignInBegin).
+	Purpose string
+	Token   string
+	Return  string
 	// User is the signed-in user, for link.
 	User *store.User
 	// LoginHint is the address the person gave (the sign-in page after a
@@ -278,13 +279,15 @@ type BeginParams struct {
 	LoginHint string
 	// For the intent verify (3.7): a signed-in person proves themselves to an
 	// organisation through its single sign-on, without signing out. Session is
-	// the id of the session that asks, Tenant the organisation, Member whether
+	// the id of the session that asks (for link too), Tenant the organisation, Member whether
 	// the person has an active membership of it (the caller's cached subject).
 	Session, Tenant string
 	Member          bool
 	// Scoped says the session that asks is for one organisation only
 	// (ScopedTo): it starts a sign-in or a verification and nothing else.
 	Scoped bool
+	// App is set for the sign-in, the verification or the link of an app.
+	App *AppBegin
 }
 
 // plausibleHint says whether a login hint is sent at all: one line of at most
@@ -346,10 +349,15 @@ func (s *Service) KeepFormPost(slug, state, user string) {
 // attempt to it.
 type BeginResult struct {
 	URL    string
+	Slug   string
 	Cookie *http.Cookie
 	// Binding is set too for a SAML link: the host-only cookie that ties the
 	// attempt to the signed-in browser.
 	Binding *http.Cookie
+	// Name is what the provider is called. Asks says, of an attempt with AppBegin.Ask, that
+	// the provider asks the person; else the caller has to, before the browser goes to URL.
+	Name string
+	Asks bool
 }
 
 func (s *Service) ssoCookie(binding string) *http.Cookie {
@@ -386,9 +394,10 @@ func SAMLCookieName(slug string) string { return samlCookieName(slug) }
 
 // LinkBegin starts linking the signed-in user to an account at a provider (by
 // the provider's id; a site provider's id is its slug). A tenant's provider
-// links only its own tenant's people (3.6 d3); a provider the person may not
+// links only its own tenant's people (3.6 d3); session is the id of the session
+// that asks, which must still live at the end. A provider the person may not
 // use is answered as one that is not there.
-func (s *Service) LinkBegin(ctx context.Context, providerID string, u *store.User, ret, ip string) (*BeginResult, error) {
+func (s *Service) LinkBegin(ctx context.Context, providerID string, u *store.User, session, ret, ip string) (*BeginResult, error) {
 	rt := s.provs.getID(providerID)
 	if rt == nil || !s.signInOn(ctx, rt) {
 		return nil, errf(NotFound, "Single sign-on is not configured.")
@@ -400,7 +409,7 @@ func (s *Service) LinkBegin(ctx context.Context, providerID string, u *store.Use
 		}
 		return nil, err
 	}
-	return s.SSOBegin(ctx, rt.row.Kind, rt.row.Slug, BeginParams{Intent: "link", Return: ret, User: u}, ip)
+	return s.SSOBegin(ctx, rt.row.Kind, rt.row.Slug, BeginParams{Intent: "link", Return: ret, User: u, Session: session}, ip)
 }
 
 // SSOBegin starts a sign-in with a provider.
@@ -409,75 +418,24 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 	if rt == nil || rt.row.Kind != kind {
 		return nil, errf(NotFound, "Single sign-on is not configured.")
 	}
-	// A session for one organisation only links nothing to the account and
-	// begins nothing else in its name: a link made from it would sign in to the
-	// whole account afterwards. Refused where the attempt would start, so no
-	// attempt of such a session exists for a callback to finish (a SAML answer
-	// comes without the session's cookie, and could not ask again).
-	if p.Scoped && p.Intent != "" && p.Intent != "login" && p.Intent != "verify" {
-		return nil, Gate{Code: GateScoped}.Error()
+	res, err := s.ssoBegin(ctx, rt, p, ip)
+	if err != nil {
+		return nil, err
 	}
-	// A provider that is off answers only the test an administrator runs on
-	// it; so does a tenant's whose tenant lost features.ownSso or its domains.
-	if p.Intent != "test" && !s.signInOn(ctx, rt) {
-		return nil, errf(NotFound, "Single sign-on is not configured.")
+	res.Name = rt.row.Name
+	if p.App != nil && p.App.Ask {
+		res.URL, res.Asks = asking(res.URL)
 	}
-	// A tenant's own provider makes no first administrator of the server.
-	if p.Intent == "setup" && rt.row.Owner != store.ProviderSite {
-		return nil, errf(NotFound, "Single sign-on is not configured.")
+	return res, nil
+}
+
+func (s *Service) ssoBegin(ctx context.Context, rt *providerRT, p BeginParams, ip string) (*BeginResult, error) {
+	kind := rt.row.Kind
+	e, err := s.attemptOf(ctx, rt, p, ip)
+	if err != nil {
+		return nil, err
 	}
-	switch p.Intent {
-	case "":
-		p.Intent = "login"
-	case "login", "setup", "invite":
-	case "test":
-		if p.User == nil {
-			return nil, errf(Unauthenticated, "Sign in to test a provider.")
-		}
-	case "verify":
-		// Answered as a provider that is not there for anyone it is not for:
-		// nothing is told of an organisation or of its providers.
-		if p.User == nil || p.Session == "" {
-			return nil, errf(Unauthenticated, "Sign in to continue.")
-		}
-		if p.Tenant == "" || p.Tenant == store.DefaultTenantID || p.User.IsSiteAdmin() || !p.Member || s.st.TenantDisabled(p.Tenant) || !s.provesTenant(ctx, rt.row.ID, p.Tenant) {
-			return nil, errf(NotFound, "Single sign-on is not configured.")
-		}
-	case "link":
-		if p.User == nil {
-			return nil, errf(Unauthenticated, "Sign in to link an account.")
-		}
-		// A link that only connects repositories (the GitHub row's) may be made
-		// to sign in too, with the same account.
-		if l, err := store.FindUserLink(ctx, s.st.Q(), rt.row.ID, p.User.ID); err == nil {
-			// (One an organisation's rule made, scoped, is linked again by the
-			// person to make it theirs: ssoLink.)
-			if l.SignIn {
-				if scoped, err := store.LinkScoped(ctx, s.st.Q(), l.ID); err != nil {
-					return nil, err
-				} else if !scoped {
-					return nil, errAlreadyLinked
-				}
-			}
-		} else if !errors.Is(err, store.ErrNotFound) {
-			return nil, err
-		}
-	default:
-		return nil, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
-	}
-	if len(p.Token) > 256 {
-		return nil, errf(Invalid, "The token is too long.")
-	}
-	if d, ok := s.starts.Take(ip); !ok {
-		return nil, retryAfter(d)
-	}
-	e := pendingEntry{kind: kind, slug: rt.row.Slug, intent: p.Intent, token: p.Token, ret: SafeReturn(p.Return)}
-	if p.User != nil {
-		e.userID = p.User.ID
-	}
-	if p.Intent == "verify" {
-		e.sessionID, e.tenant = p.Session, p.Tenant
-	}
+	p.Intent = e.intent
 	unavailable := func(err error) error {
 		s.log.Error("sign-in provider unavailable", "provider", rt.row.Slug, "kind", kind, "reason", providerReason(err))
 		return errf(Unavailable, "The single sign-on provider cannot be reached right now.")
@@ -504,32 +462,48 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 		}
 		e.state, e.stateValue = az.State, az.State.Value
 		u := withLoginHint(az.URL, p.LoginHint)
+		if p.App != nil {
+			e.stateValue += ofApp(p.App.Platform)
+			u = withParam(u, "state", e.stateValue)
+		}
 		if rt.cfg.ResponseMode == "form_post" {
 			// Apple posts its answer (it must, when the name or the address
 			// is asked for); the post is turned back into the callback here.
 			u = withParam(u, "response_mode", "form_post")
 		}
-		return &BeginResult{URL: u, Cookie: s.ssoCookie(s.pending.put(e))}, nil
+		if p.Intent == "reverify" && askAgain(rt) {
+			u = withParam(withParam(u, "prompt", "login"), "max_age", "0")
+		}
+		return &BeginResult{Slug: rt.row.Slug, URL: u, Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
 	case KindGitHub:
 		if rt.secretErr != nil {
 			return nil, unavailable(rt.secretErr)
 		}
 		e.stateValue, e.verifier = randomToken(), oauth2.GenerateVerifier()
+		if p.App != nil {
+			e.stateValue += ofApp(p.App.Platform)
+		}
 		cfg := s.githubOAuth(rt, p.Intent == "test")
-		return &BeginResult{URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.ssoCookie(s.pending.put(e))}, nil
+		return &BeginResult{Slug: rt.row.Slug, URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
 	case KindOAuth2:
 		if rt.secretErr != nil || rt.cfg.OAuth2 == nil {
 			return nil, unavailable(errors.New("the provider's client secret or settings are unreadable"))
 		}
 		e.stateValue, e.verifier = randomToken(), oauth2.GenerateVerifier()
+		if p.App != nil {
+			e.stateValue += ofApp(p.App.Platform)
+		}
 		cfg := s.oauth2Config(rt)
-		return &BeginResult{URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.ssoCookie(s.pending.put(e))}, nil
+		return &BeginResult{Slug: rt.row.Slug, URL: cfg.AuthCodeURL(e.stateValue, oauth2.S256ChallengeOption(e.verifier)), Cookie: s.attemptCookie(p.App, s.pending.put(e))}, nil
 	case KindSAML:
 		prov, err := s.samlFor(rt)
 		if err != nil {
 			return nil, unavailable(err)
 		}
 		binding := randomToken()
+		if p.App != nil {
+			binding += ofApp(p.App.Platform)
+		}
 		// The address goes as the request's Subject only to a provider whose
 		// NameID is the address (emailAddress): an identity provider that
 		// honours a Subject authenticates that subject alone (3.6 d4).
@@ -542,8 +516,8 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 			return nil, unavailable(err)
 		}
 		e.samlID = req.ID
-		out := &BeginResult{URL: req.RedirectURL, Cookie: s.samlCookie(rt.row.Slug, binding, int(pendingTTL/time.Second))}
-		if e.intent == "link" || e.intent == "test" || e.intent == "verify" {
+		out := &BeginResult{Slug: rt.row.Slug, URL: req.RedirectURL, Cookie: s.samlAttemptCookie(p.App, rt.row.Slug, binding, int(pendingTTL/time.Second))}
+		if tiedToBrowser(e.intent) {
 			tie := randomToken()
 			e.linkBinding = hashToken(tie)
 			out.Binding = s.samlLinkCookie(rt.row.Slug, tie, int(pendingTTL/time.Second))
@@ -554,11 +528,106 @@ func (s *Service) SSOBegin(ctx context.Context, kind, slug string, p BeginParams
 	return nil, errf(NotFound, "Single sign-on is not configured.")
 }
 
+// attemptOf checks what a provider is asked for, whoever asks it (the browser that is sent
+// there, or an app that shows the provider's own sheet), and gives the attempt.
+func (s *Service) attemptOf(ctx context.Context, rt *providerRT, p BeginParams, ip string) (e pendingEntry, err error) {
+	// A session for one organisation only links nothing to the account and
+	// begins nothing else in its name: a link made from it would sign in to the
+	// whole account afterwards. Refused where the attempt would start, so no
+	// attempt of such a session exists for a callback to finish (a SAML answer
+	// comes without the session's cookie, and could not ask again).
+	if p.Scoped && p.Intent != "" && p.Intent != "login" && p.Intent != "verify" {
+		return e, Gate{Code: GateScoped}.Error()
+	}
+	// A provider that is off answers only the test an administrator runs on
+	// it; so does a tenant's whose tenant lost features.ownSso or its domains.
+	if p.Intent != "test" && !s.signInOn(ctx, rt) {
+		return e, errf(NotFound, "Single sign-on is not configured.")
+	}
+	// A tenant's own provider makes no first administrator of the server.
+	if p.Intent == "setup" && rt.row.Owner != store.ProviderSite {
+		return e, errf(NotFound, "Single sign-on is not configured.")
+	}
+	switch p.Intent {
+	case "":
+		p.Intent = "login"
+	case "login", "setup", "invite":
+	case "test":
+		if p.User == nil {
+			return e, errf(Unauthenticated, "Sign in to test a provider.")
+		}
+	case "verify":
+		// Answered as a provider that is not there for anyone it is not for:
+		// nothing is told of an organisation or of its providers.
+		if p.User == nil || p.Session == "" && p.App == nil {
+			return e, errf(Unauthenticated, "Sign in to continue.")
+		}
+		if p.Tenant == "" || p.Tenant == store.DefaultTenantID || p.User.IsSiteAdmin() || !p.Member || s.st.TenantDisabled(p.Tenant) || !s.provesTenant(ctx, rt.row.ID, p.Tenant) {
+			return e, errf(NotFound, "Single sign-on is not configured.")
+		}
+	case "link":
+		if p.User == nil || p.Session == "" {
+			return e, errf(Unauthenticated, "Sign in to link an account.")
+		}
+		// A link that only connects repositories (the GitHub row's) may be made
+		// to sign in too, with the same account.
+		if l, err := store.FindUserLink(ctx, s.st.Q(), rt.row.ID, p.User.ID); err == nil {
+			// (One an organisation's rule made, scoped, is linked again by the
+			// person to make it theirs: ssoLink.)
+			if l.SignIn {
+				if scoped, err := store.LinkScoped(ctx, s.st.Q(), l.ID); err != nil {
+					return e, err
+				} else if !scoped {
+					return e, errAlreadyLinked
+				}
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return e, err
+		}
+	case "reverify":
+		// Only ReverifySignInBegin has a purpose: no request names this intent.
+		if p.Purpose == "" || p.User == nil || p.Session == "" {
+			return e, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
+		}
+		if ok, err := s.providerServes(ctx, p.User.ID, p.Purpose); err != nil {
+			return e, err
+		} else if !ok {
+			return e, errf(NotFound, "Single sign-on is not configured.")
+		}
+	default:
+		return e, errf(Invalid, "Intent is login, setup, invite, link, verify or test.")
+	}
+	if len(p.Token) > 256 {
+		return e, errf(Invalid, "The token is too long.")
+	}
+	if d, ok := s.starts.Take(ip); !ok {
+		return e, retryAfter(d)
+	}
+	e = pendingEntry{kind: rt.row.Kind, slug: rt.row.Slug, intent: p.Intent, token: p.Token, ret: SafeReturn(p.Return), app: p.App}
+	if p.User != nil {
+		e.userID = p.User.ID
+	}
+	switch p.Intent {
+	case "link":
+		e.sessionID = p.Session
+	case "reverify":
+		e.sessionID, e.purpose = p.Session, p.Purpose
+	case "verify":
+		e.sessionID, e.tenant = p.Session, p.Tenant
+	}
+	return e, nil
+}
+
 // --- finishing -------------------------------------------------------------------
 
-// Outcome is how a callback ends: always a redirect.
+// Outcome is how a callback ends: a redirect, but for the attempt of an app that is over.
 type Outcome struct {
+	// Redirect is "" when nobody waits for the answer (AppFlow).
 	Redirect string
+	// Code is why it failed, as Redirect says it; "" when it did not.
+	Code string
+	// Lost is the platform of the app whose attempt it was, when that is over.
+	Lost string
 	// Session is the cookie value of a new session; "" when none was started.
 	Session string
 	// Clear lists the cookies to remove: the sign-in is over, whatever the result.
@@ -576,7 +645,16 @@ func oneParam(q url.Values, k string) (string, bool) {
 	return v[0], true
 }
 
+// tiedToBrowser says whether an attempt is for something of whoever began it, so that a
+// SAML answer, which comes without the session's cookie, needs the binding cookie.
+func tiedToBrowser(intent string) bool {
+	return intent == "link" || intent == "test" || intent == "verify" || intent == "reverify"
+}
+
 func failURL(intent, code string) string {
+	if intent == "reverify" {
+		return "/settings/security?reverify_error=" + code
+	}
 	if intent == "verify" {
 		// Back in the app, which shows the organisation's verification step
 		// again with the reason (its own parameter: ?sso_error= is the sign-in
@@ -601,11 +679,11 @@ const tenantTestPage = "/admin/settings/signin"
 // (not_allowed): the audit row names the account and its tenant.
 func (s *Service) ssoFailFor(kind, slug, intent, code, ip string, u *store.User, clear ...*http.Cookie) Outcome {
 	if intent == "test" {
-		return Outcome{Redirect: failURL(intent, code), Clear: clear}
+		return Outcome{Redirect: failURL(intent, code), Code: code, Clear: clear}
 	}
 	s.Audit(AuditEvent{Kind: "login_failed", Tenant: store.DefaultTenantID, User: u.ID, Username: u.Username, IP: ip,
 		Detail: map[string]any{"method": kind, "reason": code, "provider": slug}})
-	return Outcome{Redirect: failURL(intent, code), Clear: clear}
+	return Outcome{Redirect: failURL(intent, code), Code: code, Clear: clear}
 }
 
 // ssoFail is the outcome of a sign-in that did not work, and the audit row for it.
@@ -618,9 +696,9 @@ func (s *Service) ssoFail(kind, slug, intent, code, ip string, clear ...*http.Co
 		s.Audit(AuditEvent{Kind: "login_failed", Tenant: auditTenant(rt.row.Owner), IP: ip, Detail: map[string]any{"method": kind, "reason": code, "provider": slug}})
 	}
 	if intent == "test" && rt != nil && rt.row.Owner != store.ProviderSite {
-		return Outcome{Redirect: tenantTestPage + "?sso_error=" + code, Clear: clear}
+		return Outcome{Redirect: tenantTestPage + "?sso_error=" + code, Code: code, Clear: clear}
 	}
-	return Outcome{Redirect: failURL(intent, code), Clear: clear}
+	return Outcome{Redirect: failURL(intent, code), Code: code, Clear: clear}
 }
 
 // OIDCComplete finishes a sign-in from the redirect of an OpenID Connect or
@@ -629,6 +707,12 @@ func (s *Service) ssoFail(kind, slug, intent, code, ip string, clear ...*http.Co
 // link). It never returns an error: every failure is a redirect to a page that
 // can explain it.
 func (s *Service) OIDCComplete(ctx context.Context, slug, binding, sessionToken string, q url.Values, ip string) Outcome {
+	var e *pendingEntry
+	return s.answered(s.oidcComplete(ctx, slug, binding, sessionToken, q, ip, &e), e)
+}
+
+// oidcComplete is OIDCComplete; it sets took to the attempt the answer belongs to.
+func (s *Service) oidcComplete(ctx context.Context, slug, binding, sessionToken string, q url.Values, ip string, took **pendingEntry) Outcome {
 	rt := s.provs.get(slug)
 	kind := KindOIDC
 	if rt != nil {
@@ -656,7 +740,7 @@ func (s *Service) OIDCComplete(ctx context.Context, slug, binding, sessionToken 
 		intent := ""
 		if binding != "" && state != "" {
 			if e, res := s.pending.take(binding, state); res == takeOK && e.slug == slug {
-				intent = e.intent
+				intent, *took = e.intent, e
 			}
 		}
 		if off && intent != "test" {
@@ -684,6 +768,10 @@ func (s *Service) OIDCComplete(ctx context.Context, slug, binding, sessionToken 
 		s.log.Warn("sign-in refused: the state does not belong to this browser")
 		return s.ssoFail(kind, slug, "", "idp_error", ip)
 	}
+	*took = e
+	if e.app != nil {
+		state = strings.TrimSuffix(state, ofApp(e.app.Platform)) // as the library made it
+	}
 	if e.slug != slug || e.kind != kind {
 		return s.ssoFail(kind, slug, e.intent, "expired", ip, clear...)
 	}
@@ -694,7 +782,7 @@ func (s *Service) OIDCComplete(ctx context.Context, slug, binding, sessionToken 
 	var c claimed
 	switch kind {
 	case KindOIDC:
-		var sub, access string
+		var sub, access, refresh string
 		var raw map[string]json.RawMessage
 		if multiTenant(rt.cfg.Issuer) {
 			tf, err := s.tenantFlowFor(rt)
@@ -728,7 +816,7 @@ func (s *Service) OIDCComplete(ctx context.Context, slug, binding, sessionToken 
 				s.log.Warn("sign-in failed: unusable claims", "provider", slug, "reason", "the claims are not a JSON object")
 				return fail("idp_error")
 			}
-			sub, access = a.Subject, capture.token()
+			sub, access, refresh = a.Subject, capture.token(), capture.refreshed()
 		}
 		var err error
 		if c, err = identityFromClaims(rt, sub, raw); err != nil {
@@ -737,6 +825,9 @@ func (s *Service) OIDCComplete(ctx context.Context, slug, binding, sessionToken 
 		}
 		if code := s.oidcEnrich(ctx, rt, &c, sub, raw, access); code != "" {
 			return fail(code)
+		}
+		if rt.row.Template == TemplateApple {
+			c.apple = appleGrant{client: rt.cfg.ClientID, refresh: refresh}
 		}
 		if c.name == "" && rt.row.Template == TemplateApple {
 			// Apple sends the name once, beside the token (the form's user),
@@ -771,8 +862,14 @@ func (s *Service) OIDCComplete(ctx context.Context, slug, binding, sessionToken 
 // SAMLComplete finishes a sign-in from the form the identity provider posted
 // to the ACS. r has its body limited already.
 func (s *Service) SAMLComplete(ctx context.Context, slug string, r *http.Request, sessionToken, ip string) Outcome {
+	var e *pendingEntry
+	return s.answered(s.samlComplete(ctx, slug, r, sessionToken, ip, &e), e)
+}
+
+// samlComplete is SAMLComplete; it sets took to the attempt the answer belongs to.
+func (s *Service) samlComplete(ctx context.Context, slug string, r *http.Request, sessionToken, ip string, took **pendingEntry) Outcome {
 	if err := s.allow(ctx, ip); err != nil {
-		return Outcome{Redirect: failURL("", "rate_limited")}
+		return Outcome{Redirect: failURL("", "rate_limited"), Code: "rate_limited"}
 	}
 	rt := s.provs.get(slug)
 	if rt == nil || rt.row.Kind != KindSAML {
@@ -794,8 +891,22 @@ func (s *Service) SAMLComplete(ctx context.Context, slug string, r *http.Request
 	if ck, err := r.Cookie(samlCookieName(slug)); err == nil {
 		cookieVal = ck.Value
 	}
+	lost := ""
+	if appOf(relay) != "" {
+		cookieVal = "" // the browser's own sign-in has no part in it
+		held, binding := "", ""
+		if ck, err := r.Cookie(samlAppCookieName(slug)); err == nil {
+			held, binding, _ = strings.Cut(ck.Value, ".")
+		}
+		if lost = lostOf(relay, held); ctEqual(binding, relay) {
+			cookieVal = binding
+			clear[0] = s.samlAppCookie(slug, "", -1)
+		}
+	}
 	if off && cookieVal == "" {
-		return s.ssoFail(KindSAML, slug, "", "provider_unavailable", ip)
+		out := s.ssoFail(KindSAML, slug, "", "provider_unavailable", ip)
+		out.Lost = lost
+		return out
 	}
 	prov, err := s.samlFor(rt)
 	if err != nil {
@@ -808,21 +919,26 @@ func (s *Service) SAMLComplete(ctx context.Context, slug string, r *http.Request
 	case cookieVal != "" || relay != "":
 		var res takeResult
 		if cookieVal == "" {
-			return s.ssoFail(KindSAML, slug, "", "expired", ip)
+			out := s.ssoFail(KindSAML, slug, "", "expired", ip)
+			out.Lost = lost
+			return out
 		}
 		e, res = s.pending.take(cookieVal, relay)
 		switch res {
 		case takeUnknown:
-			return s.ssoFail(KindSAML, slug, "", "expired", ip, clear...)
+			out := s.ssoFail(KindSAML, slug, "", "expired", ip, clear...)
+			out.Lost = lost
+			return out
 		case takeBinding:
 			// RelayState is not the cookie: not the browser that started it.
 			return s.ssoFail(KindSAML, slug, "", "expired", ip)
 		}
+		*took = e
 		if e.slug != slug || e.kind != KindSAML {
 			return s.ssoFail(KindSAML, slug, "", "expired", ip, clear...)
 		}
 		// A link or a test is answered only in the browser that started it.
-		if (e.intent == "link" || e.intent == "test" || e.intent == "verify") && (e.linkBinding == "" || linkTie == "" || !ctEqual(hashToken(linkTie), e.linkBinding)) {
+		if tiedToBrowser(e.intent) && (e.linkBinding == "" || linkTie == "" || !ctEqual(hashToken(linkTie), e.linkBinding)) {
 			return s.ssoFail(KindSAML, slug, e.intent, "expired", ip, clear...)
 		}
 		ids = []string{e.samlID}
@@ -974,6 +1090,9 @@ type claimed struct {
 	groups groupClaim
 	// samlSess is what a SAML sign-in recorded of its assertion, for single logout.
 	samlSess *store.SAMLSession
+	// apple is the token Apple gave with the sign-in, and tokens what a link made of it holds.
+	apple  appleGrant
+	tokens string
 	// unresolved are the configured paths of a plain OAuth 2.0 provider that
 	// found nothing in the userinfo answer (a test sign-in tells them).
 	unresolved []string
@@ -990,7 +1109,7 @@ func (c claimed) label() string {
 }
 
 func (c claimed) params() *IdentityParams {
-	return &IdentityParams{ProviderID: c.providerID, Subject: c.subject, Label: c.label(), Email: c.email, EmailTrusted: c.emailVerified}
+	return &IdentityParams{ProviderID: c.providerID, Subject: c.subject, Label: c.label(), Email: c.email, EmailTrusted: c.emailVerified, Tokens: c.tokens}
 }
 
 // identityFromClaims reads who signed in from a verified ID token's subject
@@ -1064,7 +1183,11 @@ func notAllowed(u *store.User) error { return &ssoError{code: "not_allowed", use
 func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry, c claimed, sessionToken, ip string, clear []*http.Cookie) Outcome {
 	kind, slug := rt.row.Kind, rt.row.Slug
 	c.provider, c.providerID = slug, rt.row.ID
+	if e.app != nil && !e.app.redeemed {
+		return Outcome{Redirect: e.app.Flow.Answer(s.redeemer(rt, *e, c), ""), Clear: clear}
+	}
 	c.emailVerified = trustsEmail(s.trustSource(ctx, rt, c.src, c.email))
+	c.tokens = s.withAppleGrant(rt, "", c.apple)
 	var user *store.User
 	var created bool
 	var link *store.Link // the link that signed in, to record its use
@@ -1077,17 +1200,21 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 	}
 	switch e.intent {
 	case "login":
-		user, created, link, err = s.ssoLogin(ctx, rt, c, ip)
+		if err = s.sameAgain(ctx, rt, e, c); err == nil {
+			user, created, link, err = s.ssoLogin(ctx, rt, c, ip)
+		}
 	case "setup":
 		user, err = s.ssoSetup(ctx, c, e.token)
 		created = true
 	case "invite":
-		user, err = s.ssoInvite(ctx, rt, c, e.token)
+		user, err = s.ssoInvite(ctx, rt, c, e.token, ip)
 		created = true
 	case "link":
-		err = s.ssoLink(ctx, rt, c, e.userID, sessionToken, ip)
+		err = s.ssoLink(ctx, rt, c, e, sessionToken, ip)
 	case "verify":
 		err = s.ssoVerify(ctx, rt, e, c, sessionToken, ip)
+	case "reverify":
+		err = s.ssoReverify(ctx, rt, c, e, sessionToken, ip)
 	case "test":
 		// Nothing is made, linked or signed in: what the provider said is kept
 		// for the administrator who asked, to read once.
@@ -1099,7 +1226,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		if errors.As(err, &sw) {
 			// A request to join waits for the organisation's administrators: no
 			// session, and the waiting page by the request's token (in the fragment).
-			return Outcome{Redirect: "/register/waiting#" + sw.token, Clear: clear}
+			return Outcome{Redirect: "/register/waiting#" + sw.token, Code: "join_waiting", Clear: clear}
 		}
 		var se *ssoError
 		if errors.As(err, &se) {
@@ -1118,6 +1245,8 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		return out // the session stays as it is
 	case "verify":
 		return out // the same session, with the organisation's proof
+	case "reverify":
+		return out // the same session, verified
 	case "login", "invite":
 		// A restricted sign-in changes nothing: the groups of the identity provider are not applied.
 		if !user.Disabled {
@@ -1159,6 +1288,7 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		return s.ssoFailFor(kind, slug, e.intent, "disabled", ip, user, clear...)
 	}
 	var tok string
+	ctx, note := noteLater(ctx)
 	if only != "" {
 		tok, err = s.issueScopedSession(ctx, user.ID, "sso:"+slug, only)
 	} else if restricted {
@@ -1180,9 +1310,10 @@ func (s *Service) finishSSO(ctx context.Context, rt *providerRT, e *pendingEntry
 		return s.ssoFail(kind, slug, e.intent, "internal", ip, clear...)
 	}
 	out.Session = tok
+	note()
 	// The use is recorded once the sign-in is through every check: a refused one leaves the time alone.
 	if link != nil && !restricted {
-		if err := store.TouchLink(ctx, s.st.Q(), link, c.email, c.emailVerified, c.label(), s.now()); err != nil {
+		if err := store.TouchLink(ctx, s.st.Q(), link, c.email, c.emailVerified, c.label(), s.withAppleGrant(rt, link.Tokens, c.apple), s.now()); err != nil {
 			s.log.Warn("could not record the sign-in on its linked account", "provider", slug, "error", err)
 		}
 	}
@@ -1329,7 +1460,11 @@ func (s *Service) ssoSetup(ctx context.Context, c claimed, token string) (*store
 	return u, err
 }
 
-func (s *Service) ssoInvite(ctx context.Context, rt *providerRT, c claimed, token string) (*store.User, error) {
+// ssoInvite makes the account of an invitation for an identity. An address the
+// invitation names is the account's, verified, when it is proved: by the link or
+// a code, or by the provider vouching for that very address. Until one of them
+// does, nobody is looked up by it.
+func (s *Service) ssoInvite(ctx context.Context, rt *providerRT, c claimed, token, ip string) (*store.User, error) {
 	inv, err := s.findInvite(ctx, token)
 	var ae *Error
 	if errors.As(err, &ae) {
@@ -1346,42 +1481,86 @@ func (s *Service) ssoInvite(ctx context.Context, rt *providerRT, c claimed, toke
 	if s.RegistrationMode(ctx, inv.TenantID) == settings.RegClosed {
 		return nil, ssoErr("registration_closed")
 	}
-	u, err := s.createFromClaims(ctx, c, inv.Role, inv.ID, false, inv.TenantID, inv.SiteAdmin, store.ViaInvite)
+	// (An Apple relay address stands for no other account's: matchesByAddress.)
+	proof, by := s.inviteProof(ctx, inv), ""
+	if (proof == ProofCode || proof == ProofOff) && c.emailVerified && matchesByAddress(c.src) && sameMailbox(c.email, inv.Email) && s.mailable(ctx, inv.Email) {
+		proof, by = ProofDone, store.VerifiedByProvider(c.provider)
+	}
+	var u *store.User
+	switch proof {
+	case ProofCode:
+		return nil, ssoErr("invite_code_required")
+	case ProofDone:
+		holder, err := s.inviteHolder(ctx, inv.Email)
+		if err != nil {
+			return nil, err
+		}
+		if holder != HolderNone {
+			return nil, ssoErr("email_in_use")
+		}
+		if u, err = s.createLinked(ctx, c, CreateParams{Email: inv.Email, EmailVerified: true, VerifiedBy: by, TakeUnverified: true,
+			Role: inv.Role, InviteID: inv.ID, TenantID: inv.TenantID, SiteAdmin: inv.SiteAdmin, Via: store.ViaInvite}); err == nil {
+			s.auditInviteProved(*u, ip)
+			return u, nil
+		} else if errors.As(err, &ae) && ae.Code == errEmailTaken().Code {
+			return nil, ssoErr("email_in_use") // somebody proved it meanwhile
+		} else if errors.As(err, &ae) && ae.Kind == NotFound {
+			return nil, ssoErr("invite_invalid")
+		}
+		return nil, err
+	}
+	u, err = s.createFromClaims(ctx, c, inv.Role, inv.ID, false, inv.TenantID, inv.SiteAdmin, store.ViaInvite)
 	if errors.As(err, &ae) && ae.Kind == NotFound {
 		return nil, ssoErr("invite_invalid")
 	}
 	return u, err
 }
 
-func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID, sessionToken, ip string) error {
+// askingSession is the session that a link or a verification was begun in.
+func (s *Service) askingSession(ctx context.Context, rt *providerRT, e *pendingEntry, sessionToken string) (*Principal, error) {
 	// The browser must still be signed in as the user who asked. A SAML
 	// response comes in a post from the identity provider's site, where the
-	// session cookie (SameSite=Lax) is not sent: there the attempt, which only
-	// a signed-in user could start and which SAMLComplete has checked is tied
-	// to this browser by its host-only binding cookie, says who asked.
+	// session cookie (SameSite=Lax) is not sent: there the attempt, which
+	// SAMLComplete has checked is tied to this browser by its host-only binding
+	// cookie, says which session asked, and that session must still live (one
+	// that was ended, by a new password say, does nothing any more).
 	var p *Principal
 	var err error
-	if rt.row.Kind == KindSAML {
-		u, e := store.GetUser(ctx, s.st.Q(), store.AllTenants(), userID)
-		if e != nil || u.Disabled {
-			return ssoErr("expired")
-		}
-		access, e := s.SubjectOf(ctx, *u)
-		if e != nil {
-			return ssoErr("expired")
-		}
-		p = &Principal{User: *u, Access: access}
-	} else if p, err = s.Authenticate(ctx, sessionToken); err != nil || p.User.ID != userID || p.Restricted {
-		return ssoErr("expired")
+	if rt.row.Kind == KindSAML || e.app != nil {
+		p, err = s.authenticateID(ctx, e.sessionID)
+	} else {
+		p, err = s.Authenticate(ctx, sessionToken)
 	}
-	// A session that is for one organisation only (ssoautolink.go) does not link
-	// anything to the account.
+	if err != nil || p.User.ID != e.userID || p.Restricted {
+		return nil, ssoErr("expired")
+	}
+	// What a session verifies is itself, and no other of the person's.
+	if e.intent == "reverify" && p.SessionID != e.sessionID {
+		return nil, ssoErr("expired")
+	}
+	// A session that is for one organisation only (ssoautolink.go) does nothing to
+	// the account.
 	if ScopedTo(p) != "" {
-		return ssoErr("expired")
+		return nil, ssoErr("expired")
+	}
+	return p, nil
+}
+
+// ssoLink links the identity to the account that asked, and records its address
+// on the account (linkedemail.go).
+func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, e *pendingEntry, sessionToken, ip string) error {
+	userID := e.userID
+	p, err := s.askingSession(ctx, rt, e, sessionToken)
+	if err != nil {
+		return err
 	}
 	// Only who may sign in through the provider links it: a tenant's own
 	// provider, its tenant's people and never a site administrator.
 	if err := s.mayUse(ctx, rt, p.User); err != nil {
+		return err
+	}
+	addr, err := s.addressToLink(ctx, c)
+	if err != nil {
 		return err
 	}
 	if ident, err := store.FindLink(ctx, s.st.Q(), rt.row.ID, c.subject); err == nil {
@@ -1390,16 +1569,27 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 		}
 		if ident.SignIn {
 			// A link the organisation's rule made becomes the person's own: they
-			// proved the account is theirs by linking the identity from it.
-			return store.ClearLinkScoped(ctx, s.st.Q(), ident.ID, userID)
+			// proved the account is theirs by linking the identity from it. One
+			// that is their own already changes nothing.
+			if scoped, err := store.LinkScoped(ctx, s.st.Q(), ident.ID); err != nil || !scoped {
+				return err
+			}
+			got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error { return store.ClearLinkScoped(ctx, q, ident.ID, userID, s.now()) })
+			if err != nil || got.email == "" {
+				return err
+			}
+			s.noteLinked(ctx, s.addressLinked(ctx, p.User, got, rt.row.Slug, ip), got)
+			return nil
 		}
 		// The person's own account, connected for repositories: it signs them in
 		// now too, on the same link (no second link at the provider).
-		if err := store.EnableLinkSignin(ctx, s.st.Q(), ident.ID, userID, c.email, c.emailVerified, c.label(), s.now()); err != nil {
+		got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error {
+			return store.EnableLinkSignin(ctx, q, ident.ID, userID, c.email, c.emailVerified, c.label(), s.now())
+		})
+		if err != nil {
 			return err
 		}
-		s.Audit(AuditEvent{Kind: "identity_linked", User: userID, Username: p.User.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "user"}})
-		s.NoteAccount(ctx, p.User, mail.NoticeSignInLinked, "")
+		s.identityLinked(ctx, rt, p.User, got, ip)
 		return nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -1410,39 +1600,51 @@ func (s *Service) ssoLink(ctx context.Context, rt *providerRT, c claimed, userID
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	err = store.InsertLink(ctx, s.st.Q(), store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: userID, Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified,
-		SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now()})
+	got, err := s.linkRecording(ctx, addr, userID, func(q store.Q) error {
+		return store.InsertLink(ctx, q, store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: userID, Subject: c.subject, Email: c.email, EmailTrusted: c.emailVerified,
+			SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now(), Tokens: c.tokens})
+	})
 	switch {
 	case errors.Is(err, store.ErrLinkSubjectTaken):
 		return ssoErr("identity_in_use")
 	case errors.Is(err, store.ErrLinkProviderTaken):
 		return ssoErr("already_linked")
+	case err != nil:
+		return err
 	}
-	if err == nil {
-		s.Audit(AuditEvent{Kind: "identity_linked", User: userID, Username: p.User.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "user"}})
-		s.NoteAccount(ctx, p.User, mail.NoticeSignInLinked, "")
-	}
-	return err
+	s.identityLinked(ctx, rt, p.User, got, ip)
+	return nil
+}
+
+// identityLinked audits a link a person made, and what it recorded, and tells them.
+func (s *Service) identityLinked(ctx context.Context, rt *providerRT, u store.User, got linkedAddress, ip string) {
+	s.Audit(AuditEvent{Kind: "identity_linked", User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "user"}})
+	s.noteLinked(ctx, s.addressLinked(ctx, u, got, rt.row.Slug, ip), got)
 }
 
 // createFromClaims makes an account for an identity: the name from the name
-// claim, and the username made from it as everybody's is. The address is the provider's, and verified
-// only when the sign-in vouches for it (trustsEmail), recorded as the
-// provider's. The address follows the rules of every address: one the sign-in
-// vouches for is taken from an account that holds it unverified; any other
-// holder keeps it and the account is made without one (as for an address the
-// site does not accept).
+// claim, and the username made from it as everybody's is. The address is the
+// provider's only when the sign-in vouches for it (trustsEmail), then verified
+// and recorded as the provider's; one it does not vouch for is never stored,
+// held by another account or not, so that nothing tells the two apart. The
+// address follows the rules of every address: it is taken from an account that
+// holds it unverified; any other holder keeps it and the account is made
+// without one (as for an address the site does not accept).
 func (s *Service) createFromClaims(ctx context.Context, c claimed, role, inviteID string, setup bool, tenantID string, siteAdmin bool, via string) (*store.User, error) {
 	email, verified, by := "", false, ""
-	if e, err := s.cleanEmailFor(ctx, c.email); err == nil && e != "" {
-		email, verified = e, c.emailVerified
-		if verified {
-			by = store.VerifiedByProvider(c.provider)
-		}
+	if e, err := s.cleanEmailFor(ctx, c.email); err == nil && e != "" && c.emailVerified {
+		email, verified, by = e, true, store.VerifiedByProvider(c.provider)
 	}
-	u, err := s.CreateUser(ctx, CreateParams{Lang: requestLanguage(ctx), Name: madeName(c.name), Role: role, Email: email, EmailVerified: verified, VerifiedBy: by,
+	return s.createLinked(ctx, c, CreateParams{Role: role, Email: email, EmailVerified: verified, VerifiedBy: by,
 		TakeUnverified: verified && matchesByAddress(c.src), DropTakenEmail: true,
-		Identity: c.params(), InviteID: inviteID, Setup: setup, TenantID: tenantID, SiteAdmin: siteAdmin, Via: via})
+		InviteID: inviteID, Setup: setup, TenantID: tenantID, SiteAdmin: siteAdmin, Via: via})
+}
+
+// createLinked makes the account p for an identity: with its name, its language
+// and the link, and a refusal as a sign-in says it.
+func (s *Service) createLinked(ctx context.Context, c claimed, p CreateParams) (*store.User, error) {
+	p.Lang, p.Name, p.Identity = requestLanguage(ctx), madeName(c.name), c.params()
+	u, err := s.CreateUser(ctx, p)
 	var ae *Error
 	if errors.As(err, &ae) && ae.Kind == Conflict && ae == errInUse {
 		return nil, ssoErr("identity_in_use")
@@ -1728,7 +1930,7 @@ func (s *Service) claimWaiting(ctx context.Context, rt *providerRT, c claimed, e
 			return err
 		}
 		if err := store.InsertLink(ctx, q, store.Link{ID: s.newRowID(), ProviderID: rt.row.ID, UserID: u.ID, Subject: c.subject, Email: c.email, EmailTrusted: true,
-			SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now()}); err != nil {
+			SignIn: true, Label: c.label(), Created: s.now(), LastUsed: s.now(), Tokens: c.tokens}); err != nil {
 			return err
 		}
 		if err := store.SetEmailRowVerified(ctx, q, u.ID, row.Email, true, store.VerifiedByProvider(c.provider)); err != nil {
@@ -1751,6 +1953,7 @@ func (s *Service) claimWaiting(ctx context.Context, rt *providerRT, c claimed, e
 	u.EmailVerified = true
 	s.cfg.Spaces.UserChanged(ctx, *u)
 	s.Audit(AuditEvent{Kind: "identity_linked", Actor: u.ID, User: u.ID, Username: u.Username, IP: ip, Detail: map[string]any{"provider": rt.row.Slug, "by": "sso_claim"}})
+	s.addressProved(ctx, row.Email)
 	return u, true, nil
 }
 

@@ -28,7 +28,7 @@ func newViewerFx(t *testing.T, a *acc) viewerFx {
 	f.tm = newTeam(t, a)
 	f.viewer = a.addUser("vera", pw, "viewer")
 	f.vid = mustUserID(t, a, "vera")
-	f.tm.owner.do("POST", spacePath(f.tm.sid)+"/members", map[string]any{"username": "vera", "role": "editor"}).want(t, 201, "")
+	f.tm.owner.adds(t, spacePath(f.tm.sid), "vera", "editor")
 	return f
 }
 
@@ -60,7 +60,7 @@ func TestAViewerReadsASharedSpaceAndEveryWriteIsRefused(t *testing.T) {
 		// Every route of a space gives them what a viewer gets.
 		n := 0
 		for _, rt := range api.Routes() {
-			if !rt.Space {
+			if !rt.Space || rt.Device { // no session reaches a device's: device_test.go
 				continue
 			}
 			n++
@@ -212,7 +212,7 @@ func TestARestoreNeverMakesAViewerTheOwner(t *testing.T) {
 		tang := a.addUser("tang", pw, "member")
 		li := a.addUser("li", pw, "member")
 		sid := tang.do("POST", "/api/spaces", map[string]any{"name": "First"}).want(t, 201, "").body["id"].(string)
-		tang.do("POST", spacePath(sid)+"/members", map[string]any{"username": "li", "role": "editor"}).want(t, 201, "")
+		tang.adds(t, spacePath(sid), "li", "editor")
 		item := admin.do("DELETE", "/api/admin/spaces/"+sid, nil).want(t, 200, "").body["id"].(string)
 		// While it is in the bin its owner becomes a viewer: nothing they own is left to hand over.
 		admin.do("PATCH", "/api/users/"+mustUserID(t, a, "tang"), map[string]any{"role": "viewer"}).want(t, 200, "")

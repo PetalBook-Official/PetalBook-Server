@@ -22,7 +22,8 @@ func TestATakenAddressIs409InEveryTenantAndSpelling(t *testing.T) {
 		// A person of B, for themself.
 		mem := a.newClient("")
 		mem.do("POST", "/api/login", good("mem-b")).want(t, 200, "")
-		mem.do("PATCH", "/api/account", map[string]any{"email": "Ann@example.TEST"}).want(t, 409, "email_taken")
+		// Typed, it is answered as any address: here, with no mail, refused for that.
+		mem.do("PATCH", "/api/account", map[string]any{"email": "Ann@example.TEST"}).want(t, 409, "mail_not_configured")
 		// An invite to an address an account holds is no refusal (3.7: its holder accepts it
 		// signed in, and the answer does not tell that an account holds it).
 		f.root.do("POST", "/api/admin/tenants", map[string]any{"slug": "zeta", "name": "Zeta", "admin": map[string]any{"username": "adm-z", "email": "ann@EXAMPLE.test"}}).want(t, 201, "")
@@ -43,7 +44,7 @@ func TestConfirmingARegistrationTakesAnUnverifiedAddressOnly(t *testing.T) {
 		openRegistration(t, root, srv)
 		ctx := context.Background()
 		squat := a.addUser("squat", pw, "member")
-		squat.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
+		squat.unproved("tang@example.test")
 		anon := a.newClient("")
 		reg(anon, map[string]any{}).want(t, 202, "")
 		tok := srv.Wait(1)[0].Token(t)
@@ -81,14 +82,17 @@ func TestAnAddressOutsideASCIIFollowsTheSiteSetting(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		root := a.setup("root", pw)
+		enableMail(t, root, fakeMail(t))
 		one := a.addUser("one", pw, "member")
 		two := a.addUser("two", pw, "member")
 		one.do("PATCH", "/api/account", map[string]any{"email": "用户@例子.公司"}).want(t, 400, "email_not_ascii")
 		root.do("PUT", "/api/admin/settings/users.emailNonAscii", map[string]any{"value": true}).want(t, 200, "")
-		if u := one.do("PATCH", "/api/account", map[string]any{"email": "用户@例子.公司"}).want(t, 200, "").user(); u["email"] != "用户@例子.公司" {
-			t.Fatal(u)
+		if r := one.do("PATCH", "/api/account", map[string]any{"email": "用户@例子.公司"}).want(t, 200, ""); r.body["emailPending"] != "用户@例子.公司" {
+			t.Fatal(r.body)
 		}
-		two.do("PATCH", "/api/account", map[string]any{"email": "用户@XN--FSQU00A.xn--55qx5d"}).want(t, 409, "email_taken")
+		one.unproved("用户@例子.公司")
+		// Held, it is answered as any address.
+		two.do("PATCH", "/api/account", map[string]any{"email": "用户@XN--FSQU00A.xn--55qx5d"}).want(t, 200, "")
 		if n := rowCount(t, a, `SELECT COUNT(*) FROM user_emails WHERE email_key = ?`, "用户@xn--fsqu00a.xn--55qx5d"); n != 1 {
 			t.Fatalf("%d rows with the key", n)
 		}
@@ -113,7 +117,7 @@ func TestAnUnverifiedClaimAndARegistrationWhoeverProvesFirst(t *testing.T) {
 			openRegistration(t, root, srv)
 			ctx := context.Background()
 			squat := a.addUser("squat", pw, "member")
-			squat.do("PATCH", "/api/account", map[string]any{"email": "tang@example.test"}).want(t, 200, "")
+			squat.unproved("tang@example.test")
 			squat.do("POST", "/api/account/email/verify", map[string]any{"lang": "en"}).want(t, 202, "")
 			squatLink := srv.Wait(1)[0].Token(t)
 			anon := a.newClient("")

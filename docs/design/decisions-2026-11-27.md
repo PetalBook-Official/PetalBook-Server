@@ -39,7 +39,9 @@ password self-registration, is replaced by a three-way setting,
     their own tenant, with `member` or `admin`. The administrator never knows the
     password: the person gets a one-time set-password link (7 days), returned once to
     the administrator and, when mail is on and there is an address, mailed too in the
-    person's language. The address starts unverified; only the mailed link verifies it,
+    person's language. An organisation administrator gives only an address on a verified
+    domain of their organisation, or one routed to it (`address_needs_invite`): anyone else
+    is invited. The address starts unverified; only the mailed link verifies it,
     a copied one does not. Where the tenant requires its SSO for the person
     (`signin.ssoOnly`, and `signin.ssoOnlyAdmins` for an administrator) no link is made.
     The address is required and must be on a verified domain of the tenant, or one routed to

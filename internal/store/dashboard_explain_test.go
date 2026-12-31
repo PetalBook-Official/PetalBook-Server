@@ -51,7 +51,7 @@ func TestDashboardQueriesUseTheirIndexes(t *testing.T) {
 		bulk(t, st, "users", "id, username, name, name_key, created", n, 200, func(i int) []any {
 			return []any{fmt.Sprintf("U%07d", i), fmt.Sprintf("user%d", i), fmt.Sprintf("User %d", i), fmt.Sprintf("user %d", i), ms}
 		})
-		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, remote_via, remote_state", n, 200, func(i int) []any {
+		bulk(t, st, "spaces", "id, name, name_key, created, tenant_id, remote_via, remote_state, attachments", n, 200, func(i int) []any {
 			state := "ok"
 			switch {
 			case i%41 == 0:
@@ -61,7 +61,7 @@ func TestDashboardQueriesUseTheirIndexes(t *testing.T) {
 			case i%71 == 2:
 				state = "rewritten"
 			}
-			return []any{fmt.Sprintf("S%07d", i), fmt.Sprintf("Space %d", i), fmt.Sprintf("space %d", i), ms + int64(i), tenantOf(i), "git", state}
+			return []any{fmt.Sprintf("S%07d", i), fmt.Sprintf("Space %d", i), fmt.Sprintf("space %d", i), ms + int64(i), tenantOf(i), "git", state, store.AttachmentsGit}
 		})
 		bulk(t, st, "remotes", "space_id, role, url, updated, state, error_kind", n, 200, func(i int) []any {
 			kind := ""

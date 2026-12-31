@@ -120,7 +120,7 @@ const (
 )
 
 // TokenTenant is the organisation a link's token belongs to, without using it:
-// the invitation's organisation, the registration's (the personal home's for a
+// the invitation's organisation (also of the token a right code gave), the registration's (the personal home's for a
 // sign-up that makes an organisation). ok is false for a token nobody has. A link
 // built for an organisation's host (5.14) works there for that organisation's
 // own flows only.
@@ -130,7 +130,7 @@ func (s *Service) TokenTenant(ctx context.Context, kind, token string) (tenant s
 	}
 	switch kind {
 	case LinkInvite:
-		inv, err := store.FindUsableInvite(ctx, s.st.Q(), hashToken(token), s.now())
+		inv, err := s.findInvite(ctx, token)
 		if err != nil {
 			return "", false
 		}

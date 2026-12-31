@@ -9,11 +9,14 @@ import (
 )
 
 // SpaceFingerprints says, for each of the spaces in the scope, what a plan that
-// touches it was made from: its state, its owners and its members with their
-// roles. A confirmation token is bound to the hash of these (docs/api.md,
-// "Confirmations and bulk actions"), so that a member who was added since the
-// plan was shown makes the token stale. A space that is not in the scope is not
-// in the map. Two queries for any number of spaces.
+// touches it was made from: its organization, its state, where it is stored, its
+// owners and its members with their roles. The record of the server's copy
+// (cache_state) is left out: the server writes it by itself, so a plan that
+// says something of the copy adds what it said. A confirmation token is bound
+// to the hash of these (docs/api.md, "Confirmations and bulk actions"), so that
+// a member who was added since the plan was shown makes the token stale. A
+// space that is not in the scope is not in the map. Two queries for any number
+// of spaces.
 func SpaceFingerprints(ctx context.Context, q Q, sc Scope, ids []string) (map[string]string, error) {
 	out := map[string]string{}
 	if len(ids) == 0 {
@@ -25,19 +28,19 @@ func SpaceFingerprints(ctx context.Context, q Q, sc Scope, ids []string) (map[st
 	for i, id := range ids {
 		idArgs[i] = id
 	}
-	rows, err := q.Query(ctx, `SELECT id, tenant_id, disabled, cache_state, pinned, exempt, COALESCE(personal_of, '') FROM spaces WHERE `+cond+` AND id IN (`+ph+`)`, append(args, idArgs...)...)
+	rows, err := q.Query(ctx, `SELECT id, tenant_id, disabled, storage_mode, storage_target, pinned, exempt, COALESCE(personal_of, '') FROM spaces WHERE `+cond+` AND id IN (`+ph+`)`, append(args, idArgs...)...)
 	if err != nil {
 		return nil, err
 	}
 	base := map[string]string{}
 	for rows.Next() {
-		var id, tenant, cache, personal string
+		var id, tenant, mode, target, personal string
 		var disabled, pinned, exempt int64
-		if err := rows.Scan(&id, &tenant, &disabled, &cache, &pinned, &exempt, &personal); err != nil {
+		if err := rows.Scan(&id, &tenant, &disabled, &mode, &target, &pinned, &exempt, &personal); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		base[id] = strings.Join([]string{id, tenant, itoa(disabled), cache, itoa(pinned), itoa(exempt), personal}, "|")
+		base[id] = strings.Join([]string{id, tenant, itoa(disabled), mode, target, itoa(pinned), itoa(exempt), personal}, "|")
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {

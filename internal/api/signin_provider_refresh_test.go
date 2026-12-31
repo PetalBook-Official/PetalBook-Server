@@ -71,6 +71,22 @@ func TestRefreshingMetadataDoesNotHoldTheProvidersStill(t *testing.T) {
 	})
 }
 
+// The daily read of the metadata says so when an address gives none.
+func TestMetadataThatCannotBeReadFailsTheDailyRead(t *testing.T) {
+	t.Parallel()
+	eachAccountsOnce(t, providersOpts(), func(t *testing.T, a *acc) {
+		idp := newFakeSAML(t, false)
+		samlByAddress(t, a, idp)
+		if err := a.auth.RefreshSAMLMetadata(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		idp.srv.Close()
+		if err := a.auth.RefreshSAMLMetadata(context.Background()); err == nil {
+			t.Fatal("a provider that does not answer is no failure")
+		}
+	})
+}
+
 // Refreshing a provider does not write to the provider object that sign-ins
 // are reading (run with -race).
 func TestRefreshingAProviderDoesNotWriteWhatSignInsRead(t *testing.T) {

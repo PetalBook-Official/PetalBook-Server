@@ -769,7 +769,7 @@ func TestFavoritesInAccountsMode(t *testing.T) {
 			t.Fatalf("%s", r.raw)
 		}
 		boss.do("POST", base+"/favorites", map[string]any{"kind": "page", "target": pageA}).want(t, 403, "forbidden")
-		tm.owner.do("POST", base+"/members", map[string]any{"username": "victor", "role": "viewer"}).want(t, 201, "")
+		tm.owner.adds(t, base, "victor", "viewer")
 		if got := favList(t, v, base); len(got) != len(before) {
 			t.Fatalf("back in the space: %s", favLine(got))
 		}

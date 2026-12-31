@@ -168,8 +168,8 @@ const (
 	// proves the address (a copied link proves nothing about it).
 	TokenWelcome     = "welcome"
 	TokenWelcomeMail = "welcome_mail"
-	// TokenPrimaryClaim is the link of an address another account holds
-	// unverified that the person asked to make their primary one (PATCH
+	// TokenPrimaryClaim is the link of an address the person asked to make
+	// their primary one (PATCH
 	// /api/account): it has no row until the link is followed, and an account
 	// has one at a time (a new one replaces the earlier).
 	TokenPrimaryClaim = "claim_primary"
@@ -193,6 +193,24 @@ func ReplaceEmailToken(ctx context.Context, q Q, t EmailToken) error {
 	_, err = q.Exec(ctx, `INSERT INTO email_tokens(hash, kind, user_id, email, created, expires, used) VALUES (?, ?, ?, ?, ?, ?, 0)`,
 		t.Hash, t.Kind, t.UserID, t.Email, ms(t.Created), ms(t.Expires))
 	return err
+}
+
+// RenewEmailToken starts the time of the person's waiting link of a kind and
+// address again, the link itself unchanged; false when none waits.
+func RenewEmailToken(ctx context.Context, q Q, userID, kind, email string, now, expires time.Time) (bool, error) {
+	return MoveEmailToken(ctx, q, userID, kind, email, kind, email, now, expires)
+}
+
+// MoveEmailToken is RenewEmailToken for a link that is to be of the kind toKind
+// from now on, for toEmail: another spelling of the same mailbox.
+func MoveEmailToken(ctx context.Context, q Q, userID, kind, email, toKind, toEmail string, now, expires time.Time) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE email_tokens SET kind = ?, email = ?, created = ?, expires = ? WHERE user_id = ? AND kind = ? AND email = ? AND used = 0 AND expires > ?`,
+		toKind, toEmail, ms(now), ms(expires), userID, kind, email, ms(now))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // FindEmailToken returns the token with this hash if it is of the kind, unused
@@ -246,6 +264,40 @@ func DeleteEmailTokensFor(ctx context.Context, q Q, userID, email string) error 
 	return err
 }
 
+// DropEmailClaims withdraws a person's claims of an address, in any spelling of
+// it: the links that would confirm it or make it their primary address.
+func DropEmailClaims(ctx context.Context, q Q, userID, email string) error {
+	key, ok := EmailKey(email)
+	if !ok {
+		return nil
+	}
+	rows, err := q.Query(ctx, `SELECT DISTINCT email FROM email_tokens WHERE user_id = ? AND kind IN (?, ?)`, userID, TokenVerify, TokenPrimaryClaim)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var same []string
+	for rows.Next() {
+		var e string
+		if err := rows.Scan(&e); err != nil {
+			return err
+		}
+		if k, ok := EmailKey(e); ok && k == key {
+			same = append(same, e)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	for _, e := range same {
+		if _, err := q.Exec(ctx, `DELETE FROM email_tokens WHERE user_id = ? AND email = ? AND kind IN (?, ?)`, userID, e, TokenVerify, TokenPrimaryClaim); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CountEmailTokens is how many unused, unexpired tokens of a kind a person has
 // (the claims of addresses another account holds unverified wait as tokens).
 func CountEmailTokens(ctx context.Context, q Q, userID, kind string, now time.Time) (int, error) {
@@ -255,7 +307,7 @@ func CountEmailTokens(ctx context.Context, q Q, userID, kind string, now time.Ti
 }
 
 // EmailClaim is a verification link of an address the account has no row for:
-// the claim of an address another account holds unverified.
+// an address that waits to be added.
 type EmailClaim struct {
 	Email   string
 	Created time.Time

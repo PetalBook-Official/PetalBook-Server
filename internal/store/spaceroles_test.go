@@ -151,7 +151,7 @@ func TestSpaceRolePermsChecksWhereARoleMayBeGiven(t *testing.T) {
 		now := time.Now()
 		spaceRole(t, st, "RA", tenA, "space.read", "space.write", "space.members.manage")
 		spaceRole(t, st, "RB", tenB, "space.read", "space.write", "space.members.manage")
-		if err := store.InsertSpace(ctx, st.Q(), tenB, "Sp", "Personal", "Ub", "", now); err != nil {
+		if err := store.InsertSpace(ctx, st.Q(), tenB, "Sp", "Personal", "Ub", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		q := st.Q()
@@ -169,7 +169,7 @@ func TestSpaceRolePermsChecksWhereARoleMayBeGiven(t *testing.T) {
 			}
 		}
 		// The default tenant has no roles: its spaces take the built-in ones.
-		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sd", "Home", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, store.DefaultTenantID, "Sd", "Home", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.SpaceRolePerms(ctx, q, "Sd", "RB"); !errors.Is(err, store.ErrInvalidRole) {
@@ -269,7 +269,7 @@ func TestDeletingAHeldSpaceRoleReplacesIt(t *testing.T) {
 		}
 		q := st.Q()
 		for _, s := range []string{"S1", "S2"} {
-			if err := store.InsertSpace(ctx, q, tenB, s, s, "", "", now); err != nil {
+			if err := store.InsertSpace(ctx, q, tenB, s, s, "", "", store.AttachmentsGit, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -340,7 +340,7 @@ func TestDanglingSpaceRolesBecomeViewers(t *testing.T) {
 			}
 		}
 		q := st.Q()
-		if err := store.InsertSpace(ctx, q, tenB, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenB, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		spaceRole(t, st, "RM", tenB, "space.read", "space.write")
@@ -520,7 +520,7 @@ func TestAHeldSpaceRoleIsNotGivenTheManagementOfASpace(t *testing.T) {
 		}
 		now := time.Now()
 		q := st.Q()
-		if err := store.InsertSpace(ctx, q, tenB, "S1", "S1", "", "", now); err != nil {
+		if err := store.InsertSpace(ctx, q, tenB, "S1", "S1", "", "", store.AttachmentsGit, now); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.InsertGroup(ctx, q, store.Group{ID: "G1", TenantID: tenB, Name: "g", Source: "local", Created: now, Updated: now}); err != nil {

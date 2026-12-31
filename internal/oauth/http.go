@@ -24,6 +24,12 @@ func (s *Service) Public() map[string]http.Handler {
 	for p, h := range m {
 		m[p] = s.gate(cors(h))
 	}
+	// The apps' sign-in does not depend on MCP: token asks for itself (open), and a token
+	// may be given up at any time.
+	if s.cfg.Apps != nil {
+		m[PathToken] = cors(http.HandlerFunc(s.token))
+	}
+	m[PathRevoke] = cors(http.HandlerFunc(s.revoke))
 	return m
 }
 
@@ -33,18 +39,23 @@ func (s *Service) Gate(next http.Handler) http.Handler { return s.gate(next) }
 
 func (s *Service) gate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		on, err := s.On(r.Context())
-		if err != nil {
-			s.fail(w, "reading the machine access setting", err)
-			return
+		if s.open(w, r) { // even the preflight: nothing here exists while it is off
+			next.ServeHTTP(w, r)
 		}
-		if !on {
-			// Even the preflight: nothing here exists while it is off.
-			oauthError(w, http.StatusNotFound, "not_found", "no such endpoint")
-			return
-		}
-		next.ServeHTTP(w, r)
 	})
+}
+
+// open says whether MCP is on, and answers 404 when it is not.
+func (s *Service) open(w http.ResponseWriter, r *http.Request) bool {
+	on, err := s.On(r.Context())
+	if err != nil {
+		s.fail(w, "reading the machine access setting", err)
+		return false
+	}
+	if !on {
+		oauthError(w, http.StatusNotFound, "not_found", "no such endpoint")
+	}
+	return on
 }
 
 // cors opens a public endpoint to every origin. These endpoints take no cookies
@@ -94,6 +105,7 @@ func (s *Service) metadata(w http.ResponseWriter, r *http.Request) {
 		"issuer":                                         s.issuer,
 		"authorization_endpoint":                         s.issuer + PathAuthorize,
 		"token_endpoint":                                 s.issuer + PathToken,
+		"revocation_endpoint":                            s.issuer + PathRevoke,
 		"registration_endpoint":                          s.issuer + PathRegister,
 		"response_types_supported":                       []string{"code"},
 		"response_modes_supported":                       []string{"query"},
@@ -138,21 +150,24 @@ const (
 	reasonClient
 	reasonRedirect
 	reasonRequest // a request that is not well-formed: Code and Desc say why
+	reasonEnded   // the attempt of an app is over, or was never there
 )
 
 type pageTexts struct {
-	lang, title, nothing, noClientID, redirect, request, clientUnknown, clientDetail, detailClose string
+	lang, title, nothing, noClientID, redirect, request, clientUnknown, clientDetail, detailClose, endedTitle, ended string
 }
 
 var pageEn = pageTexts{lang: locale.EnUS, title: "Authorization failed", nothing: "Nothing was authorized. You can close this page.",
 	noClientID: "The request has no client_id.", redirect: "The redirect_uri is not one the client has registered.",
 	request:       "The client sent a request this server does not accept. ",
-	clientUnknown: "This client is not registered with this server.", clientDetail: "This client cannot be used: ", detailClose: "."}
+	clientUnknown: "This client is not registered with this server.", clientDetail: "This client cannot be used: ", detailClose: ".",
+	endedTitle: "Sign-in not completed", ended: "This sign-in has ended or was not started in the PetalBook app. Return to the app and start again."}
 
 var pageZh = pageTexts{lang: locale.ZhCN, title: "授权失败", nothing: "没有授予任何权限。可以关闭此页面。",
 	noClientID: "请求中缺少 client_id。", redirect: "redirect_uri 不是该客户端注册过的地址。",
 	request:       "客户端发来的请求不被此服务器接受。",
-	clientUnknown: "该客户端没有在此服务器注册。", clientDetail: "无法使用该客户端：", detailClose: "。"}
+	clientUnknown: "该客户端没有在此服务器注册。", clientDetail: "无法使用该客户端：", detailClose: "。",
+	endedTitle: "登录未完成", ended: "此登录已结束，或不是在 PetalBook 应用中发起的。请返回应用重新开始。"}
 
 // WriteProblem answers an authorization request that cannot be redirected: the
 // person sees the problem in their language and nothing is sent anywhere.
@@ -172,6 +187,8 @@ func (s *Service) WriteProblem(w http.ResponseWriter, r *http.Request, p *Proble
 		msg = t.noClientID
 	case reasonRedirect:
 		msg = t.redirect
+	case reasonEnded:
+		t.title, msg = t.endedTitle, t.ended
 	case reasonRequest:
 		msg = t.request + p.Code + ": " + p.Desc
 	default:
@@ -187,7 +204,7 @@ func (s *Service) WriteProblem(w http.ResponseWriter, r *http.Request, p *Proble
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Add("Vary", "Accept-Language")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.WriteHeader(p.Status)
 	fmt.Fprintf(w, `<!doctype html><html lang="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#222}@media(prefers-color-scheme:dark){body{background:#111;color:#ddd}}</style></head>

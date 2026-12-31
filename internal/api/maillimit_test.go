@@ -183,7 +183,7 @@ func TestSecurityMailIsCountedButNotCapped(t *testing.T) {
 		enableMail(t, f.root, srv)
 		f.root.do("PUT", "/api/admin/settings/rate.mailPerDay", map[string]any{"value": 1}).want(t, 200, "")
 		// A security message is the account's: the personal home's sender and allowance, whatever organisation the person is in.
-		f.memA.do("PATCH", "/api/account", map[string]any{"email": "mem@example.test"}).want(t, 200, "")
+		f.memA.unproved("mem@example.test")
 		for range 3 {
 			f.memA.do("POST", "/api/account/email/verify", map[string]any{}).want(t, 202, "")
 		}

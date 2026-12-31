@@ -633,6 +633,10 @@ func deleteTenantRows(ctx context.Context, q Q, id string) error {
 	if _, err := q.Exec(ctx, `DELETE FROM storage_targets WHERE owner = ?`, id); err != nil {
 		return err
 	}
+	// No announcement is for it any more (one for chosen organisations never widens to everyone).
+	if _, err := q.Exec(ctx, `DELETE FROM announcement_targets WHERE kind = 'tenant' AND target_id = ?`, id); err != nil {
+		return err
+	}
 	// Its custom roles, and the grants of any role held in it, go with it.
 	if _, err := q.Exec(ctx, `DELETE FROM role_grants WHERE tenant_id = ?`, id); err != nil {
 		return err
@@ -674,6 +678,13 @@ func deleteTenantRows(ctx context.Context, q Q, id string) error {
 	}
 	// The notices waiting to be sent by its sender or charged to it.
 	if _, err := q.Exec(ctx, `DELETE FROM mail_outbox WHERE route = ? OR owner = ?`, id, id); err != nil {
+		return err
+	}
+	// Its tokens go with it: what the refusal of each says is kept.
+	if err := endTokens(ctx, q, time.Now(), CredTenantDeleted, CopiesRelease, `tenant_id = ? AND revoked = 0`, id); err != nil {
+		return err
+	}
+	if err := keepEnds(ctx, q, time.Now(), `tenant_id = ?`, id); err != nil {
 		return err
 	}
 	res, err := q.Exec(ctx, `DELETE FROM tenants WHERE id = ?`, id)

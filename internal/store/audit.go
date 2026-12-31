@@ -131,6 +131,20 @@ type AuditFilter struct {
 	Cursor string
 }
 
+// AuditByID returns one row of the scope's tenants, ErrNotFound for none.
+func AuditByID(ctx context.Context, q Q, sc Scope, id string) (AuditRow, error) {
+	var r AuditRow
+	var at, sensitive int64
+	cond, args := sc.cond("tenant_id")
+	err := q.QueryRow(ctx, `SELECT id, at, kind, actor, user_id, username, ip, detail, tenant_id, category, capacity, sensitive FROM audit_log WHERE `+cond+` AND id = ?`, append(args, id)...).
+		Scan(&r.ID, &at, &r.Kind, &r.Actor, &r.UserID, &r.Username, &r.IP, &r.Detail, &r.TenantID, &r.Category, &r.Capacity, &sensitive)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	r.Sensitive, r.At = sensitive > 0, fromMS(at)
+	return r, err
+}
+
 // ListAudit returns one page of the log, newest first: at most limit+1 rows (the
 // caller cuts it). Only the rows of the scope's tenants are read.
 func ListAudit(ctx context.Context, q Q, sc Scope, f AuditFilter, limit int) ([]AuditRow, error) {

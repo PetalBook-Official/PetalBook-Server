@@ -218,8 +218,13 @@ func (s *Service) pagesFire(id string) {
 	s.pagesKickLocked(id)
 }
 
-// pagesKickLocked starts the loop that pushes the space, or asks the one under way to go round again.
+// pagesKickLocked starts the loop that pushes the space, or asks the one under way to go round again. A
+// restored site pushes nothing until an administrator lets it go: every target is looked at then (startPages).
 func (s *Service) pagesKickLocked(id string) {
+	if _, held := s.opt.Store.Held(); held {
+		s.idle.Broadcast()
+		return
+	}
 	c := s.pagesCtl(id)
 	if c.running {
 		c.again = true
@@ -276,7 +281,8 @@ func (s *Service) scheduleRetry(id string, d time.Duration) {
 // SweepPages looks, now, for what must go: the files of targets no space holds
 // any more (a space that was recycled, purged or deleted, or whose target changed
 // or was turned off), and the files of spaces whose target a layer above turned
-// off. What failed waits for its backoff.
+// off. A space that may publish again, has public pages and has no files there is
+// pushed. What failed waits for its backoff.
 func (s *Service) SweepPages(ctx context.Context) {
 	s.sweepOrphans(ctx)
 	s.load(ctx)
@@ -291,15 +297,34 @@ func (s *Service) SweepPages(ctx context.Context) {
 	now := s.opt.Now().UnixMilli()
 	for _, id := range ids {
 		site, err := store.PublishOfSpace(ctx, q, id)
-		if err != nil || !site.Github.On() || s.pushes(ctx, site.Tenant, site.PublishRow, site.Off) {
+		if err != nil || !site.Github.On() {
 			continue
 		}
 		st, err := store.GetPagesPush(ctx, q, id)
-		if err != nil || st.Repo == "" || st.NextAt > now {
+		if err != nil || st.NextAt > now {
+			continue
+		}
+		if s.pushes(ctx, site.Tenant, site.PublishRow, site.Off) {
+			if st.Repo != "" || s.pagesWaiting(id) {
+				continue
+			}
+			if has, err := store.HasPublicPages(ctx, q, id); err != nil || !has {
+				continue
+			}
+		} else if st.Repo == "" {
 			continue
 		}
 		s.PagesNow(ctx, id)
 	}
+}
+
+// pagesWaiting says whether a push of the space is under way or waits for its
+// quiet time.
+func (s *Service) pagesWaiting(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.ctl[id]
+	return c != nil && (c.running || c.timer != nil)
 }
 
 // KickOrphans removes, in the background, the files of targets no space holds
@@ -329,6 +354,9 @@ func (s *Service) sweepOrphans(ctx context.Context) {
 		s.idle.Broadcast()
 		s.mu.Unlock()
 	}()
+	if _, held := s.opt.Store.Held(); held {
+		return
+	}
 	q := s.opt.Store.Q()
 	// A sealed copy is for a removal soon after the account went: it is wiped after thirty days, whatever
 	// became of the removal, and also where a space holds the target again (three days more, at most, while
@@ -1155,14 +1183,16 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	if cfg != nil {
 		gp, perr = space.ParseGithubPages(cfg.GithubPages)
 	}
-	pages, err := s.collect(ctx, sp, id)
+	section := sectionShown(sp)
+	pages, err := s.collect(ctx, sp, site, section)
 	if err != nil {
 		return nil, err
 	}
-	title := ""
-	if cfg != nil {
-		title = cfg.Title
+	title, err := s.titleShown(ctx, site, section)
+	if err != nil {
+		return nil, err
 	}
+	shown := title
 	if title == "" {
 		title = site.Slug
 	}
@@ -1190,7 +1220,7 @@ func (s *Service) pagesPlan(ctx context.Context, id string, site store.PublishSi
 	if cfg.Home != nil {
 		spec.Home = *cfg.Home
 	}
-	parts := []string{renderVersion, cfg.Title, want.Repo, want.Branch, want.Via, want.Domain, baseURL, fmt.Sprint(cfg.Index, cfg.ShowFolders, cfg.Fields), spec.Home,
+	parts := []string{renderVersion, shown, want.Repo, want.Branch, want.Via, want.Domain, baseURL, fmt.Sprint(cfg.Index, cfg.ShowFolders, cfg.Fields), spec.Home,
 		fmt.Sprint(s.pagesMax(), s.maxFile())}
 	plan.set = hashOf(parts...)
 	for _, p := range pages {
