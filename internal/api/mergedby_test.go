@@ -8,8 +8,8 @@ import (
 
 const mergedByPage = "one\n\ntwo\n\nthree\n\nfour\n"
 
-// mergedNames is "name/id" of mergedBy in an answer, in its order; an answer
-// never has an author's address.
+// mergedNames is the names of mergedBy in an answer, in its order; an answer has
+// no address and no account.
 func mergedNames(t *testing.T, raw string, v map[string]any) string {
 	t.Helper()
 	if strings.Contains(raw, "users.petalbook") || strings.Contains(raw, "@") {
@@ -19,11 +19,10 @@ func mergedNames(t *testing.T, raw string, v map[string]any) string {
 	var out []string
 	for _, p := range list {
 		m := p.(map[string]any)
-		id, _ := m["id"].(string)
-		if m["at"] == "" {
+		if len(m) != 2 || m["at"] == "" {
 			t.Fatal(raw)
 		}
-		out = append(out, fmt.Sprintf("%s/%s", m["name"], id))
+		out = append(out, m["name"].(string))
 	}
 	return strings.Join(out, " ")
 }
@@ -39,7 +38,7 @@ func TestAMergedSaveNamesWhoChangedThePage(t *testing.T) {
 		for _, u := range []string{"mio", "rin"} {
 			ann.adds(t, "/api/spaces/"+sid, u, "editor")
 		}
-		boID, cyID := mustUserID(t, a, "mio"), mustUserID(t, a, "rin")
+		boID := mustUserID(t, a, "mio")
 		p := ann.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"meta": map[string]any{"title": "T"}, "body": mergedByPage}).want(t, 201, "").body
 		url := "/api/spaces/" + sid + "/pages/" + p["id"].(string)
 
@@ -51,8 +50,8 @@ func TestAMergedSaveNamesWhoChangedThePage(t *testing.T) {
 		version := ann.versions[url]
 		done := ann.commit(url).want(t, 200, "")
 		names := mergedNames(t, done.raw, done.body)
-		got := strings.Fields(strings.NewReplacer("/"+boID, "", "/"+cyID, "").Replace(names))
-		if done.body["merged"] != true || !strings.HasSuffix(names, "/"+boID) || !strings.Contains(names, "/"+cyID+" ") || len(got) != 2 || done.body["mergedSelf"] != nil || done.body["mergedAt"] == nil {
+		got := strings.Fields(names)
+		if done.body["merged"] != true || names != "rin mio" || done.body["mergedSelf"] != nil || done.body["mergedAt"] == nil {
 			t.Fatalf("%q %s", names, done.raw)
 		}
 		for _, name := range got {
@@ -70,11 +69,11 @@ func TestAMergedSaveNamesWhoChangedThePage(t *testing.T) {
 			}
 		}
 
-		// A person who is deleted stays in the history by name, and has no account to point to.
+		// A person who is deleted since is named as they were when they saved.
 		ann.do("DELETE", "/api/users/"+boID, nil).want(t, 200, "")
 		page = ann.do("GET", url, nil).want(t, 200, "")
 		after := mergedNames(t, page.raw, page.body["committed"].(map[string]any))
-		if after != strings.Replace(names, "/"+boID, "/", 1) {
+		if after != names {
 			t.Fatalf("before %q, after %q", names, after)
 		}
 	})
@@ -167,9 +166,8 @@ func TestAMergeOnASharedPageNamesNobody(t *testing.T) {
 	})
 }
 
-// In a space that follows a repository an address in a commit is whatever its
-// writer put there: a name is said, an account is not.
-func TestAMergeInAFollowedSpaceNamesNoAccount(t *testing.T) {
+// In a space that follows a repository the saves made here are known as well.
+func TestAMergeInAFollowedSpaceNamesWhoSavedHere(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, remoteOpts(&netSwitch{}, []string{"*"}, true), func(t *testing.T, a *acc) {
 		ann := a.setup("kazuha", pw)
@@ -181,7 +179,7 @@ func TestAMergeInAFollowedSpaceNamesNoAccount(t *testing.T) {
 		flushed(t, a, "kazuha", sid)
 		bo.do("PUT", url, draftBody(p["rev"], "T", "one\n\ntwo, b\n\nthree\n\nfour\n")).want(t, 200, "")
 		done := ann.do("PUT", url, draftBody(p["rev"], "T", "one, a\n\ntwo\n\nthree\n\nfour\n")).want(t, 200, "")
-		if names := mergedNames(t, done.raw, done.body); done.body["merged"] != true || names != "mio/" {
+		if names := mergedNames(t, done.raw, done.body); done.body["merged"] != true || names != "mio" {
 			t.Fatalf("%q %s", names, done.raw)
 		}
 	})
