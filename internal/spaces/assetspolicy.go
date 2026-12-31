@@ -82,7 +82,7 @@ func (m *Manager) assetsPolicyForSpace(ctx context.Context, id, tenantID string,
 	if err != nil || m.single != nil {
 		return pol, err
 	}
-	f, err := m.attachmentsFacts(ctx, id)
+	f, err := m.policyFacts(ctx, id)
 	if err != nil || f.Exempt || f.OwnerExempt {
 		return pol, err
 	}

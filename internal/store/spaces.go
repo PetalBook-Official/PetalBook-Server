@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -154,6 +155,41 @@ func OwnSpaces(ctx context.Context, q Q, userID string) ([]string, error) {
 	}
 	shared, err := ownedSharedSpaces(ctx, q, userID, DefaultTenantID)
 	return append(personal, shared...), err
+}
+
+// Totals are how many attachments there are, and their bytes.
+type Totals struct{ Files, Bytes int64 }
+
+// AttachmentTotalsOf is AttachmentTotals of many spaces at once, by space id; one
+// without attachments is not in the answer.
+func AttachmentTotalsOf(ctx context.Context, q Q, spaces []string) (map[string]Totals, error) {
+	out := map[string]Totals{}
+	for part := range slices.Chunk(spaces, 200) {
+		args := make([]any, len(part))
+		for i, id := range part {
+			args[i] = id
+		}
+		rows, err := q.Query(ctx, `SELECT space_id, COUNT(*), COALESCE(SUM(bytes), 0) FROM attachments
+			WHERE state = 'live' AND space_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`) GROUP BY space_id`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var t Totals
+			if err := rows.Scan(&id, &t.Files, &t.Bytes); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = t
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // AttachmentTotals is how many live attachments a space has, and their bytes, as

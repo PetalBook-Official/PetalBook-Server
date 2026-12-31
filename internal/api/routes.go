@@ -658,7 +658,7 @@ var routeTable = []route{
 	// Attachments no page refers to: those who manage the space remove them after looking, and put them back.
 	{"POST", "/api/spaces/{space}/attachments/cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).CleanupAttachments)},
 	{"GET", "/api/spaces/{space}/attachments/removed", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).GetRemovedAttachments)},
-	{"POST", "/api/spaces/{space}/attachments/restore", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).RestoreAttachments)},
+	{"POST", "/api/spaces/{space}/attachments/restore", inSpace(perm.Manage).always(), false, false, false, restoresAttachments(shared((*localapi.Handlers).RestoreAttachments))},
 	// The space's own values of the automatic cleanup of those files: anyone who reads the space sees them, those who manage it change them.
 	{"GET", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetAutoCleanup)},
 	// Public pages (5.11): making a page public is its own call, by those who manage the space (publish.page);
@@ -1278,6 +1278,9 @@ func (s *server) openSpace(c *call, rt route) bool {
 	// a batch. Not a visit: an administrator's way in, a view as another person, a route about the membership.
 	if !self && !adminOnly && c.viewAs == nil && !infoOnly {
 		s.spaces.NoteVisit(c.p.User.ID, spaceID)
+	}
+	if h.Info.LinkOnly {
+		asOutsider(c)
 	}
 	return true
 }

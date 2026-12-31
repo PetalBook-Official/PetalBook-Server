@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,6 +85,22 @@ func FoldName(s string) string { return cases.Fold().String(s) }
 // likeEscape makes s a literal inside a LIKE pattern (ESCAPE '\').
 func likeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// GetAdminSpaces is GetAdminSpace of many spaces at once, by id; one that is not
+// there is not in the answer.
+func GetAdminSpaces(ctx context.Context, q Q, sc Scope, ids []string) (map[string]AdminSpace, error) {
+	out := make(map[string]AdminSpace, len(ids))
+	for part := range slices.Chunk(ids, 200) {
+		rows, _, err := ListAllSpaces(ctx, q, sc, SpaceFilter{IDs: part, Limit: len(part)})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out[r.ID] = r
+		}
+	}
+	return out, nil
 }
 
 // GetAdminSpace returns one space as the list shows it (the same query, cut to

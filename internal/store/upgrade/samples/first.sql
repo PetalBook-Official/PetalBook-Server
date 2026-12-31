@@ -927,8 +927,6 @@ CREATE TABLE usage (
   held_bytes      BIGINT NOT NULL DEFAULT 0,
   remote_spaces   BIGINT NOT NULL DEFAULT 0,
   partial_spaces  BIGINT NOT NULL DEFAULT 0,
-  grace_spaces    BIGINT NOT NULL DEFAULT 0,
-  overdue_spaces  BIGINT NOT NULL DEFAULT 0,
   evicted_spaces  BIGINT NOT NULL DEFAULT 0,
   archived_spaces BIGINT NOT NULL DEFAULT 0,
   pinned_spaces   BIGINT NOT NULL DEFAULT 0,
@@ -951,8 +949,6 @@ CREATE INDEX usage_dormant ON usage(tenant_id, dormant, created, id) WHERE kind 
 CREATE INDEX usage_dormant_all ON usage(kind, dormant, created, id) WHERE kind = 'user';
 CREATE INDEX usage_nspaces ON usage(tenant_id, spaces DESC, id) WHERE kind = 'user';
 CREATE INDEX usage_nspaces_all ON usage(kind, spaces DESC, id) WHERE kind = 'user';
-CREATE INDEX usage_grace ON usage(tenant_id, id) WHERE kind = 'user' AND grace_spaces > 0;
-CREATE INDEX usage_overdue ON usage(tenant_id, id) WHERE kind = 'user' AND overdue_spaces > 0;
 CREATE INDEX usage_marks ON usage(tenant_id, id) WHERE kind = 'user' AND (over <> '' OR near <> '');
 CREATE INDEX usage_marks_all ON usage(kind, id, tenant_id) WHERE kind = 'user' AND (over <> '' OR near <> '');
 CREATE INDEX usage_tenant_over ON usage(id, over) WHERE kind = 'tenant' AND over <> '';

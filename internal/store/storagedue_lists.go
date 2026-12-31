@@ -44,7 +44,7 @@ func dueByOwner(kind string, f DueFilter) (string, []any) {
 	who, from := `d.tenant_id`, `(`+spaces+`) d`
 	cond := `d.personal = 0 AND d.tenant_id <> '` + DefaultTenantID + `'`
 	if kind == SubjectUser {
-		who, from = `om.user_id`, from+` JOIN space_members om ON om.space_id = d.id AND om.role = 'owner'`
+		who, from = `om.user_id`, from+` JOIN (`+ownerPairsSQL+`) om ON om.space_id = d.id`
 		cond = `(d.personal = 1 OR d.tenant_id = '` + DefaultTenantID + `')`
 	}
 	return `(SELECT who, COUNT(nday) AS notes, COUNT(aday) AS assets, MIN(nday) AS nday, MIN(aday) AS aday, MAX(failed) AS failed,

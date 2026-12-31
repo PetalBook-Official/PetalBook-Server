@@ -5,7 +5,6 @@ package spaces
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -74,11 +73,28 @@ func (m *Manager) OwnMoves(ctx context.Context, userID string) ([]OwnMove, *OwnS
 	var total int64
 	unmeasured, repos := false, 0
 	seen := map[string]bool{}
+	var latest []*store.Job
+	// The spaces the person still manages, whose names are those of now.
+	var managed []string
 	for _, j := range all {
 		if seen[j.Subject] {
 			continue
 		}
 		seen[j.Subject] = true
+		latest = append(latest, j)
+		ok, err := m.manages(ctx, userID, j.Subject)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			managed = append(managed, j.Subject)
+		}
+	}
+	names, err := store.GetAdminSpaces(ctx, q, store.AllTenants(), managed) // spaces the person manages, by id
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, j := range latest {
 		if j.State == store.JobRunning {
 			// The progress in memory is ahead of the row.
 			if j, err = m.runner().Get(ctx, store.AllTenants(), j.ID); err != nil {
@@ -94,15 +110,8 @@ func (m *Manager) OwnMoves(ctx context.Context, userID string) ([]OwnMove, *OwnS
 			o.What = append(o.What, "assets")
 		}
 		// A name the person can no longer see is the one they asked with.
-		if ok, err := m.manages(ctx, userID, j.Subject); err != nil {
-			return nil, nil, err
-		} else if ok {
-			row, err := store.GetAdminSpace(ctx, q, store.AllTenants(), j.Subject) // a space the person manages, by id
-			if err == nil {
-				o.Name = row.Name
-			} else if !errors.Is(err, store.ErrNotFound) {
-				return nil, nil, err
-			}
+		if row, ok := names[j.Subject]; ok {
+			o.Name = row.Name
 		}
 		if r.Repo != nil {
 			o.Repo = &OwnRepoView{r.Repo.FullName, r.Repo.HTMLURL}

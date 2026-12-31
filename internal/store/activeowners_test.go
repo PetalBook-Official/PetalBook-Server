@@ -50,12 +50,44 @@ func TestActiveOwnersAreTheOwnersByMembershipAndByGroup(t *testing.T) {
 		if !slices.Equal(got, []string{"Ub", "Ug"}) {
 			t.Fatalf("told %v", got)
 		}
+		many, err := store.ActiveOwnersOf(ctx, q, []string{"Sb", "no-such-space"})
+		if err != nil || len(many) != 1 || !slices.Equal(many["Sb"], got) {
+			t.Fatalf("of many spaces: %v %v", many, err)
+		}
 		// Taken out of the organisation: no longer told, though still in the group.
 		if err := store.RemoveMembership(ctx, q, tenB, "Ug"); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := store.ActiveOwners(ctx, q, "Sb"); err != nil || !slices.Equal(got, []string{"Ub"}) {
 			t.Fatalf("told %v %v", got, err)
+		}
+	})
+}
+
+// What is read of many spaces at once is what is read of each.
+func TestManySpacesAtOnce(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		bucketSpaces(t, st, "S1", "S2", "S3")
+		addFiles(t, st, "S1", file(1, "a", "A"), file(2, "b", "B"))
+		addFiles(t, st, "S2", file(3, "c", "C"))
+		q := st.Q()
+		ids := []string{"S1", "S2", "S3", "none"}
+		totals, err := store.AttachmentTotalsOf(ctx, q, ids)
+		noErr(t, err)
+		spaces, err := store.GetAdminSpaces(ctx, q, store.AllTenants(), ids)
+		noErr(t, err)
+		if len(totals) != 2 || len(spaces) != 3 {
+			t.Fatalf("%v, %d spaces", totals, len(spaces))
+		}
+		for _, id := range ids[:3] {
+			files, bytes, err := store.AttachmentTotals(ctx, q, id)
+			noErr(t, err)
+			one, err := store.GetAdminSpace(ctx, q, store.AllTenants(), id)
+			noErr(t, err)
+			if totals[id] != (store.Totals{Files: files, Bytes: bytes}) || spaces[id].Name != one.Name {
+				t.Fatalf("%s: %v %v %d/%d", id, totals[id], spaces[id].Name, files, bytes)
+			}
 		}
 	})
 }

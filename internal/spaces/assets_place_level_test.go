@@ -48,7 +48,6 @@ func TestWhereAttachmentsMayGoUnderALevel(t *testing.T) {
 		if _, err := st.Q().Exec(ctx, `UPDATE users SET remote_exempt = 1 WHERE id = ?`, f.user.ID); err != nil {
 			t.Fatal(err)
 		}
-		f.m.dropFacts(f.in.ID)
 		if got := allowed(true); !slices.Contains(got, "bucket") {
 			t.Fatalf("an exempt space: %v", got)
 		}

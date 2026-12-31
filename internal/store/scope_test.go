@@ -73,6 +73,8 @@ var scopeAllowlist = map[string]string{
 	"ListTodos":  "the rows of one person by their user id; tenant is an optional filter through the spaces' tenant column",
 	"DueTodosOf": "the due rows of one person by their user id; tenant is an optional filter, as in ListTodos",
 	"TodoPeople": "the delivery data (address, language, state) of the people that have rows due, read by the scheduler for the rows it claims",
+	// --- the last days ---
+	"ActiveOwnersOf": "the owners of the spaces the telling of a last day read, by their ids, for the scheduler",
 	// --- the account data export: a person's own rows, across every organisation they belong to, bound to their user id in each statement ---
 	"AccountLinks":        "the linked providers of one person, by the id of the account that asked for its own data",
 	"AccountAuditRows":    "the audit rows in which one person is the subject or the actor, in the sign-in and security categories, by the id of the account that asked",
@@ -321,6 +323,7 @@ var scopeAllowlist = map[string]string{
 	"SetSpaceIndexBytes":   "the size of the index of a space being evicted, by its id",
 	"SetRemoteExempt":      "a site administrator exempts a person already found in scope from the site's requirement of a remote",
 	"SpacesInCacheState":   "the server's map of cache states, read by space id",
+	"PolicyFactsOf":        "GetPolicyFacts of spaces already listed, by their ids",
 	"GetPolicyFacts":       "what the site's requirement of a remote looks at in a space already found, by its id",
 	"PreviewPolicy":        "what a change of the site's requirement would do across the server, counts for site administrators only",
 	"PreviewInHistory":     "a count of the site's preview, which only site administrators ask: every space",
@@ -488,7 +491,7 @@ var deletedAllowlist = map[string]string{
 	"ListAllSpaces":           "the owner of each space of a page: the owners of a live space are not deleted",
 	"queryAdminSpaces":        "the owner of each space of a page: the owners of a live space are not deleted",
 	"deadlineCond":            "whether an owner of a space is exempt: the owners of a live space are not deleted",
-	"SettleDeadlines":         "whether an owner of a space is exempt: the owners of a live space are not deleted",
+	"CountDays":               "the spaces past their last day, of the tenant asked about or, for site administrators, of every one",
 	"InsertAudit":             "the tenant of the person an audit row is about, by id: the log names deleted people too",
 	"ofUser":                  "the condition of a person's tenant, for the lists of tokens and grants (a deleted person's are revoked)",
 	"ListMembers":             "the members of a space: a deleted person has none left",

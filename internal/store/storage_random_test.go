@@ -237,10 +237,6 @@ func TestTheRuleInGoAndInSQLAgreeOnRandomSpaces(t *testing.T) {
 						t.Fatalf("round %d, preview of %+v: %+v, want %d due and %d exempt", round, p, v, len(grace)+len(overdue), exempt)
 					}
 				}
-				if !p.Assets {
-					_, err := st.SettleDeadlines(ctx, p)
-					must(err)
-				}
 			}
 			// Asked both, a space is past its last day when either is, and in its
 			// days only while neither is.

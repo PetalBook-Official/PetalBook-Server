@@ -55,7 +55,7 @@ func TestASpaceThatLosesItsGitHubRemoteGetsItsGraceAgain(t *testing.T) {
 				policy := func(now time.Time) store.RemotePolicy {
 					return store.RemotePolicy{Require: "github", From: made.Add(-time.Hour), Since: made.Add(-time.Hour), Grace: grace, Now: now}
 				}
-				// The counts, the two lists and the settled usage numbers agree on what
+				// The counts, the two lists and the summary agree on what
 				// the space is at a time.
 				at := func(now time.Time, wantGrace, wantOverdue int) {
 					t.Helper()
@@ -63,11 +63,8 @@ func TestASpaceThatLosesItsGitHubRemoteGetsItsGraceAgain(t *testing.T) {
 					if err != nil || g != wantGrace || o != wantOverdue {
 						t.Fatalf("at %v: in grace %d, overdue %d, want %d and %d (%v)", now, g, o, wantGrace, wantOverdue, err)
 					}
-					if _, err := st.SettleDeadlines(ctx, policy(now)); err != nil {
-						t.Fatal(err)
-					}
-					if sum, err := store.GetStorageSummary(ctx, q, store.InTenant(tenant)); err != nil || int(sum.InGrace) != wantGrace || int(sum.Overdue) != wantOverdue {
-						t.Fatalf("at %v: settled %d in grace, %d overdue, want %d and %d (%v)", now, sum.InGrace, sum.Overdue, wantGrace, wantOverdue, err)
+					if sum, err := store.GetStorageSummary(ctx, q, store.InTenant(tenant), policy(now)); err != nil || int(sum.InGrace) != wantGrace || int(sum.Overdue) != wantOverdue {
+						t.Fatalf("at %v: the summary has %d in grace, %d overdue, want %d and %d (%v)", now, sum.InGrace, sum.Overdue, wantGrace, wantOverdue, err)
 					}
 					for _, c := range []struct {
 						which string

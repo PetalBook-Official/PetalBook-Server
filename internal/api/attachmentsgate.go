@@ -36,25 +36,30 @@ func addsAttachments(h func(*server, *call)) func(*server, *call) {
 	}
 }
 
-// importsAttachments is the import: a zip with files beside its pages is refused
-// as an upload is, and any other body goes through. The body is looked into only
-// while the space is refused.
+// importsAttachments is the import: a zip with files beside its pages is refused,
+// or recorded as the first attachments, as an upload is, and any other body goes
+// through. The body is looked into only where one of the two can be.
 func importsAttachments(h func(*server, *call)) func(*server, *call) {
 	return func(s *server, c *call) {
 		if s.single || c.r.Body == nil {
 			h(s, c)
 			return
 		}
-		refused := s.spaces.CheckAttachmentsWritable(c.r.Context(), c.sp.Info.ID)
-		if refused == nil {
+		first, refused := s.spaces.FirstAttachment(c.r.Context(), c.sp.Info.ID)
+		if refused == nil && !first {
 			h(s, c)
 			return
 		}
 		data, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, s.opt.MaxImport))
 		// What could not be read whole is for the import to refuse, in its own words.
 		if err == nil && zipHasFiles(data) {
-			s.fail(c.w, refused)
-			return
+			if refused != nil {
+				s.fail(c.w, refused)
+				return
+			}
+			if !s.mayAddAttachments(c, c.sp.Info.ID) {
+				return
+			}
 		}
 		var rest io.Reader = bytes.NewReader(data)
 		if err != nil {
@@ -64,6 +69,16 @@ func importsAttachments(h func(*server, *call)) func(*server, *call) {
 			io.Reader
 			io.Closer
 		}{rest, c.r.Body}
+		h(s, c)
+	}
+}
+
+// restoresAttachments is the route that brings removed attachments back.
+func restoresAttachments(h func(*server, *call)) func(*server, *call) {
+	return func(s *server, c *call) {
+		if !s.single {
+			s.spaces.AttachmentsReturn(c.r.Context(), c.sp.Info.ID)
+		}
 		h(s, c)
 	}
 }

@@ -998,7 +998,6 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	}
 	os.Remove(m.knownHosts(id))
 	m.setSync(id, "")
-	m.dropFacts(id)
 	m.markCache(id, sp)
 	if come != nil {
 		m.cameToDisk(ctx, id, sp)
@@ -1729,7 +1728,6 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	committed = true
 	g.release()
 	m.setSync(id, newRow.State)
-	m.dropFacts(id)
 	m.markCache(id, sp)
 	m.schedulePull(id)
 	if hasAssets {

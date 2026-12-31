@@ -1005,6 +1005,8 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", rle.Msg)
 	case errors.As(err, &ghe):
 		s.failConnection(w, ghe)
+	case errors.As(err, &req) && forOutsider(w):
+		refusedOutsider(w)
 	case errors.As(err, &req):
 		body := errorBody{Error: "remote_required", Message: req.Msg, Require: req.Require, Reason: req.Reason}
 		if !req.Deadline.IsZero() {

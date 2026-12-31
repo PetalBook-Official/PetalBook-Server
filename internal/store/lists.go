@@ -16,7 +16,6 @@ import (
 	"database/sql"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -221,6 +220,8 @@ type SpaceFilter struct {
 	// ID keeps only the space with this id: the same row the list has, found
 	// directly.
 	ID string
+	// IDs keeps only these spaces.
+	IDs []string
 	// Owner keeps the spaces counted for this person (their first owner).
 	Owner string
 	// Cache keeps the spaces in this cache state: "local" (no remote), "evicted",
@@ -337,9 +338,14 @@ func deadlineCandidates(p RemotePolicy, overdue bool, sc Scope) (sub []string, s
 		sub = append(sub,
 			`SELECT d.id FROM storage_deadlines sd JOIN space_members um ON um.user_id = sd.subject_id AND um.role = 'owner' JOIN spaces d ON d.id = um.space_id
 				WHERE sd.subject_kind = 'user' AND sd.until <> 0 AND sd.until >= ? AND `+scope,
+			`SELECT d.id FROM storage_deadlines sd JOIN group_members gm ON gm.user_id = sd.subject_id
+				JOIN space_groups sg ON sg.group_id = gm.group_id AND sg.role = 'owner' JOIN spaces d ON d.id = sg.space_id
+				WHERE sd.subject_kind = 'user' AND sd.until <> 0 AND sd.until >= ? AND `+scope,
 			`SELECT d.id FROM storage_deadlines sd JOIN spaces d ON d.tenant_id = sd.subject_id
 				WHERE sd.subject_kind = 'tenant' AND sd.until <> 0 AND sd.until >= ? AND `+scope)
-		sargs = append(append(append(append(sargs, ms(p.Now)), scargs...), ms(p.Now)), scargs...)
+		for range 3 {
+			sargs = append(append(sargs, ms(p.Now)), scargs...)
+		}
 	}
 	return sub, sargs
 }
@@ -373,6 +379,13 @@ func ListAllSpaces(ctx context.Context, q Q, sc Scope, f SpaceFilter) (out []Adm
 	add := func(c string, a ...any) { where, args = append(where, c), append(args, a...) }
 	if f.ID != "" {
 		add(`s.id = ?`, f.ID)
+	}
+	if len(f.IDs) > 0 {
+		ids := make([]any, len(f.IDs))
+		for i, id := range f.IDs {
+			ids[i] = id
+		}
+		add(`s.id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, ids...)
 	}
 	if f.Owner != "" {
 		add(`s.usage_user = ?`, f.Owner)
@@ -528,7 +541,7 @@ func queryAdminSpaces(ctx context.Context, q Q, where, orderBy string, args []an
 			COALESCE((SELECT r.cred_type FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND `+usableRemote+`), '') AS cred_type,
 			COALESCE((SELECT r.provider FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND `+usableRemote+`), '') AS provider,
 			(SELECT COUNT(*) FROM remotes ar WHERE ar.space_id = s.id AND ar.role = 'assets' AND ar.url <> '') AS has_assets,
-			(SELECT COUNT(*) FROM space_members om JOIN users ou ON ou.id = om.user_id WHERE om.space_id = s.id AND om.role = 'owner' AND ou.remote_exempt <> 0) AS owner_exempt,
+			(CASE WHEN `+ownerExemptSQL+` THEN 1 ELSE 0 END) AS owner_exempt,
 			(SELECT COUNT(*) FROM space_members m WHERE m.space_id = s.id) AS members,
 			`+factsSelect+`,
 			(SELECT m.user_id FROM space_members m WHERE m.space_id = s.id AND m.role = 'owner' ORDER BY m.created, m.user_id LIMIT 1) AS owner_id
@@ -642,7 +655,10 @@ type PeopleFilter struct {
 	// Disabled keeps the disabled (true) or the enabled (false) people.
 	Disabled *bool
 	// Due narrows the list to those who are not done; the sort "deadline" needs it.
-	Due         *DueFilter
+	Due *DueFilter
+	// Days are the policies in force: GraceSpaces, OverdueSpaces and Deadline
+	// count by the day at the time of the question; none while they ask nothing.
+	Days        []RemotePolicy
 	Sort, Order string
 	After       string
 	Limit       int
@@ -691,10 +707,17 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 	}
 	switch f.Deadline {
 	case "":
-	case "grace":
-		add(`p.grace_spaces > 0`)
-	case "overdue":
-		add(`p.overdue_spaces > 0`)
+	case "grace", "overdue":
+		query, qargs := dayCountsSQL(f.Days, "", nil)
+		if query == "" {
+			add(`1 = 0`)
+			break
+		}
+		past := `0`
+		if f.Deadline == "overdue" {
+			past = `1`
+		}
+		add(`(p.id, p.tenant_id) IN (SELECT c.usage_user, c.tenant_id FROM (`+query+`) c WHERE c.past = `+past+`)`, qargs...)
 	default:
 		return nil, "", ErrBadFilter
 	}
@@ -724,7 +747,7 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 		a := append(append([]any(nil), args...), eargs...)
 		a = append(a, n)
 		rows, err := q.Query(ctx, `SELECT p.id, p.tenant_id, u.username, u.name, u.disabled, p.created, p.last_active, u.first_write, p.dormant, p.connected,
-				p.spaces, p.remote_spaces, p.evicted_spaces, p.pinned_spaces, p.grace_spaces, p.overdue_spaces, p.bytes, p.held_bytes, p.measured`+extraCols+`
+				p.spaces, p.remote_spaces, p.evicted_spaces, p.pinned_spaces, p.bytes, p.held_bytes, p.measured`+extraCols+`
 			FROM `+from+` WHERE `+strings.Join(nonEmpty(w), " AND ")+` ORDER BY `+orderBy+` LIMIT ?`, a...)
 		if err != nil {
 			return 0, err
@@ -736,7 +759,7 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 			var disabled, created, active, dormant, connected, measured int64
 			var first sql.NullInt64
 			dest := []any{&e.ID, &e.TenantID, &e.Username, &e.Name, &disabled, &created, &active, &first, &dormant, &connected,
-				&e.Spaces, &e.RemoteSpaces, &e.EvictedSpaces, &e.PinnedSpaces, &e.GraceSpaces, &e.OverdueSpaces, &e.UsageBytes, &e.HeldBytes, &measured}
+				&e.Spaces, &e.RemoteSpaces, &e.EvictedSpaces, &e.PinnedSpaces, &e.UsageBytes, &e.HeldBytes, &measured}
 			var day, never int64
 			var due dueScan
 			if f.Due != nil {
@@ -777,7 +800,30 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 		next = k.cursorOf(vals[f.Limit-1], last.ID, f.Sort == "lastActive" && last.LastActive.IsZero())
 		out = out[:f.Limit]
 	}
+	if err := countDays(ctx, q, out, f.Days); err != nil {
+		return nil, "", err
+	}
 	return out, next, nil
+}
+
+// countDays sets the GraceSpaces and OverdueSpaces of the people of a page.
+func countDays(ctx context.Context, q Q, page []PersonUsage, days []RemotePolicy) error {
+	if len(page) == 0 || len(days) == 0 {
+		return nil
+	}
+	ids := make([]any, len(page))
+	for i, e := range page {
+		ids[i] = e.ID
+	}
+	counts, err := dayCounts(ctx, q, days, `s.usage_user IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, ids)
+	if err != nil {
+		return err
+	}
+	for i, e := range page {
+		c := counts[[2]string{e.ID, e.TenantID}]
+		page[i].GraceSpaces, page[i].OverdueSpaces = c.Grace, c.Overdue
+	}
+	return nil
 }
 
 func personSortValue(sort string, e PersonUsage) any {
@@ -798,8 +844,8 @@ func personSortValue(sort string, e PersonUsage) any {
 }
 
 // GetPerson returns one person as the list shows them, or ErrNotFound.
-func GetPerson(ctx context.Context, q Q, d Dialect, sc Scope, id string) (PersonUsage, error) {
-	rows, _, err := ListPeople(ctx, q, d, sc, PeopleFilter{ID: id, Limit: 1})
+func GetPerson(ctx context.Context, q Q, d Dialect, sc Scope, id string, days ...RemotePolicy) (PersonUsage, error) {
+	rows, _, err := ListPeople(ctx, q, d, sc, PeopleFilter{ID: id, Limit: 1, Days: days})
 	if err != nil {
 		return PersonUsage{}, err
 	}
@@ -812,10 +858,18 @@ func GetPerson(ctx context.Context, q Q, d Dialect, sc Scope, id string) (Person
 		// tenant, where the list shows their row of the personal home.
 		var measured int64
 		if err := q.QueryRow(ctx, `SELECT COALESCE(SUM(spaces), 0), COALESCE(SUM(remote_spaces), 0), COALESCE(SUM(evicted_spaces), 0), COALESCE(SUM(pinned_spaces), 0),
-			COALESCE(SUM(grace_spaces), 0), COALESCE(SUM(overdue_spaces), 0), COALESCE(SUM(bytes), 0), COALESCE(SUM(held_bytes), 0), COALESCE(MAX(measured), 0)
+			COALESCE(SUM(bytes), 0), COALESCE(SUM(held_bytes), 0), COALESCE(MAX(measured), 0)
 			FROM usage WHERE kind = 'user' AND id = ?`, id).
-			Scan(&e.Spaces, &e.RemoteSpaces, &e.EvictedSpaces, &e.PinnedSpaces, &e.GraceSpaces, &e.OverdueSpaces, &e.UsageBytes, &e.HeldBytes, &measured); err != nil {
+			Scan(&e.Spaces, &e.RemoteSpaces, &e.EvictedSpaces, &e.PinnedSpaces, &e.UsageBytes, &e.HeldBytes, &measured); err != nil {
 			return PersonUsage{}, err
+		}
+		counts, err := dayCounts(ctx, q, days, `s.usage_user = ?`, []any{id})
+		if err != nil {
+			return PersonUsage{}, err
+		}
+		e.GraceSpaces, e.OverdueSpaces = 0, 0
+		for _, c := range counts {
+			e.GraceSpaces, e.OverdueSpaces = e.GraceSpaces+c.Grace, e.OverdueSpaces+c.Overdue
 		}
 		if measured > 0 {
 			e.Measured = fromMS(measured)
@@ -842,7 +896,9 @@ type StorageSummary struct {
 // one aggregate over the tenants' rows for every tenant. The recycle bin and the
 // exports are counted in the scope as their lists are (a tenant administrator
 // sees neither a personal space's item nor a site administrator's export).
-func GetStorageSummary(ctx context.Context, q Q, sc Scope) (StorageSummary, error) {
+// InGrace and Overdue count by the day at the time of the question under the
+// policies days.
+func GetStorageSummary(ctx context.Context, q Q, sc Scope, days ...RemotePolicy) (StorageSummary, error) {
 	var s StorageSummary
 	cond, args := sc.cond("tenant_id")
 	// The personal home counts the accounts in no organisation, and an
@@ -855,12 +911,19 @@ func GetStorageSummary(ctx context.Context, q Q, sc Scope) (StorageSummary, erro
 	}
 	var spaces, remote, partial, measured int64
 	err := q.QueryRow(ctx, `SELECT COALESCE(SUM(spaces), 0), COALESCE(SUM(remote_spaces), 0), COALESCE(SUM(partial_spaces), 0), COALESCE(SUM(evicted_spaces), 0),
-		COALESCE(SUM(archived_spaces), 0), COALESCE(`+people+`, 0), COALESCE(`+dormant+`, 0), COALESCE(SUM(held_bytes), 0), COALESCE(SUM(bytes), 0),
-		COALESCE(SUM(grace_spaces), 0), COALESCE(SUM(overdue_spaces), 0)
+		COALESCE(SUM(archived_spaces), 0), COALESCE(`+people+`, 0), COALESCE(`+dormant+`, 0), COALESCE(SUM(held_bytes), 0), COALESCE(SUM(bytes), 0)
 		FROM usage WHERE kind = 'tenant' AND `+cond, args...).
-		Scan(&spaces, &remote, &partial, &s.Evicted, &s.Archived, &s.People, &s.Dormant, &s.HeldBytes, &s.UsageBytes, &s.InGrace, &s.Overdue)
+		Scan(&spaces, &remote, &partial, &s.Evicted, &s.Archived, &s.People, &s.Dormant, &s.HeldBytes, &s.UsageBytes)
 	if err != nil {
 		return s, err
+	}
+	scope, scargs := sc.cond("s.tenant_id")
+	counts, err := dayCounts(ctx, q, days, scope, scargs)
+	if err != nil {
+		return s, err
+	}
+	for _, c := range counts {
+		s.InGrace, s.Overdue = s.InGrace+c.Grace, s.Overdue+c.Overdue
 	}
 	// When a space of the scope was last measured: the newest of the queue, one
 	// lookup of its index.
@@ -883,19 +946,16 @@ func GetStorageSummary(ctx context.Context, q Q, sc Scope) (StorageSummary, erro
 
 // --- the deadline counts ---------------------------------------------------------
 
-// SettleDeadlines writes how many spaces of each person and each tenant are in
-// their grace period and past their deadline under the policy. These two numbers
-// change with the clock and with the policy, not only with a write, so they are
-// not kept by difference: this one grouped query over the spaces that lack what
-// is required, run every hour, when the policy changes and by the daily recount,
-// sets them. It writes only the rows that differ and reports how many.
-func (s *Store) SettleDeadlines(ctx context.Context, ps ...RemotePolicy) (changed int, err error) {
-	type pair struct{ grace, overdue int64 }
-	want := map[string]pair{}
-	// A space counts once: past its last day when that of the notes or of the
-	// attachments is, else in its days.
+// DayCounts is how many spaces are in their days and past their last one.
+type DayCounts struct{ Grace, Overdue int64 }
+
+// dayCountsSQL is a query of the spaces that have a last day under ps: usage_user,
+// tenant_id and past, 1 once that day is over and 0 before it. A space counts
+// once: it is past when the day of the notes or of the attachments is. cond
+// narrows the spaces s. The query is "" while nothing is asked.
+func dayCountsSQL(ps []RemotePolicy, cond string, cargs []any) (string, []any) {
 	var cols, grace, overdue, asks []string
-	var cargs, wargs []any
+	var colArgs, askArgs []any
 	var now int64
 	for i, p := range ps {
 		if !p.Active() {
@@ -905,119 +965,63 @@ func (s *Store) SettleDeadlines(ctx context.Context, ps ...RemotePolicy) (change
 		last, largs := lastDaySQL(p)
 		col := "last" + strconv.Itoa(i)
 		cols = append(cols, `(CASE WHEN `+asked+` THEN `+last+` END) AS `+col)
-		cargs = append(cargs, concat(aargs, largs)...)
+		colArgs = append(colArgs, concat(aargs, largs)...)
 		asks = append(asks, `(`+asked+`)`)
-		wargs = append(wargs, aargs...)
+		askArgs = append(askArgs, aargs...)
 		grace = append(grace, `x.`+col+` IS NOT NULL`)
 		overdue = append(overdue, `COALESCE(x.`+col+`, 9223372036854775807) < CAST(? AS BIGINT)`)
 		now = ms(p.Now)
 	}
-	if len(cols) > 0 {
-		passed := `(` + strings.Join(overdue, " OR ") + `)`
-		// The two counts of each person and, with usage_user '', of each tenant.
-		query := `SELECT x.usage_user, x.tenant_id,
-			COALESCE(SUM(CASE WHEN NOT ` + passed + ` AND (` + strings.Join(grace, " OR ") + `) THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN ` + passed + ` THEN 1 ELSE 0 END), 0)
-			FROM (SELECT s.usage_user, s.tenant_id, ` + strings.Join(cols, ", ") + ` FROM spaces s WHERE ` + strings.Join(asks, " OR ") + `) x GROUP BY x.usage_user, x.tenant_id`
-		var nows []any
-		for range overdue {
-			nows = append(nows, now)
-		}
-		args := concat(nows, nows, cargs, wargs)
-		rows, err := s.Q().Query(ctx, query, args...)
-		if err != nil {
-			return 0, err
-		}
-		for rows.Next() {
-			var user, tenant string
-			var g, o int64
-			if err := rows.Scan(&user, &tenant, &g, &o); err != nil {
-				rows.Close()
-				return 0, err
-			}
-			if user != "" {
-				w := want[UsageUser+"\x00"+user+"\x00"+tenant]
-				want[UsageUser+"\x00"+user+"\x00"+tenant] = pair{w.grace + g, w.overdue + o}
-			}
-			w := want[UsageTenant+"\x00"+tenant]
-			want[UsageTenant+"\x00"+tenant] = pair{w.grace + g, w.overdue + o}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return 0, err
-		}
+	if len(cols) == 0 {
+		return "", nil
 	}
-	err = s.Tx(ctx, func(q Q) error {
-		rows, err := q.Query(ctx, `SELECT kind, id, tenant_id, grace_spaces, overdue_spaces FROM usage WHERE grace_spaces <> 0 OR overdue_spaces <> 0`)
-		if err != nil {
-			return err
+	var nows []any
+	for range overdue {
+		nows = append(nows, now)
+	}
+	where := `(` + strings.Join(asks, " OR ") + `)`
+	if cond != "" {
+		where += ` AND ` + cond
+	}
+	return `SELECT x.usage_user, x.tenant_id, CASE WHEN (` + strings.Join(overdue, " OR ") + `) THEN 1 ELSE 0 END AS past
+		FROM (SELECT s.usage_user, s.tenant_id, ` + strings.Join(cols, ", ") + ` FROM spaces s WHERE ` + where + `) x
+		WHERE ` + strings.Join(grace, " OR "), concat(nows, colArgs, askArgs, cargs)
+}
+
+// dayCounts counts the spaces of dayCountsSQL by the person they are counted for
+// and their tenant.
+func dayCounts(ctx context.Context, q Q, ps []RemotePolicy, cond string, cargs []any) (map[[2]string]DayCounts, error) {
+	out := map[[2]string]DayCounts{}
+	query, args := dayCountsSQL(ps, cond, cargs)
+	if query == "" {
+		return out, nil
+	}
+	rows, err := q.Query(ctx, `SELECT usage_user, tenant_id, COALESCE(SUM(1 - past), 0), COALESCE(SUM(past), 0) FROM (`+query+`) c GROUP BY usage_user, tenant_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var user, tenant string
+		var c DayCounts
+		if err := rows.Scan(&user, &tenant, &c.Grace, &c.Overdue); err != nil {
+			return nil, err
 		}
-		have := map[string]pair{}
-		for rows.Next() {
-			var kind, id, tenant string
-			var g, o int64
-			if err := rows.Scan(&kind, &id, &tenant, &g, &o); err != nil {
-				rows.Close()
-				return err
-			}
-			if kind == UsageUser {
-				id += "\x00" + tenant
-			}
-			have[kind+"\x00"+id] = pair{g, o}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		set := func(k string, w pair) error {
-			parts := strings.SplitN(k, "\x00", 3)
-			tenant := parts[1] // a tenant's row is under itself
-			if len(parts) == 3 {
-				tenant = parts[2]
-			}
-			res, err := q.Exec(ctx, `UPDATE usage SET grace_spaces = ?, overdue_spaces = ? WHERE kind = ? AND id = ? AND tenant_id = ? AND (grace_spaces <> ? OR overdue_spaces <> ?)`,
-				w.grace, w.overdue, parts[0], parts[1], tenant, w.grace, w.overdue)
-			if err != nil {
-				return err
-			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				changed++
-			}
-			return nil
-		}
-		// The rows are written in the global order of the usage rows (the
-		// personal home's first, then the tenants', then the people's; see
-		// addUsage), never in the order of a map, so that a pass cannot wait for
-		// an organisation's row while holding one a membership change wants first.
-		type write struct {
-			k string
-			w pair
-		}
-		var writes []write
-		for k, w := range want {
-			if have[k] != w {
-				writes = append(writes, write{k, w})
-			}
-		}
-		for k := range have {
-			if _, ok := want[k]; !ok {
-				writes = append(writes, write{k, pair{}})
-			}
-		}
-		home := UsageTenant + "\x00" + DefaultTenantID
-		sort.Slice(writes, func(i, j int) bool {
-			a, b := writes[i].k, writes[j].k
-			if (a == home) != (b == home) {
-				return a == home
-			}
-			return a < b
-		})
-		for _, x := range writes {
-			if err := set(x.k, x.w); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return changed, err
+		out[[2]string{user, tenant}] = c
+	}
+	return out, rows.Err()
+}
+
+// CountDays is how many spaces of a tenant ("" for every one) are in their days
+// and past their last one under the policies, on the day of the question.
+func CountDays(ctx context.Context, q Q, tenant string, ps ...RemotePolicy) (total DayCounts, err error) {
+	cond, args := "", []any(nil)
+	if tenant != "" {
+		cond, args = `s.tenant_id = ?`, []any{tenant}
+	}
+	counts, err := dayCounts(ctx, q, ps, cond, args)
+	for _, c := range counts {
+		total.Grace, total.Overdue = total.Grace+c.Grace, total.Overdue+c.Overdue
+	}
+	return total, err
 }

@@ -415,18 +415,15 @@ func (m *Manager) withSync(ctx context.Context, in []Info) ([]Info, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A failed lookup leaves the notices out.
+	notes, assets, _ := m.noticesOf(ctx, ids)
 	for i := range out {
 		out[i].Cache = m.cacheOf(out[i].ID, out[i].Sync != "local")
 		if out[i].Cache == "archived" || out[i].Cache == "restoring" {
 			out[i].ArchivedAt, out[i].Restore = m.archiveNotes(ctx, out[i].ID)
 		}
 		out[i].Assets = modes[out[i].ID]
-		if n, err := m.Notice(ctx, out[i].ID); err == nil {
-			out[i].RemoteNotice = n
-		}
-		if n, err := m.AssetsNotice(ctx, out[i].ID); err == nil {
-			out[i].AssetsRemoteNotice = n
-		}
+		out[i].RemoteNotice, out[i].AssetsRemoteNotice = notes[out[i].ID], assets[out[i].ID]
 	}
 	return out, nil
 }
@@ -1144,7 +1141,6 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 	g.release()
 	dropOldHosts()
 	m.setSync(id, row.State)
-	m.dropFacts(id) // it follows a remote now: the requirement may be met
 	if a.leavesSite {
 		m.removeAssetsDir(id)
 	}
@@ -1249,7 +1245,6 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	}
 	os.Remove(m.knownHosts(id))
 	m.setSync(id, "")
-	m.dropFacts(id)
 	return nil
 }
 

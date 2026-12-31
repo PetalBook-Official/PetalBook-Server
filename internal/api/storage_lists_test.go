@@ -152,10 +152,6 @@ func TestAdminSpaceListDeadlineFilters(t *testing.T) {
 		has("/api/admin/spaces?deadline=overdue&owner="+mustUserID(t, a, "tang"), personal, old)
 		has("/api/admin/spaces?overdue=1&owner="+mustUserID(t, a, "tang"), personal, old)
 		has("/api/admin/spaces?deadline=grace&owner="+mustUserID(t, a, "tang"), fresh)
-		// The stored counts: set by the settle pass (every hour, and when the policy changes).
-		if _, err := a.mgr.SettleDeadlines(context.Background()); err != nil {
-			t.Fatal(err)
-		}
 		r := admin.do("GET", "/api/admin/storage/people/"+mustUserID(t, a, "tang"), nil).want(t, 200, "")
 		if r.body["graceSpaces"] != float64(1) || r.body["overdueSpaces"] != float64(2) {
 			t.Fatalf("%s", r.raw)

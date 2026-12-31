@@ -234,17 +234,22 @@ func (m *Manager) OwnSpaces(ctx context.Context, userID string) ([]OwnSpace, err
 		return nil, err
 	}
 	slices.Sort(ids)
+	rows, err := store.GetAdminSpaces(ctx, q, store.AllTenants(), ids) // spaces of the person's, by id
+	if err != nil {
+		return nil, err
+	}
+	totals, err := store.AttachmentTotalsOf(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 	own := store.RemotePolicy{Require: "any"}
 	ownAssets := store.RemotePolicy{Require: "any", Assets: true}
 	var out []OwnSpace
 	named := map[string]bool{}
 	for _, id := range ids {
-		row, err := store.GetAdminSpace(ctx, q, store.AllTenants(), id) // a space of the person's, by id
-		if errors.Is(err, store.ErrNotFound) {
+		row, ok := rows[id]
+		if !ok {
 			continue
-		}
-		if err != nil {
-			return nil, err
 		}
 		if row.Disabled || m.opt.Store.TenantDisabled(row.TenantID) {
 			continue
@@ -267,9 +272,7 @@ func (m *Manager) OwnSpaces(ctx context.Context, userID string) ([]OwnSpace, err
 		if row.SizeBytes != nil {
 			s.Bytes = *row.SizeBytes
 		}
-		if s.AssetFiles, s.AssetBytes, err = store.AttachmentTotals(ctx, q, id); err != nil {
-			return nil, err
-		}
+		s.AssetFiles, s.AssetBytes = totals[id].Files, totals[id].Bytes
 		of := row.Name
 		if row.Personal {
 			of = u.Username

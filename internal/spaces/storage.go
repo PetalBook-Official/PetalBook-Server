@@ -163,9 +163,6 @@ type storageState struct {
 	derived atomic.Pointer[derivedStorage]
 	buildMu sync.Mutex
 
-	factsMu sync.Mutex
-	facts   map[string]store.PolicyFacts
-
 	touchMu sync.Mutex
 	touched map[string]time.Time // space id -> when its use was last written to the database
 	used    map[string]time.Time // space id -> its latest use
@@ -219,9 +216,14 @@ func (r sinceRec) holdsAll(l policyLevels) bool {
 
 // nextAll is the record of levels and a platform that follow those of r. The
 // attachments' times follow the rules of the notes' for their own level:
-// separating or joining moves them only when that level changes with it.
+// separating or joining moves them only when that level changes with it. Where
+// the record says nothing of the attachments, their days start when the record
+// is first written with them.
 func (r sinceRec) nextAll(l policyLevels, now time.Time) sinceRec {
 	a := r.attachments().next(l.assets, l.require, now)
+	if r.AssetsScope == "" && AsksLevel(l.assets) {
+		a.Since = now.UTC().Truncate(time.Millisecond)
+	}
 	n := r.next(l.notes, l.require, now)
 	n.AssetsFrom, n.AssetsSince, n.AssetsScope = a.From, a.Since, l.assets
 	return n
@@ -745,16 +747,11 @@ func (m *Manager) buildStorage(ctx context.Context, eff map[string]*settings.Eff
 }
 
 // StoragePolicyChanged tells the manager that the requirement of a remote
-// changed: what is cached of it is dropped, and the people's counts of spaces
-// by deadline follow the policy. It returns how many spaces the policy asks
-// something of.
+// changed: what is cached of it is dropped. It returns how many spaces the policy
+// asks something of.
 func (m *Manager) StoragePolicyChanged(ctx context.Context) (Affected, error) {
 	if err := m.SettlePolicy(ctx); err != nil {
 		return Affected{}, err
-	}
-	m.dropFacts("")
-	if _, err := m.opt.Store.SettleDeadlines(ctx, m.remotePolicy(), m.attachmentsPolicy()); err != nil {
-		m.log.Warn("could not count the spaces by deadline", "error", err)
 	}
 	return m.Affected(ctx)
 }
@@ -817,6 +814,17 @@ func (m *Manager) PreviewRule(ctx context.Context, ch RuleChange) (RulePreview, 
 		}
 	}
 	cur := m.Storage()
+	if out.Refused == "" && (ch.Level != cur.Remotes.Scope || ch.Separate != cur.Assets.Separate || levels.assets != cur.Assets.Scope) {
+		eff, _, err := m.st.set.Site(ctx)
+		if err != nil {
+			return out, err
+		}
+		if err := m.attachmentsRefusal(ctx, ch.Level, levels.assets, ch.Separate, eff[settings.StorageAssets]); err != nil {
+			if out.Refused = refusalCode(err); out.Refused == "" {
+				return out, err
+			}
+		}
+	}
 	rec, err := m.readSince(ctx)
 	if err != nil {
 		return out, err
@@ -911,6 +919,32 @@ func assetsNoticeOf(p store.RemotePolicy, f store.PolicyFacts) *RemoteNotice {
 	return &RemoteNotice{Required: p.Require, Deadline: last, Overdue: p.Now.After(last)}
 }
 
+// noticesOf is Notice and AssetsNotice of many spaces at once, by space id, for
+// the lists: the facts of all of them are one read.
+func (m *Manager) noticesOf(ctx context.Context, ids []string) (notes, assets map[string]*RemoteNotice, err error) {
+	if m.single != nil {
+		return nil, nil, nil
+	}
+	p, a := m.remotePolicy(), m.attachmentsPolicy()
+	if !p.Active() && !a.Active() {
+		return nil, nil, nil
+	}
+	facts, err := store.PolicyFactsOf(ctx, m.opt.Store.Q(), ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	notes, assets = map[string]*RemoteNotice{}, map[string]*RemoteNotice{}
+	for id, f := range facts {
+		if p.Active() {
+			notes[id] = noticeOf(p, f)
+		}
+		if a.Active() {
+			assets[id] = assetsNoticeOf(a, f)
+		}
+	}
+	return notes, assets, nil
+}
+
 // AssetsNoticeOfRow is NoticeOfRow for the attachments.
 func (m *Manager) AssetsNoticeOfRow(r store.AdminSpace) *RemoteNotice {
 	return assetsNoticeOf(m.attachmentsPolicy(), r.PolicyFacts())
@@ -940,14 +974,7 @@ func (m *Manager) admitAttachments(ctx context.Context, id string) (first bool, 
 		return false, nil // a failed lookup does not stop someone writing
 	}
 	p := m.attachmentsPolicy()
-	// The rows of a space's own files are as old as its last full measurement:
-	// the files themselves say whether it has any.
-	unknown := false
-	if !f.Assets.Has && f.Assets.Place == store.AttachmentsGit && !f.Assets.Repo {
-		var known bool
-		f.Assets.Has, known = m.ownFiles(id)
-		unknown = !known
-	}
+	unknown := !m.lookForFiles(ctx, id, &f)
 	if !f.Assets.Has {
 		// The first one is never late.
 		asked := f
@@ -984,16 +1011,45 @@ func (m *Manager) admitAttachments(ctx context.Context, id string) (first bool, 
 		Msg: "This space is past the last day for an attachment repository (" + m.describeRequire(p.Require) + "), so attachments cannot be added or replaced until they are in one."}
 }
 
-// ownFiles says whether the open space has files in its own assets/; known is
-// false when that cannot be seen now.
-func (m *Manager) ownFiles(id string) (has, known bool) {
+// lookForFiles completes f.Assets.Has where the rows may lag: those of a space's
+// own files are as old as its last full measurement, so the files themselves say
+// whether it has any. It reports false when that cannot be seen now.
+func (m *Manager) lookForFiles(ctx context.Context, id string, f *store.PolicyFacts) bool {
+	if f.Assets.Has || f.Assets.Place != store.AttachmentsGit || f.Assets.Repo {
+		return true
+	}
 	sp, release, ok := m.peekOpen(id)
 	if !ok {
-		return false, false
+		var err error
+		if sp, release, err = m.AcquireQuiet(ctx, id); err != nil {
+			return false
+		}
 	}
 	defer release()
 	has, err := hasOwnAssets(sp)
-	return has, err == nil
+	f.Assets.Has = has
+	return err == nil
+}
+
+// FirstAttachment is CheckAttachmentsWritable; first says the space is asked and
+// has no attachment, so AdmitAttachments has something to record.
+func (m *Manager) FirstAttachment(ctx context.Context, id string) (first bool, err error) {
+	return m.admitAttachments(ctx, id)
+}
+
+// AttachmentsReturn is for who brings removed attachments back, which is never
+// refused: a space that has none gets its first then.
+func (m *Manager) AttachmentsReturn(ctx context.Context, id string) {
+	if m.single != nil {
+		return
+	}
+	f, err := store.GetPolicyFacts(ctx, m.opt.Store.Q(), id)
+	if err != nil || !m.lookForFiles(ctx, id, &f) || f.Assets.Has {
+		return
+	}
+	f.Assets.Has = true
+	p := m.attachmentsPolicy()
+	m.gotAttachment(ctx, id, p.Active() && p.AsksAssets(f))
 }
 
 // gotAttachment records the first attachment of a space that is asked. A failure
@@ -1055,43 +1111,16 @@ func (m *Manager) Affected(ctx context.Context) (Affected, error) {
 
 // --- the requirement of a remote --------------------------------------------------
 
-// policyFacts reads what the requirement looks at in a space; cached, and
-// dropped when a remote or an exemption changes.
+// policyFacts reads what the requirement looks at in a space. It is not kept:
+// owners, their exemptions and their days change in many places and on other
+// servers of the same database, and it is one query by the space's key.
 func (m *Manager) policyFacts(ctx context.Context, id string) (store.PolicyFacts, error) {
-	m.st.factsMu.Lock()
-	f, ok := m.st.facts[id]
-	m.st.factsMu.Unlock()
-	if ok {
-		return f, nil
-	}
 	f, err := store.GetPolicyFacts(ctx, m.opt.Store.Q(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		return f, err
-	} else if err != nil {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return f, errPlaceUnknown(err) // the facts say where the attachments are
 	}
-	m.st.factsMu.Lock()
-	if m.st.facts == nil || len(m.st.facts) > 50_000 {
-		m.st.facts = map[string]store.PolicyFacts{}
-	}
-	m.st.facts[id] = f
-	m.st.factsMu.Unlock()
-	return f, nil
+	return f, err
 }
-
-// dropFacts forgets what is cached about a space's requirement ("" for all).
-func (m *Manager) dropFacts(id string) {
-	m.st.factsMu.Lock()
-	if id == "" {
-		m.st.facts = nil
-	} else {
-		delete(m.st.facts, id)
-	}
-	m.st.factsMu.Unlock()
-}
-
-// PolicyChanged tells the manager that an exemption of a user changed.
-func (m *Manager) PolicyChanged() { m.dropFacts("") }
 
 // Notice says what requirement a space does not meet, with its deadline; nil
 // when it meets it, is exempt, or is not asked.
@@ -1234,7 +1263,7 @@ func (m *Manager) checkRemovalPolicy(ctx context.Context, id string) error {
 // own repository into a unified place with its notes. An attachment repository
 // stays behind as it is.
 func (m *Manager) checkOwnFilesOneWay(ctx context.Context, id string, to ...string) error {
-	f, err := m.attachmentsFacts(ctx, id)
+	f, err := m.policyFacts(ctx, id)
 	if err != nil || f.Assets.Repo {
 		return err
 	}
@@ -1298,16 +1327,6 @@ func (m *Manager) checkOneWay(ctx context.Context, id, to string) error {
 	return nil
 }
 
-// attachmentsFacts is policyFacts read each time, as an upload or a move of the
-// attachments changes them.
-func (m *Manager) attachmentsFacts(ctx context.Context, id string) (store.PolicyFacts, error) {
-	f, err := store.GetPolicyFacts(ctx, m.opt.Store.Q(), id)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return f, errPlaceUnknown(err)
-	}
-	return f, err
-}
-
 // attachmentsOneWay reports whether the space's attachments are in a repository
 // of their own that they may not leave: not for the bucket, the server's disk or
 // the files of a space in a unified place, while the level of the site, or of the
@@ -1316,7 +1335,7 @@ func (m *Manager) attachmentsOneWay(ctx context.Context, id string, to ...string
 	if m.single != nil {
 		return false, nil
 	}
-	f, err := m.attachmentsFacts(ctx, id)
+	f, err := m.policyFacts(ctx, id)
 	if err != nil {
 		return false, err
 	}

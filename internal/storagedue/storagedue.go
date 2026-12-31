@@ -1,7 +1,8 @@
 // Package storagedue tells those concerned of the last days by which spaces have
 // to be moved to repositories (docs/api.md, "Telling people"). Once an hour it
 // reads the spaces that have a last day, and tells each owner, or each enabled
-// administrator of an organization, of each stage once.
+// administrator of an organization, of each stage once. What cannot be read or
+// written for one space or one person is logged and left for the next hour.
 package storagedue
 
 import (
@@ -24,9 +25,9 @@ const Every = time.Hour
 
 const (
 	week, day = 7 * 24 * time.Hour, 24 * time.Hour
-	// read is how many spaces are read at once, admins how many of an
-	// organization's administrators are told.
-	read, admins = 500, 200
+	// read is how many spaces are read at once, people how many people, admins how
+	// many of an organization's administrators are told.
+	read, people, admins = 500, 200, 200
 )
 
 // The stages of a last day, as storage_told keeps them.
@@ -105,23 +106,21 @@ func (t *Teller) Tell(ctx context.Context) error {
 	if t.Spaces == nil || t.Auth == nil {
 		return nil
 	}
-	var all []store.DueSpace
+	// The spaces are read a page at a time; what is to be said is kept until all
+	// were read, so that a person has one message for all of theirs.
+	g := t.newGathering()
 	for after := ""; ; {
-		part, err := store.DueSpaces(ctx, t.Store.Q(), t.Spaces.RemotePolicy(), t.Spaces.AttachmentsPolicy(), after, read)
+		part, err := store.DueSpaces(ctx, t.Store.Q(), g.notes, g.assets, after, read)
 		if err != nil {
 			return err
 		}
-		all = append(all, part...)
+		t.gather(ctx, g, part)
 		if len(part) < read {
 			break
 		}
 		after = part[len(part)-1].ID
 	}
-	byRecipient, err := t.gather(ctx, all, t.Now())
-	if err != nil {
-		return err
-	}
-	return t.send(ctx, byRecipient, false)
+	return t.send(ctx, g.out, false)
 }
 
 // Extended tells those concerned that the last days of the spaces were moved.
@@ -129,72 +128,105 @@ func (t *Teller) Extended(ctx context.Context, moved []store.DueSpace) error {
 	if t.Spaces == nil || t.Auth == nil {
 		return nil
 	}
-	byRecipient, err := t.gather(ctx, moved, t.Now())
-	if err != nil {
-		return err
+	g := t.newGathering()
+	for part := range slices.Chunk(moved, read) {
+		t.gather(ctx, g, part)
 	}
-	return t.send(ctx, byRecipient, true)
+	return t.send(ctx, g.out, true)
 }
 
-func (t *Teller) gather(ctx context.Context, due []store.DueSpace, now time.Time) (map[recipient][]item, error) {
-	out := map[recipient][]item{}
-	n, a := t.Spaces.RemotePolicy(), t.Spaces.AttachmentsPolicy()
-	orgs := map[string][]string{}
-	disabled := map[string]bool{}
+// gathering is what one run is to say, by recipient, and what it read once of
+// the organizations.
+type gathering struct {
+	now           time.Time
+	notes, assets store.RemotePolicy
+	out           map[recipient][]item
+	admins        map[string][]string
+	disabled      map[string]bool
+}
+
+func (t *Teller) newGathering() *gathering {
+	return &gathering{now: t.Now(), notes: t.Spaces.RemotePolicy(), assets: t.Spaces.AttachmentsPolicy(),
+		out: map[recipient][]item{}, admins: map[string][]string{}, disabled: map[string]bool{}}
+}
+
+// gather adds the spaces of one page.
+func (t *Teller) gather(ctx context.Context, g *gathering, due []store.DueSpace) {
+	items := map[string][]item{}
+	var personal []string
+	var told []store.DueSpace
 	for _, d := range due {
 		// Nobody is told of the spaces of a disabled organization. Nothing is
 		// recorded either: enabled again, the stage that holds then is told.
-		off, known := disabled[d.TenantID]
+		off, known := g.disabled[d.TenantID]
 		if !known {
 			tn, err := store.GetTenant(ctx, t.Store.Q(), d.TenantID)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return nil, err
+				t.Log.Warn("could not read the organization of a space with a last day", "space", d.ID, "error", err)
+				continue
 			}
 			off = err != nil || tn.Disabled
-			disabled[d.TenantID] = off
+			g.disabled[d.TenantID] = off
 		}
 		if off {
 			continue
 		}
-		var items []item
 		for _, x := range []struct {
 			about string
 			last  time.Time
 			p     store.RemotePolicy
-		}{{notes, d.Notes, n}, {assets, d.Assets, a}} {
+		}{{notes, d.Notes, g.notes}, {assets, d.Assets, g.assets}} {
 			// Under new a space counts once it has a page.
 			if x.last.IsZero() || !x.p.All && d.Pages == 0 {
 				continue
 			}
-			stage := stageOf(now, x.last, x.p.Grace, x.last.Equal(d.Until))
-			items = append(items, item{space: d.ID, about: x.about, day: x.last, stage: stage, quiet: !x.p.All && stage == start})
+			stage := stageOf(g.now, x.last, x.p.Grace, x.last.Equal(d.Until))
+			items[d.ID] = append(items[d.ID], item{space: d.ID, about: x.about, day: x.last, stage: stage, quiet: !x.p.All && stage == start})
 		}
-		if len(items) == 0 {
+		if len(items[d.ID]) == 0 {
 			continue
 		}
-		var users []string
-		var tenant string
-		var err error
+		told = append(told, d)
 		if d.People() {
-			if users, err = store.ActiveOwners(ctx, t.Store.Q(), d.ID); err != nil {
-				return nil, err
-			}
-		} else {
+			personal = append(personal, d.ID)
+		}
+	}
+	owners := t.owners(ctx, personal)
+	for _, d := range told {
+		users, tenant := owners[d.ID], ""
+		if !d.People() {
 			tenant = d.TenantID
 			var known bool
-			if users, known = orgs[tenant]; !known {
+			if users, known = g.admins[tenant]; !known {
+				var err error
 				if users, err = store.EnabledTenantAdminIDs(ctx, t.Store.Q(), store.InTenant(tenant), "", admins); err != nil {
-					return nil, err
+					t.Log.Warn("could not read the administrators to tell of a last day", "space", d.ID, "error", err)
+					continue
 				}
-				orgs[tenant] = users
+				g.admins[tenant] = users
 			}
 		}
 		for _, u := range users {
 			r := recipient{u, tenant}
-			out[r] = append(out[r], items...)
+			g.out[r] = append(g.out[r], items[d.ID]...)
 		}
 	}
-	return out, nil
+}
+
+// owners reads the owners of the spaces at once; where that fails, one space at a
+// time, so that only what cannot be read is left out.
+func (t *Teller) owners(ctx context.Context, spaces []string) map[string][]string {
+	out, err := store.ActiveOwnersOf(ctx, t.Store.Q(), spaces)
+	if err == nil {
+		return out
+	}
+	out = map[string][]string{}
+	for _, id := range spaces {
+		if out[id], err = store.ActiveOwners(ctx, t.Store.Q(), id); err != nil {
+			t.Log.Warn("could not read the owners of a space with a last day", "space", id, "error", err)
+		}
+	}
+	return out
 }
 
 // message is one notification: a stage of the days of one recipient, and all
@@ -212,83 +244,122 @@ type message struct {
 // most urgent stage reached, about what is at that stage. The others count as
 // told.
 func (t *Teller) send(ctx context.Context, byRecipient map[recipient][]item, extended bool) error {
-	var ids []string
-	for r := range byRecipient {
-		ids = append(ids, r.user)
-	}
-	slices.Sort(ids)
-	ids = slices.Compact(ids)
-	people, err := store.TodoPeople(ctx, t.Store.Q(), ids)
-	if err != nil {
-		return err
-	}
-	told, err := store.ToldOf(ctx, t.Store.Q(), ids)
-	if err != nil {
-		return err
-	}
-	type key struct{ user, space, about string }
-	before := map[key]store.Told{}
-	for _, x := range told {
-		before[key{x.UserID, x.SpaceID, x.About}] = x
-	}
 	recipients := slices.SortedFunc(maps.Keys(byRecipient), func(a, b recipient) int {
 		if c := strings.Compare(a.user, b.user); c != 0 {
 			return c
 		}
 		return strings.Compare(a.tenant, b.tenant)
 	})
-	for _, r := range recipients {
-		person, ok := people[r.user]
-		if !ok || person.Disabled || person.Deleted {
-			continue
-		}
-		// The nearest days of all their spaces, which each message names.
-		nearest := map[string]time.Time{}
-		for _, it := range byRecipient[r] {
-			if at, ok := nearest[it.about]; !ok || it.day.Before(at) {
-				nearest[it.about] = it.day
-			}
-		}
-		var m *message
-		var rows, quiet []store.Told
-		for _, it := range byRecipient[r] {
-			was, known := before[key{r.user, it.space, it.about}]
-			// Each stage once for a last day; a later day starts them again, and
-			// an earlier one does not.
-			later := !known || it.day.After(was.Day)
-			if !extended && !later && it.stage <= was.Stage {
-				continue
-			}
-			row := store.Told{UserID: r.user, SpaceID: it.space, About: it.about, Day: it.day, Stage: it.stage}
-			if !later {
-				row.Day, row.Stage = was.Day, max(was.Stage, it.stage)
-			}
-			name := names[it.stage]
-			if extended {
-				name = mail.StageExtended
-			} else if it.quiet {
-				quiet = append(quiet, row)
-				continue
-			}
-			rows = append(rows, row)
-			if m == nil || urgency[name] > urgency[m.stage] {
-				m = &message{stage: name, spaces: map[string]bool{}, about: map[string]bool{}, notesAt: nearest[notes], assetsAt: nearest[assets]}
-			}
-			if name == m.stage {
-				m.spaces[it.space], m.about[it.about] = true, true
-			}
-		}
-		if err := t.record(ctx, quiet); err != nil {
+	for part := range slices.Chunk(recipients, people) {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if m != nil {
-			m.rows = rows
-			if err := t.deliver(ctx, r, person, m); err != nil {
-				return err
+		var ids []string
+		for _, r := range part {
+			ids = append(ids, r.user)
+		}
+		ids = slices.Compact(ids)
+		known, err := t.readPeople(ctx, ids)
+		if err != nil {
+			// One of them at a time: only who cannot be read waits.
+			for _, id := range ids {
+				one, err := t.readPeople(ctx, []string{id})
+				if err != nil {
+					t.Log.Warn("could not read a person to tell of a last day", "user", id, "error", err)
+					continue
+				}
+				known.add(one)
+			}
+		}
+		for _, r := range part {
+			if err := t.tellOne(ctx, r, byRecipient[r], known, extended); err != nil {
+				t.Log.Warn("could not tell a person of a last day", "user", r.user, "error", err)
 			}
 		}
 	}
 	return nil
+}
+
+type key struct{ user, space, about string }
+
+// readings are what is read of the people of a run before they are told.
+type readings struct {
+	people map[string]store.TodoPerson
+	told   map[key]store.Told
+}
+
+func (r *readings) add(o readings) {
+	maps.Copy(r.people, o.people)
+	maps.Copy(r.told, o.told)
+}
+
+func (t *Teller) readPeople(ctx context.Context, ids []string) (readings, error) {
+	out := readings{people: map[string]store.TodoPerson{}, told: map[key]store.Told{}}
+	people, err := store.TodoPeople(ctx, t.Store.Q(), ids)
+	if err != nil {
+		return out, err
+	}
+	told, err := store.ToldOf(ctx, t.Store.Q(), ids)
+	if err != nil {
+		return out, err
+	}
+	out.people = people
+	for _, x := range told {
+		out.told[key{x.UserID, x.SpaceID, x.About}] = x
+	}
+	return out, nil
+}
+
+// tellOne sends one recipient their message, if there is something to say.
+func (t *Teller) tellOne(ctx context.Context, r recipient, items []item, known readings, extended bool) error {
+	person, ok := known.people[r.user]
+	if !ok || person.Disabled || person.Deleted {
+		return nil
+	}
+	// The nearest days of all their spaces, which each message names.
+	nearest := map[string]time.Time{}
+	for _, it := range items {
+		if at, ok := nearest[it.about]; !ok || it.day.Before(at) {
+			nearest[it.about] = it.day
+		}
+	}
+	var m *message
+	var rows, quiet []store.Told
+	for _, it := range items {
+		was, seen := known.told[key{r.user, it.space, it.about}]
+		// Each stage once for a last day; a later day starts them again, and
+		// an earlier one does not.
+		later := !seen || it.day.After(was.Day)
+		if !extended && !later && it.stage <= was.Stage {
+			continue
+		}
+		row := store.Told{UserID: r.user, SpaceID: it.space, About: it.about, Day: it.day, Stage: it.stage}
+		if !later {
+			row.Day, row.Stage = was.Day, max(was.Stage, it.stage)
+		}
+		name := names[it.stage]
+		if extended {
+			name = mail.StageExtended
+		} else if it.quiet {
+			quiet = append(quiet, row)
+			continue
+		}
+		rows = append(rows, row)
+		if m == nil || urgency[name] > urgency[m.stage] {
+			m = &message{stage: name, spaces: map[string]bool{}, about: map[string]bool{}, notesAt: nearest[notes], assetsAt: nearest[assets]}
+		}
+		if name == m.stage {
+			m.spaces[it.space], m.about[it.about] = true, true
+		}
+	}
+	if err := t.record(ctx, quiet); err != nil {
+		return err
+	}
+	if m == nil {
+		return nil
+	}
+	m.rows = rows
+	return t.deliver(ctx, r, person, m)
 }
 
 func (t *Teller) record(ctx context.Context, rows []store.Told) error {
