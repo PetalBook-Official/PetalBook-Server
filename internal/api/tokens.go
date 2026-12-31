@@ -505,22 +505,15 @@ func (s *server) failTokenRequest(w http.ResponseWriter, err error) {
 }
 
 func (s *server) revokeMyToken(c *call) {
-	s.revokeToken(c, c.user().ID)
-}
-
-// revokeToken revokes a token; owner "" is any (an administrator).
-func (s *server) revokeToken(c *call, owner string) {
+	owner := c.user().ID
 	id := c.r.PathValue("id")
 	rows, err := s.tokens.List(c.r.Context(), c.reach(), store.TokenFilter{ID: id, Limit: 1})
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	if len(rows) == 0 || (owner != "" && rows[0].UserID != owner) {
+	if len(rows) == 0 || rows[0].UserID != owner {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such token.")
-		return
-	}
-	if owner == "" && s.refuseSiteAdminOwner(c, rows[0].UserID) {
 		return
 	}
 	done, err := s.tokens.Revoke(c.r.Context(), id)
@@ -529,44 +522,9 @@ func (s *server) revokeToken(c *call, owner string) {
 		return
 	}
 	if done && rows[0].Revoked.IsZero() { // one row per revocation, not per request
-		s.audit(c, auth.AuditEvent{Kind: "token_revoked", Actor: c.user().ID, User: rows[0].UserID,
-			Detail: map[string]any{"token": id, "name": rows[0].Name, "by": revokedBy(owner)}})
+		s.auditToken(c, rows[0], byUser)
 	}
 	c.w.WriteHeader(http.StatusNoContent)
-}
-
-// refuseSiteAdminOwner answers 403 and returns true when the person is a site
-// administrator and the caller is not one: a tenant administrator may not end
-// what a site administrator holds (as with changing the account itself).
-func (s *server) refuseSiteAdminOwner(c *call, userID string) bool {
-	// Nor what a person holds who holds more than the caller (docs/design/custom-roles.md, 2.4).
-	if s.refuseOutranked(c, userID) {
-		return true
-	}
-	if c.can(authz.SiteAdminsManage) {
-		return false
-	}
-	u, err := store.GetUser(c.r.Context(), s.opt.Store.Q(), store.AllTenants(), userID)
-	if errors.Is(err, store.ErrNotFound) {
-		return false
-	}
-	if err != nil {
-		s.fail(c.w, err)
-		return true
-	}
-	if u.IsSiteAdmin() {
-		writeError(c.w, http.StatusForbidden, "forbidden", "Only a site administrator may change a site administrator.")
-		return true
-	}
-	return false
-}
-
-// revokedBy is the "by" of a revocation's audit row: owner "" is an administrator.
-func revokedBy(owner string) string {
-	if owner == "" {
-		return "admin"
-	}
-	return "user"
 }
 
 // audit records an event in the audit log of the sign-in service, when there
@@ -582,10 +540,7 @@ func (s *server) audit(c *call, ev auth.AuditEvent) {
 // --- administration -----------------------------------------------------------
 
 func (s *server) adminListTokens(c *call) {
-	if !s.accountsOnly(c, authz.TenantTokensRead) {
-		return
-	}
-	sc, ok := s.adminScope(c)
+	reach, ok := s.aiReach(c, authz.TenantTokensRead)
 	if !ok {
 		return
 	}
@@ -599,7 +554,7 @@ func (s *server) adminListTokens(c *call) {
 		}
 		limit = n
 	}
-	f := store.TokenFilter{UserID: q.Get("user"), Limit: limit + 1}
+	f := store.TokenFilter{UserID: q.Get("user"), Tenant: reach.tenant, Limit: limit + 1}
 	if cur := q.Get("cursor"); cur != "" {
 		raw, isText := readCursor(cur)
 		msStr, id, ok := strings.Cut(raw, ":")
@@ -610,7 +565,7 @@ func (s *server) adminListTokens(c *call) {
 		}
 		f.AfterCreated, f.AfterID = time.UnixMilli(n).UTC(), id
 	}
-	rows, err := s.tokens.List(c.r.Context(), sc, f)
+	rows, err := s.tokens.List(c.r.Context(), store.AllTenants(), f)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -634,8 +589,34 @@ func (s *server) adminListTokens(c *call) {
 }
 
 func (s *server) adminRevokeToken(c *call) {
-	if !s.accountsOnly(c, authz.TenantTokensRevoke) {
+	reach, ok := s.aiReach(c, authz.TenantTokensRevoke)
+	if !ok {
 		return
 	}
-	s.revokeToken(c, "")
+	ctx := c.r.Context()
+	id := c.r.PathValue("id")
+	rows, err := s.tokens.List(ctx, store.AllTenants(), store.TokenFilter{ID: id, Tenant: reach.tenant, Limit: 1})
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if len(rows) == 0 {
+		writeError(c.w, http.StatusNotFound, "not_found", "No such token.")
+		return
+	}
+	if s.refuseProtected(c, rows[0].UserID, rows[0].TenantID) {
+		return
+	}
+	done, err := s.tokens.Revoke(ctx, id)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if done && rows[0].Revoked.IsZero() { // one row per revocation, not per request
+		s.auditToken(c, rows[0], byAdmin)
+		t := told{}
+		t.token(rows[0])
+		s.tell(context.WithoutCancel(ctx), c, t, false)
+	}
+	c.w.WriteHeader(http.StatusNoContent)
 }

@@ -294,6 +294,15 @@ func (s *Service) Ended(gids []string, why string) {
 	}
 }
 
+// Changed tells this process that a grant was made smaller: it is read again at
+// its next request.
+func (s *Service) Changed(gid string) {
+	s.gmu.Lock()
+	s.gen++
+	delete(s.grants, gid)
+	s.gmu.Unlock()
+}
+
 // refusedToken counts a token this server did not sign as a failure of the address
 // it came from, and is the answer: bad, or past the limit 429. The signature is
 // looked at first and costs little, so a token of ours is never turned away for

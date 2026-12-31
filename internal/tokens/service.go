@@ -418,10 +418,14 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (store.APIToken, s
 	if p.ExpiresIn > 0 {
 		t.Expires = now.Add(p.ExpiresIn)
 	}
+	cutoffs, err := s.ageCutoffs(ctx, p.UserID, now)
+	if err != nil {
+		return store.APIToken{}, "", err
+	}
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		// The owner's row is held to the commit: creations at once are
 		// counted one after the other, so the cap holds (PostgreSQL too).
-		n, err := store.LockedLiveAPITokenCount(ctx, q, p.UserID, now)
+		n, err := store.LockedLiveAPITokenCount(ctx, q, p.UserID, now, cutoffs)
 		if err != nil {
 			return err
 		}
@@ -434,6 +438,30 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (store.APIToken, s
 		return store.APIToken{}, "", err
 	}
 	return t, secret, nil
+}
+
+// ageCutoffs is, for each tenant of the user's live tokens that limits how
+// old a token may be, the time one must have been made after. A token past the
+// limit does not count toward MaxLive.
+func (s *Service) ageCutoffs(ctx context.Context, userID string, now time.Time) (map[string]time.Time, error) {
+	if s.set == nil {
+		return nil, nil
+	}
+	tenants, err := store.LiveAPITokenTenants(ctx, s.st.Q(), userID, now)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	for _, tenant := range tenants {
+		days, err := s.set.MaxDays(ctx, tenant, settings.TokensMaxDays)
+		if err != nil {
+			return nil, err
+		}
+		if days > 0 {
+			out[tenant] = now.Add(-time.Duration(days) * 24 * time.Hour)
+		}
+	}
+	return out, nil
 }
 
 // List returns tokens as store.ListAPITokens does.

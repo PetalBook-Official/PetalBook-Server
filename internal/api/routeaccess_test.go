@@ -71,6 +71,18 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// AI apps and tokens: who disconnects them (aigrants_test.go, aiadmin_test.go, aispace_test.go).
+	"GET /api/spaces/{space}/ai":                {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},
+	"PUT /api/spaces/{space}/ai/access":         {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},
+	"GET /api/spaces/{space}/ai/grants":         {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},
+	"DELETE /api/spaces/{space}/ai/grants":      {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},
+	"DELETE /api/spaces/{space}/ai/grants/{id}": {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},
+	"GET /api/admin/ai/apps":                    {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/ai/policy":                  {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/ai/disconnect":             {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"POST /api/admin/tokens/revoke":             {"ok", "ok", "403 forbidden", "403 token_scope"},
+	"PATCH /api/account/grants/{id}":            {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/grants":                {"ok", "ok", "ok", "403 token_scope"},
 	// The attachments on the server's disk, for the site's storage administrators (storageattachments_test.go).
 	"GET /api/admin/storage/attachments":           {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"GET /api/account/notifications":               {"ok", "ok", "ok", "403 token_scope"},

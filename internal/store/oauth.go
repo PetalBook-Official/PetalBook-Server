@@ -219,32 +219,81 @@ type GrantFilter struct {
 	AfterCreated time.Time
 	AfterID      string
 	Limit        int
+	// Tenant keeps the grants bound to one tenant.
+	Tenant string
+	// App keeps one app's ("" is the app that is not known); nil keeps every app.
+	App *string
+	// UsedSince leaves out the grants not used since then; CreatedUntil those made after it.
+	UsedSince, CreatedUntil time.Time
+	// Space keeps the grants that name a space and act in its tenant; SpaceTenant is that
+	// tenant, asked for with Reaching.
+	Space, SpaceTenant string
+	// Reaching keeps those of Space whose owner still reaches it (SpaceOpen: the
+	// space is open to its organisation).
+	Reaching, SpaceOpen bool
+	// Person keeps the grants of the people whose name or user name has this
+	// text, or, with Addresses, whose address has it.
+	Person    string
+	Addresses bool
+}
+
+// where is the filter as a condition on the columns of oauth_grants, without the cursor.
+func (f GrantFilter) where() (string, []any) {
+	where := []string{"1 = 1"}
+	var args []any
+	add := func(cond string, a ...any) {
+		where, args = append(where, cond), append(args, a...)
+	}
+	if f.UserID != "" {
+		add("user_id = ?", f.UserID)
+	}
+	if f.ID != "" {
+		add("id = ?", f.ID)
+	}
+	if f.Tenant != "" {
+		add("tenant_id = ?", f.Tenant)
+	}
+	if f.App != nil {
+		add("app = ?", *f.App)
+	}
+	if !f.UsedSince.IsZero() {
+		add("last_used >= ?", ms(f.UsedSince))
+	}
+	if !f.CreatedUntil.IsZero() {
+		add("created <= ?", ms(f.CreatedUntil))
+	}
+	switch {
+	case f.Space == "":
+	case f.Reaching:
+		cond, a := spaceGrantsCond(f.Space, f.SpaceTenant, f.SpaceOpen)
+		add(cond, a...)
+	default:
+		add("id IN (SELECT gs.grant_id FROM oauth_grant_spaces gs JOIN spaces sp ON sp.id = gs.space_id WHERE gs.space_id = ? AND sp.tenant_id = oauth_grants.tenant_id)", f.Space)
+	}
+	if f.Person != "" {
+		cond, a := personMatches("", f.Person)
+		if f.Addresses {
+			cond = "(" + cond + ` OR email_key LIKE ? ESCAPE '\')`
+			a = append(a, "%"+likeEscape(strings.ToLower(f.Person))+"%")
+		}
+		add("user_id IN (SELECT id FROM users WHERE "+cond+")", a...)
+	}
+	return strings.Join(where, " AND "), args
 }
 
 // ListOAuthGrants returns grants newest first with their owners and the spaces
 // they name, in one query. A space's Name is its name while the grant's owner
 // is a member of it, "" otherwise.
 func ListOAuthGrants(ctx context.Context, q Q, sc Scope, f GrantFilter) ([]OAuthGrantRow, error) {
-	var where []string
-	var args []any
+	cond, args := f.where()
 	sCond, sArgs := sc.ofUser("user_id")
-	where, args = append(where, sCond), append(args, sArgs...)
-	if f.UserID != "" {
-		where = append(where, "user_id = ?")
-		args = append(args, f.UserID)
-	}
-	if f.ID != "" {
-		where = append(where, "id = ?")
-		args = append(args, f.ID)
-	}
+	cond, args = sCond+" AND "+cond, append(sArgs, args...)
 	if !f.AfterCreated.IsZero() {
-		where = append(where, "(created < ? OR (created = ? AND id < ?))")
+		cond += " AND (created < ? OR (created = ? AND id < ?))"
 		args = append(args, ms(f.AfterCreated), ms(f.AfterCreated), f.AfterID)
 	}
 	inner := `SELECT id, user_id, tenant_id, proof_method, proof_provider, proof_at, client_id, client_name, access, created, last_used, app FROM oauth_grants`
-	if len(where) > 0 {
-		inner += ` WHERE ` + strings.Join(where, " AND ")
-	}
+	inner += ` WHERE ` + cond
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 50

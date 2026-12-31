@@ -203,12 +203,11 @@ func (f *tenFx) mappingsOfB(t *testing.T) int {
 type isoKind int
 
 const (
-	isoParam   isoKind = iota + 1 // an id of the path or body: B's id must answer as a made-up one
-	isoList                       // a list: nothing of B in it, and ?tenant=B as for a made-up tenant
-	isoSite                       // the server's own: a tenant administrator is refused
-	isoExempt                     // nothing of another tenant can be named, with the reason
-	isoEcho                       // ids of the query that are answered back: B's id must answer exactly as a made-up one
-	isoAccount                    // acts on accounts (3.7): an organisation's administrator is refused with account_not_held, the one thing they never do
+	isoParam  isoKind = iota + 1 // an id of the path or body: B's id must answer as a made-up one
+	isoList                      // a list: nothing of B in it, and ?tenant=B as for a made-up tenant
+	isoSite                      // the server's own: a tenant administrator is refused
+	isoExempt                    // nothing of another tenant can be named, with the reason
+	isoEcho                      // ids of the query that are answered back: B's id must answer exactly as a made-up one
 )
 
 type isoEntry struct {
@@ -419,6 +418,8 @@ var isolationRoutes = map[string]isoEntry{
 	"POST /api/account/tokens":                          {kind: isoExempt, reason: "a token for the caller's own spaces (a space of another tenant is not one of them: tested in the tenant tests)"},
 	"DELETE /api/account/tokens/{id}":                   {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.tokenB} }},
 	"GET /api/account/grants":                           {kind: isoList},
+	"DELETE /api/account/grants":                        {kind: isoExempt, reason: "ends the caller's own grants"},
+	"PATCH /api/account/grants/{id}":                    {kind: isoParam, body: func(f *tenFx, id string) any { return map[string]any{"access": "read"} }, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.grantB} }},
 	"DELETE /api/account/grants/{id}":                   {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.grantB} }},
 	"GET /api/oauth/consent":                            {kind: isoExempt, reason: "the caller's own consent screen"},
 	"POST /api/oauth/consent":                           {kind: isoExempt, reason: "the caller's own consent"},
@@ -582,10 +583,14 @@ var isolationRoutes = map[string]isoEntry{
 	"POST /api/groups/{group}/members":                   {kind: isoParam, body: func(f *tenFx, id string) any { return map[string]any{"userIds": []string{f.userB}} }},
 	"PATCH /api/groups/{group}/members/{user}":           {kind: isoParam, body: func(f *tenFx, id string) any { return map[string]any{"admin": true} }, ids: func(f *tenFx) map[string]string { return map[string]string{"group": f.groupB, "user": f.userB} }},
 	"DELETE /api/groups/{group}/members/{user}":          {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"group": f.groupB, "user": f.userB} }},
-	"GET /api/admin/tokens":                              {kind: isoAccount},
-	"DELETE /api/admin/tokens/{id}":                      {kind: isoAccount},
-	"GET /api/admin/grants":                              {kind: isoAccount},
-	"DELETE /api/admin/grants/{id}":                      {kind: isoAccount},
+	"GET /api/admin/tokens":                              {kind: isoList},
+	"DELETE /api/admin/tokens/{id}":                      {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.tokenB} }},
+	"GET /api/admin/grants":                              {kind: isoList},
+	"DELETE /api/admin/grants/{id}":                      {kind: isoParam, ids: func(f *tenFx) map[string]string { return map[string]string{"id": f.grantB} }},
+	"GET /api/admin/ai/apps":                             {kind: isoList},
+	"GET /api/admin/ai/policy":                           {kind: isoList},
+	"POST /api/admin/ai/disconnect":                      {kind: isoExempt, reason: "names what to end in its body; ends only what is bound to the caller's organisation (TestWhoReachesTheAdministrationOfApps)"},
+	"POST /api/admin/tokens/revoke":                      {kind: isoExempt, reason: "names whose to end in its body; ends only what is bound to the caller's organisation (TestWhoReachesTheAdministrationOfApps)"},
 	"GET /api/admin/audit":                               {kind: isoList},
 	"GET /api/admin/audit/kinds":                         {kind: isoList},
 	"GET /api/admin/audit/download":                      {kind: isoList},
@@ -903,12 +908,6 @@ func TestTenantsAreIsolatedOnEveryRoute(t *testing.T) {
 					}
 					checked++
 				}
-			case isoAccount:
-				// The people's tokens and grants are the accounts': only a site key acts on them.
-				path := strings.NewReplacer("{tenant}", f.tenB, "{id}", f.tokenB).Replace(rt.Pattern)
-				f.admA.do(rt.Method, path, nil).want(t, 403, "account_not_held")
-				f.dual.do(rt.Method, path, nil).want(t, 403, "account_not_held")
-				continue
 			case isoSite:
 				for _, cl := range callers[:2] {
 					path := strings.NewReplacer("{tenant}", f.tenB, "{key}", "legal.termsUrl", "{id}", "x", "{slug}", "x").Replace(rt.Pattern)

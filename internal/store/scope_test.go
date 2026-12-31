@@ -350,6 +350,7 @@ var scopeAllowlist = map[string]string{
 	"PublishOfSpace":          "the same lookup by the space's id, for the background rendering of its public pages",
 	"AutoCleanSpaces":         "background job: the daily cleanup of attachments no page refers to goes through one tenant's spaces at a time, by the tenant id the server lists itself",
 	"PersonInTenant":          "whether the administrator who runs a rebuild is in the tenant a repository names, by ids",
+	"GrantStandings":          "how the owners of grants the caller already listed within its reach hold the spaces those grants name, by the grants' ids",
 }
 
 func TestEveryStoreMethodThatTouchesTenantTablesTakesAScope(t *testing.T) {
@@ -454,6 +455,8 @@ var sqlTable = regexp.MustCompile(`(?is)\b(FROM|JOIN|INTO|UPDATE)\s+(users|space
 // (docs/api.md, "Deleting a user": a deleted person is invisible). A query on the
 // users table that does not say deleted_at is on this list with the reason.
 var deletedAllowlist = map[string]string{
+	"spaceGrantsCond":         "the grants that name a space, by their owners' ids: a deleted person's are revoked",
+	"where":                   "the condition of the lists of grants, by the owners of grants: a deleted person's are revoked",
 	"GetPushChoice":           "the caller's own, by their id: a deleted person has no session",
 	"ChangePushChoice":        "the caller's own, by their id: a deleted person has no session",
 	"LockPeopleShared":        "locks the rows of people already found, by id: what is written after it asks for the state of each",

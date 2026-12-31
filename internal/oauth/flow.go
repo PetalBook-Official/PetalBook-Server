@@ -163,12 +163,6 @@ func (s *Service) Begin(r *http.Request, userID string) (string, *Problem) {
 	if !ok {
 		return "", badRequest(http.StatusBadRequest, "invalid_scope", "scope must be one of: "+strings.Join(scopesSupported(), " "))
 	}
-	// The person's own ai.access (their tenant's), as at /mcp.
-	if on, err := s.onForUser(r.Context(), userID); err != nil {
-		return "", badRequest(http.StatusInternalServerError, "server_error", "could not read the machine access setting")
-	} else if !on {
-		return "", badRequest(http.StatusForbidden, "access_denied", "MCP is switched off for your organization")
-	}
 	id, err := randomToken(24)
 	if err != nil {
 		return "", badRequest(http.StatusInternalServerError, "server_error", "could not start the request")
@@ -259,6 +253,8 @@ type ConsentInfo struct {
 	RedirectHost string
 	Punycode     bool
 	Scopes       []string
+	// App is which app an approval would be a grant of (AppOf).
+	App string
 }
 
 // Consent reads the pending request of a person. ErrNotFound when it expired,
@@ -273,7 +269,7 @@ func (s *Service) Consent(userID, req string) (*ConsentInfo, error) {
 		host = u.Hostname()
 	}
 	return &ConsentInfo{ClientName: p.client.Name, ClientID: p.client.ID, ClientHost: host,
-		RedirectHost: redirectHost(p.redirectURI), Scopes: p.scopes,
+		RedirectHost: redirectHost(p.redirectURI), Scopes: p.scopes, App: AppOf(p.client.ID, p.redirectURI),
 		Punycode: hasPunycode(redirectHostname(p.redirectURI)) || hasPunycode(host)}, nil
 }
 

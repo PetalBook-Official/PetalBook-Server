@@ -1,23 +1,20 @@
 package api
 
 import (
-	"context"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
 	"petalbook.app/core/client/localapi"
-	"petalbook.app/server/internal/authz"
-	"strconv"
 	"strings"
-	"time"
 
 	"petalbook.app/server/internal/apphost"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/perm"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
+	"petalbook.app/server/internal/tokens"
 )
 
 // oauthPaths are the paths of the authorization server that are not under /api
@@ -189,90 +186,135 @@ type consentSpace struct {
 	Tenant string `json:"tenant"`
 	// CanExport: as for the space itself. One that is false cannot be chosen.
 	CanExport bool `json:"canExport"`
+	// Access is the most that can be approved for it, and Reason why that is not all.
+	Access string `json:"access"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // consentTenant is one place a grant may be bound to: the personal home or an organisation the person is an
-// active member of. Enabled: its ai.access is not off.
+// active member of. Access is the most that can be approved there, Reason why that is not all, and Enabled
+// whether anything can.
 type consentTenant struct {
 	ID      string `json:"id"`
 	Slug    string `json:"slug"`
 	Name    string `json:"name"`
 	Home    bool   `json:"home"`
 	Enabled bool   `json:"enabled"`
+	Access  string `json:"access"`
+	Reason  string `json:"reason,omitempty"`
+	MaxDays *int64 `json:"maxDays"`
 }
 
-// consentTenants are the places the person may bind a grant to, and which of them have MCP on. It refuses with
-// feature_off (answered, false) when none has: MCP is off wherever they could use it.
-func (s *server) consentTenants(c *call) ([]consentTenant, bool) {
+// consentThere answers the refusals that come before the consent page has
+// anything to say: no authorization server, or none that anybody can use.
+func (s *server) consentThere(c *call) bool {
 	if s.oauth == nil {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such endpoint.")
-		return nil, false
+		return false
 	}
-	ids, err := s.oauth.BindableTenants(c.r.Context(), c.user().ID)
+	on, err := s.oauth.On(c.r.Context())
+	if err != nil {
+		s.fail(c.w, err)
+		return false
+	}
+	if !on {
+		s.refuseMCPOff(c.w)
+	}
+	return on
+}
+
+// consentTenants are the places the person may bind a grant of app to, and what may be approved in each. Every
+// one is listed: the page says of one where nothing can be approved why that is.
+func (s *server) consentTenants(c *call, app string) ([]consentTenant, bool) {
+	ctx := c.r.Context()
+	ids, err := s.oauth.BindableTenants(ctx, c.user().ID)
 	if err != nil {
 		s.fail(c.w, err)
 		return nil, false
 	}
 	out := make([]consentTenant, 0, len(ids))
-	anyOn := false
 	for _, id := range ids {
 		ref := s.toTenantRef(id)
 		if ref == nil {
 			continue
 		}
-		on, err := s.oauth.OnFor(c.r.Context(), id)
+		l := level{access: settings.MachineOff, reason: reasonSSO}
+		if !s.closed(c, id) {
+			if l, err = s.placeLevel(ctx, id, app); err != nil {
+				s.fail(c.w, err)
+				return nil, false
+			}
+		}
+		t := consentTenant{ID: id, Slug: ref.Slug, Name: ref.Name, Home: id == store.DefaultTenantID, Enabled: l.access != settings.MachineOff, Access: l.access, Reason: l.reason}
+		days, err := s.settings.MaxDays(ctx, id, settings.AIMaxDays)
 		if err != nil {
 			s.fail(c.w, err)
 			return nil, false
 		}
-		anyOn = anyOn || on
-		out = append(out, consentTenant{ID: id, Slug: ref.Slug, Name: ref.Name, Home: id == store.DefaultTenantID, Enabled: on})
-	}
-	if !anyOn {
-		s.refuseMCPOff(c.w)
-		return nil, false
+		if days > 0 {
+			t.MaxDays = &days
+		}
+		out = append(out, t)
 	}
 	return out, true
 }
 
+const noSuchRequest = "This authorization request has expired, was decided already or is not yours; start again from the client."
+
 func (s *server) oauthConsentInfo(c *call) {
-	tenants, ok := s.consentTenants(c)
-	if !ok || !s.oauthOn(c) {
+	if !s.consentThere(c) {
 		return
 	}
+	ctx := c.r.Context()
 	u := c.user()
 	info, err := s.oauth.Consent(u.ID, c.r.URL.Query().Get("req"))
 	if errors.Is(err, oauth.ErrNotFound) {
-		writeError(c.w, http.StatusNotFound, "not_found", "This authorization request has expired, was decided already or is not yours; start again from the client.")
+		writeError(c.w, http.StatusNotFound, "not_found", noSuchRequest)
 		return
 	}
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	l, err := s.spaces.List(c.r.Context(), u.ID)
+	tenants, ok := s.consentTenants(c, info.App)
+	if !ok {
+		return
+	}
+	places := map[string]consentTenant{}
+	for _, t := range tenants {
+		places[t.ID] = t
+	}
+	l, err := s.spaces.List(ctx, u.ID)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	sp := make([]consentSpace, 0, len(l))
-	shut := map[string]bool{} // by tenant: the session has not proved itself to it
 	for _, in := range l {
-		if in.Disabled {
-			continue
-		}
-		no, asked := shut[in.TenantID]
-		if !asked {
-			no = s.closed(c, in.TenantID)
-			shut[in.TenantID] = no
-		}
-		if no {
+		t, ok := places[in.TenantID]
+		if in.Disabled || !ok || t.Reason == reasonSSO {
 			continue // nothing of an organisation is listed without its proof
 		}
-		sp = append(sp, consentSpace{in.ID, in.Name, in.Perms.Names(), in.Personal, in.TenantID, s.canExport(c.r.Context(), in)})
+		may := level{t.Access, t.Reason}
+		own, err := s.settings.SpaceAccess(ctx, in.TenantID, in.ID)
+		if err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		switch own.Effective {
+		case settings.MachineOff:
+			may = may.cap(own.Effective, reasonAIOff)
+		case settings.MachineRead:
+			may = may.cap(own.Effective, reasonAIRead)
+		}
+		export := s.canExport(ctx, in)
+		if !export {
+			may = level{settings.MachineOff, reasonExport}
+		}
+		sp = append(sp, consentSpace{in.ID, in.Name, in.Perms.Names(), in.Personal, in.TenantID, export, may.access, may.reason})
 	}
-	// The place the grant is bound to unless the person chooses another: the current one when MCP is on there, else
-	// the first organisation with it on, and the personal home only when no organisation has it.
+	// The place the grant is bound to unless the person chooses another: the current one when something can be
+	// approved there, else the first organisation where it can, and the personal home only when no organisation can.
 	chosen := ""
 	for _, t := range tenants {
 		switch {
@@ -294,8 +336,14 @@ func (s *server) oauthConsentInfo(c *call) {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
+	at := chosen
+	if at == "" {
+		at = c.tenant()
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Client       client          `json:"client"`
+		App          string          `json:"app"`
+		MaxDays      *int64          `json:"maxDays"`
 		RedirectHost string          `json:"redirectHost"`
 		Punycode     bool            `json:"punycode"`
 		Scopes       []string        `json:"scopes"`
@@ -303,11 +351,43 @@ func (s *server) oauthConsentInfo(c *call) {
 		Tenant       string          `json:"tenant"`
 		Tenants      []consentTenant `json:"tenants"`
 		User         user            `json:"user"`
-	}{client{info.ClientName, info.ClientID, info.ClientHost}, info.RedirectHost, info.Punycode, info.Scopes, sp, chosen, tenants, user{u.ID, u.Name}})
+	}{client{info.ClientName, info.ClientID, info.ClientHost}, info.App, places[at].MaxDays, info.RedirectHost, info.Punycode, info.Scopes, sp, chosen, tenants, user{u.ID, u.Name}})
+}
+
+// mayConnect refuses to approve a grant of app in a tenant, naming spaces,
+// where the settings allow it nothing.
+func (s *server) mayConnect(c *call, tenant, app string, ids []string) bool {
+	ctx := c.r.Context()
+	place, err := s.placeLevel(ctx, tenant, app)
+	if err != nil {
+		s.fail(c.w, err)
+		return false
+	}
+	switch place.reason {
+	case reasonAIOff:
+		s.refuseMCPOff(c.w)
+		return false
+	case reasonApp:
+		e := tokens.NotAllowed(app)
+		s.failToken(c.w, e)
+		return false
+	}
+	for _, id := range ids {
+		own, err := s.settings.SpaceAccess(ctx, tenant, id)
+		if err != nil {
+			s.fail(c.w, err)
+			return false
+		}
+		if own.Effective == settings.MachineOff {
+			writeError(c.w, http.StatusBadRequest, "invalid", "AI apps are turned off for the space "+clipID(id)+".")
+			return false
+		}
+	}
+	return true
 }
 
 func (s *server) oauthConsentDecide(c *call) {
-	if _, ok := s.consentTenants(c); !ok || !s.oauthOn(c) {
+	if !s.consentThere(c) {
 		return
 	}
 	var req struct {
@@ -335,16 +415,6 @@ func (s *server) oauthConsentDecide(c *call) {
 	if req.Approve && !s.enter(c, tenant) {
 		return
 	}
-	if req.Approve {
-		// A tenant with MCP off binds no grant.
-		if on, err := s.oauth.OnFor(c.r.Context(), tenant); err != nil {
-			s.fail(c.w, err)
-			return
-		} else if !on {
-			s.refuseMCPOff(c.w)
-			return
-		}
-	}
 	d := oauth.Decision{Req: req.Req, Approve: req.Approve, Spaces: req.Spaces, Access: req.Access, Tenant: tenant, Proof: s.proofFor(c, tenant)}
 	if req.Approve && req.Access == "write" && !u.SpaceCeiling().Has(perm.Write) {
 		writeError(c.w, http.StatusForbidden, "forbidden", viewerCredentialsMsg)
@@ -371,8 +441,10 @@ func (s *server) oauthConsentDecide(c *call) {
 				return
 			}
 		}
-		if _, err := s.oauth.Consent(u.ID, req.Req); err == nil && s.refuseUnexported(c, l, req.Spaces) {
-			return
+		if info, err := s.oauth.Consent(u.ID, req.Req); err == nil {
+			if !s.mayConnect(c, tenant, info.App, req.Spaces) || s.refuseUnexported(c, l, req.Spaces) {
+				return
+			}
 		}
 	}
 	// Giving an application access is asked of a fresh session (a refusal needs none).
@@ -386,7 +458,7 @@ func (s *server) oauthConsentDecide(c *call) {
 	var inv *oauth.Invalid
 	switch {
 	case errors.Is(err, oauth.ErrNotFound):
-		writeError(c.w, http.StatusNotFound, "not_found", "This authorization request has expired, was decided already or is not yours; start again from the client.")
+		writeError(c.w, http.StatusNotFound, "not_found", noSuchRequest)
 	case errors.As(err, &inv):
 		writeError(c.w, http.StatusBadRequest, "invalid", inv.Msg)
 	case err != nil:
@@ -402,171 +474,6 @@ func (s *server) oauthConsentDecide(c *call) {
 }
 
 // --- grants --------------------------------------------------------------------
-
-type grantClient struct {
-	Name string `json:"name"`
-	ID   string `json:"id"`
-}
-
-type grantResp struct {
-	ID       string           `json:"id"`
-	Client   grantClient      `json:"client"`
-	Access   string           `json:"access"`
-	Spaces   []tokenSpaceResp `json:"spaces"`
-	Created  string           `json:"created"`
-	LastUsed *string          `json:"lastUsed"`
-	// NeedsRemake: as for a token, the grant is refused until the person authorises again after signing in
-	// through the organisation's single sign-on.
-	NeedsRemake bool `json:"needsRemake"`
-}
-
-type adminGrantResp struct {
-	grantResp
-	Owner struct {
-		ID       string `json:"id"`
-		Username string `json:"username"`
-		Name     string `json:"name"`
-	} `json:"owner"`
-}
-
-func (s *server) toGrant(ctx context.Context, g store.OAuthGrant) grantResp {
-	sp := make([]tokenSpaceResp, len(g.Spaces))
-	for i, x := range g.Spaces {
-		sp[i] = tokenSpaceResp{x.ID, x.Name}
-	}
-	return grantResp{ID: g.ID, Client: grantClient{g.ClientName, g.ClientID}, Access: g.Access, Spaces: sp, Created: rfc3339(g.Created), LastUsed: timeOrNil(g.LastUsed),
-		NeedsRemake: s.needsRemake(ctx, g.UserID, g.TenantID, g.Proof)}
-}
-
-// liveGrants drops the grants that went idle past their expiry while the sweep
-// was not looking.
-func (s *server) liveGrants(rows []store.OAuthGrantRow) []store.OAuthGrantRow {
-	now := s.tokens.Now()
-	out := rows[:0:0]
-	for _, r := range rows {
-		if now.Sub(r.LastUsed) <= oauth.IdleExpiry {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-func (s *server) listMyGrants(c *call) {
-	if !s.oauthThere(c) {
-		return
-	}
-	rows, err := s.oauth.List(c.r.Context(), c.ownScope(), store.GrantFilter{UserID: c.user().ID, Limit: 500})
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	rows = s.liveGrants(rows)
-	out := make([]grantResp, len(rows))
-	for i, r := range rows {
-		out[i] = s.toGrant(c.r.Context(), r.OAuthGrant)
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Grants []grantResp `json:"grants"`
-	}{out})
-}
-
-func (s *server) revokeMyGrant(c *call) { s.revokeGrant(c, c.user().ID) }
-
-// revokeGrant revokes a grant; owner "" is any (an administrator).
-func (s *server) revokeGrant(c *call, owner string) {
-	if !s.oauthThere(c) {
-		return
-	}
-	id := c.r.PathValue("id")
-	rows, err := s.oauth.List(c.r.Context(), c.reach(), store.GrantFilter{ID: id, Limit: 1})
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	if len(rows) == 0 || (owner != "" && rows[0].UserID != owner) {
-		writeError(c.w, http.StatusNotFound, "not_found", "No such grant.")
-		return
-	}
-	if owner == "" && s.refuseSiteAdminOwner(c, rows[0].UserID) {
-		return
-	}
-	who := "the owner"
-	if owner == "" {
-		who = "an administrator"
-	}
-	done, err := s.oauth.Revoke(c.r.Context(), id, "revoked by "+who)
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	if done {
-		s.audit(c, auth.AuditEvent{Kind: "grant_revoked", Actor: c.user().ID, User: rows[0].UserID,
-			Detail: map[string]any{"grant": id, "client": rows[0].ClientName, "by": revokedBy(owner)}})
-	}
-	c.w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *server) adminListGrants(c *call) {
-	if !s.accountsOnly(c, authz.TenantTokensRead) {
-		return
-	}
-	if !s.oauthThere(c) {
-		return
-	}
-	sc, ok := s.adminScope(c)
-	if !ok {
-		return
-	}
-	q := c.r.URL.Query()
-	limit := 50
-	if v := q.Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 200 {
-			writeError(c.w, http.StatusBadRequest, "invalid", "Limit must be from 1 to 200.")
-			return
-		}
-		limit = n
-	}
-	f := store.GrantFilter{UserID: q.Get("user"), Limit: limit + 1}
-	if cur := q.Get("cursor"); cur != "" {
-		raw, isText := readCursor(cur)
-		msStr, id, ok := strings.Cut(raw, ":")
-		n, perr := strconv.ParseInt(msStr, 10, 64)
-		if !isText || !ok || perr != nil || id == "" {
-			writeError(c.w, http.StatusBadRequest, "invalid", "The cursor is not one this server gave.")
-			return
-		}
-		f.AfterCreated, f.AfterID = time.UnixMilli(n).UTC(), id
-	}
-	rows, err := s.oauth.List(c.r.Context(), sc, f)
-	if err != nil {
-		s.fail(c.w, err)
-		return
-	}
-	next := ""
-	if len(rows) > limit {
-		rows = rows[:limit]
-		last := rows[limit-1]
-		next = base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(last.Created.UnixMilli(), 10) + ":" + last.ID))
-	}
-	rows = s.liveGrants(rows)
-	items := make([]adminGrantResp, len(rows))
-	for i, r := range rows {
-		items[i].grantResp = s.toGrant(c.r.Context(), r.OAuthGrant)
-		items[i].Owner.ID, items[i].Owner.Username, items[i].Owner.Name = r.UserID, r.Username, r.OwnerName
-	}
-	writeJSON(c.w, http.StatusOK, struct {
-		Items []adminGrantResp `json:"items"`
-		Next  string           `json:"next"`
-	}{items, next})
-}
-
-func (s *server) adminRevokeGrant(c *call) {
-	if !s.accountsOnly(c, authz.TenantTokensRevoke) {
-		return
-	}
-	s.revokeGrant(c, "")
-}
 
 // tenantHome reports whether id is the personal home among places.
 func tenantHome(places []consentTenant, id string) bool {

@@ -1208,7 +1208,8 @@ func TestOAuthFollowsTheTenantsMCP(t *testing.T) {
 		a.newClient("").do("GET", "/.well-known/oauth-authorization-server", nil).want(t, 200, "")
 		grant(t, a, f.memB, "read", f.spaceB)
 		refreshWith(t, a, gA.cid, gA.refresh).want(t, 400, "invalid_grant")
-		if r := f.memA.do("GET", "/oauth/authorize?"+params(gA.cid, ch).query(), nil); r.code != 403 {
+		// A person with no place for it is sent to the consent page, which says why.
+		if r := f.memA.do("GET", "/oauth/authorize?"+params(gA.cid, ch).query(), nil); r.code != 302 {
 			t.Fatalf("an authorization for a tenant without MCP: %d %s", r.code, r.raw)
 		}
 		// Forced off for everybody: nothing of it is there.
