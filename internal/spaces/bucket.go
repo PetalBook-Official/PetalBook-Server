@@ -325,7 +325,7 @@ func (m *Manager) RemoveBucket(ctx context.Context) (*store.SiteBucket, error) {
 	if err != nil {
 		return nil, err
 	}
-	if held {
+	if held || m.attachmentsBelongInBucket() {
 		return nil, ErrBucketInUse
 	}
 	if err := store.DeleteSiteBucket(ctx, m.opt.Store.Q()); err != nil && !errors.Is(err, store.ErrNotFound) {

@@ -72,7 +72,8 @@ func TestTwoSpacesCannotBeMadeFromOneRepositoryAtOnce(t *testing.T) {
 }
 
 // The space's remote is read again once the lock is there: one that went away
-// while the platform was asked takes no attachment repository.
+// while the platform was asked leaves a space that takes its attachment repository
+// all the same.
 func TestAnAttachmentRepositoryGoesByTheRemoteAsItIsUnderTheLock(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -86,12 +87,11 @@ func TestAnAttachmentRepositoryGoesByTheRemoteAsItIsUnderTheLock(t *testing.T) {
 		if err := a.m.Disconnect(ctx, a.h); err != nil {
 			t.Fatal(err)
 		}
-		var required *RequiredError
-		if _, err := a.m.connectAssetsWith(ctx, a.h, req, remote, nil, false); !errors.As(err, &required) {
-			t.Fatalf("%v", err)
+		if _, err := a.m.connectAssetsWith(ctx, a.h, req, remote, nil, false); err != nil {
+			t.Fatal(err)
 		}
-		if _, err := store.GetRemote(ctx, st.Q(), a.in.ID, store.RoleAssets); !errors.Is(err, store.ErrNotFound) {
-			t.Fatalf("a row was stored: %v", err)
+		if row, err := store.GetRemote(ctx, st.Q(), a.in.ID, store.RoleAssets); err != nil || row.TargetID != "" || row.PrivKeyEnc != "" {
+			t.Fatalf("%+v %v", row, err)
 		}
 	})
 }

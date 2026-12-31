@@ -170,6 +170,7 @@ CREATE TABLE spaces (
   remote_via   TEXT COLLATE "C" NOT NULL DEFAULT '',
   remote_state TEXT COLLATE "C" NOT NULL DEFAULT '',
   remote_lost_at BIGINT NOT NULL DEFAULT 0,
+  assets_lost_at BIGINT NOT NULL DEFAULT 0,
   kept         BIGINT NOT NULL DEFAULT 0,
   archived_at  BIGINT NOT NULL DEFAULT 0,
   restored_at  BIGINT NOT NULL DEFAULT 0,
@@ -203,6 +204,8 @@ CREATE INDEX spaces_rstate ON spaces(remote_state, created, id);
 CREATE INDEX spaces_pinned ON spaces(created, id) WHERE pinned <> 0;
 CREATE INDEX spaces_lost ON spaces(remote_lost_at, id) WHERE remote_lost_at <> 0;
 CREATE INDEX spaces_lost_t ON spaces(tenant_id, remote_lost_at, id) WHERE remote_lost_at <> 0;
+CREATE INDEX spaces_assets_lost ON spaces(assets_lost_at, id) WHERE assets_lost_at <> 0;
+CREATE INDEX spaces_assets_lost_t ON spaces(tenant_id, assets_lost_at, id) WHERE assets_lost_at <> 0;
 CREATE INDEX spaces_exempt ON spaces(created, id) WHERE exempt <> 0;
 CREATE INDEX spaces_idle ON spaces(last_used, id) WHERE pinned = 0 AND exempt = 0 AND remote_via <> '';
 CREATE INDEX spaces_idle_t ON spaces(tenant_id, last_used, id) WHERE pinned = 0 AND exempt = 0 AND remote_via <> '';
@@ -1427,6 +1430,15 @@ CREATE UNIQUE INDEX attachments_live ON attachments(space_id, path) WHERE state 
 CREATE INDEX attachments_removed ON attachments(space_id, removed_at) WHERE state = 'removed';
 CREATE INDEX attachments_due ON attachments(due) WHERE state <> 'live';
 CREATE INDEX attachments_bucket ON attachments(space_id) WHERE place = 'bucket';
+CREATE TABLE storage_deadlines (
+  subject_kind TEXT COLLATE "C" NOT NULL CHECK (subject_kind IN ('user', 'tenant')),
+  subject_id   TEXT COLLATE "C" NOT NULL,
+  until        BIGINT NOT NULL DEFAULT 0,
+  told         BIGINT NOT NULL DEFAULT 0,
+  told_for     BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (subject_kind, subject_id)
+);
+CREATE INDEX storage_deadlines_until ON storage_deadlines(subject_kind, until) WHERE until <> 0;
 CREATE TABLE attachment_store (
   id       BIGINT PRIMARY KEY CHECK (id = 1),
   store_id TEXT COLLATE "C" NOT NULL

@@ -261,7 +261,12 @@ func (m *Manager) planDisk(ctx context.Context, pl *MovePlan) error {
 	if pl.To == ModeOwn {
 		return nil // the connection decides, and asks
 	}
-	pol, err := m.assetsPolicyOf(ctx, pl.TenantID)
+	var pol AssetsPolicy
+	if pl.To == ModeTenant {
+		pol, err = m.assetsPolicyForSpace(ctx, pl.SpaceID, pl.TenantID, true)
+	} else {
+		pol, err = m.assetsPolicyOf(ctx, pl.TenantID)
+	}
 	if err != nil {
 		return err
 	}
@@ -305,7 +310,7 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine, follows boo
 		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, errPlaceUnknown(err) // the row says where the attachments are
 	}
 	if row.Disabled {
 		return nil, ErrDisabled
@@ -379,6 +384,9 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine, follows boo
 		}
 		if !follows {
 			if err := m.checkOneWay(ctx, id, ""); err != nil {
+				return nil, err
+			}
+			if err := m.checkOwnFilesOneWay(ctx, id); err != nil {
 				return nil, err
 			}
 		}
@@ -496,6 +504,8 @@ type moveParams struct {
 	// Assets that the space gets an attachment repository there too.
 	SiteCap bool `json:"siteCap,omitempty"`
 	Assets  bool `json:"assets,omitempty"`
+	// Stay is MoveRequest.Stay.
+	Stay bool `json:"stay,omitempty"`
 	// Exempt and CooldownHours: see CooldownError.
 	Exempt        bool  `json:"exempt,omitempty"`
 	CooldownHours int64 `json:"cooldownHours,omitempty"`
@@ -531,7 +541,7 @@ func (m *Manager) StartStorageMove(ctx context.Context, req MoveRequest) (*store
 	if pl.Attachments == AttachmentsStay && pl.Files > 0 && !req.Stay {
 		return nil, &AttachmentsStayError{Files: pl.Files, Bytes: pl.FileBytes}
 	}
-	mp := moveParams{To: pl.To, From: pl.From, Exempt: req.Exempt}
+	mp := moveParams{To: pl.To, From: pl.From, Exempt: req.Exempt, Stay: req.Stay}
 	if mp.CooldownHours, err = m.cooldownHours(ctx); err != nil {
 		return nil, err
 	}
@@ -667,7 +677,7 @@ func (k storageMoveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress
 	defer context.AfterFunc(k.m.closedCtx(), cancel)()
 	rs := &moveResume{j: j, from: mp.From}
 	_ = json.Unmarshal(j.Result, &rs.cp)
-	err := k.m.runMove(ctx, &moveRun{m: k.m, req: MoveRequest{SpaceID: j.Subject, To: mp.To, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity}, job: j.ID, p: p, resume: rs})
+	err := k.m.runMove(ctx, &moveRun{m: k.m, req: MoveRequest{SpaceID: j.Subject, To: mp.To, Stay: mp.Stay, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity}, job: j.ID, p: p, resume: rs})
 	var later jobs.Later
 	switch {
 	case err == nil:
@@ -817,8 +827,18 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	// The attachment repository stays connected when the request says so, and while
+	// the attachments may not leave it. One in the site's organization does not.
+	keep := false
+	if aRow != nil && !disk && r.pl.From != ModeSite {
+		if keep = r.req.Stay; !keep {
+			if keep, err = m.attachmentsOneWay(ctx, id); err != nil {
+				return err
+			}
+		}
+	}
 	var come *diskArrival // the attachments come to the disk
-	if aRow != nil && !disk {
+	if aRow != nil && !disk && !keep {
 		if come, err = r.attachmentsToDisk(ctx, aRow); err != nil {
 			return err
 		}
@@ -908,7 +928,7 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 			if err := store.EnterDisk(dctx, q, id, aRow.URL, had, true, m.opt.Now()); err != nil {
 				return err
 			}
-		} else if aRow != nil {
+		} else if aRow != nil && !keep {
 			if err := store.DeleteRemote(dctx, q, id, store.RoleAssets); err != nil {
 				return err
 			}
@@ -959,7 +979,7 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	if come != nil {
 		m.cameToDisk(ctx, id, sp)
 	}
-	if aRow != nil {
+	if aRow != nil && !keep {
 		m.removeAssetsDir(id)
 		m.noteConnected(id, false)
 		if c := m.AssetCache(); c != nil {

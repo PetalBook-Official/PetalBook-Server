@@ -105,7 +105,7 @@ func (m *Manager) askAttachments(ctx context.Context, sp *store.SpaceInfo, req C
 	if ask.files, ask.bytes, err = m.diskWeight(ctx, sp.ID); err != nil {
 		return ask, err
 	}
-	pol, err := m.assetsPolicyOf(ctx, sp.TenantID)
+	pol, err := m.assetsPolicyForSpace(ctx, sp.ID, sp.TenantID, true)
 	if err != nil {
 		return ask, err
 	}

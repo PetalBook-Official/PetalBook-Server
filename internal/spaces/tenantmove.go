@@ -304,7 +304,13 @@ func (m *Manager) oneWayTo(ctx context.Context, id, to string, need StorageNeed)
 		return nil, nil
 	}
 	var one *RequiredError
-	if err := m.checkOneWay(ctx, id, to); err != nil && !errors.As(err, &one) {
+	err := m.checkOneWay(ctx, id, to)
+	if err == nil {
+		// Attachments in the space's own files would go along with the notes, out
+		// of a repository of their own.
+		err = m.checkOwnFilesOneWay(ctx, id, to)
+	}
+	if err != nil && !errors.As(err, &one) {
 		return nil, err
 	}
 	return one, nil

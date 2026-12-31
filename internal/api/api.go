@@ -481,7 +481,7 @@ func New(opt Options) *Handler {
 		}
 		opt.Connections.OnAccessLost(opt.Spaces.AccessLost)
 		opt.Connections.SetRequire(func() string {
-			return opt.Spaces.Storage().Required()
+			return opt.Spaces.Storage().LostRequire()
 		})
 	}
 	wireLoss()
@@ -982,7 +982,11 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		if !req.Deadline.IsZero() {
 			body.Deadline = rfc3339(req.Deadline)
 		}
-		writeJSON(w, http.StatusConflict, body)
+		writeJSON(w, http.StatusConflict, struct {
+			errorBody
+			// About is "assets" when the refusal is about the attachments alone.
+			About string `json:"about,omitempty"`
+		}{body, req.About})
 	case errors.As(err, &pue):
 		writeJSON(w, http.StatusConflict, errorBody{Error: "partial_unsupported", Message: pue.Error(), Provider: pue.Provider, Host: pue.Host})
 	case errors.Is(err, spaces.ErrNoSiteStorage):

@@ -27,9 +27,9 @@ func TestTheAttachmentRepositoryThroughTheAPI(t *testing.T) {
 		sid := admin.do("POST", "/api/spaces", map[string]any{"name": "Followed", "remote": connectBody("file://" + remote)}).want(t, 201, "").body["id"].(string)
 		base := "/api/spaces/" + sid
 		pid := admin.do("GET", base+"/pages", nil).body["items"].([]any)[0].(map[string]any)["id"].(string)
-		// A local space cannot have one.
+		// A space on the server has one like any other.
 		local := admin.personalSpace()
-		admin.do("PUT", "/api/spaces/"+local+"/remote/assets", connectBody("file://"+filterRemote(t))).want(t, 409, "remote_required")
+		admin.do("PUT", "/api/spaces/"+local+"/remote/assets", connectBody("file://"+filterRemote(t))).want(t, 200, "")
 		admin.do("GET", base+"/remote/assets", nil).want(t, 404, "not_found")
 		// An attachment before the repository is in assets/ of the space.
 		up := admin.upload(base, pid, "old.txt", []byte("OLD")).want(t, 201, "")

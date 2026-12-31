@@ -94,7 +94,14 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 	if err != nil {
 		return nil, false, err
 	}
-	pol, err := m.assetsPolicyOf(ctx, sp.TenantID)
+	mode, _, err := store.GetSpaceMode(ctx, m.opt.Store.Q(), id)
+	if err != nil {
+		return nil, false, errPlaceUnknown(err)
+	}
+	if err := m.checkAttachmentsOneWay(ctx, id); err != nil {
+		return nil, false, err
+	}
+	pol, err := m.assetsPolicyForSpace(ctx, id, sp.TenantID, store.OwnMode(mode))
 	if err != nil {
 		return nil, false, err
 	}

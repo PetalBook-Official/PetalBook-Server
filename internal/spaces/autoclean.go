@@ -289,6 +289,10 @@ func (m *Manager) autoCleanSpace(ctx context.Context, tenant, id string, days in
 	if len(items) == 0 {
 		return 0, 0, nil
 	}
+	// It waits while the space is past the last day for an attachment repository.
+	if m.CheckAttachmentsWritable(ctx, id) != nil {
+		return 0, 0, nil
+	}
 	m.autoStep("remove")
 	// Once the removal is entered it is finished whatever becomes of the job: a
 	// commit that was made is never left without its audit row and notices. The

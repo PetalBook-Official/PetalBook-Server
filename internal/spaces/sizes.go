@@ -241,9 +241,17 @@ func (m *Manager) walkSpace(ctx context.Context, sc store.Scope, id string) (int
 		return n + disk, at, nil
 	}
 	pages, havePages := m.pageCount(ctx, id)
+	// The clone of an attachment repository that is connected is the provider's to hold.
+	inRepo := int64(0)
+	switch _, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); {
+	case err == nil:
+		inRepo = repo
+	case !errors.Is(err, store.ErrNotFound):
+		return 0, time.Time{}, err
+	}
 	// Not the request's context: a measurement that was made is kept. One
 	// transaction stores the size and adds the difference to the usage rows.
-	touched, err := m.opt.Store.RecordMeasurement(context.WithoutCancel(ctx), id, store.Measurement{Bytes: n, AssetBytes: assets, Pages: pages, HavePages: havePages, At: at})
+	touched, err := m.opt.Store.RecordMeasurement(context.WithoutCancel(ctx), id, store.Measurement{Bytes: n, AssetBytes: assets, Repository: inRepo, Pages: pages, HavePages: havePages, At: at})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return 0, time.Time{}, ErrNotFound

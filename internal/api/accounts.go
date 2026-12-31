@@ -1221,6 +1221,14 @@ func (s *server) bucketForNewSpace(c *call, sync bool, assets func() json.RawMes
 	if err != nil {
 		return out, err
 	}
+	// Attachments set apart at off under asked notes go to the bucket.
+	if !given && rule.LockedBy == "" {
+		if to, err := s.spaces.AttachmentsGoToBucket(ctx, c.user().ID); err != nil {
+			return out, err
+		} else if to {
+			rule.Default, rule.Allowed = "bucket", append(slices.Clone(rule.Allowed), "bucket")
+		}
+	}
 	if !out.asked && rule.Default != "bucket" {
 		return out, nil
 	}

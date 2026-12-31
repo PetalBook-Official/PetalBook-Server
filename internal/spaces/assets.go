@@ -558,6 +558,10 @@ func (b backend) Put(ctx context.Context, files []space.AssetFile, author, commi
 		return disk.Put(ctx, files, author, committer)
 	}
 	defer done()
+	first, err := b.m.admitAttachments(ctx, b.id)
+	if err != nil {
+		return err
+	}
 	fs := make([]assetrepo.File, len(files))
 	for i, f := range files {
 		fs[i] = assetrepo.File{Rel: f.Rel, Data: f.Data, Path: f.Path, ID: f.ID, Size: f.Size, Upload: f.Path != ""}
@@ -570,7 +574,11 @@ func (b backend) Put(ctx context.Context, files []space.AssetFile, author, commi
 	if r == nil {
 		return b.none()
 	}
-	return r.Put(ctx, fs, author, committer, msg)
+	if err := r.Put(ctx, fs, author, committer, msg); err != nil {
+		return err
+	}
+	b.m.gotAttachment(ctx, b.id, first)
+	return nil
 }
 
 // The attachment repository takes part in the removal of attachments no page
@@ -755,9 +763,6 @@ func (m *Manager) attachAssets(ctx context.Context, id string, sp *space.Space) 
 		bk.give(sp)
 		return nil
 	}
-	if _, follows := sp.Remote(); !follows {
-		return nil // an attachment repository is for a space that follows a remote
-	}
 	r, row, err := m.assetRepo(ctx, id)
 	if err != nil {
 		// It has the repository all the same, so that nothing is stored in the
@@ -892,6 +897,26 @@ func (m *Manager) needSpaceRemote(ctx context.Context, id string) (*store.Remote
 	return r, err
 }
 
+// spaceRemote is the remote of the space's notes, or an empty row for a space that
+// follows none: it has an attachment repository like any other.
+func (m *Manager) spaceRemote(ctx context.Context, id string) (*store.Remote, error) {
+	r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && !r.Connected()) {
+		return &store.Remote{}, nil
+	}
+	return r, err
+}
+
+// ownInstallation refuses a member's own connection for an organization's space:
+// its attachments go through the organization's installation.
+func (m *Manager) ownInstallation(h *Handle, via string) error {
+	if h.Info.Personal || h.Info.TenantID == store.DefaultTenantID || via != connections.ViaUser {
+		return nil
+	}
+	return &RequiredError{Reason: ReasonNotAccepted, About: AboutAssets, Require: "any",
+		Msg: "An organization's attachments go to a repository through the organization's own installation, not through a member's connection."}
+}
+
 // ConnectAssets connects the attachment repository of the space, or replaces
 // its address and credential. The repository is looked at before anything is
 // stored: an unreachable one, or one the space cannot take, changes nothing.
@@ -907,9 +932,6 @@ func (m *Manager) ConnectAssets(ctx context.Context, h *Handle, req ConnectReque
 		return nil, err
 	}
 	if err := m.refuseInBucket(ctx, id); err != nil {
-		return nil, err
-	}
-	if _, err := m.needSpaceRemote(ctx, id); err != nil {
 		return nil, err
 	}
 	var remote gitstore.Remote
@@ -962,7 +984,12 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	if err := m.refuseInBucket(ctx, id); err != nil {
 		return nil, err
 	}
-	spaceRow, err := m.needSpaceRemote(ctx, id)
+	if req.CredType == CredConnection && ghCred != nil {
+		if err := m.ownInstallation(h, ghCred.Via); err != nil {
+			return nil, err
+		}
+	}
+	spaceRow, err := m.spaceRemote(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1092,6 +1119,16 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	if err != nil {
 		return nil, err
 	}
+	// A space that follows no remote cannot move the files of its own assets/.
+	own := false
+	if _, follows := h.Space.Remote(); !follows && !onDisk && (old == nil || old.URL != row.URL) {
+		if own, err = hasOwnAssets(h.Space); err != nil {
+			return nil, err
+		}
+		if own {
+			return nil, assetsConflict("The attachments of this space are in its own files. Moving them into an attachment repository needs the space to follow a remote repository.")
+		}
+	}
 	// A new credential for the repository the attachments came back from: they stay.
 	cameBack := onDisk && old != nil && old.URL == row.URL && old.MovedBack()
 	if cameBack {
@@ -1106,11 +1143,14 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 		if old != nil && old.HasAssets() {
 			return nil, assetsConflict("The attachment repository has files of its own, and the space has used another one.")
 		}
-		files, err := h.Space.AssetsAtHead(ctx)
-		if err != nil {
-			return nil, err
+		if _, follows := h.Space.Remote(); follows {
+			files, err := h.Space.AssetsAtHead(ctx)
+			if err != nil {
+				return nil, err
+			}
+			own = len(files) > 0
 		}
-		if len(files) > 0 {
+		if own {
 			return nil, assetsConflict("That repository has files, and the space has attachments of its own in assets/.")
 		}
 	}
@@ -1148,6 +1188,22 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	h.Space.SetAssets(backend{m, id, r})
 	m.goBg(func() { m.refreshAssets(id, h.Space) })
 	return m.assetsView(ctx, h, arow), nil
+}
+
+// hasOwnAssets reports whether the space has files in its own assets/.
+func hasOwnAssets(sp *space.Space) (bool, error) {
+	found := false
+	err := filepath.WalkDir(filepath.Join(sp.Root(), space.AssetsDir), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() && !strings.HasPrefix(d.Name(), ".") {
+			found = true
+			return fs.SkipAll
+		}
+		return err
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	return found, err
 }
 
 // fitsDisk refuses an attachment repository that has other files than the space, whose
@@ -1334,6 +1390,12 @@ func (m *Manager) DisconnectAssets(ctx context.Context, h *Handle) error {
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), h.Info.ID, store.RoleAssets)
 	if err == nil && row.URL != "" && row.TargetID != "" {
 		return ErrTargetBound
+	}
+	// Once used, it is refused while the attachments may not leave it.
+	if err == nil && row.URL != "" && row.HasAssets() {
+		if err := m.checkAttachmentsOneWay(ctx, h.Info.ID); err != nil {
+			return err
+		}
 	}
 	return m.disconnectAssetsOf(ctx, h.Info.ID, h.Space)
 }
@@ -1548,11 +1610,11 @@ func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via 
 	if err := m.refuseInBucket(ctx, h.Info.ID); err != nil {
 		return nil, err
 	}
-	spaceRemote, err := m.needSpaceRemote(ctx, h.Info.ID)
+	spaceRow, err := m.spaceRemote(ctx, h.Info.ID)
 	if err != nil {
 		return nil, err
 	}
-	if spaceRemote.TargetID != "" {
+	if spaceRow.TargetID != "" {
 		// A space made at the target gets its attachment repository there (a
 		// repository that exists, with the target's installation), never one
 		// the person's own token makes.
@@ -1570,6 +1632,9 @@ func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via 
 	}
 	sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), h.Info.ID) // the space the caller has open, by id
 	if err != nil {
+		return nil, err
+	}
+	if err := m.ownInstallation(h, via); err != nil {
 		return nil, err
 	}
 	if via == connections.ViaUser {

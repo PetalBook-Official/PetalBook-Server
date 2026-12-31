@@ -358,6 +358,9 @@ CREATE TABLE spaces (
   remote_via   TEXT COLLATE "C" NOT NULL DEFAULT '',
   remote_state TEXT COLLATE "C" NOT NULL DEFAULT '',
   remote_lost_at BIGINT NOT NULL DEFAULT 0,
+  -- The later of when the space lost the access its attachment repository synced
+  -- through and when it last got attachments, having none, while it was asked.
+  assets_lost_at BIGINT NOT NULL DEFAULT 0,
   kept         BIGINT NOT NULL DEFAULT 0,
   archived_at  BIGINT NOT NULL DEFAULT 0,
   restored_at  BIGINT NOT NULL DEFAULT 0,
@@ -415,6 +418,8 @@ CREATE INDEX spaces_rstate ON spaces(remote_state, created, id);
 CREATE INDEX spaces_pinned ON spaces(created, id) WHERE pinned <> 0;
 CREATE INDEX spaces_lost ON spaces(remote_lost_at, id) WHERE remote_lost_at <> 0;
 CREATE INDEX spaces_lost_t ON spaces(tenant_id, remote_lost_at, id) WHERE remote_lost_at <> 0;
+CREATE INDEX spaces_assets_lost ON spaces(assets_lost_at, id) WHERE assets_lost_at <> 0;
+CREATE INDEX spaces_assets_lost_t ON spaces(tenant_id, assets_lost_at, id) WHERE assets_lost_at <> 0;
 CREATE INDEX spaces_exempt ON spaces(created, id) WHERE exempt <> 0;
 -- The controller's idle spaces (eviction and archive), the least recently used
 -- first, among the ones nothing keeps.
@@ -2366,6 +2371,21 @@ CREATE INDEX attachments_removed ON attachments(space_id, removed_at) WHERE stat
 CREATE INDEX attachments_due ON attachments(due) WHERE state <> 'live';
 -- Whether the site's bucket is in use, and all a space has there.
 CREATE INDEX attachments_bucket ON attachments(space_id) WHERE place = 'bucket';
+
+-- What the requirement of a repository keeps of a person or an organization. until is the
+-- prolonged last day of their spaces (0: none). told is the last stage they were told of
+-- (0 nothing, 1 the start, 2 seven days left, 3 one day, 4 overdue) and told_for the last
+-- day it was told for.
+CREATE TABLE storage_deadlines (
+  subject_kind TEXT COLLATE "C" NOT NULL CHECK (subject_kind IN ('user', 'tenant')),
+  subject_id   TEXT COLLATE "C" NOT NULL,
+  until        BIGINT NOT NULL DEFAULT 0,
+  told         BIGINT NOT NULL DEFAULT 0,
+  told_for     BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (subject_kind, subject_id)
+);
+-- The prolonged days that have not passed.
+CREATE INDEX storage_deadlines_until ON storage_deadlines(subject_kind, until) WHERE until <> 0;
 
 -- The folder the rows with place 'disk' belong to. One row, made with the folder.
 -- store_id is also in DATA/attachments/store-id: where they differ (a disk that is not

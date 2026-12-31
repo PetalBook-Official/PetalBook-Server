@@ -233,6 +233,10 @@ type SpaceFilter struct {
 	// they lack and whose deadline has not passed ("grace") or has ("overdue").
 	Deadline string
 	Policy   *RemotePolicy
+	// Missing, with Policy and AssetsPolicy, keeps the spaces with a last day: for
+	// the notes ("notes"), for the attachments ("assets"), or either ("any").
+	Missing      string
+	AssetsPolicy *RemotePolicy
 	// Pinned and Exempt keep the pinned spaces, and those an administrator
 	// exempted.
 	Pinned, Exempt bool
@@ -265,7 +269,11 @@ func deadlineCond(p RemotePolicy, which string, sc Scope) (string, []any) {
 		sql  string
 		args []any
 	}
-	lost := func(least int64) term { return term{`d.remote_lost_at <> 0 AND d.remote_lost_at >= ?`, []any{least}} }
+	column := "d.remote_lost_at"
+	if p.Assets {
+		column = "d.assets_lost_at"
+	}
+	lost := func(least int64) term { return term{column + ` <> 0 AND ` + column + ` >= ?`, []any{least}} }
 	var terms []term
 	switch {
 	case overdue && p.All:
@@ -289,6 +297,16 @@ func deadlineCond(p RemotePolicy, which string, sc Scope) (string, []any) {
 		sub = append(sub, `SELECT d.id FROM spaces d WHERE `+scope+` AND `+tm.sql)
 		sargs = append(append(sargs, scargs...), tm.args...)
 	}
+	if !overdue {
+		// A prolonged day keeps in its days a space the ranges above leave out.
+		scope, scargs := sc.spaceCond("d.tenant_id", "d.personal_of IS NULL")
+		sub = append(sub,
+			`SELECT d.id FROM storage_deadlines sd JOIN space_members um ON um.user_id = sd.subject_id AND um.role = 'owner' JOIN spaces d ON d.id = um.space_id
+				WHERE sd.subject_kind = 'user' AND sd.until <> 0 AND sd.until >= ? AND `+scope,
+			`SELECT d.id FROM storage_deadlines sd JOIN spaces d ON d.tenant_id = sd.subject_id
+				WHERE sd.subject_kind = 'tenant' AND sd.until <> 0 AND sd.until >= ? AND `+scope)
+		sargs = append(append(append(append(sargs, ms(p.Now)), scargs...), ms(p.Now)), scargs...)
+	}
 	asked, aargs := askedSQL(p)
 	last, largs := lastDaySQL(p)
 	op := ` >= `
@@ -296,6 +314,13 @@ func deadlineCond(p RemotePolicy, which string, sc Scope) (string, []any) {
 		op = ` < `
 	}
 	return asked + ` AND ` + last + op + `CAST(? AS BIGINT) AND s.id IN (` + strings.Join(sub, " UNION ALL ") + `)`, concat(aargs, largs, ms(p.Now), sargs)
+}
+
+// missingCond is the SQL that keeps the spaces with a last day under p, passed or not.
+func missingCond(p RemotePolicy) (string, []any) {
+	asked, aargs := askedSQL(p)
+	last, largs := lastDaySQL(p)
+	return `(` + asked + ` AND ` + last + ` IS NOT NULL)`, concat(aargs, largs)
 }
 
 // ListAllSpaces returns one page of the spaces in the scope: the first owner and
@@ -364,6 +389,27 @@ func ListAllSpaces(ctx context.Context, q Q, sc Scope, f SpaceFilter) (out []Adm
 			c, a := deadlineCond(*f.Policy, f.Deadline, sc)
 			add(c, a...)
 		}
+	default:
+		return nil, "", ErrBadFilter
+	}
+	switch f.Missing {
+	case "":
+	case "notes", "assets", "any":
+		var either []string
+		var margs []any
+		for _, w := range []struct {
+			name string
+			p    *RemotePolicy
+		}{{"notes", f.Policy}, {"assets", f.AssetsPolicy}} {
+			if (f.Missing == w.name || f.Missing == "any") && w.p != nil && w.p.Active() {
+				c, a := missingCond(*w.p)
+				either, margs = append(either, c), append(margs, a...)
+			}
+		}
+		if len(either) == 0 {
+			either = []string{"1 = 0"}
+		}
+		add(`(`+strings.Join(either, " OR ")+`)`, margs...)
 	default:
 		return nil, "", ErrBadFilter
 	}
@@ -446,7 +492,7 @@ func sortMissing(sort string, r AdminSpace) bool {
 func queryAdminSpaces(ctx context.Context, q Q, where, orderBy string, args []any) (out []AdminSpace, err error) {
 	rows, err := q.Query(ctx, `SELECT p.id, p.name, p.personal_of, p.inbox, p.created, p.disabled, p.size_bytes,
 			(SELECT sm.size_at FROM space_measure sm WHERE sm.space_id = p.id), p.members, p.tenant_id, u.id, u.username, u.name,
-			p.last_used, p.cache_state, p.pinned, p.exempt, p.index_bytes, p.cred_type, p.provider, p.owner_exempt, p.has_assets, p.location, p.remote_state, p.name_key, p.remote_lost_at, p.kept, p.archived_at, p.storage_mode, p.storage_target, p.open_to, p.open_role, p.disk_bytes
+			p.last_used, p.cache_state, p.pinned, p.exempt, p.index_bytes, p.cred_type, p.provider, p.owner_exempt, p.has_assets, p.location, p.remote_state, p.name_key, p.remote_lost_at, p.kept, p.archived_at, p.storage_mode, p.storage_target, p.open_to, p.open_role, p.disk_bytes, p.`+strings.Join(factsNames, ", p.")+`
 		FROM (SELECT s.id, s.name, s.name_key, s.personal_of, s.inbox, s.created, s.disabled, s.size_bytes, s.tenant_id,
 			s.last_used, s.cache_state, s.pinned, s.exempt, s.index_bytes, s.location, s.remote_state, s.remote_lost_at, s.kept, s.archived_at, s.storage_mode, s.storage_target, s.open_to, s.open_role, s.disk_bytes,
 			COALESCE((SELECT r.cred_type FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND `+usableRemote+`), '') AS cred_type,
@@ -454,6 +500,7 @@ func queryAdminSpaces(ctx context.Context, q Q, where, orderBy string, args []an
 			(SELECT COUNT(*) FROM remotes ar WHERE ar.space_id = s.id AND ar.role = 'assets' AND ar.url <> '') AS has_assets,
 			(SELECT COUNT(*) FROM space_members om JOIN users ou ON ou.id = om.user_id WHERE om.space_id = s.id AND om.role = 'owner' AND ou.remote_exempt <> 0) AS owner_exempt,
 			(SELECT COUNT(*) FROM space_members m WHERE m.space_id = s.id) AS members,
+			`+factsSelect+`,
 			(SELECT m.user_id FROM space_members m WHERE m.space_id = s.id AND m.role = 'owner' ORDER BY m.created, m.user_id LIMIT 1) AS owner_id
 			FROM spaces s WHERE `+where+` ORDER BY `+orderBy+` LIMIT ?) p
 		LEFT JOIN users u ON u.id = p.owner_id
@@ -468,8 +515,9 @@ func queryAdminSpaces(ctx context.Context, q Q, where, orderBy string, args []an
 		var created, disabled int64
 		var size, sizeAt sql.NullInt64
 		var used, pinned, exempt, ownerExempt, hasAssets, lost, kept, archivedAt int64
-		if err := rows.Scan(&s.ID, &s.Name, &personal, &s.Inbox, &created, &disabled, &size, &sizeAt, &s.Members, &s.TenantID, &ownerID, &ownerUser, &ownerName,
-			&used, &s.Storage.Cache, &pinned, &exempt, &s.Storage.IndexBytes, &s.CredType, &s.Provider, &ownerExempt, &hasAssets, &s.Location, &s.RemoteState, &s.NameKey, &lost, &kept, &archivedAt, &s.StorageMode, &s.StorageTarget, &s.Open.To, &s.Open.Role, &s.Storage.DiskBytes); err != nil {
+		var more factsRow
+		if err := rows.Scan(append([]any{&s.ID, &s.Name, &personal, &s.Inbox, &created, &disabled, &size, &sizeAt, &s.Members, &s.TenantID, &ownerID, &ownerUser, &ownerName,
+			&used, &s.Storage.Cache, &pinned, &exempt, &s.Storage.IndexBytes, &s.CredType, &s.Provider, &ownerExempt, &hasAssets, &s.Location, &s.RemoteState, &s.NameKey, &lost, &kept, &archivedAt, &s.StorageMode, &s.StorageTarget, &s.Open.To, &s.Open.Role, &s.Storage.DiskBytes}, more.dest()...)...); err != nil {
 			return nil, err
 		}
 		if used > 0 {
@@ -477,6 +525,7 @@ func queryAdminSpaces(ctx context.Context, q Q, where, orderBy string, args []an
 		}
 		s.Storage.Pinned, s.Storage.Exempt, s.OwnerExempt = pinned != 0, exempt != 0, ownerExempt != 0
 		s.Storage.AssetsRepo = hasAssets != 0
+		s.Assets, s.Until = more.facts()
 		s.Storage.Kept = kept != 0
 		if archivedAt > 0 {
 			s.Storage.ArchivedAt = fromMS(archivedAt)

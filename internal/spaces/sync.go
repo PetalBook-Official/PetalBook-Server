@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -252,7 +253,14 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	// Whether the space gets an attachment repository: the request if it said,
 	// else the settings' default for the tenant, inside what the settings leave
 	// the owner. One more settings lookup (a map read) per creation.
-	pol, err := m.assetsPolicyOf(ctx, tenantID)
+	// A space in the site's organization keeps the settings' choice: nothing made
+	// there takes its attachments out of the site's place.
+	var pol AssetsPolicy
+	if g.Mode == ModeSite {
+		pol, err = m.assetsPolicyOf(ctx, tenantID)
+	} else {
+		pol, err = m.assetsPolicyForNew(ctx, userID, tenantID, true)
+	}
 	if err != nil {
 		return Info{}, err
 	}
@@ -263,6 +271,13 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	switch a := g.Assets; {
 	case a == nil && g.Bucket:
 		// The caller has checked the bucket, and places the space in it.
+		if base, err := m.assetsPolicyOf(ctx, tenantID); err != nil {
+			return Info{}, err
+		} else if slices.Contains(base.Allowed, "bucket") {
+			if err := pol.check("bucket"); err != nil {
+				return Info{}, err
+			}
+		}
 	case a == nil:
 		if err := pol.check("space"); err != nil {
 			return Info{}, err

@@ -400,6 +400,12 @@ func markAccessLost(ctx context.Context, q Q, provider string, id int64, o Insta
 					AND (spaces.remote_lost_at = 0 OR r.last_sync > spaces.remote_lost_at))`, append(largs, id, provider)...); err != nil {
 				return nil, err
 			}
+			// The same for the attachments, by their repository.
+			if _, err := q.Exec(ctx, `UPDATE spaces SET assets_lost_at = ? WHERE id IN (?`+marks+`)
+				AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.role = 'assets' AND `+onInstallation+`
+					AND (spaces.assets_lost_at = 0 OR r.last_sync > spaces.assets_lost_at))`, append(largs, id, provider)...); err != nil {
+				return nil, err
+			}
 		}
 		rest = rest[n:]
 	}
@@ -486,6 +492,13 @@ func LoseUserRemotes(ctx context.Context, q Q, providerID, userID, require strin
 		if _, err := q.Exec(ctx, `UPDATE spaces SET remote_lost_at = ? WHERE id IN
 			(SELECT r.space_id FROM remotes r WHERE r.role = 'content' AND `+mine+`)
 			AND (remote_lost_at = 0 OR EXISTS (SELECT 1 FROM remotes c WHERE c.space_id = spaces.id AND c.role = 'content' AND c.last_sync > spaces.remote_lost_at))`,
+			append([]any{ms(now)}, args...)...); err != nil {
+			return nil, err
+		}
+		// The same for the attachments, by their repository.
+		if _, err := q.Exec(ctx, `UPDATE spaces SET assets_lost_at = ? WHERE id IN
+			(SELECT r.space_id FROM remotes r WHERE r.role = 'assets' AND `+mine+`)
+			AND (assets_lost_at = 0 OR EXISTS (SELECT 1 FROM remotes c WHERE c.space_id = spaces.id AND c.role = 'assets' AND c.last_sync > spaces.assets_lost_at))`,
 			append([]any{ms(now)}, args...)...); err != nil {
 			return nil, err
 		}

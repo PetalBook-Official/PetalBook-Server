@@ -13,6 +13,7 @@ import (
 
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -681,5 +682,30 @@ func TestARemovalThatWasCommittedIsAuditedAndToldEvenIfTheJobIsCancelledAfterIt(
 			t.Fatalf("notices: %v", n)
 		}
 		_ = id
+	})
+}
+
+// The daily pass waits while a space is past its last day for an attachment repository.
+func TestTheDailyPassWaitsWhileTheAttachmentsAreOverdue(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var ahead atomic.Int64
+		f := newAutoFx(t, st, func(o *Options) { o.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) } })
+		id, root := f.space("Docs")
+		f.turnOn(id, 30)
+		if _, _, err := f.m.Resize(ctx, store.AllTenants(), id); err != nil {
+			t.Fatal(err)
+		}
+		forceSetting(t, f.m, settings.StorageAssetsGraceDays, "0")
+		attachmentsAt(t, f.m, true, LevelAll)
+		ahead.Store(int64(time.Minute))
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Files != 0 || !has(root, "assets/a/old.png") {
+			t.Fatalf("while overdue: %+v %v", res, err)
+		}
+		attachmentsAt(t, f.m, true, LevelOff)
+		ahead.Store(int64(48 * time.Hour)) // the next day's run
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Files == 0 || has(root, "assets/a/old.png") {
+			t.Fatalf("afterwards: %+v %v", res, err)
+		}
 	})
 }

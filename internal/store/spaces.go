@@ -51,6 +51,13 @@ func InsertSpace(ctx context.Context, q Q, tenantID, id, name, personalOf, inbox
 	return usageOfNewSpace(ctx, q, tenantID)
 }
 
+// StampFirstAttachment records when a space that is asked went from no
+// attachments to some. A later time that is there already stays.
+func StampFirstAttachment(ctx context.Context, q Q, spaceID string, now time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE spaces SET assets_lost_at = ? WHERE id = ? AND assets_lost_at < ?`, ms(now), spaceID, ms(now))
+	return err
+}
+
 // AddMember makes a user a member of a space. The statement joins the two rows
 // on the same tenant, so a space and a user of different tenants are never
 // linked, whatever the caller checked: it writes nothing and returns

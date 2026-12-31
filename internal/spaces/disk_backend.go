@@ -210,6 +210,15 @@ func (b diskBackend) put(ctx context.Context, files []space.AssetFile) (err erro
 	if err := b.fresh(ctx); err != nil {
 		return err
 	}
+	first, err := b.m.admitAttachments(ctx, b.id)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err == nil {
+			b.m.gotAttachment(ctx, b.id, first)
+		}
+	}()
 	st, err := b.m.makeAttachStore(ctx)
 	if err != nil {
 		return err

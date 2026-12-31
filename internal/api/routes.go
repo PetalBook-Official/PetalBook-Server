@@ -401,6 +401,7 @@ var routeTable = []route{
 	// The server's own pressure (budget, used, band, the disk): site administrators only.
 	{"GET", "/api/admin/storage/pressure", needs(authz.SiteStorageManage).always(), true, false, false, (*server).adminStoragePressure},
 	{"GET", "/api/admin/storage", needs(authz.TenantStorageRead).always(), true, false, false, (*server).adminGetStorage},
+	{"PUT", "/api/admin/storage/rules", needs(authz.SiteStorageManage).always(), true, false, false, (*server).adminPutStorageRules},
 	{"GET", "/api/admin/storage/people", needs(authz.TenantStorageRead).always(), true, false, false, (*server).adminListPeople},
 	{"GET", "/api/admin/storage/people/{user}", needs(authz.TenantStorageRead).always(), true, false, false, (*server).adminGetPerson},
 	{"POST", "/api/admin/spaces/{space}/transfer", needs(authz.TenantSpacesTakeover).always(), true, false, false, (*server).adminTransferSpace},
@@ -664,7 +665,7 @@ var routeTable = []route{
 	{"POST", "/api/spaces/{space}/publishing/github-pages/publish", inSpace(perm.Manage).always(), true, false, false, (*server).postGithubPagesPublish},
 	{"PUT", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutAutoCleanup)},
 
-	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).byLink().always(), false, false, true, ofType(unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset))))},
+	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).byLink().always(), false, false, true, ofType(unlessCritical("upload_attachment", withinQuota(addsAttachments(shared((*localapi.Handlers).PutAsset)))))},
 	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).byLink().always(), false, false, false, (*server).getFile},
 	// Exports (Core's docs/api.md, "Exports and downloads"): whoever reads the space, unless exports.members says otherwise
 	// (the host decides). Not viewable: a view as a person never takes a file out.
@@ -681,7 +682,7 @@ var routeTable = []route{
 	{"GET", "/api/exports/{id}", signedIn.always(), true, false, false, (*server).getMyExport},
 	{"GET", "/api/exports/{id}/download", signedIn.always(), true, false, false, (*server).downloadMyExport},
 	{"DELETE", "/api/exports/{id}", signedIn.always(), true, false, false, (*server).deleteMyExport},
-	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, unlessCriticalZip(withinQuota(shared((*localapi.Handlers).ImportMarkdown)))},
+	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, unlessCriticalZip(withinQuota(importsAttachments(shared((*localapi.Handlers).ImportMarkdown))))},
 
 	{"GET", "/api/spaces/{space}/pages/{id}/history", inSpace(perm.Read).byLinkTo(perm.Write).always(), false, false, false, shared((*localapi.Handlers).GetHistory)},
 	{"GET", "/api/spaces/{space}/pages/{id}/versions/{commit}", inSpace(perm.Read).byLinkTo(perm.Write).always(), false, false, false, shared((*localapi.Handlers).GetVersion)},

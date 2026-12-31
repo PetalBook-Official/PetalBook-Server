@@ -45,7 +45,7 @@ var keptTables = []string{
 	// Work under way. A restored site does none of it by itself (store.Hold).
 	"jobs", "mail_outbox", "terms_notices",
 	// Counts that no other place has.
-	"usage", "tenant_usage_daily", "site_usage_daily", "site_client_daily", "site_version_daily", "publish_traffic",
+	"storage_deadlines", "usage", "tenant_usage_daily", "site_usage_daily", "site_client_daily", "site_version_daily", "publish_traffic",
 }
 
 // emptyTables are in a backup with no rows, for the reason given.

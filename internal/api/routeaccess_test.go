@@ -331,6 +331,7 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/admin/storage/bucket":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"PUT /api/admin/storage/bucket":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"DELETE /api/admin/storage/bucket":     {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/storage/rules":         {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/storage/bucket/check": {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	// Moving the attachments back into the space: as the move in is, for the space's members who manage it (the
 	// administrators take it over first); never a token's.

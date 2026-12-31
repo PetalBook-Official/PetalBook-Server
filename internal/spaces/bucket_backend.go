@@ -291,6 +291,10 @@ func (b bucketBackend) Put(ctx context.Context, files []space.AssetFile, author,
 	if len(rows) == 0 {
 		return nil
 	}
+	first, err := b.m.admitAttachments(ctx, b.id)
+	if err != nil {
+		return err
+	}
 	defer b.m.bk.work(rows)()
 	if err := store.WriteAttachments(ctx, b.m.opt.Store.Q(), b.id, store.AttachmentsBucket, rows, now); err != nil {
 		return putFailed(err)
@@ -308,6 +312,7 @@ func (b bucketBackend) Put(ctx context.Context, files []space.AssetFile, author,
 		return putFailed(err)
 	}
 	b.m.noteBucketState(true, nil)
+	b.m.gotAttachment(ctx, b.id, first)
 	return nil
 }
 

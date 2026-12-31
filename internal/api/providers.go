@@ -825,7 +825,7 @@ func (s *server) requirement() string {
 	if s.opt.Spaces == nil {
 		return ""
 	}
-	return s.opt.Spaces.Storage().Required()
+	return s.opt.Spaces.Storage().LostRequire()
 }
 
 // accessLost tells the spaces manager that these spaces lost the access their

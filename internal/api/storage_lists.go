@@ -125,9 +125,12 @@ func (s *server) adminListSpaces(c *call) {
 	} else if present {
 		f.IdleBefore = s.now().Add(-time.Duration(days) * 24 * time.Hour)
 	}
-	if f.Deadline != "" {
-		p := s.spaces.RemotePolicy()
-		f.Policy = &p
+	if f.Missing, ok = oneOf(c, "missing", []string{"notes", "assets", "any"}); !ok {
+		return
+	}
+	if f.Deadline != "" || f.Missing != "" {
+		p, a := s.spaces.RemotePolicy(), s.spaces.AttachmentsPolicy()
+		f.Policy, f.AssetsPolicy = &p, &a
 	}
 	sc, ok := s.adminScope(c)
 	if !ok {

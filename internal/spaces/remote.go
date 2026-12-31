@@ -1198,22 +1198,20 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	if err := m.refuseWhileMoving(id); err != nil {
 		return err // a connection was asked for while the lock was waited for
 	}
-	// Attachments in their own repository are read through the space's remote;
-	// without one the space could not serve them.
+	// An attachment repository that has the attachments stays connected.
 	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return errPlaceUnknown(err)
 	} else if err == nil && row.URL != "" {
-		if on, perr := m.onDisk(ctx, id); perr != nil {
-			return perr
-		} else if !on {
-			return assetsConflict("The space has an attachment repository; disconnect that first.")
-		}
-		// They were to move there and are all on the server's disk: it goes too.
 		if m.moveActive(ctx, row) {
 			return assetsConflict("The attachments are being moved.")
 		}
-		if err := m.dropAssets(ctx, id); err != nil {
-			return err
+		if on, perr := m.onDisk(ctx, id); perr != nil {
+			return perr
+		} else if on {
+			// They were to move there and are all on the server's disk: it goes too.
+			if err := m.dropAssets(ctx, id); err != nil {
+				return err
+			}
 		}
 	}
 	if sb, err := m.bucketActive(ctx, id); err != nil {

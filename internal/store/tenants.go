@@ -671,6 +671,7 @@ func deleteTenantRows(ctx context.Context, q Q, id string) error {
 		FeedbackDeleteTenantSQL,
 		ReportDeleteTenantSQL,
 		`DELETE FROM usage WHERE tenant_id = ?`,
+		`DELETE FROM storage_deadlines WHERE subject_kind = 'tenant' AND subject_id = ?`,
 	} {
 		if _, err := q.Exec(ctx, st, id); err != nil {
 			return err

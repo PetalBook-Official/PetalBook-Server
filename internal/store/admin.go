@@ -47,6 +47,9 @@ type AdminSpace struct {
 	CredType    string
 	Provider    string
 	OwnerExempt bool
+	// Assets and Until are what the requirement looks at besides (see PolicyFacts).
+	Assets AssetsFacts
+	Until  time.Time
 
 	// Location is where the space's bytes live (LocationServer and the others)
 	// and RemoteState the state of its remote ("" without one), as stored.
@@ -60,7 +63,8 @@ type AdminSpace struct {
 // PolicyFacts is what the requirement of a repository looks at in the row.
 func (r AdminSpace) PolicyFacts() PolicyFacts {
 	return PolicyFacts{Created: r.Created, RemoteLost: r.RemoteLostAt, TenantID: r.TenantID, Personal: r.Personal, Mode: r.StorageMode,
-		Exempt: r.Storage.Exempt, OwnerExempt: r.OwnerExempt, CredType: r.CredType, Provider: r.Provider}
+		Exempt: r.Storage.Exempt, OwnerExempt: r.OwnerExempt, CredType: r.CredType, Provider: r.Provider,
+		Assets: r.Assets, Until: r.Until}
 }
 
 // Counted reports whether the space counts toward quotas (see LocationCounts).
