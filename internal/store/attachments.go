@@ -1011,6 +1011,12 @@ func giveUpBucketObjects(ctx context.Context, q Q, spaceID string, now time.Time
 	return err
 }
 
+// notListedMissing holds for a row whose contents the list of missing attachments of its
+// space does not name. A copy of a file on that list is all there may be of it: it is
+// not deleted until the file leaves the list (put aside, back again, or the space
+// gone). A write that was never finished is no copy.
+const notListedMissing = `(state = 'writing' OR (space_id, blob_id) NOT IN (SELECT space_id, blob_id FROM missing_attachments))`
+
 // DueAttachment is a file the sweeper has to look at.
 type DueAttachment struct {
 	Object, SpaceID, State string
@@ -1020,7 +1026,7 @@ type DueAttachment struct {
 // DueAttachments returns up to limit files in place whose time has come, the longest
 // due first.
 func DueAttachments(ctx context.Context, q Q, place string, now time.Time, limit int) ([]DueAttachment, error) {
-	rows, err := q.Query(ctx, `SELECT object_id, space_id, state, tries FROM attachments WHERE state <> 'live' AND due <= ? AND place = `+placeWord(place)+` ORDER BY due LIMIT ?`, ms(now), limit)
+	rows, err := q.Query(ctx, `SELECT object_id, space_id, state, tries FROM attachments WHERE state <> 'live' AND due <= ? AND place = `+placeWord(place)+` AND `+notListedMissing+` ORDER BY due LIMIT ?`, ms(now), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1086,7 +1092,7 @@ func AttachmentDeleteFailed(ctx context.Context, q Q, object, reason string, nex
 // yet.
 func AttachmentDeletesOwed(ctx context.Context, q Q, place string) (int, error) {
 	var n int
-	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE state <> 'live' AND state = 'deleting' AND place = `+placeWord(place)).Scan(&n)
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE state <> 'live' AND state = 'deleting' AND place = `+placeWord(place)+` AND `+notListedMissing).Scan(&n)
 	return n, err
 }
 
@@ -1094,7 +1100,7 @@ func AttachmentDeletesOwed(ctx context.Context, q Q, place string) (int, error) 
 // nothing).
 func NextAttachmentDue(ctx context.Context, q Q, place string) (time.Time, bool, error) {
 	var at int64
-	err := q.QueryRow(ctx, `SELECT due FROM attachments WHERE state <> 'live' AND place = `+placeWord(place)+` ORDER BY due LIMIT 1`).Scan(&at)
+	err := q.QueryRow(ctx, `SELECT due FROM attachments WHERE state <> 'live' AND place = `+placeWord(place)+` AND `+notListedMissing+` ORDER BY due LIMIT 1`).Scan(&at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, false, nil
 	}

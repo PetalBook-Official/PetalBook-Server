@@ -339,10 +339,10 @@ func (c *Cache) HeldBytes() int64 {
 	return n
 }
 
-// dropHeld removes the temporary files of a space. Callers hold c.mu.
-func (c *Cache) dropHeld(space string) {
+// dropHeld removes the temporary files of a space, but those needed. Callers hold c.mu.
+func (c *Cache) dropHeld(space string, needed map[string]bool) {
 	for p := range c.held {
-		if filepath.Dir(p) == filepath.Join(c.dir, heldDir, space) {
+		if filepath.Dir(p) == filepath.Join(c.dir, heldDir, space) && !needed[filepath.Base(p)] {
 			os.Remove(p)
 			delete(c.held, p)
 		}
@@ -444,9 +444,10 @@ const sweepEvery = time.Hour
 // minute. The files are looked at without the lock, which every read needs.
 func (c *Cache) Sweep() {
 	rule, budget, now := c.rule(), c.Budget(), c.now()
+	needed := c.needed()
 	c.mu.Lock()
 	for p, h := range c.held {
-		if now.Sub(h.last) >= HeldFor && !c.isKept(spaceOf(p)) {
+		if now.Sub(h.last) >= HeldFor && !c.isKept(spaceOf(p)) && !needed[spaceOf(p)][filepath.Base(p)] {
 			os.Remove(p)
 			delete(c.held, p)
 		}
@@ -464,6 +465,9 @@ func (c *Cache) Sweep() {
 	c.mu.Unlock()
 	if due {
 		over := func(e entry) bool {
+			if needed[e.space][e.id] {
+				return false
+			}
 			return rule.Days > 0 && now.Sub(e.mtime) >= time.Duration(rule.Days)*24*time.Hour || !c.Keeps(e.space, e.size)
 		}
 		for _, e := range c.entriesOf(spaces) {

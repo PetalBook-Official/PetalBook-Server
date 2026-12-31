@@ -77,8 +77,9 @@ func MoveFailure(err error) *ConnectError {
 		}
 		return of(code, own.message)
 	}
-	var away *copyAway
-	var many manyAway
+	var away *placeAway
+	var unread *copyUnread
+	var many manyUnread
 	switch {
 	case errors.As(err, &many):
 		var named []string
@@ -86,8 +87,10 @@ func MoveFailure(err error) *ConnectError {
 			named = append(named, a.rel)
 		}
 		return of(codeInternalFailure, fmt.Sprintf("The server's copies of %d attachments cannot be read, among them %s.", len(many), strings.Join(named, ", ")))
+	case errors.As(err, &unread):
+		return of(codeInternalFailure, fmt.Sprintf("The server's copy of the attachment %s cannot be read.", unread.rel))
 	case errors.As(err, &away):
-		return of(codeInternalFailure, fmt.Sprintf("The server's copy of the attachment %s cannot be read.", away.rel))
+		return of(codeInternalFailure, "The server cannot reach "+away.place+", where copies of the attachments are.")
 	case errors.As(err, &done):
 		return done
 	case errors.As(err, &hie):

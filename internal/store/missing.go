@@ -247,3 +247,24 @@ type AttachmentCopy struct {
 	Attachment
 	Place string
 }
+
+// MissingContents are the contents the lists of missing attachments name, by space.
+func MissingContents(ctx context.Context, q Q) (map[string]map[string]bool, error) {
+	rows, err := q.Query(ctx, `SELECT space_id, blob_id FROM missing_attachments WHERE blob_id <> ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]map[string]bool{}
+	for rows.Next() {
+		var space, blob string
+		if err := rows.Scan(&space, &blob); err != nil {
+			return nil, err
+		}
+		if out[space] == nil {
+			out[space] = map[string]bool{}
+		}
+		out[space][blob] = true
+	}
+	return out, rows.Err()
+}

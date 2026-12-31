@@ -94,6 +94,7 @@ func (m *Manager) AssetCache() *assetcache.Cache {
 			Budget: m.attachmentCap,
 			Rule:   m.attachmentRule,
 			Room:   m.attachmentRoom,
+			Needed: m.neededCopies,
 			Pinned: func(id string) bool {
 				m.as.mu.Lock()
 				defer m.as.mu.Unlock()
@@ -1352,7 +1353,7 @@ func (m *Manager) refuseReplaced(ctx context.Context, h *Handle, lost []store.Mi
 		return nil
 	}
 	e, err := m.lostOf(ctx, h, l)
-	var away *copyAway
+	var away *placeAway
 	switch {
 	case errors.As(err, &away):
 		return &AssetsUnreachableError{-1, -1}

@@ -267,8 +267,9 @@ func (c *copies) history() *gitstore.Repo {
 }
 
 // has reports whether a place the server may have the file at rel in, with the content
-// id, says it has it. Nothing of the contents is read: a move reads them, and waits
-// for one it cannot read. An error is a place that cannot be asked, where one may be.
+// id, says it has it. Nothing of the contents is read: a move reads them, and one that
+// is there and cannot be read counts as had. An error is a placeAway: no place said it
+// has the file, and one that may have it cannot be asked.
 func (c *copies) has(ctx context.Context, rel, blob string) (bool, error) {
 	if blob == "" {
 		return false, nil
@@ -276,17 +277,20 @@ func (c *copies) has(ctx context.Context, rel, blob string) (bool, error) {
 	if cache := c.m.AssetCache(); cache != nil && cache.Has(c.id, blob) {
 		return true, nil
 	}
-	if fi, err := os.Lstat(c.m.ownPath(c.id, rel)); err == nil && fi.Mode().IsRegular() {
+	var away *placeAway
+	switch fi, err := os.Lstat(c.m.ownPath(c.id, rel)); {
+	case err == nil && fi.Mode().IsRegular():
 		return true, nil
+	case err != nil && !notThere(err):
+		away = &placeAway{onOwnDisk, err}
 	}
-	var away error
 	for _, r := range c.rows[blob] {
 		ok, err := c.m.keptThere(ctx, r.Place, r.Attachment)
 		if ok {
 			return true, nil
 		}
 		if err != nil {
-			away = err
+			away = &placeAway{placeOf(r.Place), err}
 		}
 	}
 	var missing []string
@@ -298,27 +302,29 @@ func (c *copies) has(ctx context.Context, rel, blob string) (bool, error) {
 	}
 	switch {
 	case err != nil:
-		away = err
+		away = &placeAway{onOwnDisk, err}
 	case len(missing) == 0:
 		return true, nil
 	}
 	if away != nil {
-		return false, &copyAway{rel, away}
+		return false, away
 	}
 	return false, nil
 }
 
-// keptThere reports whether the place of an attachment's row has a file of its size.
+// keptThere reports whether the place of an attachment's row has a file of its size,
+// or has one that cannot be read. An error is a place that cannot be asked.
 func (m *Manager) keptThere(ctx context.Context, place string, a store.Attachment) (bool, error) {
-	var err error
 	if place != store.AttachmentsBucket {
-		var f *os.File
-		if f, err = m.openKept(ctx, a); err == nil {
+		f, err := m.openKept(ctx, a)
+		switch {
+		case err == nil:
 			f.Close()
 			return true, nil
-		}
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrAttachmentLost) {
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, ErrAttachmentLost):
 			return false, nil
+		case m.oneDiskFile(a, err):
+			return true, nil
 		}
 		return false, err
 	}
@@ -326,41 +332,27 @@ func (m *Manager) keptThere(ctx context.Context, place string, a store.Attachmen
 	if err != nil {
 		return false, err
 	}
-	n, err := client.Head(ctx, client.Key(a.SpaceID, a.Object))
+	key := client.Key(a.SpaceID, a.Object)
+	n, err := client.Head(ctx, key)
 	switch {
+	case err == nil:
+		return n == a.Bytes, nil
 	case assetbucket.KindOf(err) == assetbucket.KindNotFound:
-		return false, nil
-	case err != nil:
+		// The answer to a HEAD has no body: a bucket that is not there looks the
+		// same, so a GET says which it is.
+		body, err := client.Get(ctx, key, a.Bytes)
+		if err == nil {
+			body.Close()
+			return true, nil
+		}
+		if k := assetbucket.KindOf(err); k == assetbucket.KindNotFound || k == assetbucket.KindChecksum {
+			return false, nil
+		}
 		return false, err
+	case assetbucket.KindOf(err) == assetbucket.KindRefused && client.Check(ctx) == nil:
+		return true, nil
 	}
-	return n == a.Bytes, nil
-}
-
-// copyAway is a place a copy may be in that cannot be read now: the disk, the bucket,
-// or the room to put it. A move waits for it. rel is the file it was wanted for.
-type copyAway struct {
-	rel string
-	err error
-}
-
-func (e *copyAway) Error() string {
-	return "a copy of an attachment cannot be read now: " + e.err.Error()
-}
-func (e *copyAway) Unwrap() error { return e.err }
-
-// manyAway is every copy a pass over the files could not read. It is a copyAway to
-// what asks for one: the first of them.
-type manyAway []*copyAway
-
-func (e manyAway) Error() string { return e[0].Error() }
-func (e manyAway) Unwrap() error { return e[0] }
-
-// unreadableCopies is the error of a pass that could not read those.
-func unreadableCopies(away []*copyAway) error {
-	if len(away) == 1 {
-		return away[0]
-	}
-	return manyAway(away)
+	return false, err
 }
 
 // writeErr remembers whether writing failed, and not reading.
@@ -378,61 +370,141 @@ func (w *writeErr) Write(p []byte) (int, error) {
 }
 
 // write puts a copy of the file into path; dir is scratch for what has to be fetched
-// from the bucket. false without an error: the server has none. Only "not there" makes
-// a place have none; any other failure is an error.
+// from the bucket. false without an error: the server has none. The error is a
+// placeAway where no copy was read and a place cannot be asked or the copy cannot be
+// written, and else a copyUnread where a place has one that cannot be read.
 func (c *copies) write(ctx context.Context, rel, blob, path, dir string) (bool, error) {
 	if blob == "" {
 		return false, nil
 	}
-	var away error
-	from := func(open func() (io.ReadCloser, error)) bool {
-		r, err := open()
-		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrAttachmentLost) {
-				away = err
-			}
-			return false
+	var away *placeAway
+	var unread error
+	// put writes what r reads and reports whether that is the file.
+	put := func(r io.Reader, place string, oneFile func(error) bool) bool {
+		var read error
+		err := c.m.assetsHook("write-copy")
+		if err == nil {
+			err = writeTo(path, func(w io.Writer) error {
+				out := &writeErr{w: w}
+				_, err := io.Copy(out, r)
+				if out.err == nil {
+					read = err
+				}
+				return err
+			})
 		}
-		defer r.Close()
-		if err := writeTo(path, func(w io.Writer) error { _, err := io.Copy(w, r); return err }); err != nil {
-			away = err
-			return false
+		switch {
+		case err == nil && isBlob(path, blob):
+			return true
+		case err == nil:
+			unread = errBlobMismatch
+		case read == nil:
+			away = &placeAway{onOwnDisk, err}
+		case oneFile(read):
+			unread = err
+		default:
+			away = &placeAway{place, err}
 		}
-		return isBlob(path, blob)
+		return false
 	}
-	if cache := c.m.AssetCache(); cache != nil && from(func() (io.ReadCloser, error) {
+	// file takes the file at p, which a folder of the server's disk holds.
+	file := func(f *os.File, p string, err error) bool {
+		switch {
+		case err == nil:
+			defer f.Close()
+			return put(f, onOwnDisk, fileFault)
+		case notThere(err):
+		case fileFault(err) && folderReads(filepath.Dir(p)):
+			unread = err
+		default:
+			away = &placeAway{onOwnDisk, err}
+		}
+		return false
+	}
+	if cache := c.m.AssetCache(); cache != nil {
 		f, _, err := cache.Open(c.id, blob)
-		return f, err
-	}) {
-		return true, nil
-	}
-	if from(func() (io.ReadCloser, error) { return os.Open(c.m.ownPath(c.id, rel)) }) {
-		return true, nil
-	}
-	for _, r := range c.rows[blob] {
-		if from(func() (io.ReadCloser, error) {
-			p, err := c.m.keptPath(ctx, r.Place, r.Attachment, dir)
-			if err != nil {
-				return nil, err
-			}
-			return os.Open(p)
-		}) {
+		var pe *fs.PathError
+		p := ""
+		if errors.As(err, &pe) {
+			p = pe.Path
+		}
+		if file(f, p, err) {
 			return true, nil
 		}
 	}
+	own := c.m.ownPath(c.id, rel)
+	f, err := os.Open(own)
+	if file(f, own, err) {
+		return true, nil
+	}
+	for _, r := range c.rows[blob] {
+		if r.Place != store.AttachmentsBucket {
+			f, err := c.m.openKept(ctx, r.Attachment)
+			switch {
+			case err == nil:
+				ok := put(f, onAttachmentDisk, fileFault)
+				f.Close()
+				if ok {
+					return true, nil
+				}
+			case errors.Is(err, fs.ErrNotExist):
+			case errors.Is(err, ErrAttachmentLost), c.m.oneDiskFile(r.Attachment, err):
+				unread = err
+			default:
+				away = &placeAway{onAttachmentDisk, err}
+			}
+			continue
+		}
+		p, err := c.m.keptPath(ctx, r.Place, r.Attachment, dir)
+		var be *assetbucket.Error
+		switch {
+		case err == nil:
+			f, err := os.Open(p)
+			if file(f, p, err) {
+				return true, nil
+			}
+		case errors.Is(err, errBlobMismatch):
+			unread = err
+		case noRoom(err) && !errors.As(err, &be):
+			away = &placeAway{onOwnDisk, err}
+		case errors.As(err, &be) && be.Kind == assetbucket.KindNotFound:
+		case errors.As(err, &be) && be.Kind == assetbucket.KindChecksum:
+			unread = err
+		case errors.As(err, &be) && be.Kind == assetbucket.KindRefused && c.m.bucketAnswers(ctx):
+			unread = err
+		default:
+			var pe *fs.PathError
+			if errors.As(err, &pe) {
+				away = &placeAway{onOwnDisk, err}
+			} else {
+				away = &placeAway{inBucket, err}
+			}
+		}
+	}
 	var out *writeErr
-	err := writeTo(path, func(w io.Writer) error {
+	err = writeTo(path, func(w io.Writer) error {
 		out = &writeErr{w: w}
 		return c.history().CatBlob(ctx, blob, out)
 	})
 	switch {
 	case err == nil && isBlob(path, blob):
 		return true, nil
+	case err == nil:
+		unread = errBlobMismatch
 	case out == nil || out.err != nil || ctx.Err() != nil:
-		away = errors.Join(err, ctx.Err())
+		away = &placeAway{onOwnDisk, errors.Join(err, ctx.Err())}
+	default:
+		// git failed: only "there is no such object" says the history has none.
+		missing, lerr := c.history().MissingBlobs(ctx, []string{blob})
+		if lerr != nil || len(missing) == 0 {
+			away = &placeAway{onOwnDisk, errors.Join(err, lerr)}
+		}
 	}
-	if away != nil {
-		return false, &copyAway{rel, away}
+	switch {
+	case away != nil:
+		return false, away
+	case unread != nil:
+		return false, &copyUnread{rel, unread}
 	}
 	return false, nil
 }
@@ -542,10 +614,11 @@ func (m *Manager) refuseAcross(ctx context.Context, h *Handle, l *oldLook, start
 		return nil
 	}
 	e, err := m.lostOf(ctx, h, l)
-	var away *copyAway
+	var away *placeAway
 	switch {
 	case errors.As(err, &away) && startAgain:
-		return oldAway(err) // a copy that cannot be read now is not left out
+		// A place that cannot be asked may have what would be left out.
+		return &space.UnavailableError{Msg: "The server cannot reach " + away.place + " now; nothing was changed. Try again.", Err: err}
 	case errors.As(err, &away):
 		return &AssetsUnreachableError{-1, -1}
 	case err != nil:
@@ -779,11 +852,11 @@ type across struct {
 	// that still cannot be read is taken for lacking.
 	unreadable map[string]bool
 	sp         *space.Space
-	// lost are the files lacking that the server has no copy of; away those whose
+	// lost are the files lacking that the server has no copy of; unread those whose
 	// copy this pass could not read.
-	lost map[string]store.MissingAttachment
-	away []*copyAway
-	prog *moveProgress
+	lost   map[string]store.MissingAttachment
+	unread []*copyUnread
+	prog   *moveProgress
 }
 
 func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *moveProgress) (err error) {
@@ -1176,7 +1249,7 @@ func (a *across) copy(ctx context.Context) (int, error) {
 	}
 	slices.Sort(todo)
 	found := len(todo)
-	a.away = nil
+	a.unread = nil
 	for len(todo) > 0 {
 		n, err := a.send(ctx, todo, want)
 		if err != nil {
@@ -1188,8 +1261,8 @@ func (a *across) copy(ctx context.Context) (int, error) {
 		}
 	}
 	// Every file has been tried: those that cannot be read are all named at once.
-	if len(a.away) > 0 {
-		return 0, unreadableCopies(a.away)
+	if len(a.unread) > 0 {
+		return 0, unreadableCopies(a.unread)
 	}
 	return found, nil
 }
@@ -1265,12 +1338,19 @@ func (a *across) send(ctx context.Context, todo []string, want map[string]string
 				}
 			case readable:
 				fetch = append(fetch, rel)
-			case err != nil && !a.unreadable[rel]:
-				var away *copyAway
-				if !errors.As(err, &away) {
+			case err != nil:
+				// A place that is away ends the pass at once. One file that cannot
+				// be read is noted, and taken as lost where an earlier move gave up
+				// on it.
+				var unread *copyUnread
+				if !errors.As(err, &unread) {
 					return 0, err
 				}
-				a.away = append(a.away, away)
+				if !a.unreadable[rel] {
+					a.unread = append(a.unread, unread)
+					break
+				}
+				fallthrough
 			default:
 				lost := store.MissingAttachment{Path: rel, Bytes: -1, BlobID: want[rel]}
 				if n := a.held[rel].Bytes; n >= 0 {
@@ -1530,11 +1610,16 @@ func (m *Manager) DismissMissing(ctx context.Context, h *Handle, paths []string,
 	for _, f := range rows {
 		// A place that cannot be asked may have it.
 		ok, err := c.has(ctx, f.Path, f.BlobID)
-		var away *copyAway
-		if err != nil && !errors.As(err, &away) {
+		var away *placeAway
+		if errors.As(err, &away) {
+			// Nothing is dropped from the list on the word of a place that was not
+			// asked.
+			return 0, 0, 0, &space.UnavailableError{Msg: "The server cannot reach " + away.place + " now; nothing was changed. Try again.", Err: err}
+		}
+		if err != nil {
 			return 0, 0, 0, err
 		}
-		if ok || err != nil {
+		if ok {
 			kept++
 			continue
 		}

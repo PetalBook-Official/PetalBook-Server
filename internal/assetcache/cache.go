@@ -102,6 +102,9 @@ type Options struct {
 	// Verify says whether the file at p has the content id id and size bytes;
 	// nil reads it and hashes it as Git does. It is a hook for tests.
 	Verify func(p, id string, size int64) bool
+	// Needed are files that may be the only copy there is, by space and id: they are
+	// not removed. It is asked only when something is about to be removed.
+	Needed func() map[string]map[string]bool
 }
 
 // Open prepares the directory and counts what is in it by size (once: the
@@ -385,17 +388,36 @@ func (c *Cache) Budget() int64 {
 	return c.budget()
 }
 
-// DropSpace removes every file of a space (it was evicted, or deleted).
+// needed asks which files are not to be removed. Callers do not hold c.mu.
+func (c *Cache) needed() map[string]map[string]bool {
+	if c.o.Needed == nil {
+		return nil
+	}
+	return c.o.Needed()
+}
+
+// DropSpace removes every file of a space (it was evicted, or deleted), but those that
+// are needed.
 func (c *Cache) DropSpace(space string) error {
 	if !okSpace(space) {
 		return nil
 	}
+	needed := c.needed()[space]
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if len(needed) > 0 {
+		c.dropHeld(space, needed)
+		for _, e := range c.entriesOf([]string{space}) {
+			if !needed[e.id] {
+				c.remove(e)
+			}
+		}
+		return nil
+	}
 	if err := os.RemoveAll(filepath.Join(c.dir, space)); err != nil {
 		return err
 	}
-	c.dropHeld(space)
+	c.dropHeld(space, nil)
 	c.total -= c.space[space]
 	delete(c.space, space)
 	for p := range c.fresh {
@@ -428,16 +450,21 @@ func (c *Cache) Trim() {
 		return
 	}
 	c.mu.Lock()
-	if c.counted() <= limit {
-		c.mu.Unlock()
+	over := c.counted() > limit
+	c.mu.Unlock()
+	if !over {
 		return
 	}
+	needed := c.needed()
+	c.mu.Lock()
 	defer c.mu.Unlock()
 	target := int64(float64(limit) * trimTo)
 	for _, e := range c.entries() {
 		if c.counted() <= target {
 			break
 		}
-		c.remove(e)
+		if !needed[e.space][e.id] {
+			c.remove(e)
+		}
 	}
 }

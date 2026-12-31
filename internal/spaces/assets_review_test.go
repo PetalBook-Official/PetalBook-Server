@@ -240,7 +240,7 @@ func TestACopyThatCannotBeReadIsNotALostOne(t *testing.T) {
 			t.Fatal("the space changed its repository")
 		}
 		chmod(0o600)
-		if said := MoveFailure(&copyAway{rels[0], errors.New("cause")}).Message; !strings.Contains(said, rels[0]) {
+		if said := MoveFailure(&copyUnread{rels[0], errors.New("cause")}).Message; !strings.Contains(said, rels[0]) {
 			t.Fatal(said)
 		}
 	})
