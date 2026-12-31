@@ -52,14 +52,14 @@ func DueSpaces(ctx context.Context, q Q, notes, assets RemotePolicy, after strin
 }
 
 // ownedBy keeps the spaces s whose days a person or an organization answers for:
-// a person's own spaces and those of the default organization they own, or an
-// organization's shared spaces.
+// a person's own spaces and those of the default organization they own, by
+// membership or through a group, or an organization's shared spaces.
 func ownedBy(kind, id string) (string, []any) {
 	if kind == SubjectTenant {
 		return `s.personal_of IS NULL AND s.tenant_id = ?`, []any{id}
 	}
 	return `(s.personal_of IS NOT NULL OR s.tenant_id = '` + DefaultTenantID + `')
-		AND EXISTS (SELECT 1 FROM space_members om WHERE om.space_id = s.id AND om.user_id = ? AND om.role = 'owner')`, []any{id}
+		AND s.id IN (SELECT o.space_id FROM (` + ownerPairsSQL + `) o WHERE o.user_id = ?)`, []any{id}
 }
 
 // DueSpacesOf returns the spaces with a last day of a person (SubjectUser) or an
@@ -180,4 +180,42 @@ func PutTold(ctx context.Context, q Q, t Told) error {
 		ON CONFLICT (user_id, space_id, about) DO UPDATE SET day = excluded.day, stage = excluded.stage`,
 		t.UserID, t.SpaceID, t.About, ms(t.Day), t.Stage)
 	return err
+}
+
+// ActiveOwnersOf is ActiveOwners of many spaces at once, by space id: the owners
+// who are enabled and stand in the space's organization.
+func ActiveOwnersOf(ctx context.Context, q Q, spaces []string) (map[string][]string, error) {
+	out := map[string][]string{}
+	for part := range slices.Chunk(spaces, 200) {
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")
+		args := make([]any, 0, 2*len(part))
+		for range 2 {
+			for _, id := range part {
+				args = append(args, id)
+			}
+		}
+		rows, err := q.Query(ctx, `SELECT x.space_id, u.id FROM (
+				SELECT space_id, user_id FROM space_members WHERE role = 'owner' AND space_id IN (`+marks+`)
+				UNION SELECT sg.space_id, gm.user_id FROM space_groups sg JOIN group_members gm ON gm.group_id = sg.group_id
+					WHERE sg.role = 'owner' AND sg.space_id IN (`+marks+`)
+			) x JOIN users u ON u.id = x.user_id
+			WHERE u.disabled = 0 AND `+standingSQL("x.space_id")+` ORDER BY x.space_id, u.id`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var space, user string
+			if err := rows.Scan(&space, &user); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[space] = append(out[space], user)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

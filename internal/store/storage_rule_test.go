@@ -131,8 +131,8 @@ func TestWhoIsAskedForARepositoryAndByWhen(t *testing.T) {
 					if _, err := st.SettleDeadlines(ctx, pol); err != nil {
 						t.Fatal(err)
 					}
-					if sum, err := store.GetStorageSummary(ctx, q, store.InTenant(store.DefaultTenantID)); err != nil || int(sum.InGrace) != wantGrace || int(sum.Overdue) != wantOverdue {
-						t.Fatalf("at %v: settled %d and %d, want %d and %d (%v)", now, sum.InGrace, sum.Overdue, wantGrace, wantOverdue, err)
+					if sum, err := store.GetStorageSummary(ctx, q, store.InTenant(store.DefaultTenantID), pol); err != nil || int(sum.InGrace) != wantGrace || int(sum.Overdue) != wantOverdue {
+						t.Fatalf("at %v: the summary has %d and %d, want %d and %d (%v)", now, sum.InGrace, sum.Overdue, wantGrace, wantOverdue, err)
 					}
 					for which, want := range map[string]int{"grace": wantGrace, "overdue": wantOverdue} {
 						for name, sc := range map[string]store.Scope{"all": store.AllTenants(), "tenant": store.InTenant(store.DefaultTenantID)} {

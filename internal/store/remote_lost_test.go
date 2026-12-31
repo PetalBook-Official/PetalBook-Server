@@ -66,8 +66,8 @@ func TestASpaceThatLosesItsGitHubRemoteGetsItsGraceAgain(t *testing.T) {
 					if _, err := st.SettleDeadlines(ctx, policy(now)); err != nil {
 						t.Fatal(err)
 					}
-					if sum, err := store.GetStorageSummary(ctx, q, store.InTenant(tenant)); err != nil || int(sum.InGrace) != wantGrace || int(sum.Overdue) != wantOverdue {
-						t.Fatalf("at %v: settled %d in grace, %d overdue, want %d and %d (%v)", now, sum.InGrace, sum.Overdue, wantGrace, wantOverdue, err)
+					if sum, err := store.GetStorageSummary(ctx, q, store.InTenant(tenant), policy(now)); err != nil || int(sum.InGrace) != wantGrace || int(sum.Overdue) != wantOverdue {
+						t.Fatalf("at %v: the summary has %d in grace, %d overdue, want %d and %d (%v)", now, sum.InGrace, sum.Overdue, wantGrace, wantOverdue, err)
 					}
 					for _, c := range []struct {
 						which string

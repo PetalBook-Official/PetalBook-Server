@@ -698,7 +698,6 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 	changed := map[string]any{}
 	// old holds what each changed field was, for the audit row (never a password).
 	old := map[string]any{}
-	exemptChanged := false
 	proved := false // the address counts as the person's now
 	err := s.st.Tx(ctx, func(q store.Q) error {
 		// A person of another tenant is no person at all.
@@ -926,7 +925,6 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 			}
 			old["remoteExempt"], changed["remoteExempt"] = u.RemoteExempt, *patch.RemoteExempt
 			u.RemoteExempt = *patch.RemoteExempt
-			exemptChanged = true
 		}
 		u.Role, u.Disabled = role, disabled
 		out = u
@@ -962,9 +960,6 @@ func (s *Service) UpdateUser(ctx context.Context, actor store.User, access authz
 	if _, ok := changed["role"]; ok {
 		// What the person holds in their spaces follows their role (a viewer's ceiling).
 		s.cfg.Spaces.MembershipChanged(out.ID)
-	}
-	if exemptChanged {
-		s.cfg.Spaces.PolicyChanged()
 	}
 	return out, nil
 }

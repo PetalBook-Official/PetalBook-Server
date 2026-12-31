@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -396,8 +397,12 @@ func (p RemotePolicy) dayOf(f PolicyFacts, lost time.Time) (last time.Time, ok b
 const (
 	ownModeSQL = `s.storage_mode IN ('` + ModeOwn + `', '` + ModeTenant + `')`
 	lostSQL    = `(CASE WHEN ` + ownModeSQL + ` THEN s.remote_lost_at ELSE 0 END)`
+	// ownerExemptSQL: one of the owners of the space s is exempt, by membership or
+	// through a group that owns it.
+	ownerExemptSQL = `(EXISTS (SELECT 1 FROM space_members om JOIN users ou ON ou.id = om.user_id WHERE om.space_id = s.id AND om.role = 'owner' AND ou.remote_exempt <> 0)
+		OR EXISTS (SELECT 1 FROM space_groups sg JOIN group_members gm ON gm.group_id = sg.group_id JOIN users ou ON ou.id = gm.user_id WHERE sg.space_id = s.id AND sg.role = 'owner' AND ou.remote_exempt <> 0))`
 	// exemptSQL: the space is left out, by itself or for one of its owners.
-	exemptSQL = `(s.exempt <> 0 OR EXISTS (SELECT 1 FROM space_members om JOIN users ou ON ou.id = om.user_id WHERE om.space_id = s.id AND om.role = 'owner' AND ou.remote_exempt <> 0))`
+	exemptSQL = `(s.exempt <> 0 OR ` + ownerExemptSQL + `)`
 
 	// assetsRowSQL picks the attachment repository a space s uses, as the row r.
 	assetsRowSQL  = `r.space_id = s.id AND r.role = 'assets' AND r.url <> '' AND r.used <> 3` // AssetsBack
@@ -408,10 +413,17 @@ const (
 	// hasAssetsSQL: the space s has attachments, as far as its rows know.
 	hasAssetsSQL = `(s.asset_size > 0 OR s.disk_bytes > 0 OR s.attachments_used IN (1, 2)
 		OR EXISTS (SELECT 1 FROM remotes r WHERE ` + assetsRowSQL + ` AND r.used IN (1, 2)))`
+	// ownersOfSQL is who owns a space s: by membership, or through a group that owns it.
+	ownersOfSQL = `SELECT om.user_id FROM space_members om WHERE om.space_id = s.id AND om.role = 'owner'
+		UNION ALL SELECT gm.user_id FROM space_groups sg JOIN group_members gm ON gm.group_id = sg.group_id WHERE sg.space_id = s.id AND sg.role = 'owner'`
+	// ownerPairsSQL is ownersOfSQL of every space, as (space_id, user_id), each once.
+	ownerPairsSQL = `SELECT space_id, user_id FROM space_members WHERE role = 'owner'
+		UNION SELECT sg.space_id, gm.user_id FROM space_groups sg JOIN group_members gm ON gm.group_id = sg.group_id WHERE sg.role = 'owner'`
+
 	// untilSQL is the prolonged day of a space s (0: none): the latest of its owners'
 	// for a personal space and one of the default organization, else its organization's.
 	untilSQL = `(CASE WHEN s.personal_of IS NOT NULL OR s.tenant_id = '` + DefaultTenantID + `'
-		THEN COALESCE((SELECT MAX(sd.until) FROM space_members um JOIN storage_deadlines sd ON sd.subject_kind = 'user' AND sd.subject_id = um.user_id WHERE um.space_id = s.id AND um.role = 'owner'), 0)
+		THEN COALESCE((SELECT MAX(sd.until) FROM storage_deadlines sd WHERE sd.subject_kind = 'user' AND sd.subject_id IN (` + ownersOfSQL + `)), 0)
 		ELSE COALESCE((SELECT sd.until FROM storage_deadlines sd WHERE sd.subject_kind = 'tenant' AND sd.subject_id = s.tenant_id), 0) END)`
 )
 
@@ -597,7 +609,7 @@ func PreviewPolicy(ctx context.Context, q Q, now, next RemotePolicy, asks bool, 
 	if latest != 0 {
 		v.Last = fromMS(latest)
 	}
-	err = q.QueryRow(ctx, `SELECT COUNT(DISTINCT m.user_id) FROM `+rows+` x JOIN space_members m ON m.space_id = x.id AND m.role = 'owner'
+	err = q.QueryRow(ctx, `SELECT COUNT(DISTINCT m.user_id) FROM `+rows+` x JOIN (`+ownerPairsSQL+`) m ON m.space_id = x.id
 		WHERE `+due+` AND x.peoples <> 0`, args...).Scan(&v.People)
 	return v, err
 }
@@ -676,27 +688,67 @@ type AssetsFacts struct {
 	Lost     time.Time // when the access to that repository was lost; zero if not
 }
 
+// policyFactsSQL is the columns of the PolicyFacts of spaces s.
+var policyFactsSQL = `SELECT s.id, s.created, s.remote_lost_at, s.personal_of, s.exempt, s.tenant_id, s.storage_mode,
+	(CASE WHEN ` + ownerExemptSQL + ` THEN 1 ELSE 0 END),
+	COALESCE((SELECT r.cred_type FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND ` + usableRemote + `), ''),
+	COALESCE((SELECT r.provider FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND ` + usableRemote + `), ''),
+	` + factsSQL
+
 // GetPolicyFacts reads them: one query on the space's primary key.
 func GetPolicyFacts(ctx context.Context, q Q, id string) (PolicyFacts, error) {
-	var f PolicyFacts
+	_, f, err := scanPolicyFacts(q.QueryRow(ctx, policyFactsSQL+` FROM spaces s WHERE s.id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return f, ErrNotFound
+	}
+	return f, err
+}
+
+// PolicyFactsOf is GetPolicyFacts of many spaces at once, by space id; one that
+// is not there is not in the answer.
+func PolicyFactsOf(ctx context.Context, q Q, ids []string) (map[string]PolicyFacts, error) {
+	out := make(map[string]PolicyFacts, len(ids))
+	for part := range slices.Chunk(ids, 500) {
+		args := make([]any, len(part))
+		for i, id := range part {
+			args[i] = id
+		}
+		rows, err := q.Query(ctx, policyFactsSQL+` FROM spaces s WHERE s.id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			id, f, err := scanPolicyFacts(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = f
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// scanPolicyFacts reads a row of policyFactsSQL.
+func scanPolicyFacts(row interface{ Scan(...any) error }) (id string, f PolicyFacts, err error) {
 	var created, exempt, ownerExempt, lost int64
 	var personal sql.NullString
 	var more factsRow
-	err := q.QueryRow(ctx, `SELECT s.created, s.remote_lost_at, s.personal_of, s.exempt, s.tenant_id, s.storage_mode,
-		(SELECT COUNT(*) FROM space_members om JOIN users ou ON ou.id = om.user_id WHERE om.space_id = s.id AND om.role = 'owner' AND ou.remote_exempt <> 0),
-		COALESCE((SELECT r.cred_type FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND `+usableRemote+`), ''),
-		COALESCE((SELECT r.provider FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND `+usableRemote+`), ''),
-		`+factsSQL+`
-		FROM spaces s WHERE s.id = ?`, id).Scan(append([]any{&created, &lost, &personal, &exempt, &f.TenantID, &f.Mode, &ownerExempt, &f.CredType, &f.Provider}, more.dest()...)...)
-	if errors.Is(err, sql.ErrNoRows) {
-		return f, ErrNotFound
+	err = row.Scan(append([]any{&id, &created, &lost, &personal, &exempt, &f.TenantID, &f.Mode, &ownerExempt, &f.CredType, &f.Provider}, more.dest()...)...)
+	if err != nil {
+		return id, f, err
 	}
 	f.Created, f.Personal, f.Exempt, f.OwnerExempt = fromMS(created), personal.Valid, exempt != 0, ownerExempt != 0
 	f.Assets, f.Until = more.facts()
 	if lost > 0 {
 		f.RemoteLost = fromMS(lost)
 	}
-	return f, err
+	return id, f, nil
 }
 
 // SpaceTenants is the tenant of each of the spaces by id (a space that is gone is

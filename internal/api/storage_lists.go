@@ -267,6 +267,7 @@ func (s *server) adminListPeople(c *call) {
 	if !ok {
 		return
 	}
+	f.Days = []store.RemotePolicy{s.spaces.RemotePolicy(), s.spaces.AttachmentsPolicy()}
 	rows, next, err := store.ListPeople(c.r.Context(), s.opt.Store.Q(), s.opt.Store.Dialect(), sc, f)
 	if s.badList(c, err) {
 		return
@@ -298,7 +299,8 @@ func (s *server) adminListPeople(c *call) {
 // quotas read, and is shown as it is.
 func (s *server) adminGetPerson(c *call) {
 	ctx := c.r.Context()
-	e, err := store.GetPerson(ctx, s.opt.Store.Q(), s.opt.Store.Dialect(), c.adminReach(), c.r.PathValue("user"))
+	e, err := store.GetPerson(ctx, s.opt.Store.Q(), s.opt.Store.Dialect(), c.adminReach(), c.r.PathValue("user"),
+		s.spaces.RemotePolicy(), s.spaces.AttachmentsPolicy())
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such user.")
 		return
@@ -356,7 +358,7 @@ type storageSummaryResp struct {
 // room of the disk for a site administrator).
 func (s *server) storageSummary(c *call, sc store.Scope) (storageSummaryResp, error) {
 	var r storageSummaryResp
-	sum, err := store.GetStorageSummary(c.r.Context(), s.opt.Store.Q(), sc)
+	sum, err := store.GetStorageSummary(c.r.Context(), s.opt.Store.Q(), sc, s.spaces.RemotePolicy(), s.spaces.AttachmentsPolicy())
 	if err != nil {
 		return r, err
 	}

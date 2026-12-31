@@ -843,7 +843,6 @@ func (r *connectRun) switched(ctx context.Context) (*RemoteView, error) {
 	}
 	defer release()
 	r.m.setSync(r.id, row.State)
-	r.m.dropFacts(r.id)
 	r.m.ensureHook(ctx, row, true)
 	r.m.keepOutOnDisk(ctx, r.id, sp)
 	return r.m.viewOf(&Handle{Info: Info{ID: r.id}, Space: sp}, row), nil

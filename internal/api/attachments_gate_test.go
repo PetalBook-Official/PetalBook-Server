@@ -35,6 +35,19 @@ func wantAssetsOverdue(t *testing.T, what string, r result) {
 	}
 }
 
+// wantNothingTold is the storage policy's refusal as who is in from outside reads it.
+func wantNothingTold(t *testing.T, what string, r result) {
+	t.Helper()
+	for key := range r.body {
+		if key != "error" && key != "message" && key != "requestId" {
+			t.Fatalf("%s: %s is told: %s", what, key, r.raw)
+		}
+	}
+	if r.code != 409 || r.body["error"] != "remote_required" || r.body["message"] != "Nothing can be added or saved here at the moment." {
+		t.Fatalf("%s: %d %s", what, r.code, r.raw)
+	}
+}
+
 // Past the last day for an attachment repository, attachments are neither added
 // nor replaced, whatever the way in. They are still taken out and brought back,
 // and pages are written as before.
@@ -59,7 +72,7 @@ func TestOverdueAttachmentsAreRefusedInEveryWayIn(t *testing.T) {
 		overdueAttachments(t, a)
 
 		wantAssetsOverdue(t, "upload", root.upload(base, pid, "new.png", pngBytes))
-		wantAssetsOverdue(t, "shared upload", nina.do("POST", f.shared("/assets?name=new.png"), "new bytes", "Content-Type", "application/octet-stream"))
+		wantNothingTold(t, "shared upload", nina.do("POST", f.shared("/assets?name=new.png"), "new bytes", "Content-Type", "application/octet-stream"))
 		pages := inboxPages(t, root, sid)
 		wantAssetsOverdue(t, "drop to inbox", root.do("POST", "/api/drop/"+item["id"].(string)+"/inbox", nil))
 		if inboxPages(t, root, sid) != pages {
@@ -190,7 +203,7 @@ func TestALinkTellsNothingOfWhatIsAskedOfTheSpace(t *testing.T) {
 		if _, _, err := a.mgr.Resize(t.Context(), store.AllTenants(), f.sid); err != nil {
 			t.Fatal(err)
 		}
-		link, key := f.openByLink(t, "read")
+		link, key := f.openByLink(t, "edit")
 		stranger.openLink(link, key).want(t, 200, "")
 		a.level(t, "all")
 		overdueAttachments(t, a)
@@ -202,6 +215,23 @@ func TestALinkTellsNothingOfWhatIsAskedOfTheSpace(t *testing.T) {
 		st, ok := sp["storage"].(map[string]any)
 		if !ok || st["remote"] != nil || st["assetsRemote"] != nil {
 			t.Fatalf("by the link: %v", sp["storage"])
+		}
+
+		// Their writes are refused without a word of why; a member is told.
+		base := "/api/spaces/" + f.sid
+		octet := []string{"Content-Type", "application/octet-stream"}
+		page := map[string]any{"meta": map[string]any{"title": "New"}, "body": "x\n"}
+		wantNothingTold(t, "by the link, an upload", stranger.do("POST", base+"/pages/"+f.id+"/assets?name=new.png", "new bytes", octet...))
+		wantNothingTold(t, "by the invitation, an upload", nina.do("POST", f.shared("/assets?name=new.png"), "new bytes", octet...))
+		wantAssetsOverdue(t, "a member's upload", f.mem.do("POST", base+"/pages/"+f.id+"/assets?name=new.png", "new bytes", octet...))
+		shared := nina.do("GET", f.shared(""), nil).want(t, 200, "")
+		askRepositories(t, a, "all", 0)
+		a.clock.Advance(time.Minute)
+		wantNothingTold(t, "by the link, a new page", stranger.do("POST", base+"/pages", page))
+		wantNothingTold(t, "by the invitation, a save", nina.do("PUT", f.shared(""), edited(shared, "more\n")))
+		r := f.mem.do("POST", base+"/pages", page)
+		if r.code != 409 || r.body["error"] != "remote_required" || r.body["reason"] == nil || r.body["require"] == nil {
+			t.Fatalf("a member's new page: %d %s", r.code, r.raw)
 		}
 	})
 }

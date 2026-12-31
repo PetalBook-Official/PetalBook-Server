@@ -143,7 +143,6 @@ func (m *Manager) readdress(ctx context.Context, id string, sp *space.Space) boo
 		log.Warn("could not record a repository's new address", "error", err)
 		return false
 	}
-	m.dropFacts(id)
 	log.Info("a repository is followed to its new address", "from", store.NormRepoURL(from), "to", store.NormRepoURL(to))
 	return true
 }

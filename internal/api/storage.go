@@ -521,17 +521,26 @@ func (s *server) adminPutStorageRules(c *call) {
 	}
 	// The change is written, so it is in the audit log even when this fails.
 	_, ruleErr := s.spaces.StoragePolicyChanged(ctx)
+	var readErr error
 	for i, v := range values {
-		after, err := s.settings.Get(ctx, "", v.Key)
-		if err != nil {
-			s.failSetting(c, err)
-			return
+		// What cannot be read back is recorded as it was written.
+		to := before[i].Site
+		to.Value, to.Set = v.Value, true
+		value := v.Value
+		if after, err := s.settings.Get(ctx, "", v.Key); err != nil {
+			readErr = err
+		} else {
+			to, value = after.Site, after.Value
 		}
-		if reflect.DeepEqual(before[i].Value, after.Value) {
+		if reflect.DeepEqual(before[i].Value, value) {
 			continue
 		}
 		s.audit(c, auth.AuditEvent{Kind: "setting_changed", Actor: c.user().ID, Tenant: "-",
-			Detail: map[string]any{"key": v.Key, "layer": "site", "source": "manual", "from": before[i].Site, "to": after.Site}})
+			Detail: map[string]any{"key": v.Key, "layer": "site", "source": "manual", "from": before[i].Site, "to": to}})
+	}
+	if readErr != nil {
+		s.failSetting(c, readErr)
+		return
 	}
 	if ruleErr != nil {
 		s.failSetting(c, ruleErr)

@@ -362,20 +362,20 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 		if n, err := st.SettleDeadlines(ctx, p); err != nil || n == 0 {
 			t.Fatalf("%d %v", n, err)
 		}
-		got := func(id string) (g, o int64) {
-			u, err := store.GetPerson(ctx, q, st.Dialect(), store.AllTenants(), id)
+		got := func(id string, ps ...store.RemotePolicy) (g, o int64) {
+			u, err := store.GetPerson(ctx, q, st.Dialect(), store.AllTenants(), id, ps...)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return u.GraceSpaces, u.OverdueSpaces
 		}
-		if g, o := got("Ua"); g != 2 || o != 0 {
+		if g, o := got("Ua", p); g != 2 || o != 0 {
 			t.Fatalf("Ua: grace %d overdue %d", g, o)
 		}
-		if g, o := got("Uc"); g != 0 || o != 1 { // R1 follows a remote, E1 is exempt
+		if g, o := got("Uc", p); g != 0 || o != 1 { // R1 follows a remote, E1 is exempt
 			t.Fatalf("Uc: grace %d overdue %d", g, o)
 		}
-		sum, err := store.GetStorageSummary(ctx, q, store.InTenant(tenA))
+		sum, err := store.GetStorageSummary(ctx, q, store.InTenant(tenA), p)
 		if err != nil || sum.InGrace != 2 || sum.Overdue != 2 { // O2 counts for the tenant only
 			t.Fatalf("%+v %v", sum, err)
 		}
@@ -399,7 +399,7 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 		if _, err := st.SettleDeadlines(ctx, pAll); err != nil {
 			t.Fatal(err)
 		}
-		if g, o := got("Ua"); g != 2 || o != 1 {
+		if g, o := got("Ua", pAll); g != 2 || o != 1 {
 			t.Fatalf("scope all, Ua: grace %d overdue %d", g, o)
 		}
 		rows, _, err := store.ListAllSpaces(ctx, q, store.AllTenants(), store.SpaceFilter{Deadline: "overdue", Policy: &pAll, Sort: "name"})
@@ -416,10 +416,10 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 		if _, err := st.SettleDeadlines(ctx, p, att); err != nil {
 			t.Fatal(err)
 		}
-		if g, o := got("Uc"); g != 0 || o != 2 {
+		if g, o := got("Uc", p, att); g != 0 || o != 2 {
 			t.Fatalf("both rules, Uc: grace %d overdue %d", g, o)
 		}
-		if g, o := got("Ua"); g != 2 || o != 0 {
+		if g, o := got("Ua", p); g != 2 || o != 0 {
 			t.Fatalf("both rules, Ua: grace %d overdue %d", g, o)
 		}
 		both, _, err := store.ListAllSpaces(ctx, q, store.AllTenants(), store.SpaceFilter{Deadline: "overdue", Policy: &p, AssetsPolicy: &att, Sort: "name"})

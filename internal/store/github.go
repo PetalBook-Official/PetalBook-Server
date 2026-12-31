@@ -521,9 +521,14 @@ const MaxGitHubLeftovers = 20
 // space, or the server's administration (a takeover made them a member without
 // one). A suspended or removed person reaches nothing of the organisation, and
 // no credential of theirs is used for it.
-var standingInSpaceSQL = `(EXISTS (SELECT 1 FROM spaces ss WHERE ss.id = ? AND (ss.tenant_id = '` + DefaultTenantID + `' OR ss.personal_of = u.id
+var standingInSpaceSQL = standingSQL("?")
+
+// standingSQL is standingInSpaceSQL with the space's id given by an expression.
+func standingSQL(space string) string {
+	return `(EXISTS (SELECT 1 FROM spaces ss WHERE ss.id = ` + space + ` AND (ss.tenant_id = '` + DefaultTenantID + `' OR ss.personal_of = u.id
 		OR EXISTS (SELECT 1 FROM tenant_members sm WHERE sm.tenant_id = ss.tenant_id AND sm.user_id = u.id AND sm.state = 'active')))
 	OR ` + siteAdminSQL("u") + `)`
+}
 
 // MemberStanding is what a user may do in a space, when they reach it, and
 // whether they are disabled; ErrNotFound when they reach it by neither a

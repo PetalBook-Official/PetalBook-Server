@@ -33,6 +33,21 @@ func TestTheStorageRulesAreWrittenTogether(t *testing.T) {
 			t.Fatalf("something was written: %v %v", site("storage.remotes.scope"), site("storage.assets.separate"))
 		}
 
+		// The preview says what the write would refuse for attachments: no bucket,
+		// then storage.assets locked to the bucket.
+		refused := func(query string) any {
+			return root.do("GET", "/api/admin/storage?"+query, nil).want(t, 200, "").body["preview"].(map[string]any)["refused"]
+		}
+		if got := refused("level=new&assetsSeparate=true&assetsLevel=off"); got != "conflict" {
+			t.Fatalf("the preview without a bucket: %v", got)
+		}
+		root.do("PUT", "/api/admin/settings/storage.assets", map[string]any{"value": "space", "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
+		if got := refused("level=off&assetsSeparate=true&assetsLevel=new"); got != "conflict" {
+			t.Fatalf("the preview with storage.assets locked: %v", got)
+		}
+		root.do("PUT", "/api/admin/settings/storage.assets", map[string]any{"value": "space", "lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
+		before = written()
+
 		// The preview takes the values as the write would: `separate` turned on
 		// brings the notes' level along.
 		pv := root.do("GET", "/api/admin/storage?level=new&graceDays=7&assetsSeparate=true", nil).want(t, 200, "").body["preview"].(map[string]any)

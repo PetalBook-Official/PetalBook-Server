@@ -716,10 +716,6 @@ func (m *Manager) ConnectionFixed(userID string) {
 	if m.single != nil {
 		return
 	}
-	// A GitHub installation connected again restores the spaces that lost it: what
-	// the storage requirement knows of them is read again (one cache, rebuilt
-	// lazily).
-	m.dropFacts("")
 	var due []*opening
 	m.mu.Lock()
 	if m.closed {
@@ -963,9 +959,6 @@ func resolveExisting(ctx context.Context, p connections.Provider, sc connections
 func (m *Manager) AccessLost(ids []string) {
 	if m.single != nil {
 		return
-	}
-	for _, id := range ids {
-		m.dropFacts(id)
 	}
 	want := make(map[string]bool, len(ids))
 	for _, id := range ids {

@@ -506,15 +506,18 @@ func (d *dashCall) attention() (dashAttention, error) {
 		add(d.item(attOffline, offline))
 		add(d.item(attSetAside, aside))
 	}
-	// Spaces past the remote deadline: a counter of the tenant's row, or the
-	// site's sum.
+	// Spaces past the remote deadline, on the day of the request.
 	if s.dashCan(c, authz.TenantStorageRead, d.tenant) {
 		checked(attDeadline)
-		n := d.tenantFacts.Overdue
+		tenant := d.tenant
 		if d.site {
-			n = d.siteFacts.Overdue
+			tenant = ""
 		}
-		add(dashItem{Kind: attDeadline, Count: n, Sample: []dashRef{}})
+		n, err := store.CountDays(d.ctx, d.q, tenant, s.spaces.RemotePolicy(), s.spaces.AttachmentsPolicy())
+		if err != nil {
+			return out, err
+		}
+		add(dashItem{Kind: attDeadline, Count: n.Overdue, Sample: []dashRef{}})
 	}
 	// Mail.
 	if err := d.mail(&out, checked, add); err != nil {
