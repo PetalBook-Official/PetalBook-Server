@@ -196,6 +196,7 @@ func (s *server) session(c *call) (any, error) {
 		if only := auth.ScopedTo(c.p); only != "" {
 			su.scopedTo(only)
 		}
+		su.StorageDue = s.storageDue(c)
 		out.User = &su
 		out.Hold = holdName(c.p.Held, c.p.HeldBy)
 		out.Restricted = c.p.Restricted
@@ -231,6 +232,26 @@ func (s *server) session(c *call) (any, error) {
 		out.Methods = &methods{Password: true}
 	}
 	return out, nil
+}
+
+// storageDue is session's: only for a whole session of the account itself, so
+// not in single-user mode, a session for one organization, a restricted, held or
+// unfinished one, nor for an API token or another app's grant. A view of another
+// person never comes here (viewAsSession). A failed read leaves it out.
+func (s *server) storageDue(c *call) *storageDueResp {
+	p := c.p
+	if s.single || s.spaces == nil || p.Restricted || p.Held || p.SignIn || p.Grant != nil && !isApp(p) || auth.ScopedTo(p) != "" {
+		return nil
+	}
+	required, err := s.spaces.OwnDue(c.r.Context(), p.User.ID)
+	if err != nil {
+		s.log.Warn("could not read whether the person's own spaces have a last day", "error", err)
+		return nil
+	}
+	if required == "" {
+		return nil
+	}
+	return &storageDueResp{required}
 }
 
 // defaultLanguageOf is the default language in effect for the request: the

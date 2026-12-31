@@ -229,12 +229,7 @@ func (m *Manager) OwnSpaces(ctx context.Context, userID string) ([]OwnSpace, err
 	if err != nil {
 		return nil, err
 	}
-	ids, err := store.OwnSpaces(ctx, q, userID)
-	if err != nil {
-		return nil, err
-	}
-	slices.Sort(ids)
-	rows, err := store.GetAdminSpaces(ctx, q, store.AllTenants(), ids) // spaces of the person's, by id
+	ids, rows, err := m.ownRows(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -254,23 +249,15 @@ func (m *Manager) OwnSpaces(ctx context.Context, userID string) ([]OwnSpace, err
 	if err := m.readPlaces(ctx, ids); err != nil {
 		return nil, err
 	}
-	own := store.RemotePolicy{Require: "any"}
-	ownAssets := store.RemotePolicy{Require: "any", Assets: true}
 	var out []OwnSpace
 	named := map[string]bool{}
 	for _, id := range ids {
-		row, ok := rows[id]
-		if !ok {
-			continue
-		}
-		if row.Disabled || m.opt.Store.TenantDisabled(row.TenantID) {
-			continue
-		}
-		f := row.PolicyFacts()
+		row := rows[id]
+		notes, assets, ownAssets := ownLacks(row.PolicyFacts())
 		s := OwnSpace{ID: id, Name: row.Name, Personal: row.Personal, Tenant: row.TenantID,
-			NotesMissing: !own.Meets(f.Mode, f.CredType, f.Provider), AssetsMissing: !ownAssets.MeetsAssets(f),
+			NotesMissing: notes, AssetsMissing: assets,
 			Notes: m.NoticeOfRow(row), Assets: m.AssetsNoticeOfRow(row),
-			ownAssets: f.Assets.Repo && !f.Assets.Site}
+			ownAssets: ownAssets}
 		if s.ownAssets {
 			// Given its own repository, and not all of its attachments are in it.
 			pending, err := m.ownAssetsPending(ctx, id, userID, assetRemotes[id], lastMoves[id])
@@ -299,6 +286,82 @@ func (m *Manager) OwnSpaces(ctx context.Context, userID string) ([]OwnSpace, err
 	}
 	slices.SortStableFunc(out, func(a, b OwnSpace) int { return strings.Compare(store.FoldName(a.Name), store.FoldName(b.Name)) })
 	return out, nil
+}
+
+// ownRows are the spaces the person may move and their rows, the ids in order. A
+// disabled one is not among them.
+func (m *Manager) ownRows(ctx context.Context, userID string) ([]string, map[string]store.AdminSpace, error) {
+	q := m.opt.Store.Q()
+	ids, err := store.OwnSpaces(ctx, q, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	slices.Sort(ids)
+	rows, err := store.GetAdminSpaces(ctx, q, store.AllTenants(), ids) // spaces of the person's, by id
+	if err != nil {
+		return nil, nil, err
+	}
+	ids = slices.DeleteFunc(ids, func(id string) bool {
+		row, ok := rows[id]
+		return !ok || row.Disabled || m.opt.Store.TenantDisabled(row.TenantID)
+	})
+	return ids, rows, nil
+}
+
+// ownLacks says what of a space is not in a repository of one's own, whether it is
+// asked or not, and whether the space has an attachment repository of its own.
+func ownLacks(f store.PolicyFacts) (notes, assets, ownAssets bool) {
+	own := store.RemotePolicy{Require: "any"}
+	return !own.Meets(f.Mode, f.CredType, f.Provider), !own.MeetsAssets(f), f.Assets.Repo && !f.Assets.Site
+}
+
+// OwnDue is the platform required, "any" or a provider's id, while one of the
+// spaces OwnSpaces lists as due has a last day, and "" while none has. Without a
+// rule that asks, nothing is read.
+func (m *Manager) OwnDue(ctx context.Context, userID string) (string, error) {
+	if m.single != nil || !m.remotePolicy().Active() && !m.attachmentsPolicy().Active() {
+		return "", nil
+	}
+	ids, rows, err := m.ownRows(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	for _, id := range ids {
+		row := rows[id]
+		n := m.NoticeOfRow(row)
+		if n == nil {
+			n = m.AssetsNoticeOfRow(row)
+		}
+		if n == nil {
+			continue
+		}
+		// A space that lacks nothing is not listed, though the platform required is
+		// another one. Every notice names the same platform: that of the rule.
+		notes, assets, ownAssets := ownLacks(row.PolicyFacts())
+		if !notes && !assets && ownAssets {
+			if assets, err = m.ownAssetsPendingOf(ctx, id, userID); err != nil {
+				return "", err
+			}
+		}
+		if notes || assets {
+			return n.Required, nil
+		}
+	}
+	return "", nil
+}
+
+// ownAssetsPendingOf is ownAssetsPending of one space, which it reads.
+func (m *Manager) ownAssetsPendingOf(ctx context.Context, id, userID string) (bool, error) {
+	q := m.opt.Store.Q()
+	remotes, err := store.AssetRemotesOf(ctx, q, []string{id})
+	if err != nil {
+		return false, err
+	}
+	moves, err := store.LastJobsOf(ctx, q, store.JobStorageOwn, []string{id})
+	if err != nil {
+		return false, err
+	}
+	return m.ownAssetsPending(ctx, id, userID, remotes[id], moves[id])
 }
 
 // ownAssetsPending reports that the space has an attachment repository which its

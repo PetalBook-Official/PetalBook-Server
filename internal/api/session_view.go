@@ -29,6 +29,14 @@ type sessionUser struct {
 	// Scoped is the one organisation a session made by its single sign-on by the domain rule is for (3.7): the
 	// session lists it alone and shows no address of the account. Absent for a session of the account's own way in.
 	Scoped string `json:"scoped,omitempty"`
+	// StorageDue is present while a space of the person's own has a last day by which it must be in a repository of
+	// theirs. GET /api/session alone says it: no sign-in answer does.
+	StorageDue *storageDueResp `json:"storageDue,omitempty"`
+}
+
+// storageDueResp is what the rule requires: "any" or a provider's id.
+type storageDueResp struct {
+	Required string `json:"required"`
 }
 
 // scopedTo narrows the session's user to the one organisation a scoped session is for: nothing of the account
