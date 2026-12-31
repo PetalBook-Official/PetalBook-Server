@@ -393,7 +393,7 @@ func TestARetryGoesOnlyToTheSameRepository(t *testing.T) {
 		if _, err := st.Q().Exec(ctx, `UPDATE jobs SET params = ? WHERE id = ?`, string(b), j.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := f.m.RetryConnect(ctx, h, f.user.ID); !errors.Is(err, ErrConnectConflict) {
+		if _, _, err := f.m.RetryConnect(ctx, h, f.user.ID, false); !errors.Is(err, ErrConnectConflict) {
 			t.Fatalf("retry: %v", err)
 		}
 	})

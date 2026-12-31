@@ -215,6 +215,9 @@ type server struct {
 	invitations sync.WaitGroup
 	// builtinWelcomeMu makes the built-in welcome call one at a time, the setting's read, write and audit row with it.
 	builtinWelcomeMu sync.Mutex
+	// levelMu makes writes of the level that asks for repositories and of the modes a
+	// space may be in one at a time, their checks included (beforeStorageRule).
+	levelMu sync.Mutex
 	// accountDeletionHook: a test's step between a due deletion's check and the deletion (accountdeletion.go).
 	accountDeletionHook atomic.Pointer[func()]
 	opt                 Options
@@ -478,10 +481,7 @@ func New(opt Options) *Handler {
 		}
 		opt.Connections.OnAccessLost(opt.Spaces.AccessLost)
 		opt.Connections.SetRequire(func() string {
-			if r := opt.Spaces.Storage().Remotes.Require; r != nil {
-				return *r
-			}
-			return ""
+			return opt.Spaces.Storage().Required()
 		})
 	}
 	wireLoss()
@@ -959,7 +959,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, spaces.ErrCredentialNeeded):
 		writeError(w, http.StatusConflict, "credential_needed", "The credential of that connection is no longer kept: connect again and enter it.")
 	case errors.As(err, &hie):
-		writeError(w, http.StatusConflict, "history_incomplete", hie.Error())
+		writeJSON(w, http.StatusConflict, errorBody{Error: "history_incomplete", Message: hie.Error(), StartAgain: hie.StartAgain})
 	case errors.As(err, &riu):
 		writeError(w, http.StatusConflict, "repo_in_use", riu.Error())
 	case errors.Is(err, spaces.ErrTargetBound):
@@ -978,7 +978,7 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	case errors.As(err, &ghe):
 		s.failConnection(w, ghe)
 	case errors.As(err, &req):
-		body := errorBody{Error: "remote_required", Message: req.Msg, Require: req.Require}
+		body := errorBody{Error: "remote_required", Message: req.Msg, Require: req.Require, Reason: req.Reason}
 		if !req.Deadline.IsZero() {
 			body.Deadline = rfc3339(req.Deadline)
 		}

@@ -261,7 +261,7 @@ func (p *Provider) AdminView(ctx context.Context) (any, error) {
 		return nil, err
 	}
 	v := adminView{ID: p.id, Type: r.Type, Host: r.Host, Name: r.Name, Owner: "site", Configured: r.State == stateOK && s != "",
-		ClientID: r.ClientID, HasSecret: s != "", CallbackURL: p.CallbackURL(), Scopes: p.d.scopes(), UserAuthorization: p.userAuth(),
+		ClientID: r.ClientID, HasSecret: s != "", CallbackURL: p.CallbackURL(), Scopes: p.d.scopes(r.PlatformVersion), UserAuthorization: p.userAuth(),
 		Version: r.PlatformVersion, PartialSync: p.partialSync(), Connections: n, Spaces: sp, Updated: rfc3339(r.Updated)}
 	if v.Scopes == nil {
 		v.Scopes = []string{}

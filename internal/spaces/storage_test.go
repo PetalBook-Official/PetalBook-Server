@@ -16,6 +16,7 @@ import (
 	"petalbook.app/core/engine/index"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
@@ -864,18 +865,36 @@ func TestTheIdleSpacesAreOpenedByIndexAfterARestartToo(t *testing.T) {
 
 // --- the requirement of a remote --------------------------------------------------------
 
+// setRequire puts the level in force ("" for what counts: nothing is asked). It is
+// written without the check that a platform is set up: these tests follow bare
+// repositories by their address.
 func setRequire(t *testing.T, m *Manager, require string, scope string, grace int) {
 	t.Helper()
-	_, _, err := setStorage(m, ctx, func(s *StorageSettings) error {
-		if require == "" {
-			s.Remotes.Require = nil
-		} else {
-			s.Remotes.Require = &require
-		}
-		s.Remotes.Scope, s.Remotes.GraceDays = scope, grace
+	if require == "" {
+		require, scope = "any", LevelSuggest
+	}
+	if _, _, err := setStorage(m, ctx, func(s *StorageSettings) error {
+		s.Remotes.Require, s.Remotes.GraceDays = require, grace
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
+		t.Fatal(err)
+	}
+	forceLevel(t, m, "", scope)
+}
+
+// forceLevel writes the level of the site ("") or an organization as it is stored.
+func forceLevel(t *testing.T, m *Manager, tenant, level string) {
+	t.Helper()
+	layer := settings.Site
+	if tenant != "" {
+		layer = settings.Tenant
+	}
+	if err := store.PutLayeredFields(ctx, m.opt.Store.Q(), store.LayeredRow{Layer: string(layer), LayerID: tenant, Key: settings.StorageRemotesScope,
+		Value: `"` + level + `"`, Updated: m.opt.Now()}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	settings.Of(m.opt.Store).Invalidate()
+	if _, err := m.StoragePolicyChanged(ctx); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1008,7 +1027,7 @@ func TestARequirementOfGitHubRefusesAnyOtherCredentialAndTightening(t *testing.T
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := remoteManager(t, st)
 		// No GitHub App on this server.
-		_, _, err := setStorage(f.m, ctx, func(s *StorageSettings) error { r := "github"; s.Remotes.Require = &r; return nil })
+		_, _, err := setStorage(f.m, ctx, func(s *StorageSettings) error { s.Remotes.Require = "github"; return nil })
 		if err == nil {
 			t.Fatal("github can be required without an App")
 		}
@@ -1040,39 +1059,193 @@ func TestARequirementOfGitHubRefusesAnyOtherCredentialAndTightening(t *testing.T
 	})
 }
 
-func TestNewSpacesNeedWhatTheRequirementAsksAndExemptionsAreLeftOut(t *testing.T) {
+func TestANewSpaceHasItsDaysAndNoDaysMeanARepositoryFromTheStart(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := remoteManager(t, st)
+		old, h := f.space("Before")
+		defer h.Release()
+		f.clk.Advance(time.Hour)
 		setRequire(t, f.m, "any", "new", 30)
-		var re *RequiredError
-		if _, err := f.m.Create(ctx, f.user.ID, "Local"); !errors.As(err, &re) || re.Require != "any" || !re.Deadline.IsZero() {
-			t.Fatalf("a new local space under the requirement: %v", err)
+		if n, err := f.m.Notice(ctx, old.ID); err != nil || n != nil {
+			t.Fatalf("a space of before the level: %+v %v", n, err)
 		}
-		if n := countSpaces(t, st); n != 0 {
+		f.clk.Advance(time.Hour)
+		in, err := f.m.Create(ctx, f.user.ID, "Local")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := f.m.Notice(ctx, in.ID)
+		if err != nil || n == nil || n.Overdue || !n.Deadline.Equal(f.clk.Now().Add(30*24*time.Hour)) {
+			t.Fatalf("a new space on the server: %+v %v", n, err)
+		}
+		// Without days it needs its repository first.
+		setRequire(t, f.m, "any", "new", 0)
+		made := countSpaces(t, st)
+		var re *RequiredError
+		if _, err := f.m.Create(ctx, f.user.ID, "None"); !errors.As(err, &re) || re.Reason != ReasonNewSpace || re.Require != "any" || !re.Deadline.IsZero() {
+			t.Fatalf("a new space without days: %v", err)
+		}
+		if n := countSpaces(t, st); n != made {
 			t.Fatalf("a refused space was made: %d", n)
 		}
-		// A space made with a remote is fine.
 		remote := filterBare(t)
 		seedRemote(t, remote, 1)
-		in, err := f.m.CreateWithRemote(ctx, f.user.ID, "Remote", "", fileTokenReq(remote))
-		if err != nil || in.Sync != "ok" {
+		if in, err = f.m.CreateWithRemote(ctx, f.user.ID, "Remote", "", fileTokenReq(remote)); err != nil || in.Sync != "ok" {
 			t.Fatalf("%+v %v", in, err)
 		}
-		// An exempt user is not asked.
+		if n, err := f.m.Notice(ctx, in.ID); err != nil || n != nil {
+			t.Fatalf("a space in its own repository: %+v %v", n, err)
+		}
+		// An exempt person is not asked.
 		if err := store.SetRemoteExempt(ctx, st.Q(), f.user.ID, true); err != nil {
 			t.Fatal(err)
 		}
 		f.m.PolicyChanged()
 		if _, err := f.m.Create(ctx, f.user.ID, "Exempt"); err != nil {
-			t.Fatalf("an exempt user: %v", err)
+			t.Fatalf("an exempt person: %v", err)
 		}
-		if err := store.SetRemoteExempt(ctx, st.Q(), f.user.ID, false); err != nil {
+	})
+}
+
+// Under the levels that ask, a space in its own repository does not come back to
+// the site's places, whenever it was made and connected; it may go to another
+// repository, and an exempt one is free.
+func TestTheWayOutOfAnOwnRepositoryIsClosedWhileSpacesAreAsked(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := remoteManager(t, st)
+		in, h := f.space("Before")
+		defer h.Release()
+		if _, err := f.m.Connect(ctx, h, fileTokenReq(filterBare(t))); err != nil {
 			t.Fatal(err)
 		}
-		f.m.PolicyChanged()
-		if _, err := f.m.Create(ctx, f.user.ID, "Again"); !errors.As(err, &re) {
-			t.Fatalf("%v", err)
+		oneWay := func(name string, err error, want bool) {
+			t.Helper()
+			var re *RequiredError
+			if got := errors.As(err, &re) && re.Reason == ReasonOneWay; got != want {
+				t.Fatalf("%s: %v, refused is to be %v", name, err, want)
+			}
+		}
+		f.clk.Advance(time.Hour)
+		for _, level := range []string{LevelNew, LevelAll} {
+			setRequire(t, f.m, "any", level, 30)
+			oneWay(level+", removing", f.m.Disconnect(ctx, h), true)
+			_, err := f.m.PlanMove(ctx, in.ID, ModeServer)
+			oneWay(level+", to the server", err, true)
+			oneWay(level+", leaving for a place of the site", f.m.checkOneWay(ctx, in.ID, ""), true)
+		}
+		// Another repository is no way back.
+		if _, err := f.m.Connect(ctx, h, fileTokenReq(filterBare(t))); err != nil {
+			t.Fatalf("another repository: %v", err)
+		}
+		if err := f.m.SetExempt(ctx, in.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		_, err := f.m.PlanMove(ctx, in.ID, ModeServer)
+		oneWay("exempt", err, false)
+		if err := f.m.SetExempt(ctx, in.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, level := range []string{LevelOff, LevelSuggest} {
+			setRequire(t, f.m, "any", level, 30)
+			_, err := f.m.PlanMove(ctx, in.ID, ModeServer)
+			oneWay(level, err, false)
+		}
+		if err := f.m.Disconnect(ctx, h); err != nil {
+			t.Fatalf("suggested only: %v", err)
+		}
+	})
+}
+
+// The cut-off and the start of the days, for each change of the level.
+func TestTheCutOffAndTheDaysFollowTheChangesOfTheLevel(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+	var zero time.Time
+	steps := []struct {
+		level, require string
+		from, since    time.Time
+	}{
+		{LevelSuggest, "any", zero, zero},
+		{LevelNew, "any", at(1), at(1)},
+		{LevelNew, "github", at(1), at(2)}, // another platform: new days
+		{LevelAll, "github", at(1), at(3)}, // every space: new days
+		{LevelNew, "github", at(1), at(3)}, // back: nothing moves
+		{LevelAll, "any", at(1), at(5)},
+		{LevelOff, "any", zero, zero},
+		{LevelAll, "any", at(7), at(7)}, // once more: a new cut-off
+		{LevelSuggest, "github", zero, zero},
+		{LevelNew, "github", at(9), at(9)},
+	}
+	var rec sinceRec
+	for i, s := range steps {
+		if !rec.holds(s.level, s.require) {
+			rec = rec.next(s.level, s.require, at(i))
+		}
+		if !rec.From.Equal(s.from) || !rec.Since.Equal(s.since) || !rec.holds(s.level, s.require) {
+			t.Fatalf("step %d (%s, %s): %+v", i, s.level, s.require, rec)
+		}
+	}
+	// What an earlier version stored had no cut-off: the days begin when it is read.
+	if rec = (sinceRec{Since: at(-9000), Require: "any", Scope: LevelAll}); rec.holds(LevelAll, "any") {
+		t.Fatal("a record without a cut-off holds")
+	}
+	if rec = rec.next(LevelAll, "any", at(20)); !rec.From.Equal(at(20)) || !rec.Since.Equal(at(20)) {
+		t.Fatalf("%+v", rec)
+	}
+}
+
+// A level is refused where people would have no way to meet it, and so is a
+// change of the modes that would take the way from a level in force.
+func TestALevelNeedsAPlatformAndAPlaceOfPeoplesOwn(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := remoteManager(t, st)
+		put := func(m *Manager, v string) error { return putSetting(m, settings.StorageRemotesScope, v) }
+		code := func(err error) string { return refusalCode(err) }
+		if got := code(put(f.m, LevelNew)); got != connections.CodeNotConfigured {
+			t.Fatalf("without a platform: %q", got)
+		}
+		if err := put(f.m, LevelOff); err != nil {
+			t.Fatal(err)
+		}
+	})
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newGHEnv(t, st)
+		put := func(v string) error { return putSetting(e.m, settings.StorageRemotesScope, v) }
+		modes := func(allowed ...string) settings.Change {
+			var options []any
+			for _, a := range allowed {
+				options = append(options, a)
+			}
+			return settings.Change{HasValue: true, Value: allowed[0], HasLower: true, Lower: &settings.Lower{Mode: settings.Restrict, Options: options}}
+		}
+		set := settings.Of(st)
+		if _, err := set.SetSite(ctx, settings.StorageMode, modes(ModeServer, ModeSite)); err != nil {
+			t.Fatal(err)
+		}
+		if got := refusalCode(put(LevelNew)); got != settings.CodeConflict {
+			t.Fatalf("without a place of people's own: %q", got)
+		}
+		if err := e.m.CheckModes(ctx, "", modes(ModeServer)); err != nil {
+			t.Fatalf("nothing is asked: %v", err)
+		}
+		if _, err := set.SetSite(ctx, settings.StorageMode, modes(ModeServer, ModeOwn)); err != nil {
+			t.Fatal(err)
+		}
+		if err := put(LevelNew); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.m.StoragePolicyChanged(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := refusalCode(e.m.CheckModes(ctx, "", modes(ModeServer, ModeSite))); got != settings.CodeConflict {
+			t.Fatalf("the modes take the way away: %q", got)
+		}
+		if err := e.m.CheckModes(ctx, "", modes(ModeOwn)); err != nil {
+			t.Fatal(err)
 		}
 	})
 }
@@ -1152,7 +1325,7 @@ func TestTheSettingsAreCheckedAndStoredAndTheFlagWinsForHosts(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := remoteManager(t, st)
 		bad := []StoragePatch{
-			func(s *StorageSettings) error { r := "gitlab"; s.Remotes.Require = &r; return nil },
+			func(s *StorageSettings) error { s.Remotes.Require = "gitlab"; return nil },
 			func(s *StorageSettings) error { s.Remotes.GraceDays = 366; return nil },
 			func(s *StorageSettings) error { v := int64(10); s.LocalSpaces.MaxBytes = &v; return nil },
 			func(s *StorageSettings) error { s.Remotes.Scope = "some"; return nil },

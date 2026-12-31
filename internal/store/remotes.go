@@ -405,3 +405,17 @@ func AssetRepositories(ctx context.Context, q Q) (map[string]bool, error) {
 	}
 	return out, rows.Err()
 }
+
+// SetRemoteURL changes the address of a remote that is at from, and nothing
+// else of it: the same repository has another name. ErrNotFound when the space
+// follows something else by now.
+func SetRemoteURL(ctx context.Context, q Q, spaceID, role, from, to string) error {
+	res, err := q.Exec(ctx, `UPDATE remotes SET url = ? WHERE space_id = ? AND role = ? AND url = ?`, to, spaceID, roleOr(role), from)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(ErrNotFound, err)
+	}
+	return nil
+}

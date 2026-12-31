@@ -312,8 +312,6 @@ type NewRepoSpec struct {
 	Name        string
 	Private     bool
 	Description string
-	// Topics are not set by any provider.
-	Topics []string
 }
 
 // RepoReuser is a provider that can say whether a repository made in a try
@@ -368,6 +366,12 @@ type RepoLooker interface {
 // made.
 type RepoFinder interface {
 	FindRepo(ctx context.Context, p *Plan, fullName string) (*Repo, error)
+}
+
+// RepoLocator is a provider that says where the repository a space follows is
+// now, by the id the platform gave it and with the space's own credential.
+type RepoLocator interface {
+	LocateRepo(ctx context.Context, r *store.Remote) (*Repo, error)
 }
 
 // ErrNoHookPermission: the credential may not make or delete webhooks on the
@@ -729,6 +733,32 @@ type Administered interface {
 	AdminDelete(ctx context.Context) error
 	// AdminCounts is how many people are connected and spaces sync through it.
 	AdminCounts(ctx context.Context) (connections, spaces int, err error)
+}
+
+// Readiness is whether people can be asked to connect repositories through a
+// provider, from what its last check found: nothing is asked of the platform.
+type Readiness struct {
+	State   string   // ReadyYes, ReadyAttention or ReadyOff
+	Reason  string   // why it needs attention (Reason…)
+	Missing []string // the permissions that lack, with ReasonPermission
+}
+
+const (
+	ReadyYes       = "ready"
+	ReadyAttention = "attention" // set up, and something stands in the way
+	ReadyOff       = "off"       // not set up
+
+	ReasonPermission = "missing_permission"
+	ReasonNotPublic  = "not_public" // people cannot install the App on their own account
+	ReasonNoHook     = "no_webhook_secret"
+	ReasonCheck      = "check_failed"
+	ReasonNoFilter   = "no_filter" // the host cannot send contents on demand
+)
+
+// Readier is a provider that says whether it is ready for people's own
+// repositories.
+type Readier interface {
+	Ready(ctx context.Context) (Readiness, error)
 }
 
 // ManifestRequest asks to make the provider's App on the platform in one click.

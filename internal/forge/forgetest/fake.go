@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -263,6 +264,23 @@ func (f *Fake) AddRepo(owner, name string, private bool) *Repo {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.newRepoLocked(owner, name, private, "")
+}
+
+// RenameRepo gives a repository another name, or another owner, as its host
+// does: the id stays, and nothing answers at the old address.
+func (f *Fake) RenameRepo(from, to string) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, old := f.repos[strings.ToLower(from)], filepath.Join(f.gitRoot, strings.ToLower(from)+".git")
+	i := strings.LastIndex(to, "/")
+	r.Owner, r.Name = to[:i], to[i+1:]
+	delete(f.repos, strings.ToLower(from))
+	f.repos[strings.ToLower(to)] = r
+	now := filepath.Join(f.gitRoot, strings.ToLower(to)+".git")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(now), 0o755), os.Rename(old, now)); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // Collaborate gives a person rights on a repository.

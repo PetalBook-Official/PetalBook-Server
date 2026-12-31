@@ -65,13 +65,14 @@ func TestStoragePolicyQueries(t *testing.T) {
 		if g, o, _, _ = mustCounts(t, q, gh); g+o != 3 {
 			t.Fatalf("github: %d+%d", g, o)
 		}
-		// Scope "new": the old spaces are not covered, the new one is.
+		// The level new: the old spaces are not asked, the new one is.
 		newOnly := pol
 		newOnly.All = false
+		newOnly.From = since
 		if g, o, _, _ = mustCounts(t, q, newOnly); g != 1 || o != 0 {
-			t.Fatalf("scope new: grace %d overdue %d", g, o)
+			t.Fatalf("level new: grace %d overdue %d", g, o)
 		}
-		if d, ok := newOnly.Deadline(t0, time.Time{}); ok {
+		if d, ok := newOnly.LastDay(store.PolicyFacts{Created: t0, Mode: store.ModeServer}); ok {
 			t.Fatalf("an old space has a deadline under scope new: %v", d)
 		}
 		// No requirement, nothing is counted.

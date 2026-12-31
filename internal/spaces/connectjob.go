@@ -81,11 +81,16 @@ type connectParams struct {
 	Assets *connectAssets `json:"assets,omitempty"`
 	// Followed says what the space's remote row held when the connection was
 	// asked for (followedHash).
-	Followed string `json:"followed"`
+	Followed   string `json:"followed"`
+	StartAgain bool   `json:"startAgain,omitempty"`
+	// Begun and BegunNext are the commits (connectCheckpoint) an earlier connection
+	// to that repository began again with, before it failed.
+	Begun     string `json:"begun,omitempty"`
+	BegunNext string `json:"begunNext,omitempty"`
 }
 
 func (p connectParams) request(userID string) ConnectRequest {
-	return ConnectRequest{URL: p.URL, Branch: p.Branch, CredType: p.CredType, Username: p.Username, Provider: p.Provider, Via: p.Via, UserID: userID}
+	return ConnectRequest{URL: p.URL, Branch: p.Branch, CredType: p.CredType, Username: p.Username, Provider: p.Provider, Via: p.Via, UserID: userID, StartAgain: p.StartAgain}
 }
 
 // ConnectAddress is the address and branch a connection's job is for.
@@ -109,6 +114,10 @@ type connectCheckpoint struct {
 	Pieces      int64 `json:"pieces,omitempty"`
 	PiecesTotal int64 `json:"piecesTotal,omitempty"`
 	Switching   bool  `json:"switching,omitempty"`
+	// Begun is the first commit of the new history of a space that begins again.
+	Begun string `json:"begun,omitempty"`
+	// BegunNext is the commit on top of it that was about to go.
+	BegunNext string `json:"begunNext,omitempty"`
 }
 
 // followedHash is what sameFollowed compares, as one value that outlives a
@@ -157,6 +166,15 @@ func (m *Manager) StartConnect(ctx context.Context, h *Handle, req ConnectReques
 		}
 		name = u.Name
 	}
+	if req.Create != nil {
+		if err := m.makeOwnRepo(ctx, sp, &req); err != nil {
+			return nil, nil, err
+		}
+	}
+	// A repository that was renamed is followed first: what it holds goes along.
+	if h.Space != nil {
+		m.readdress(ctx, id, h.Space)
+	}
 	to, err := m.connectTarget(ctx, id, req)
 	if err != nil {
 		return nil, nil, err
@@ -181,8 +199,12 @@ func (m *Manager) StartConnect(ctx context.Context, h *Handle, req ConnectReques
 			return nil, nil, err
 		}
 	}
-	params, err := json.Marshal(connectParams{Assets: assets, URL: to.remote.URL, Branch: to.branch, CredType: req.CredType, Username: req.Username,
-		Provider: req.Provider, Via: req.Via, Tenant: sp.TenantID, RepoID: to.repoID(), Followed: followedHash(a.stored)})
+	cp := connectParams{Assets: assets, URL: to.remote.URL, Branch: to.branch, CredType: req.CredType, Username: req.Username,
+		Provider: req.Provider, Via: req.Via, Tenant: sp.TenantID, RepoID: to.repoID(), Followed: followedHash(a.stored), StartAgain: req.StartAgain}
+	if err := m.begunBefore(ctx, id, &cp); err != nil {
+		return nil, nil, err
+	}
+	params, err := json.Marshal(cp)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -198,6 +220,34 @@ func (m *Manager) StartConnect(ctx context.Context, h *Handle, req ConnectReques
 		err = fmt.Errorf("%w: another job is changing where the space's files are kept", ErrMoveBusy)
 	}
 	return job, done, err
+}
+
+// begunBefore takes over how far the space's last connection got with beginning
+// again in the same repository: what is there is the space's own then.
+func (m *Manager) begunBefore(ctx context.Context, id string, p *connectParams) error {
+	if !p.StartAgain {
+		return nil
+	}
+	j, err := store.LastJobOf(ctx, m.opt.Store.Q(), store.JobRemoteConnect, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var before connectParams
+	var cp connectCheckpoint
+	if err := json.Unmarshal(j.Params, &before); err != nil {
+		return err
+	}
+	_ = json.Unmarshal(j.Result, &cp)
+	if before.URL != p.URL || before.Branch != p.Branch || before.RepoID != p.RepoID {
+		return nil
+	}
+	if p.Begun, p.BegunNext = cp.Begun, cp.BegunNext; p.Begun == "" {
+		p.Begun, p.BegunNext = before.Begun, before.BegunNext
+	}
+	return nil
 }
 
 // ConnectOutcome is a connection's end as the one who waited for it is told:
@@ -254,8 +304,8 @@ func (m *Manager) ConnectJob(ctx context.Context, id string) (*store.Job, error)
 }
 
 // RetryConnect starts the space's failed connection again with what was given,
-// for the person who asked for it.
-func (m *Manager) RetryConnect(ctx context.Context, h *Handle, userID string) (*store.Job, <-chan jobs.Result, error) {
+// for the person who asked for it. startAgain is ConnectRequest.StartAgain.
+func (m *Manager) RetryConnect(ctx context.Context, h *Handle, userID string, startAgain bool) (*store.Job, <-chan jobs.Result, error) {
 	id := h.Info.ID
 	j, err := m.ConnectJob(ctx, id)
 	if err != nil {
@@ -272,6 +322,7 @@ func (m *Manager) RetryConnect(ctx context.Context, h *Handle, userID string) (*
 		return nil, nil, err
 	}
 	req := params.request(userID)
+	req.StartAgain = req.StartAgain || startAgain
 	req.repoID = params.RepoID // not one made anew under the same name
 	req.assets = params.Assets
 	if on, err := m.onDisk(ctx, id); err != nil {
@@ -386,6 +437,9 @@ func (k connectKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) er
 	}
 	_ = json.Unmarshal(j.Result, &r.cp)
 	r.sentBefore, r.piecesBefore = r.cp.Sent, r.cp.Pieces
+	if r.cp.Begun == "" && r.params.Begun != "" {
+		r.cp.Begun, r.cp.BegunNext, r.taken = r.params.Begun, r.params.BegunNext, true
+	}
 
 	actx, cancel := context.WithTimeout(ctx, m.opt.ConnectDeadline)
 	defer cancel()
@@ -404,13 +458,14 @@ func (k connectKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) er
 	fail := connectFailure(err)
 	m.log.Warn("connecting a space failed", "space", r.id, "attempt", j.Attempt, "code", fail.Code, "error", gitstore.Scrub(err.Error()))
 	// The first run, with nothing sent yet, answers the person who waits.
-	if (j.Attempt > 1 || r.cp.Landed != "") && transientConnect(actx, err) {
+	if (j.Attempt > 1 || r.cp.Landed != "" || r.cp.Begun != "") && transientConnect(actx, err) {
 		if later, ok := tryAgain(p.Now(), j, r.advanced, err, fail); ok {
 			return later
 		}
 		fail = &ConnectError{Code: codeStalled, Message: stalledMessage, Err: err}
 	}
-	p.Fail(store.JobFailure{ID: r.id, Error: fail.Message, Code: fail.Code})
+	var hie *HistoryIncompleteError
+	p.Fail(store.JobFailure{ID: r.id, Error: fail.Message, Code: fail.Code, StartAgain: errors.As(err, &hie) && hie.StartAgain})
 	return fail
 }
 
@@ -482,6 +537,8 @@ type connectRun struct {
 	params   connectParams
 	cp       connectCheckpoint
 	advanced bool
+	// taken: cp.Begun is an earlier connection's.
+	taken bool
 	// What the runs before this one had sent.
 	sentBefore, piecesBefore int64
 }
@@ -633,11 +690,24 @@ func (r *connectRun) connect(ctx context.Context) (*RemoteView, error) {
 	if !r.advanced && r.j.Stalled > maxFruitless {
 		return nil, &ConnectError{Code: codeStalled, Message: stalledMessage, Err: connectConflict("it made no progress")}
 	}
+	begun, err := r.begun(ctx, tip)
+	if err != nil {
+		return nil, err
+	}
+	if begun == begunThere && r.taken {
+		// Some time has passed: the old repository may answer again.
+		var he *HistoryIncompleteError
+		if err := m.completeHistory(ctx, id, sp, attempt.old); err == nil {
+			return nil, errHistoryThere
+		} else if !errors.As(err, &he) || !he.StartAgain {
+			return nil, err
+		}
+	}
 	wants, err := m.wantsHistory(ctx, id, sp, &attempt.row, attempt.old, tip)
 	if err != nil {
 		return nil, err
 	}
-	if !wants && r.cp.Pushing == "" {
+	if begun == begunHere || begun == notBegun && !wants && r.cp.Pushing == "" {
 		lk := m.remoteLock(id)
 		if err := lk.LockContext(ctx); err != nil {
 			return nil, err
@@ -656,9 +726,11 @@ func (r *connectRun) connect(ctx context.Context) (*RemoteView, error) {
 
 	// The history goes now, while the space works as usual and other spaces can
 	// be connected; the switch below has only what was written since to push.
-	pushed, err := r.upload(ctx, h, attempt, hosts, req, to)
-	if err != nil {
-		return nil, err
+	pushed := ""
+	if begun != begunThere {
+		if pushed, err = r.upload(ctx, h, attempt, hosts, req, to); err != nil {
+			return nil, err
+		}
 	}
 	r.at("confirm")
 	if err := m.moveHook(ctx, id, "connect:confirm"); err != nil {
@@ -686,6 +758,13 @@ func (r *connectRun) connect(ctx context.Context) (*RemoteView, error) {
 	}
 	if tip, err = m.remoteTip(ctx, id, &again.row, m.credentialAt(id, &again.row, hosts)); err != nil {
 		return nil, m.plainConnectError(id, asConnectFailure(err))
+	}
+	if r.cp.Begun != "" {
+		if tip != r.cp.Begun {
+			return nil, errWroteMeanwhile
+		}
+		again.toBegin = true
+		return r.finish(ctx, h, again, "")
 	}
 	if err := m.stillOurs(ctx, id, pushed); err != nil {
 		return nil, err
@@ -752,7 +831,17 @@ func (r *connectRun) upload(ctx context.Context, h *Handle, a *connectAttempt, h
 			return "", err
 		}
 	}
-	if err := m.completeHistory(ctx, id, h.Space); err != nil {
+	err := m.completeHistory(ctx, id, h.Space, a.old)
+	var he *HistoryIncompleteError
+	if r.params.StartAgain {
+		switch {
+		case err == nil:
+			return "", errHistoryThere
+		case errors.As(err, &he) && he.StartAgain:
+			return "", r.begin(ctx, h, a, hosts, req, to)
+		}
+	}
+	if err != nil {
 		return "", err
 	}
 	if r.cp.Missing > 0 {
@@ -805,10 +894,39 @@ func (r *connectRun) finish(ctx context.Context, h *Handle, a *connectAttempt, u
 			return nil, err
 		}
 	}
+	if err := r.takeOld(ctx, h, a); err != nil {
+		return nil, err
+	}
 	r.at("switch")
+	a.onAgain = func(commit string) error {
+		r.cp.BegunNext = commit
+		return r.p.Checkpoint(r.cp)
+	}
+	a.begun, a.by = r.cp.Begun, r.j.MadeBy
 	r.cp.Switching = true
 	if err := r.p.Checkpoint(r.cp); err != nil {
 		return nil, err
 	}
 	return r.m.finishConnect(ctx, h, a, uploaded)
+}
+
+// takeOld takes in what reached the repository the space still follows, so that
+// nothing stays behind there. One in the site's organization must answer, as it is
+// deleted later (one that refuses is kept, see tookAll); any other that does not
+// stays as it is, and does not hold the space.
+func (r *connectRun) takeOld(ctx context.Context, h *Handle, a *connectAttempt) error {
+	if a.old == nil || !a.old.Connected() || r.cp.Begun != "" || store.NormRepoURL(a.old.URL) == store.NormRepoURL(a.row.URL) {
+		return nil
+	}
+	before := r.m.headOf(ctx, r.id)
+	err := r.m.pullOld(ctx, r.id, h.Space)
+	if err == nil && h.Space.Partial() && r.m.headOf(ctx, r.id) != before {
+		// Old versions among what came are not here yet, and go along.
+		return r.m.completeHistory(ctx, r.id, h.Space, a.old)
+	}
+	if err == nil || a.leavesSite || ctx.Err() != nil {
+		return err
+	}
+	r.m.log.Warn("the repository a space leaves could not be read", "space", r.id, "error", err)
+	return nil
 }

@@ -117,6 +117,8 @@ type SyncCreate struct {
 type SyncAssets struct {
 	Name    string
 	Default bool
+	// byServer: named after a repository the server names.
+	byServer bool
 }
 
 // CreateWithSync makes a space together with its repository on a provider, in
@@ -141,16 +143,18 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 	if name, err = ValidName(name); err != nil {
 		return Info{}, err
 	}
-	if _, err := m.resolveFor(ctx, userID, g.Mode, true); err != nil {
+	in, err := m.resolveFor(ctx, userID, g.Mode, true)
+	if err != nil {
 		return Info{}, err
 	}
-	if err := m.CheckNewSpace(ctx, userID, CredConnection, g.Provider); err != nil {
+	if err := m.CheckNewSpace(ctx, userID, in, true, CredConnection, g.Provider); err != nil {
 		return Info{}, err
 	}
 	if err := m.hostAllowed(gh); err != nil {
 		return Info{}, err
 	}
-	if !gh.ValidRepoName(g.Name) {
+	named := g.Name != "" || !g.Create // else the server names it, once the space has an id
+	if named && !gh.ValidRepoName(g.Name) {
 		return Info{}, invalidAt(gh.Descriptor().ID, "storage.sync.name is 1 to 100 characters of letters, digits, '.', '_' and '-', not '.' or '..' and not ending in .git")
 	}
 	if utf8.RuneCountInString(g.Description) > 350 || !utf8.ValidString(g.Description) ||
@@ -166,7 +170,9 @@ func (m *Manager) CreateWithSync(ctx context.Context, userID, name, inbox string
 		if assetsName == "" {
 			assetsName = g.Name + "-assets"
 		}
-		if !gh.ValidRepoName(assetsName) || strings.EqualFold(assetsName, g.Name) {
+		if !named && a.Name == "" {
+			a.byServer = true
+		} else if !gh.ValidRepoName(assetsName) || strings.EqualFold(assetsName, g.Name) {
 			if !a.Default {
 				return Info{}, invalidAt(gh.Descriptor().ID, "storage.sync.assets names a repository other than the space's, in the form of storage.sync.name")
 			}
@@ -332,6 +338,11 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 			m.forgetPlace(stg.ID())
 		}
 	}()
+	numbered := tgt == nil && g.Create && g.Name == ""
+	assetsNumbered := numbered && g.Assets != nil && g.Assets.byServer
+	if numbered {
+		g.Name = ownRepoName(stg.Name(), stg.ID())
+	}
 	attachments, inBucket, err := m.newInBucket(ctx, stg.ID(), g.Bucket)
 	if err != nil {
 		return Info{}, err
@@ -355,8 +366,12 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		madeRepos++
 		m.hook("repo-created")
 	} else if g.Create {
-		if repo, err = gh.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: g.Name, Private: g.Private, Description: g.Description}); err != nil {
+		if repo, err = createNumbered(ctx, gh, plan, connections.NewRepoSpec{Name: g.Name, Private: g.Private, Description: g.Description}, numbered); err != nil {
 			return Info{}, err
+		}
+		g.Name = repo.Name
+		if assetsNumbered && assetsName != "" {
+			assetsName = g.Name + "-assets"
 		}
 		created = true
 		m.hook("repo-created")
@@ -426,7 +441,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 				madeRepos++
 			}
 		} else {
-			arepo, err = gh.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: assetsName, Private: g.Private, Description: "Attachments of " + g.Name})
+			arepo, err = createNumbered(ctx, gh, plan, connections.NewRepoSpec{Name: assetsName, Private: g.Private, Description: "Attachments of " + g.Name}, assetsNumbered)
 		}
 		if err != nil {
 			if !assetsOptional || !withoutSecondRepo(err) {
@@ -783,7 +798,7 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 	if err != nil {
 		return Info{}, err
 	}
-	if err := m.CheckNewSpace(ctx, userID, CredToken, store.ProviderGit); err != nil {
+	if err := m.CheckNewSpace(ctx, userID, creator, true, CredToken, store.ProviderGit); err != nil {
 		return Info{}, err
 	}
 	if err := m.CheckPartialHost(ctx, creator, remote); err != nil {

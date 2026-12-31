@@ -24,7 +24,7 @@ func TestTheStraySettingsAreSiteWideKeys(t *testing.T) {
 		settings.FeatureTenancy, settings.FeaturePasskeys,
 		settings.SigninLockoutEnabled, settings.SigninLockoutMinutes, settings.SigninLockoutScope, settings.SigninPerMinute,
 		settings.SigninMaxFailures, settings.SigninWindowMinutes,
-		settings.CaptchaProvider, settings.StorageRemotesRequire, settings.StorageRemotesScope,
+		settings.CaptchaProvider, settings.StorageRemotesRequire,
 		settings.StorageRemotesGraceDays, settings.StorageLocalMaxBytes, settings.StorageHosts,
 		settings.StorageSiteBudget, settings.StorageAdvanced, settings.DailyLanguages,
 	} {

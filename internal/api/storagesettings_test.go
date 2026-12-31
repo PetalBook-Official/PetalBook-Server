@@ -14,7 +14,7 @@ func TestSettingsSayTheRemoteScopeAndTheMoveCooldown(t *testing.T) {
 			for who, c := range people {
 				r := c.do("GET", "/api/settings", nil).want(t, 200, "")
 				for key, want := range map[string]any{"storage.remotes.scope": scope, "storage.moveCooldownHours": hours} {
-					// The value alone: no layer below the site's can change it.
+					// The value alone: no space and no person can change it.
 					if s := settingOf(t, r, key); s["effective"] != want || len(s) != 2 {
 						t.Errorf("%s: %s is %v, want %v", who, key, s, want)
 					}
@@ -28,9 +28,9 @@ func TestSettingsSayTheRemoteScopeAndTheMoveCooldown(t *testing.T) {
 				}
 			}
 		}
-		check("new", 24)
+		check("off", 24) // suggested, and no platform is set up
 		tag := f.memB.do("GET", "/api/settings", nil).want(t, 200, "").resp.Header.Get("ETag")
-		f.root.putSetting("storage.remotes.scope", "all").want(t, 200, "")
+		a.level(t, "all")
 		f.root.putSetting("storage.moveCooldownHours", 0).want(t, 200, "")
 		// A client that kept the answer is given the new one.
 		f.memB.do("GET", "/api/settings", nil, "If-None-Match", tag).want(t, 200, "")

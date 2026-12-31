@@ -15,6 +15,7 @@ package spaces
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -108,6 +109,12 @@ type ConnectRequest struct {
 	// Attachments is where the attachments of a space on the server's disk go when the
 	// space gets its first repository; nil for a request that does not say.
 	Attachments *ConnectAttachments
+	// StartAgain lets the space begin a new history in the repository, which is
+	// empty, from its current version: only when the repository it follows is gone
+	// and old versions with it.
+	StartAgain bool
+	// Create makes the repository to connect; URL is empty then.
+	Create *ConnectCreate
 	// assets is the attachment repository the connection this one goes on from had.
 	assets *connectAssets
 	// repoID is the provider's id the repository has to have still; 0 for any.
@@ -712,6 +719,16 @@ type connectAttempt struct {
 	stored *store.Remote
 	// assets is the attachment repository the space gets with it, nil for none.
 	assets *store.Remote
+	// begun is the first commit of the new history when the space began again
+	// ("" when it did not); toBegin says that the space itself still has to
+	// change to it. by is the person who asked.
+	begun, by string
+	toBegin   bool
+	// leavesSite: the space goes from the site's organization to a repository of
+	// its own.
+	leavesSite bool
+	// onAgain is space.RemoteOptions.OnAgain.
+	onAgain func(commit string) error
 }
 
 func (m *Manager) lockedAttempt(ctx context.Context, id string, req ConnectRequest, to connectTarget, box sealer) (*connectAttempt, error) {
@@ -776,15 +793,25 @@ func (m *Manager) connectAttempt(ctx context.Context, id string, req ConnectRequ
 		return nil, err
 	}
 	row := store.Remote{SpaceID: id, URL: remote.URL, Branch: branch, State: store.RemoteOK}
+	leaves := false
 	if old != nil {
 		row.PrivKeyEnc, row.PubKey, row.TokenEnc, row.Username = old.PrivKeyEnc, old.PubKey, old.TokenEnc, old.Username
 		if old.TargetID != "" {
 			// A space made at the organisation's target stays at it: the same
-			// repository may be connected again, never another.
-			if old.URL != remote.URL || req.CredType != CredConnection || req.Via == connections.ViaUser {
-				return nil, ErrTargetBound
+			// repository may be connected again, never another. One in the site's
+			// organization may leave it for a repository of its own.
+			switch {
+			case old.URL == remote.URL && req.CredType == CredConnection && req.Via != connections.ViaUser:
+				row.TargetID = old.TargetID
+			default:
+				if old.URL == remote.URL {
+					return nil, ErrTargetBound
+				}
+				if err := m.mayLeaveTarget(ctx, id, old); err != nil {
+					return nil, err
+				}
+				leaves = true
 			}
-			row.TargetID = old.TargetID
 		}
 	}
 	switch req.CredType {
@@ -841,7 +868,92 @@ func (m *Manager) connectAttempt(ctx context.Context, id string, req ConnectRequ
 	} else if err != nil {
 		return nil, err
 	}
-	return &connectAttempt{row: row, old: old, stored: stored}, nil
+	return &connectAttempt{row: row, old: old, stored: stored, leavesSite: leaves}, nil
+}
+
+// mayLeaveTarget: a space in the site's organization may go to a repository of
+// its own, one at its organization's target stays there.
+func (m *Manager) mayLeaveTarget(ctx context.Context, id string, old *store.Remote) error {
+	t, err := store.GetStorageTarget(ctx, m.opt.Store.Q(), old.TargetID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if err != nil || t.Owner != store.SiteOwner {
+		return ErrTargetBound
+	}
+	return m.attachmentsMayLeave(ctx, id)
+}
+
+// attachmentsMayLeave refuses a space whose attachments are in a repository of the
+// site's organization. One that has a repository for them there and all of them on
+// the server's disk still, as after a move that failed, leaves nothing behind.
+func (m *Manager) attachmentsMayLeave(ctx context.Context, id string) error {
+	a, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (a.URL == "" || a.MovedBack()) {
+		return nil
+	}
+	if err != nil {
+		return errPlaceUnknown(err)
+	}
+	if on, err := m.onDisk(ctx, id); err != nil {
+		return err
+	} else if !on {
+		return errSiteAttachments
+	}
+	if m.moveActive(ctx, a) {
+		return assetsConflict("The attachments are being moved.")
+	}
+	return nil
+}
+
+// errSiteAttachments: the attachments would be left in a repository that is about
+// to be deleted.
+var errSiteAttachments = connectConflict("its attachments are in a repository of the site's storage organization; move them back into the space first (POST …/remote/assets/move-back), then connect it")
+
+// auditLeftSite writes the row of a space that went from the site's organization
+// to a repository of its own.
+func (m *Manager) auditLeftSite(ctx context.Context, q store.Q, id, tenant, by string, kept bool) error {
+	d := map[string]any{"space": id, "from": ModeSite, "to": ModeOwn}
+	if kept {
+		d["repositoryKept"] = true
+	}
+	detail, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	now := m.opt.Now()
+	return store.InsertAudit(ctx, q, []store.AuditRow{{ID: store.NewAuditID(now), At: now.UTC(), Kind: "space_storage_moved", Actor: by, Detail: string(detail), TenantID: tenant}})
+}
+
+// tookAll reports that everything on the branch of old is in the space's history:
+// only then may that repository be deleted. Asked after the space has left it, so
+// that what somebody pushed there at the last moment counts.
+func (m *Manager) tookAll(ctx context.Context, id string, old *store.Remote) bool {
+	if old == nil || !old.Connected() {
+		return false
+	}
+	tip, err := m.remoteTip(ctx, id, old, m.credential(id, old))
+	if err != nil || tip == "" {
+		return false
+	}
+	root, _ := m.paths(id)
+	repo := gitstore.New(gitstore.Options{Dir: root, Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe})
+	in, err := repo.IsAncestor(ctx, tip, repo.Head(ctx))
+	return err == nil && in // a commit the clone does not know is an error
+}
+
+// leaveSite records that the space left the site's organization: its
+// repositories there are deleted recycle.days later, but for one that holds, or
+// may hold, what the space has not (keep).
+func (m *Manager) leaveSite(ctx context.Context, q store.Q, id string, keep bool) error {
+	if keep {
+		if err := store.KeepSiteRepo(ctx, q, id); err != nil {
+			return err
+		}
+		m.log.Warn("a repository in the site's organization is kept: it may hold what the space that left it does not have", "space", id)
+	}
+	_, err := store.LeaveSiteReposBehind(ctx, q, id, m.opt.Now())
+	return err
 }
 
 // firstKey gives row the space's SSH key, making one when it has none yet.
@@ -923,6 +1035,9 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 		if uploaded != "" {
 			ro.Partial = false
 		}
+		if a.toBegin {
+			ro.Partial, ro.Again, ro.OnAgain = false, a.begun, a.onAgain
+		}
 		return h.Space.Connect(ctx, ro)
 	}
 	tenant, err := m.spaceTenant(ctx, id)
@@ -932,7 +1047,7 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 	}
 	filtered, err := m.requireFilter(ctx, tenant, old, &row, m.credential(id, &row))
 	if err == nil {
-		err = m.connectRemote(ctx, id, &row, uploaded == "", filtered, connect)
+		err = m.connectRemote(ctx, id, &row, uploaded == "" && !a.toBegin, filtered, connect)
 	}
 	if err != nil {
 		restoreHosts()
@@ -948,16 +1063,62 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 	if err == nil {
 		// The space follows the new remote by now: the row is stored whatever
 		// has become of the request.
+		keep := a.leavesSite && (a.begun != "" || !m.tookAll(ctx, id, old))
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		sent := false // see recordMade
 		err = m.opt.Store.Tx(sctx, func(q store.Q) error {
+			if err := store.LockSpace(sctx, q, id); err != nil { // see recordMade
+				return err
+			}
+			if a.leavesSite {
+				if err := m.leaveSite(sctx, q, id, keep); err != nil {
+					return err
+				}
+				// Attachments that came back from a repository there left its row.
+				if err := store.DeleteRemote(sctx, q, id, store.RoleAssets); err != nil {
+					return err
+				}
+				if err := m.auditLeftSite(sctx, q, id, tenant, a.by, keep); err != nil {
+					return err
+				}
+			}
 			if a.assets != nil {
 				if err := store.PutRemote(sctx, q, *a.assets); err != nil {
 					return err
 				}
 			}
-			return store.PutRemote(sctx, q, row)
+			if a.begun != "" {
+				if err := m.auditBegun(sctx, q, id, tenant, a.by); err != nil {
+					return err
+				}
+			}
+			if err := store.PutRemote(sctx, q, row); err != nil {
+				return err
+			}
+			sent = true
+			return nil
 		})
 		cancel()
+		if err == nil {
+			err = m.moveHook(ctx, id, "connect:recorded")
+		}
+		if err != nil {
+			made, uerr := m.recordMade(ctx, id, err, sent, func(ctx context.Context, q store.Q) (bool, error) {
+				cur, err := store.GetRemote(ctx, q, id, store.RoleContent)
+				if errors.Is(err, store.ErrNotFound) {
+					return false, nil
+				}
+				// PutRemote fills in what row leaves out: only what says which switch it is.
+				return err == nil && cur.URL == row.URL && cur.Branch == row.Branch && cur.CredType == row.CredType && cur.TokenEnc == row.TokenEnc &&
+					cur.PrivKeyEnc == row.PrivKeyEnc && cur.RepoID == row.RepoID && cur.TargetID == row.TargetID && cur.LastGood == row.LastGood, err
+			})
+			if uerr != nil {
+				return nil, uerr
+			}
+			if made {
+				err = nil
+			}
+		}
 	}
 	if err != nil {
 		restoreHosts() // before the old remote is connected again
@@ -976,6 +1137,9 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 	dropOldHosts()
 	m.setSync(id, row.State)
 	m.dropFacts(id) // it follows a remote now: the requirement may be met
+	if a.leavesSite {
+		m.removeAssetsDir(id)
+	}
 	m.markCache(id, h.Space)
 	m.schedulePull(id)
 	// The hook of the remote it followed goes, and the new one gets its own.
@@ -1092,7 +1256,11 @@ func (m *Manager) Sync(ctx context.Context, h *Handle) (*RemoteView, error) {
 	h.Space.ClearNotice()
 	// An unreachable remote is not an error of this call: the view says so.
 	var ue *space.UnavailableError
-	err = h.Space.Pull(ctx, true)
+	if err = m.pullFollowing(ctx, h.Info.ID, h.Space, true); err == nil {
+		if r, err = m.stored(ctx, h); err != nil { // at another address, perhaps
+			return nil, err
+		}
+	}
 	m.refreshIcon(ctx, h.Info.ID, h.Space) // what the pull brought
 	m.refreshName(ctx, h.Info.ID, h.Space)
 	m.refreshInbox(ctx, h.Info.ID, h.Space)
@@ -1228,7 +1396,8 @@ func (m *Manager) pullDue(ctx context.Context) {
 			}
 			var ue *space.UnavailableError
 			before, _ := e.sp.Remote()
-			if err := e.sp.Pull(ctx, false); err != nil && !errors.As(err, &ue) && ctx.Err() == nil && !errors.Is(err, space.ErrClosed) {
+			err := m.pullFollowing(ctx, ids[e], e.sp, false)
+			if err != nil && !errors.As(err, &ue) && ctx.Err() == nil && !errors.Is(err, space.ErrClosed) {
 				m.log.Warn("pulling a remote failed", "error", err)
 			}
 			// A pull the interval asked for that finds commits no delivery had
@@ -1270,7 +1439,7 @@ func (m *Manager) PullNow(ctx context.Context, id string) error {
 		return err
 	}
 	defer release()
-	err = sp.Pull(ctx, true)
+	err = m.pullFollowing(ctx, id, sp, true)
 	m.refreshIcon(ctx, id, sp)
 	m.refreshName(ctx, id, sp)
 	m.refreshInbox(ctx, id, sp)

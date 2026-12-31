@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"petalbook.app/server/internal/authz"
@@ -16,13 +17,15 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// storageResp is what is not a setting of the server's storage: since when the
-// requirement of a remote has had its present form, how many spaces it asks
+// storageResp is what is not a setting of the server's storage: since when spaces
+// are asked for a repository of their own (the cut-off, and the start of the days
+// of those that were there; absent while none is asked), how many spaces it asks
 // something of, and the Git the server runs. The policy (storage.*, cache.*) is
 // under /api/admin/settings.
 type storageResp struct {
 	Remotes struct {
-		Since *string `json:"since"`
+		From  string `json:"from,omitempty"`
+		Since string `json:"since,omitempty"`
 	} `json:"remotes"`
 	Git struct {
 		Version      string `json:"version,omitempty"` // the site's only
@@ -38,8 +41,7 @@ type storageResp struct {
 func (s *server) storageBody(set spaces.StorageSettings, aff spaces.Affected, site bool) storageResp {
 	var r storageResp
 	if !set.Remotes.Since.IsZero() {
-		t := rfc3339(set.Remotes.Since)
-		r.Remotes.Since = &t
+		r.Remotes.From, r.Remotes.Since = rfc3339(set.Remotes.From), rfc3339(set.Remotes.Since)
 	}
 	version, partial := s.spaces.GitInfo()
 	r.Git.PartialClone = partial
@@ -61,7 +63,14 @@ type storageGetResp struct {
 // reads the server's (?tenant= narrows the summary); a tenant administrator the
 // effective settings, read only, and the summary of their tenant. The summary is
 // stored values only (docs/api.md, "GET /api/admin/storage").
+//
+// With ?scope= it is instead what a change of the level would do, for a site
+// administrator ("Before saving").
 func (s *server) adminGetStorage(c *call) {
+	if c.r.URL.Query().Has("level") {
+		s.previewStorageRule(c)
+		return
+	}
 	sc, ok := s.adminScope(c)
 	if !ok {
 		return
@@ -85,6 +94,61 @@ func (s *server) adminGetStorage(c *call) {
 		aff = spaces.Affected{InGrace: int(sum.Remotes.InGrace), Overdue: int(sum.Remotes.Overdue)}
 	}
 	writeJSON(c.w, http.StatusOK, storageGetResp{s.storageBody(s.spaces.Storage(), aff, c.can(authz.SiteStorageManage)), sum})
+}
+
+// previewStorageRule answers what the spaces would be asked under another level,
+// platform or number of days, and whether a write of them would be refused.
+// Nothing is changed.
+func (s *server) previewStorageRule(c *call) {
+	if e := s.allow(c, authz.SiteStorageManage, c.tenant()); e != nil {
+		s.refuse(c.w, e)
+		return
+	}
+	ctx, q := c.r.Context(), c.r.URL.Query()
+	set := s.spaces.Storage().Remotes
+	level, require, days := q.Get("level"), set.Require, set.GraceDays
+	def := func(key string) *settings.Def { d, _ := s.settings.Def(key); return d }
+	if _, err := def(settings.StorageRemotesScope).Value(level); err != nil {
+		s.failSetting(c, err)
+		return
+	}
+	if q.Has("require") {
+		require = q.Get("require")
+	}
+	if q.Has("graceDays") {
+		n, err := strconv.ParseInt(q.Get("graceDays"), 10, 64)
+		if err == nil {
+			_, err = def(settings.StorageRemotesGraceDays).Value(n)
+		}
+		if err != nil {
+			writeError(c.w, http.StatusBadRequest, "invalid", "graceDays is not a number of days the setting takes.")
+			return
+		}
+		days = int(n)
+	}
+	v, err := s.spaces.PreviewRule(ctx, level, require, days)
+	if err != nil {
+		s.failSetting(c, err)
+		return
+	}
+	out := struct {
+		Scope         string `json:"scope"`
+		Require       string `json:"require"`
+		GraceDays     int    `json:"graceDays"`
+		Refused       string `json:"refused"`
+		Stay          int    `json:"stay"`
+		Own           int    `json:"own"`
+		Due           int    `json:"due"`
+		Released      int    `json:"released"`
+		Exempt        int    `json:"exempt"`
+		People        int    `json:"people"`
+		Organizations int    `json:"organizations"`
+		Deadline      string `json:"deadline,omitempty"`
+	}{level, require, days, v.Refused, v.Stay, v.Own, v.Due, v.Released, v.Exempt, v.People, v.Organizations, ""}
+	if !v.Last.IsZero() {
+		out.Deadline = rfc3339(v.Last)
+	}
+	writeJSON(c.w, http.StatusOK, map[string]any{"preview": out})
 }
 
 // spaceStorageItem is the storage block of an item of the administration's list.

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
+	"strings"
 	"time"
 
 	"petalbook.app/server/internal/store"
@@ -511,8 +513,14 @@ func (s *Service) setTenant(ctx context.Context, tenant, key string, ch Change, 
 		if above.Mode == Lock {
 			return res, nil, &Error{Code: CodeLocked, Msg: key + " is locked by the site's administrators"}
 		}
-		val, err := s.check(ctx, d, tenant, ch.Value)
+		val, err := s.checkShape(ctx, d, tenant, ch.Value)
 		if err != nil {
+			return res, nil, err
+		}
+		if v, _ := val.(string); d.OwnChoices != nil && !slices.Contains(d.OwnChoices, v) {
+			return res, nil, &Error{Code: CodeRestricted, Msg: key + ": an organization sets " + strings.Join(d.OwnChoices, " or ") + ", or nothing"}
+		}
+		if val, err = s.checkBound(ctx, d, tenant, val); err != nil {
 			return res, nil, err
 		}
 		if !above.AllowsOver(d, val, aboveValue) {

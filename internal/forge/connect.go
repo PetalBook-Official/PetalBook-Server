@@ -37,7 +37,7 @@ func (p *Provider) StartConnect(ctx context.Context, userID string, req connecti
 	state := githubapp.RandomState()
 	verifier, challenge := githubapp.PKCE()
 	binding := p.attempts.put(attempt{state: state, verifier: verifier, userID: userID, ret: safeReturn(req.Return)})
-	return &connections.Start{URL: p.d.authorizeURL(p.c.base, r.ClientID, p.CallbackURL(), state, challenge), Binding: binding}, nil
+	return &connections.Start{URL: p.d.authorizeURL(p.c.base, r.PlatformVersion, r.ClientID, p.CallbackURL(), state, challenge), Binding: binding}, nil
 }
 
 // Callback failure codes (the connection_error of /settings).

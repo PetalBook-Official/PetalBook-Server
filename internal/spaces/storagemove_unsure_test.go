@@ -20,7 +20,7 @@ var errConnLost = errors.New("the connection to the database was lost")
 // unsure is a move hook that loses the answer to the move's record, or the record itself, and
 // then answers so many of the questions with an error (-1: all).
 type unsure struct {
-	lose  string // recorded: it was made; recording: it was not
+	lose  string // recorded: it was made; recording: it was not; writing: the commit was not asked for
 	away  atomic.Int64
 	asked chan struct{} // gets one for each question
 }
@@ -92,7 +92,7 @@ func (e *resumeEnv) readable(m *Manager) {
 func TestAMoveWhoseRecordIsUnsureAsksTheDatabase(t *testing.T) {
 	t.Parallel()
 	for _, to := range []string{ModeTenant, ModeServer} {
-		for _, lose := range []string{"recorded", "recording"} {
+		for _, lose := range []string{"recorded", "recording", "writing"} {
 			for name, away := range map[string]int64{"answers": 0, "away for a while": 3} {
 				t.Run(to+"/"+lose+"/"+name, func(t *testing.T) {
 					t.Parallel()
@@ -116,7 +116,7 @@ func TestAMoveWhoseRecordIsUnsureAsksTheDatabase(t *testing.T) {
 						}
 						got := jobEnded(t, e.m, j.ID)
 						now := e.follows(e.m)
-						if lose == "recording" {
+						if lose != "recorded" {
 							if got.State != store.JobFailed || now != was {
 								t.Fatalf("%s %q, at %s", got.State, got.Error, now)
 							}
@@ -157,7 +157,7 @@ func TestAMoveWhoseRecordIsUnsureAsksTheDatabase(t *testing.T) {
 func TestAMoveWhoseRecordIsUnsureGoesOnAfterARestart(t *testing.T) {
 	t.Parallel()
 	for _, to := range []string{ModeTenant, ModeServer} {
-		for _, lose := range []string{"recorded", "recording"} {
+		for _, lose := range []string{"recorded", "recording", "writing"} {
 			t.Run(to+"/"+lose, func(t *testing.T) {
 				t.Parallel()
 				storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -211,7 +211,7 @@ func TestAMoveWhoseRecordIsUnsureGoesOnAfterARestart(t *testing.T) {
 // A space of the server, with its attachments on the disk.
 func TestAMoveFromTheServerWhoseRecordIsUnsureAsksTheDatabase(t *testing.T) {
 	t.Parallel()
-	for _, lose := range []string{"recorded", "recording"} {
+	for _, lose := range []string{"recorded", "recording", "writing"} {
 		t.Run(lose, func(t *testing.T) {
 			t.Parallel()
 			storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -234,7 +234,7 @@ func TestAMoveFromTheServerWhoseRecordIsUnsureAsksTheDatabase(t *testing.T) {
 func TestACancelledMoveWhoseRecordIsUnsureAsksTheDatabase(t *testing.T) {
 	t.Parallel()
 	for _, to := range []string{ModeTenant, ModeServer} {
-		for _, lose := range []string{"recorded", "recording"} {
+		for _, lose := range []string{"recorded", "recording", "writing"} {
 			t.Run(to+"/"+lose, func(t *testing.T) {
 				t.Parallel()
 				storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -258,7 +258,7 @@ func TestACancelledMoveWhoseRecordIsUnsureAsksTheDatabase(t *testing.T) {
 					}
 					u.away.Store(0)
 					got := jobEnded(t, e.m, j.ID)
-					if now := e.follows(e.m); (now == was) != (lose == "recording") {
+					if now := e.follows(e.m); (now == was) != (lose != "recorded") {
 						t.Fatalf("%s %q, at %q", got.State, got.Error, now)
 					}
 					e.readable(e.m)

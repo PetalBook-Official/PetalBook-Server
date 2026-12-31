@@ -112,8 +112,7 @@ func (m *Manager) ModeRule(ctx context.Context, tenantID string) (ModeRule, erro
 // mode the layers leave out is 409 setting_restricted; "tenant" needs the
 // organization's storage target (ErrNoStorageTarget). When "server" is not
 // among the allowed modes the space must follow a remote (409 remote_required),
-// unless the creator is exempt: storage.remotes.require derived for the
-// organization (the site's own derivation is in Storage()).
+// unless the creator is exempt.
 func (m *Manager) ResolveMode(ctx context.Context, userID, tenantID, asked string, hasRemote bool) (string, error) {
 	if m.single != nil {
 		return ModeServer, nil
@@ -152,7 +151,39 @@ func (m *Manager) ResolveMode(ctx context.Context, userID, tenantID, asked strin
 		if u, err := store.GetUser(ctx, m.opt.Store.Q(), store.AllTenants(), userID); err == nil && u.RemoteExempt { // the creator, by id
 			return mode, nil
 		}
-		return "", &RequiredError{Require: "any", Msg: "This organization requires a space to follow a remote repository on an allowed host: give a remote or storage.sync."}
+		return "", &RequiredError{Reason: ReasonNewSpace, Require: "any", Msg: "This organization requires a space to follow a remote repository on an allowed host: give a remote or storage.sync."}
+	}
+	return mode, nil
+}
+
+// placeWhileAsked is where a space made without a choice goes while spaces are
+// asked for a repository of their own: to the organization's storage target when
+// one works, and to the server's disk instead of the site's organization, which is
+// no repository of its own. mode is where the settings alone would put it, and
+// where an exempt person's goes.
+func (m *Manager) placeWhileAsked(ctx context.Context, userID, tenantID, mode string) (string, error) {
+	if mode == ModeTenant {
+		return mode, nil
+	}
+	asks := m.remotePolicy().Active()
+	if !asks {
+		var err error
+		if asks, err = m.orgAsks(ctx, tenantID); err != nil || !asks {
+			return mode, err
+		}
+	}
+	if u, err := store.GetUser(ctx, m.opt.Store.Q(), store.AllTenants(), userID); err != nil || u.RemoteExempt { // the creator, by id
+		return mode, err
+	}
+	rule, err := m.ModeRule(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(rule.Allowed, ModeTenant) && !slices.Contains(rule.Missing, ModeTenant) {
+		return ModeTenant, nil
+	}
+	if mode == ModeSite && slices.Contains(rule.Allowed, ModeServer) {
+		return ModeServer, nil
 	}
 	return mode, nil
 }
@@ -190,23 +221,6 @@ func modeWords(mode string) string {
 		return "in the site's storage organization"
 	}
 	return "at the organization's storage target"
-}
-
-// derivedRequire is the requirement of a remote that the site's storage.mode
-// leaves when storage.remotes.require is not set: "any" (a provider when the
-// allowed hosts are that provider's alone) when "server" is not among the modes
-// the site allows, else "".
-func (m *Manager) derivedRequire(eff map[string]*settings.Effective) string {
-	e := eff[settings.StorageMode]
-	if e == nil || slices.Contains(settings.ModeRuleOf(e).Allowed, ModeServer) {
-		return ""
-	}
-	if hosts, _ := eff[settings.StorageHosts].Value.([]string); len(hosts) == 1 && hosts[0] == "github.com" {
-		if _, ok := m.opt.Connections.Get("github"); ok {
-			return "github"
-		}
-	}
-	return "any"
 }
 
 // CheckPartial refuses connecting a space of the tenant to a host that cannot
@@ -256,6 +270,14 @@ func (m *Manager) CheckPartialHost(ctx context.Context, tenantID string, remote 
 // refusesPartial is whether the tenant's storage.partial.unsupported forbids
 // keeping a whole copy of a repository on a host that cannot filter.
 func (m *Manager) refusesPartial(ctx context.Context, tenantID string) (bool, error) {
+	// While spaces are asked for a repository of their own there is no way back
+	// from a host that would fill the server with whole copies.
+	if m.single == nil && m.remotePolicy().Active() {
+		return true, nil
+	}
+	if asks, err := m.orgAsks(ctx, tenantID); err != nil || asks {
+		return asks, err
+	}
 	m.initStorage(ctx)
 	e, err := m.st.set.Get(ctx, tenantID, settings.StoragePartialUnsupported)
 	if err != nil {

@@ -34,7 +34,7 @@ func TestTheSigninKeysHaveATenantLayer(t *testing.T) {
 	// What decides before any tenant is known stays the site's.
 	for _, k := range []string{settings.SigninLockoutEnabled, settings.SigninLockoutMinutes, settings.SigninLockoutScope,
 		settings.SigninPerMinute, settings.SigninMaxFailures, settings.SigninWindowMinutes, settings.CaptchaProvider,
-		settings.StorageHosts, settings.StorageRemotesScope} {
+		settings.StorageHosts, settings.StorageRemotesRequire} {
 		if d, _ := s.Def(k); d == nil || d.Has(settings.Tenant) || d.ServerWide == "" {
 			t.Errorf("%s: %+v", k, d)
 		}

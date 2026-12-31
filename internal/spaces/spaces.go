@@ -1664,6 +1664,11 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 	if err != nil {
 		return Info{}, err
 	}
+	if mode == "" {
+		if resolved, err = m.placeWhileAsked(ctx, userID, tenantID, resolved); err != nil {
+			return Info{}, err
+		}
+	}
 	switch resolved {
 	case ModeTenant:
 		// Stored at the organisation's target: a repository is made there with the space.
@@ -1672,7 +1677,7 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 		// Stored in the site's organisation: its repository is made there with the space.
 		return m.createAtSite(ctx, userID, tenantID, name, inbox)
 	}
-	if err := m.CheckNewSpace(ctx, userID, "", ""); err != nil {
+	if err := m.CheckNewSpace(ctx, userID, tenantID, false, "", ""); err != nil {
 		return Info{}, err
 	}
 	m.createMu.Lock()
@@ -1727,7 +1732,13 @@ func (m *Manager) CreateWithMode(ctx context.Context, userID, name, inbox, mode 
 	stg.Commit(userID)
 	m.refreshOpen(ctx, stg.ID())
 	m.usageAdded(ctx, store.Touched{UserID: userID, TenantID: tenantID})
-	return m.Shared(context.WithoutCancel(ctx), userID, Info{ID: stg.ID(), Name: stg.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: "local"}), nil
+	in := Info{ID: stg.ID(), Name: stg.Name(), Role: perm.Owner, DirectRole: perm.Owner, Perms: perm.All, Inbox: inbox, Sync: "local", TenantID: tenantID}
+	if full, err := m.withSyncOne(context.WithoutCancel(ctx), in); err == nil {
+		in = full // with what the storage policy asks of it
+	} else {
+		m.log.Warn("could not say how a new space is stored", "space", in.ID, "error", err)
+	}
+	return m.Shared(context.WithoutCancel(ctx), userID, in), nil
 }
 
 // Rename changes a space's display name; whoever may manage the space.

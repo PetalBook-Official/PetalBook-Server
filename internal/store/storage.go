@@ -157,6 +157,23 @@ func SetSpaceExempt(ctx context.Context, q Q, id string, v bool) error {
 	return oneRow(res, err)
 }
 
+// StartAtFirstSignIn gives the personal space of an account that was never used
+// its days from now on, when it was made at from or later: an account made ahead
+// (by an administrator or a directory) has had none of them. An older space keeps
+// its date, which says that it was there before the cut-off. It returns the
+// space's id, "" when nothing changed.
+func StartAtFirstSignIn(ctx context.Context, q Q, userID string, from, now time.Time) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `UPDATE spaces SET created = ? WHERE personal_of = ? AND created >= ? AND created < ?
+			AND EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.deleted_at IS NULL AND u.last_active IS NULL AND u.welcome_given IS NULL)
+			AND NOT EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.url <> '') RETURNING id`,
+		ms(now), userID, ms(from), ms(now), userID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 // SetSpaceKept sets whether a tenant keeps the space from being archived.
 func SetSpaceKept(ctx context.Context, q Q, id string, v bool) error {
 	return withSpace(ctx, q, id, func(q Q) error {
@@ -240,103 +257,197 @@ func CountDrafts(ctx context.Context, q Q, spaceID string) (int, error) {
 	return n, err
 }
 
-// RemotePolicy is the part of the storage policy a query needs: which remote
-// is required, and when the requirement began to apply (see PolicyBase).
+// RemotePolicy is the part of the storage policy a query needs: whether spaces
+// are asked for a repository of their own, which, and since when (Core's
+// docs/api.md, "Requiring a remote").
 type RemotePolicy struct {
-	Require string // "", "any" or the id of a provider (2.7b's connections: "github")
-	All     bool   // scope "all": spaces that existed before Since are asked too
-	Since   time.Time
-	Grace   time.Duration
-	Now     time.Time
+	// Require is what counts, "any" or the id of a provider; "" while nothing is
+	// asked (the levels off and suggest).
+	Require string
+	All     bool // the level all: every space is asked
+	// From is the cut-off of the level new: the spaces made since then are asked,
+	// and those that lost their own repository since then.
+	From time.Time
+	// Since is the start of the days of a space that was there before it.
+	Since time.Time
+	Grace time.Duration
+	Now   time.Time
 }
 
 // Active reports whether anything is required.
 func (p RemotePolicy) Active() bool { return p.Require != "" }
 
-// PolicyBase is when the grace period of a space made at created begins: its
-// creation when it was made under the requirement, else Since when the
-// requirement is for every space; and when the space lost its GitHub remote
-// (lostAt, zero when it did not), if that is later. ok is false for a space
-// the requirement does not cover (made before a requirement of new spaces only).
-func (p RemotePolicy) PolicyBase(created, lostAt time.Time) (time.Time, bool) {
-	base, ok := time.Time{}, true
-	switch {
-	case !created.Before(p.Since):
-		base = created
-	case p.All:
-		base = p.Since
-	default:
-		return time.Time{}, false
-	}
-	if lostAt.After(base) {
-		base = lostAt
-	}
-	return base, ok
+// Meets reports whether a space is in a repository of its own that counts: its
+// storage mode, and the credential type and provider of the remote it can use
+// ("" for none).
+func (p RemotePolicy) Meets(mode, cred, provider string) bool {
+	return OwnMode(mode) && Accepts(p.Require, cred, provider)
 }
 
-// Deadline is the end of the space's grace period; ok is false when the
-// requirement does not cover the space.
-func (p RemotePolicy) Deadline(created, lostAt time.Time) (time.Time, bool) {
-	base, ok := p.PolicyBase(created, lostAt)
-	if !ok {
+// OwnMode reports whether a storage mode is a repository of the space's own: the
+// person's or the organization's, not the server's disk or the site's organization.
+func OwnMode(mode string) bool { return mode == ModeOwn || mode == ModeTenant }
+
+// Accepts reports whether require takes a remote with a credential of the type
+// cred ("" for no remote) through the provider: "any" takes any remote, a
+// provider's id a connection through that provider.
+func Accepts(require, cred, provider string) bool {
+	switch require {
+	case "":
+		return true
+	case "any":
+		return cred != ""
+	}
+	return cred == "connection" && provider == require
+}
+
+// LastDay is the end of the days of a space that is asked for a repository and
+// has none that counts; ok is false for any other space. lastDaySQL and askedSQL
+// say the same for a query.
+func (p RemotePolicy) LastDay(f PolicyFacts) (last time.Time, ok bool) {
+	if p.Meets(f.Mode, f.CredType, f.Provider) {
 		return time.Time{}, false
+	}
+	return p.dayOf(f)
+}
+
+// Asks reports whether a space is asked for a repository of its own, whether or
+// not it has one that counts.
+func (p RemotePolicy) Asks(f PolicyFacts) bool {
+	_, ok := p.dayOf(f)
+	return ok
+}
+
+func (p RemotePolicy) dayOf(f PolicyFacts) (last time.Time, ok bool) {
+	if !p.Active() || f.Exempt || f.OwnerExempt {
+		return time.Time{}, false
+	}
+	lost := f.RemoteLost
+	if !OwnMode(f.Mode) {
+		lost = time.Time{}
+	}
+	if !p.All && f.Created.Before(p.From) && (lost.IsZero() || lost.Before(p.From)) {
+		return time.Time{}, false
+	}
+	base := f.Created
+	for _, t := range []time.Time{p.Since, lost} {
+		if t.After(base) {
+			base = t
+		}
 	}
 	return base.Add(p.Grace), true
 }
 
-// deadlineSQL is the deadline expression of a space s as SQL, with the
-// arguments of its placeholders: the later of its start (see PolicyBase) and
-// remote_lost_at, plus the grace period; NULL for a space that is not covered.
-func deadlineSQL(p RemotePolicy) (string, []any) {
-	since, all := ms(p.Since), b2i(p.All)
-	return `(CASE WHEN s.created >= CAST(? AS BIGINT) THEN (CASE WHEN s.remote_lost_at > s.created THEN s.remote_lost_at ELSE s.created END)
-		WHEN CAST(? AS BIGINT) <> 0 THEN (CASE WHEN s.remote_lost_at > CAST(? AS BIGINT) THEN s.remote_lost_at ELSE CAST(? AS BIGINT) END) END + CAST(? AS BIGINT))`,
-		[]any{since, all, since, since, p.Grace.Milliseconds()}
-}
+// ownModeSQL is OwnMode for a space s, and lostSQL when such a space lost its
+// repository (0: it did not).
+const (
+	ownModeSQL = `s.storage_mode IN ('` + ModeOwn + `', '` + ModeTenant + `')`
+	lostSQL    = `(CASE WHEN ` + ownModeSQL + ` THEN s.remote_lost_at ELSE 0 END)`
+	// exemptSQL: the space is left out, by itself or for one of its owners.
+	exemptSQL = `(s.exempt <> 0 OR EXISTS (SELECT 1 FROM space_members om JOIN users ou ON ou.id = om.user_id WHERE om.space_id = s.id AND om.role = 'owner' AND ou.remote_exempt <> 0))`
+)
 
-// lacksRemote is the SQL that says a space s does not follow a remote of the
-// kind the policy requires, with the arguments of its placeholders: any remote,
-// or one that goes through the required provider's connection. A remote that
-// lost its GitHub access (its installation is no longer its owner's) is none.
-func lacksRemote(p RemotePolicy) (string, []any) {
-	if p.Require == "any" {
-		return `NOT EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND ` + usableRemote + `)`, nil
+// lastDaySQL is the last day of a space s as SQL, with the arguments of its
+// placeholders: the latest of its creation, since and the loss of its repository,
+// plus the days; NULL for a space the level does not ask. Whether it lacks what is
+// asked and is not exempt is askedSQL's.
+func lastDaySQL(p RemotePolicy) (string, []any) {
+	since, from := ms(p.Since), ms(p.From)
+	base := `(CASE WHEN s.created >= CAST(? AS BIGINT) THEN s.created ELSE CAST(? AS BIGINT) END)`
+	args := []any{since, since}
+	latest := `(CASE WHEN ` + lostSQL + ` > ` + base + ` THEN ` + lostSQL + ` ELSE ` + base + ` END + CAST(? AS BIGINT))`
+	args = append(append(append([]any{}, args...), args...), p.Grace.Milliseconds())
+	if p.All {
+		return latest, args
 	}
-	return `NOT EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND r.cred_type = 'connection' AND r.provider = ? AND ` + usableRemote + `)`, []any{p.Require}
+	return `(CASE WHEN s.created >= CAST(? AS BIGINT) OR (` + lostSQL + ` <> 0 AND ` + lostSQL + ` >= CAST(? AS BIGINT)) THEN ` + latest + ` END)`,
+		append([]any{from, from}, args...)
 }
 
-// policyConds is the SQL that says a space s is asked for a remote it does not
-// have and is not exempt, and its deadline expression; askedArgs and dlArgs
-// are for the placeholders of each, in order.
-func policyConds(p RemotePolicy) (asked string, askedArgs []any, deadline string, dlArgs []any) {
-	lacks, askedArgs := lacksRemote(p)
-	exempt := `s.exempt = 0 AND NOT EXISTS (SELECT 1 FROM space_members om JOIN users ou ON ou.id = om.user_id WHERE om.space_id = s.id AND om.role = 'owner' AND ou.remote_exempt <> 0)`
-	// The deadline: creation (or Since for an older space under scope "all", or
-	// the loss of its remote, if later) plus the grace period; NULL for a space
-	// that is not covered.
-	deadline, dlArgs = deadlineSQL(p)
-	return lacks + ` AND ` + exempt, askedArgs, deadline, dlArgs
+// meetsSQL is Meets for a space s: it is in a repository of its own that counts
+// and that it can use (one whose access was lost is none).
+func meetsSQL(p RemotePolicy) (string, []any) {
+	via, args := `s.remote_via <> ''`, []any(nil)
+	if p.Require != "any" {
+		via, args = `s.remote_via = ?`, []any{p.Require}
+	}
+	return `(` + ownModeSQL + ` AND ` + via + ` AND NOT (s.remote_via <> 'git' AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND NOT ` + usableRemote + `)))`, args
+}
+
+// askedSQL is the SQL that a space s lacks what is asked and is not exempt.
+func askedSQL(p RemotePolicy) (string, []any) {
+	meets, args := meetsSQL(p)
+	return `NOT ` + meets + ` AND NOT ` + exemptSQL, args
 }
 
 // PolicyCounts counts the spaces the policy asks something of now: in their
-// grace period, past their deadline, and exempt from a requirement they would
-// otherwise be asked for.
+// days, past their last one, and those it would ask were they not exempt.
 func PolicyCounts(ctx context.Context, q Q, p RemotePolicy) (inGrace, overdue, exempt int, err error) {
 	if !p.Active() {
 		return 0, 0, 0, nil
 	}
-	asked, aargs, dl, dargs := policyConds(p)
-	row := q.QueryRow(ctx, `SELECT
-		COALESCE(SUM(CASE WHEN `+dl+` IS NOT NULL AND `+dl+` >= CAST(? AS BIGINT) THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN `+dl+` IS NOT NULL AND `+dl+` < CAST(? AS BIGINT) THEN 1 ELSE 0 END), 0)
-		FROM spaces s WHERE `+asked,
-		concat(dargs, dargs, ms(p.Now), dargs, dargs, ms(p.Now), aargs)...)
-	if err = row.Scan(&inGrace, &overdue); err != nil {
-		return
-	}
-	lacks, largs := lacksRemote(p)
-	err = q.QueryRow(ctx, `SELECT COUNT(*) FROM spaces s WHERE `+lacks+` AND (s.exempt <> 0 OR EXISTS (SELECT 1 FROM space_members om JOIN users ou ON ou.id = om.user_id WHERE om.space_id = s.id AND om.role = 'owner' AND ou.remote_exempt <> 0))`, largs...).Scan(&exempt)
+	meets, margs := meetsSQL(p)
+	last, largs := lastDaySQL(p)
+	err = q.QueryRow(ctx, `SELECT
+		COALESCE(SUM(CASE WHEN x.free = 0 AND x.last >= CAST(? AS BIGINT) THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN x.free = 0 AND x.last < CAST(? AS BIGINT) THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(x.free), 0)
+		FROM (SELECT `+last+` AS last, (CASE WHEN `+exemptSQL+` THEN 1 ELSE 0 END) AS free FROM spaces s WHERE NOT `+meets+`) x
+		WHERE x.last IS NOT NULL`, concat(ms(p.Now), ms(p.Now), largs, margs)...).Scan(&inGrace, &overdue, &exempt)
 	return
+}
+
+// PolicyPreview is what the spaces would be under a policy: each is in one of
+// Own, Exempt, Due and Stay (Core's docs/api.md, "Before saving").
+type PolicyPreview struct {
+	Stay, Own, Due, Exempt int
+	// Released are those of Stay that have a last day now.
+	Released int
+	// People and Organizations are whom the spaces of Due belong to.
+	People, Organizations int
+	Last                  time.Time // the latest last day of Due
+}
+
+// PreviewPolicy counts the spaces under next, a policy that is not in force, and
+// compares it with now, the one that is. site is the organization whose shared
+// spaces belong to their owners. what counts as an own repository is next.Require
+// also when next asks nothing, which its caller says with asks.
+func PreviewPolicy(ctx context.Context, q Q, now, next RemotePolicy, asks bool, home string) (PolicyPreview, error) {
+	var v PolicyPreview
+	meets, margs := meetsSQL(next)
+	last, largs := `CAST(NULL AS BIGINT)`, []any(nil)
+	if asks {
+		last, largs = lastDaySQL(next)
+	}
+	had, hargs := `0`, []any(nil)
+	if now.Active() {
+		asked, aargs := askedSQL(now)
+		l, lar := lastDaySQL(now)
+		had, hargs = `(CASE WHEN `+asked+` AND `+l+` IS NOT NULL THEN 1 ELSE 0 END)`, concat(aargs, lar)
+	}
+	rows := `(SELECT s.id, s.tenant_id, (CASE WHEN s.personal_of IS NOT NULL OR s.tenant_id = ? THEN 1 ELSE 0 END) AS peoples,
+		(CASE WHEN ` + meets + ` THEN 1 ELSE 0 END) AS own, (CASE WHEN ` + exemptSQL + ` THEN 1 ELSE 0 END) AS free, ` + last + ` AS last, ` + had + ` AS had FROM spaces s)`
+	args := concat(home, margs, largs, hargs)
+	const due = `x.own = 0 AND x.free = 0 AND x.last IS NOT NULL`
+	var latest int64
+	err := q.QueryRow(ctx, `SELECT
+		COALESCE(SUM(x.own), 0),
+		COALESCE(SUM(CASE WHEN x.own = 0 AND x.last IS NOT NULL THEN x.free ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN `+due+` THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN x.own = 0 AND x.last IS NULL THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN x.own = 0 AND x.last IS NULL THEN x.had ELSE 0 END), 0),
+		COUNT(DISTINCT CASE WHEN `+due+` AND x.peoples = 0 THEN x.tenant_id END),
+		COALESCE(MAX(CASE WHEN `+due+` THEN x.last END), 0)
+		FROM `+rows+` x`, args...).Scan(&v.Own, &v.Exempt, &v.Due, &v.Stay, &v.Released, &v.Organizations, &latest)
+	if err != nil {
+		return v, err
+	}
+	if latest != 0 {
+		v.Last = fromMS(latest)
+	}
+	err = q.QueryRow(ctx, `SELECT COUNT(DISTINCT m.user_id) FROM `+rows+` x JOIN space_members m ON m.space_id = x.id AND m.role = 'owner'
+		WHERE `+due+` AND x.peoples <> 0`, args...).Scan(&v.People)
+	return v, err
 }
 
 func concat(parts ...any) []any {
@@ -379,6 +490,7 @@ type PolicyFacts struct {
 	RemoteLost  time.Time // when its GitHub remote was lost; zero if not
 	TenantID    string
 	Personal    bool
+	Mode        string // where it is stored (ModeServer and the others)
 	Exempt      bool   // the space is exempt
 	OwnerExempt bool   // an owner is exempt
 	CredType    string // of the remote it follows; "" when it follows none
@@ -390,11 +502,11 @@ func GetPolicyFacts(ctx context.Context, q Q, id string) (PolicyFacts, error) {
 	var f PolicyFacts
 	var created, exempt, ownerExempt, lost int64
 	var personal sql.NullString
-	err := q.QueryRow(ctx, `SELECT s.created, s.remote_lost_at, s.personal_of, s.exempt, s.tenant_id,
+	err := q.QueryRow(ctx, `SELECT s.created, s.remote_lost_at, s.personal_of, s.exempt, s.tenant_id, s.storage_mode,
 		(SELECT COUNT(*) FROM space_members om JOIN users ou ON ou.id = om.user_id WHERE om.space_id = s.id AND om.role = 'owner' AND ou.remote_exempt <> 0),
 		COALESCE((SELECT r.cred_type FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND `+usableRemote+`), ''),
 		COALESCE((SELECT r.provider FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND `+usableRemote+`), '')
-		FROM spaces s WHERE s.id = ?`, id).Scan(&created, &lost, &personal, &exempt, &f.TenantID, &ownerExempt, &f.CredType, &f.Provider)
+		FROM spaces s WHERE s.id = ?`, id).Scan(&created, &lost, &personal, &exempt, &f.TenantID, &f.Mode, &ownerExempt, &f.CredType, &f.Provider)
 	if errors.Is(err, sql.ErrNoRows) {
 		return f, ErrNotFound
 	}

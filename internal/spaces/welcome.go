@@ -615,10 +615,22 @@ func (m *Manager) EnqueueWelcome(ctx context.Context, userID, lang string) error
 // nothing the person waits for: in the background it reads the one row of the account, and only an account
 // that has not been dealt with gets a job.
 func (m *Manager) WelcomeSignedIn(ctx context.Context, userID, acceptLanguage string) {
-	if m.single != nil || m.welcomeRuleFn() == nil {
+	if m.single != nil {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
+	// Before the answer: the first request with the session counts as activity.
+	if p := m.remotePolicy(); p.Active() {
+		id, err := store.StartAtFirstSignIn(ctx, m.opt.Store.Q(), userID, p.From, m.opt.Now())
+		if err != nil {
+			m.log.Warn("could not start the days of a person's space at their first sign-in", "error", err)
+		} else if id != "" {
+			m.dropFacts(id)
+		}
+	}
+	if m.welcomeRuleFn() == nil {
+		return
+	}
 	m.goBg(func() {
 		due, err := store.WelcomeDue(ctx, m.opt.Store.Q(), userID)
 		if err != nil {

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -133,6 +134,14 @@ func (f *Fake) serveGitea(w http.ResponseWriter, r *http.Request, path string) {
 		}
 		setNext(w, r, "gitea", next)
 		writeJSON(w, 200, map[string]any{"ok": true, "data": out})
+	case len(seg) == 2 && seg[0] == "repositories" && r.Method == http.MethodGet:
+		for _, x := range f.repos {
+			if strconv.FormatInt(x.ID, 10) == seg[1] && f.levelLocked(me.Login, x) > 0 {
+				writeJSON(w, 200, f.gtRepo(x, me.Login))
+				return
+			}
+		}
+		gtError(w, 404, "The target couldn't be found.")
 	case len(seg) == 3 && seg[0] == "repos" && r.Method == http.MethodGet:
 		o, _ := url.PathUnescape(seg[1])
 		n, _ := url.PathUnescape(seg[2])

@@ -542,6 +542,11 @@ func (m *Manager) rebuildOne(ctx context.Context, t *store.StorageTarget, admin 
 		if err := store.InsertSpace(ctx, q, tenantID, spaceID, stg.Name(), "", inbox, store.AttachmentsGit, now); err != nil {
 			return err
 		}
+		// It is not a new space, and whoever it belongs to is not known yet: an
+		// administrator takes the exemption away.
+		if err := store.SetSpaceExempt(ctx, q, spaceID, true); err != nil {
+			return err
+		}
 		if err := store.AddMember(ctx, q, spaceID, admin.ID, perm.Owner, now); err != nil {
 			return err
 		}

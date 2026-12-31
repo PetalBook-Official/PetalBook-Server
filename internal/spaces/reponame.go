@@ -1,0 +1,128 @@
+package spaces
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"petalbook.app/server/internal/connections"
+	"petalbook.app/server/internal/store"
+)
+
+// The repository of a space that says no name for it.
+
+const ownRepoPrefix = "petalbook-"
+
+// ownRepoName is petalbook-<name>, of letters every platform takes. A name with
+// others in it gives four characters of the space's id instead.
+func ownRepoName(name, spaceID string) string {
+	slug, ok := asciiSlug(name)
+	if !ok || slug == "" {
+		slug = slugOf(spaceID)
+		if len(slug) > 4 {
+			slug = slug[len(slug)-4:] // the start is the time it was made, much the same for all
+		}
+	}
+	n := ownRepoPrefix + slug
+	if len(n) > maxTargetName {
+		n = strings.TrimRight(n[:maxTargetName], "-")
+	}
+	return n
+}
+
+// repoNumbers is how many names are tried: name, name-2, name-3 and so on.
+const repoNumbers = 20
+
+// createNumbered makes the repository; numbered adds a number to a name that is
+// taken. One this server made before and nobody used is taken again by the
+// provider itself.
+func createNumbered(ctx context.Context, p connections.Provider, plan *connections.Plan, spec connections.NewRepoSpec, numbered bool) (*connections.Repo, error) {
+	base := spec.Name
+	for i := 1; ; i++ {
+		repo, err := p.CreateRepo(ctx, plan, spec)
+		var ce *connections.Error
+		if err == nil || !numbered || i == repoNumbers || !errors.As(err, &ce) || ce.Code != connections.CodeNameTaken {
+			return repo, err
+		}
+		spec.Name = base + "-" + strconv.Itoa(i+1)
+	}
+}
+
+// ConnectCreate is the repository a connection makes for the space.
+type ConnectCreate struct {
+	Owner string
+	Name  string // "" for petalbook-<the space's name>, numbered when taken
+	// Public makes it readable by everyone.
+	Public bool
+}
+
+// makeOwnRepo makes the repository the request asks for and puts its address and
+// credential into the request. Whatever can be refused without it is refused
+// first. Until the space follows it the person has a reminder of it, and asking
+// again uses it.
+func (m *Manager) makeOwnRepo(ctx context.Context, sp *store.SpaceInfo, req *ConnectRequest) error {
+	c := req.Create
+	if req.URL != "" || req.CredType != CredConnection {
+		return fmt.Errorf("%w: create makes a repository with a connection; leave url out", ErrInvalid)
+	}
+	p, err := m.provider(req.Provider)
+	if err != nil {
+		return err
+	}
+	if c.Name != "" && !p.ValidRepoName(c.Name) {
+		return invalidAt(p.Descriptor().ID, "create.name is 1 to 100 characters of letters, digits, '.', '_' and '-', not '.' or '..' and not ending in .git")
+	}
+	if _, err := m.connectPolicy(ctx, sp.ID, *req); err != nil {
+		return err
+	}
+	if err := m.hostAllowed(p); err != nil {
+		return err
+	}
+	old, err := store.GetRemote(ctx, m.opt.Store.Q(), sp.ID, store.RoleContent)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if err == nil && old.TargetID != "" {
+		if err := m.mayLeaveTarget(ctx, sp.ID, old); err != nil {
+			return err
+		}
+	}
+	if _, err := m.askAttachments(ctx, sp, *req); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+	defer cancel()
+	plan, err := planCreate(ctx, p, connections.ScopeOfSpace(sp.TenantID, sp.Personal), req.UserID, c.Owner)
+	if err != nil {
+		return err
+	}
+	name := c.Name
+	if name == "" {
+		of := sp.Name
+		if sp.Personal {
+			u, err := store.GetUser(ctx, m.opt.Store.Q(), store.AllTenants(), req.UserID) // the caller, by id
+			if err != nil {
+				return err
+			}
+			of = u.Username
+		}
+		name = ownRepoName(of, sp.ID)
+	}
+	repo, err := createNumbered(ctx, p, plan, connections.NewRepoSpec{Name: name, Private: !c.Public}, c.Name == "")
+	if err != nil {
+		return err
+	}
+	m.hook("repo-created")
+	if rerr := p.RecordLeftover(ctx, req.UserID, repo, sp.Name); rerr != nil {
+		m.log.Warn("could not remember a repository made for a space", "repo", repo.FullName, "error", rerr)
+	}
+	cred, err := p.ChooseCredential(ctx, plan, repo)
+	if err != nil {
+		return m.markRepo(ctx, p, req.UserID, sp.Name, err, repo, true)
+	}
+	req.URL, req.Via = p.RepoURL(repo.Owner, repo.Name), cred.Via
+	return nil
+}

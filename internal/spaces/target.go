@@ -26,10 +26,6 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// targetTopics is not set on any repository (the description and
-// .petalbook/space.yml say what a repository is); storagemove.go still names it.
-var targetTopics = []string{"petalbook"}
-
 // madeSweepAfter is how long a repository stays "made" before it is no longer
 // the business of a request in progress.
 const madeSweepAfter = 10 * time.Minute
@@ -748,7 +744,7 @@ func (m *Manager) createAtTarget(ctx context.Context, userID, tenantID, name, in
 	if err != nil {
 		return Info{}, &TargetError{Reason: connections.CodeNotConfigured, Err: err}
 	}
-	if err := m.CheckNewSpace(ctx, userID, CredConnection, t.ProviderID); err != nil {
+	if err := m.CheckNewSpace(ctx, userID, tenantID, true, CredConnection, t.ProviderID); err != nil {
 		return Info{}, err
 	}
 	if err := m.hostAllowed(gh); err != nil {

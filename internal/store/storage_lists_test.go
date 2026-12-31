@@ -357,7 +357,7 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 			t.Fatal(err)
 		}
 		since := now.Add(-8 * day)
-		p := store.RemotePolicy{Require: "any", Since: since, Grace: 3 * day, Now: now}
+		p := store.RemotePolicy{Require: "any", From: since, Since: since, Grace: 3 * day, Now: now}
 		// N1 was made before the requirement began and the scope is new spaces only.
 		if n, err := st.SettleDeadlines(ctx, p); err != nil || n == 0 {
 			t.Fatalf("%d %v", n, err)
