@@ -994,8 +994,8 @@ func (m *Manager) ConnectAssets(ctx context.Context, h *Handle, req ConnectReque
 	var ghCred *connections.Cred
 	var err error
 	if req.CredType == CredConnection {
-		// As for the space's own repository (Connect): a person's connection
-		// syncs only spaces of their own tenant.
+		// As for the space's own repository (Connect): an organization's space
+		// takes only its own people's connection (sameTenant).
 		sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), id) // the space the caller has open, by id
 		if err != nil {
 			return nil, err
