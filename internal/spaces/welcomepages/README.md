@@ -1,6 +1,7 @@
 # Built-in welcome pages
 
-The ten welcome pages in each of `en-US/` and `zh-CN/`, embedded in the binary.
+The ten welcome pages in each of `en-US/`, `zh-CN/` and `zh-TW/`, embedded in the binary.
+`zh-TW/` is written from `zh-CN/` in Core (`node welcome/zh-tw.mjs`).
 `POST /api/admin/welcome/builtin` makes a space from them in one step.
 
 These files are copies of the `welcome/` directory of
@@ -11,5 +12,5 @@ pinned Core version. `TestBuiltinWelcomePagesAreCoresFiles` compares them with
 the Core module's `welcome/` for each language folder it has under the same
 name. Today that is `zh-CN` only: the pinned Core still names the English
 folder `en/`, so `en-US` is logged as not compared. Once Core has `en-US/` the
-test fails unless all 20 files match, and a missing folder with no legacy `en/`
+test fails unless all 30 files match, and a missing folder with no legacy `en/`
 to explain it fails too.

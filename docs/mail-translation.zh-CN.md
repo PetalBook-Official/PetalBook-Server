@@ -14,7 +14,8 @@
    然后更新服务器 `go.mod` 里的 Core 版本。
 3. 运行 `go test ./internal/mail/`。缺少或写错的键会逐一列出。
 
-邮件部分的 Go 代码不用改。没有自己文字的标签（如 `en-GB`）在注册表里填
+`zh-TW.json` 不用翻译：`make zh-tw` 根据 `zh-CN.json` 生成（词表在 Core 的
+`web/dev/zhTw/words.txt`）。邮件部分的 Go 代码不用改。没有自己文字的标签（如 `en-GB`）在注册表里填
 `ContentOf`，不需要文件。
 
 ## 文件结构

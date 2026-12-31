@@ -236,7 +236,7 @@ func TestWelcomeWithoutLanguageFoldersCopiesTheWholeTemplate(t *testing.T) {
 		f.defaultLang("en-US")
 		u := f.personIn("W01", "whole", "zh-TW")
 		f.run(u, "")
-		if got := f.pagesOf(u); len(got) != 2 || got[0] != "开始使用/Basics/First steps.md" || got[1] != "开始使用/Start.md" {
+		if got := f.pagesOf(u); len(got) != 2 || got[0] != "開始使用/Basics/First steps.md" || got[1] != "開始使用/Start.md" {
 			t.Fatalf("%q", got)
 		}
 		size, err := f.m.MeasureWelcome(ctx, f.tpl)

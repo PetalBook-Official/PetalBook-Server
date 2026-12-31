@@ -76,6 +76,15 @@ func TestWhichTextAPersonReads(t *testing.T) {
 			t.Errorf("%q reads %q, want %q", lang, got, want)
 		}
 	}
+	// A reader of Traditional Chinese gets the Simplified text before the default one, and their own before that.
+	for _, lang := range []string{"zh-TW", "zh-HK"} {
+		if got := Choose(titles, lang, "en-US"); got != "zh-CN" {
+			t.Errorf("%q reads %q without a text of its own", lang, got)
+		}
+		if got := Choose(map[string]string{"zh-TW": "中", "zh-CN": "中", "en-US": "en"}, lang, "en-US"); got != "zh-TW" {
+			t.Errorf("%q reads %q", lang, got)
+		}
+	}
 }
 
 func TestBarsAreTheUrgentFirstThenTheNewestAtMostThree(t *testing.T) {

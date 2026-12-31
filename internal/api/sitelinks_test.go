@@ -152,6 +152,7 @@ func TestTheSitesLinksAreRefused(t *testing.T) {
 		refused("links[3].names.en-US", help, rules, apps, ownLink(strings.Repeat("界", 61)))
 		refused("links[3].names.en-US", help, rules, apps, ownLink("a\tb"))
 		refused("links[3].names.zh-CN", help, rules, apps, ownLink("a", "names", map[string]any{"zh-CN": "a\u0085b", "en-US": "a"}))
+		refused("links[3].names.zh-TW", help, rules, apps, ownLink("a", "names", map[string]any{"zh-CN": "a", "zh-TW": strings.Repeat("a", 61), "en-US": "a"}))
 		refused("links[0].names.zh-CN", with(help, "names", map[string]any{"zh-CN": strings.Repeat("a", 61)}), rules, apps)
 		for _, bad := range []string{"no-such-icon", "preset:x", "<b>", "ab cd", "🙂🙂"} {
 			refused("links[3].icon", help, rules, apps, ownLink("a", "icon", bad))
@@ -332,7 +333,11 @@ func TestWhoChangesTheSitesLinksAndWhatTheLogSays(t *testing.T) {
 			}
 		}
 		five := r.body["links"].([]any)
-		putLinks(f.root, rev+1, five[1], with(five[0], "url", "https://help.example.test/secretpath?q=1"), five[2], five[3]).want(t, 200, "")
+		// A Traditional Chinese name is optional: kept when given, left out of the answer when not.
+		if !strings.Contains(r.raw, `"names":{"zh-CN":"服务台","en-US":""}`) {
+			t.Fatal(r.raw)
+		}
+		r = putLinks(f.root, rev+1, five[1], with(five[0], "url", "https://help.example.test/secretpath?q=1"), five[2], five[3]).want(t, 200, "")
 
 		log := f.root.do("GET", "/api/admin/audit?kind=links_changed", nil).want(t, 200, "")
 		items := log.body["items"].([]any)
@@ -355,6 +360,11 @@ func TestWhoChangesTheSitesLinksAndWhatTheLogSays(t *testing.T) {
 			t.Fatal(got)
 		}
 		if got, want := detail(0), `{"changed":[{"fields":["url"],"host":"help.example.test","name":"help"}],"moved":true,"removed":[{"host":"mail.example.test","name":"服务台"}]}`; got != want {
+			t.Fatal(got)
+		}
+		tw := ownLink("", "names", map[string]any{"zh-CN": "", "zh-TW": " 服務台 ", "en-US": ""}, "url", "mailto:tw@mail.example.test")
+		kept := r.body["links"].([]any)
+		if got := putLinks(f.root, rev+2, append(kept, tw)...).want(t, 200, "").raw; !strings.Contains(got, `"zh-TW":"服務台"`) {
 			t.Fatal(got)
 		}
 		// An organisation's administrator does not see them.
