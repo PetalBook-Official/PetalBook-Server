@@ -494,6 +494,9 @@ CREATE TABLE drafts (
   held     BIGINT NOT NULL DEFAULT 0,
   due      BIGINT NOT NULL,
   applying BIGINT NOT NULL DEFAULT 0,
+  -- Written when the page is deleted: what its sharing, which ends then, still gave the author (1: the page; and 2:
+  -- only with the organisation's proof; and 4: its title to change). 0: nothing. It lets them have this text back.
+  shared   BIGINT NOT NULL DEFAULT 0,
   meta     TEXT COLLATE "C" NOT NULL,
   body     TEXT COLLATE "C" NOT NULL,
   PRIMARY KEY (space_id, page_id, user_id)

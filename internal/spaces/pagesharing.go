@@ -923,14 +923,23 @@ func (m *Manager) PagesGone(ctx context.Context, spaceID string, sp *space.Space
 		return nil
 	}
 	ctx = context.WithoutCancel(ctx)
+	if err := store.ForgetSharedDrafts(ctx, m.opt.Store.Q(), spaceID, deleted); err != nil {
+		return err
+	}
 	ids, err := store.SharedAmong(ctx, m.opt.Store.Q(), spaceID, deleted)
 	if err != nil {
 		return err
 	}
 	var gone []string
+	var kept []keptDraft
 	for _, id := range ids {
 		if _, err := sp.Get(id); errors.Is(err, space.ErrNotFound) {
 			gone = append(gone, id)
+			k, err := m.draftsOfShared(ctx, spaceID, id)
+			if err != nil {
+				return err
+			}
+			kept = append(kept, k...)
 		}
 	}
 	if len(gone) == 0 {
@@ -946,8 +955,113 @@ func (m *Manager) PagesGone(ctx context.Context, spaceID string, sp *space.Space
 				return err
 			}
 		}
+		for _, k := range kept {
+			if err := store.KeepSharedDraft(ctx, q, spaceID, k.page, k.user, k.kept); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
+}
+
+type keptDraft struct {
+	page, user string
+	kept       int
+}
+
+// draftsOfShared says of everybody with a draft of the page what its sharing gives
+// them now, right before it ends.
+func (m *Manager) draftsOfShared(ctx context.Context, spaceID, pageID string) ([]keptDraft, error) {
+	users, err := store.DraftAuthors(ctx, m.opt.Store.Q(), spaceID, pageID)
+	if err != nil {
+		return nil, err
+	}
+	var out []keptDraft
+	for _, u := range users {
+		g, err := m.PageAccess(ctx, func(string) (string, bool) { return u, true }, "", spaceID, pageID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		k := keptDraft{page: pageID, user: u}
+		if g.Named || g.Org || g.Link {
+			k.kept = store.KeptByPage
+			if !g.Link && !g.Outside {
+				k.kept |= store.KeptOfOrg
+			}
+			if g.Title {
+				k.kept |= store.KeptWithTitle
+			}
+		}
+		out = append(out, k)
+	}
+	return out, nil
+}
+
+// KeptDraft is what somebody may still have of a shared page that is gone: the text
+// they had not saved.
+type KeptDraft struct {
+	Tenant string
+	// NeedsProof: they had the page through the organisation alone.
+	NeedsProof bool
+	// Title: they could change the title, so the one of the draft may be theirs.
+	Title bool
+}
+
+// DraftOfGonePage says whether the reader may have the draft they have of a page that is
+// gone: when the page let them in to its end. ErrNotFound when not, and also while the
+// page is there, for who is suspended in the organisation, and for one who had the page
+// through it and is no more of it.
+func (m *Manager) DraftOfGonePage(ctx context.Context, who Reader, spaceID, pageID string) (KeptDraft, error) {
+	none := KeptDraft{}
+	g, err := m.PageAccess(ctx, who, "", spaceID, pageID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return none, err
+	}
+	if g.Space {
+		return none, ErrNotFound // the space's own route has it
+	}
+	out := KeptDraft{Tenant: g.Tenant, NeedsProof: g.NeedsProof(), Title: g.Title}
+	if err != nil { // the sharing ended with the page
+		if m.single != nil || !page.ValidID(spaceID) || !page.ValidID(pageID) {
+			return none, ErrNotFound
+		}
+		st, err := m.pageStanding(ctx, pageKey{spaceID, pageID})
+		if err != nil {
+			return none, err
+		}
+		userID, _ := who(st.TenantID)
+		if userID == "" {
+			return none, ErrNotFound
+		}
+		kept, err := store.SharedDraftKept(ctx, m.opt.Store.Q(), spaceID, pageID, userID)
+		if err != nil {
+			return none, err
+		}
+		u, err := m.userOf(ctx, userID)
+		if err != nil {
+			return none, err
+		}
+		_, in := u.standing(st.TenantID)
+		ofOrg := kept&store.KeptOfOrg != 0
+		if kept == 0 || slices.Contains(u.suspended, st.TenantID) || ofOrg && !in {
+			return none, ErrNotFound
+		}
+		out = KeptDraft{Tenant: st.TenantID, NeedsProof: ofOrg, Title: kept&store.KeptWithTitle != 0}
+	}
+	sp, release, err := m.Acquire(ctx, spaceID)
+	if errors.Is(err, ErrDisabled) {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return none, err
+	}
+	defer release()
+	if _, err := sp.Get(pageID); err == nil {
+		return none, ErrNotFound
+	} else if !errors.Is(err, space.ErrNotFound) {
+		return none, err
+	}
+	return out, nil
 }
 
 // sweepPageSharing deletes what the sharing of pages left behind, once a day:

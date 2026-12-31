@@ -164,6 +164,50 @@ func EndPageSharing(ctx context.Context, q Q, spaceID, pageID string, now time.T
 	return DeletePageLink(ctx, q, spaceID, pageID)
 }
 
+// What the sharing of a page that was deleted still gave the author of a draft of
+// it (drafts.shared).
+const (
+	KeptByPage    = 1 // the page
+	KeptOfOrg     = 2 // only with the organisation's proof
+	KeptWithTitle = 4 // its title to change
+)
+
+// ForgetSharedDrafts takes back what KeepSharedDraft wrote for the pages: they came
+// back since, and are deleted again.
+func ForgetSharedDrafts(ctx context.Context, q Q, spaceID string, pages []string) error {
+	for chunk := range slices.Chunk(pages, 500) {
+		args := []any{spaceID}
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		if _, err := q.Exec(ctx, `UPDATE drafts SET shared = 0 WHERE space_id = ? AND shared <> 0 AND page_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DraftAuthors are the people who have a draft of the page.
+func DraftAuthors(ctx context.Context, q Q, spaceID, pageID string) ([]string, error) {
+	return stringColumn(ctx, q, `SELECT user_id FROM drafts WHERE space_id = ? AND page_id = ? ORDER BY user_id`, spaceID, pageID)
+}
+
+// KeepSharedDraft writes what the page, which is gone, gave the author of a draft.
+func KeepSharedDraft(ctx context.Context, q Q, spaceID, pageID, userID string, kept int) error {
+	_, err := q.Exec(ctx, `UPDATE drafts SET shared = ? WHERE space_id = ? AND page_id = ? AND user_id = ? AND shared <> ?`, kept, spaceID, pageID, userID, kept)
+	return err
+}
+
+// SharedDraftKept is what KeepSharedDraft wrote, 0 also when there is no draft.
+func SharedDraftKept(ctx context.Context, q Q, spaceID, pageID, userID string) (int, error) {
+	var kept int
+	err := q.QueryRow(ctx, `SELECT shared FROM drafts WHERE space_id = ? AND page_id = ? AND user_id = ?`, spaceID, pageID, userID).Scan(&kept)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return kept, err
+}
+
 // clearSpaceSharing forgets the sharing of a space's pages, blocks included: the
 // space is going to other people, those of the organisation to. Whoever was added
 // to a page by name and is one of them stays.
@@ -173,6 +217,7 @@ func clearSpaceSharing(ctx context.Context, q Q, spaceID, to string) error {
 		`DELETE FROM page_openers WHERE space_id = ?`,
 		`DELETE FROM share_invites WHERE space_id = ?`,
 		`DELETE FROM space_invites WHERE space_id = ?`, // the people of another place answer for themselves
+		`UPDATE drafts SET shared = 0 WHERE space_id = ? AND shared <> 0`,
 	} {
 		if _, err := q.Exec(ctx, stmt, spaceID); err != nil {
 			return err

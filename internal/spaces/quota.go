@@ -98,7 +98,7 @@ func (m *Manager) CheckQuotaRoom(ctx context.Context, h *Handle, extra int64, at
 	if err != nil || ro == nil {
 		return err
 	}
-	return ReadOnlyError(ro)
+	return ReadOnlyErrorTo(ro, h.Info.LinkOnly)
 }
 
 // OutsideQuotaPercent is how much of a quota the people from outside the
@@ -113,7 +113,7 @@ func (m *Manager) CheckOutsideRoom(ctx context.Context, spaceID, tenant string, 
 	if err != nil || ro == nil {
 		return err
 	}
-	return ReadOnlyError(ro)
+	return ReadOnlyErrorTo(ro, true)
 }
 
 // OutsideReadOnly is what keeps somebody from outside from adding extra bytes, nil
@@ -148,7 +148,20 @@ type QuotaError struct {
 	// Incoming: what a move into the organisation would add takes it over its
 	// total (5.14 part 3); refused with 507 as the read only ones are.
 	Incoming bool
+	// Quiet: whoever is refused has not the space, but a link or one page of it. They
+	// are not told whose limit it is, which, or how much.
+	Quiet bool
 }
+
+// quietly is the refusal as somebody is told it who has not the space.
+func (e *QuotaError) quietly(quiet bool) *QuotaError {
+	e.Quiet = quiet
+	return e
+}
+
+// ReadOnlyErrorTo is ReadOnlyError as it is told to somebody: quiet for who has not
+// the space.
+func ReadOnlyErrorTo(r *ReadOnly, quiet bool) *QuotaError { return ReadOnlyError(r).quietly(quiet) }
 
 // Scope is whose limit it is, "person" or "tenant".
 func (e *QuotaError) Scope() string {
@@ -175,6 +188,9 @@ func ReadOnlyError(r *ReadOnly) *QuotaError {
 }
 
 func (e *QuotaError) Error() string {
+	if e.Quiet {
+		return fmt.Sprintf("%v: this space takes no more from people outside it for now", ErrLimit)
+	}
 	if e.ReadOnly {
 		who := "you are"
 		if e.Tenant {

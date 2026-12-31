@@ -254,6 +254,7 @@ CREATE TABLE drafts (
   held     BIGINT NOT NULL DEFAULT 0,
   due      BIGINT NOT NULL,
   applying BIGINT NOT NULL DEFAULT 0,
+  shared   BIGINT NOT NULL DEFAULT 0,
   meta     TEXT COLLATE "C" NOT NULL,
   body     TEXT COLLATE "C" NOT NULL,
   PRIMARY KEY (space_id, page_id, user_id)

@@ -138,6 +138,10 @@ unused. See docs/api.md, "More than one email address".
     access widens, the row is written before the commit that publishes, and is
     taken back if that fails; when it narrows, the row is first as well, so a
     failed commit never leaves a link open.
+  - The sharing ends with the page, so what it gave the author of an unsaved draft
+    is written on the draft in the same transaction (`drafts.shared`). Only that
+    lets them have their own text back from `/api/shared/…`; who was shut out
+    before the page was deleted gets nothing.
   - `members` chooses `members` and `organization`; a link step needs `manage`.
     An administrator who is not a member may only take access away.
 - **People on one page, and editing with an account** (sharing, third part; the

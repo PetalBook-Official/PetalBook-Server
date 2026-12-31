@@ -156,7 +156,7 @@ func (s *server) readOnlyGate(c *call, rt route) bool {
 	if rt.method == http.MethodPatch && rt.pattern == "/api/spaces/{space}" && onlyInbox(c.r) {
 		return true // the inbox folder is a row of the server's, not committed into the repository
 	}
-	s.fail(c.w, spaces.ReadOnlyError(ro))
+	s.fail(c.w, spaces.ReadOnlyErrorTo(ro, c.sp.Info.LinkOnly))
 	return false
 }
 

@@ -116,7 +116,7 @@ func (s *server) spendEdit(ctx context.Context, g spaces.PageGrounds, user, spac
 			return err
 		}
 	} else if ro := s.spaces.ReadOnlyOf(spaceID, g.Tenant); ro != nil && changes > 0 {
-		return spaces.ReadOnlyError(ro)
+		return spaces.ReadOnlyErrorTo(ro, !g.Space)
 	}
 	if !g.Budget {
 		return nil
@@ -569,6 +569,9 @@ func (s *server) putSharedDraft(c *call) {
 }
 
 func (s *server) deleteSharedDraft(c *call) {
+	if s.endKeptDraft(c) {
+		return
+	}
 	e := s.editShared(c)
 	if e == nil {
 		return

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"petalbook.app/core/client/drafts"
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/core/engine/export"
 	"petalbook.app/core/engine/page"
@@ -411,12 +412,20 @@ func (s *server) getSharedPage(c *call) {
 	if s.answerInvited(c) {
 		return
 	}
+	ctx, spaceID, id := c.r.Context(), c.r.PathValue("space"), c.r.PathValue("id")
+	if fullSession(c) {
+		if _, err := s.spaces.PageAccess(ctx, s.readerOf(c), "", spaceID, id); errors.Is(err, spaces.ErrNotFound) && s.answerKeptDraft(c) {
+			return
+		}
+	}
 	g, ok := s.sharedGrounds(c)
 	if !ok {
 		return
 	}
-	ctx, spaceID, id := c.r.Context(), c.r.PathValue("space"), c.r.PathValue("id")
 	sp, p, release, err := s.spaces.SharedPage(ctx, g, spaceID, id)
+	if errors.Is(err, spaces.ErrNotFound) && s.answerKeptDraft(c) {
+		return
+	}
 	if err != nil {
 		s.failShared(c, err)
 		return
@@ -428,6 +437,74 @@ func (s *server) getSharedPage(c *call) {
 		return
 	}
 	writeJSON(c.w, http.StatusOK, out)
+}
+
+// keptDraft is the draft the caller has of the page of the request when that is gone
+// and its sharing let them in to the end (spaces.DraftOfGonePage), nil when there is
+// none. done says that a refusal was answered: their organisation's proof.
+func (s *server) keptDraft(c *call) (d *drafts.Draft, by spaces.KeptDraft, done bool) {
+	if !fullSession(c) || c.viewAs != nil || s.drafts == nil {
+		return nil, by, false
+	}
+	ctx, spaceID, id := c.r.Context(), c.r.PathValue("space"), c.r.PathValue("id")
+	by, err := s.spaces.DraftOfGonePage(ctx, s.readerOf(c), spaceID, id)
+	if err == nil {
+		d, err = s.drafts.Get(ctx, nil, spaceID, id, c.user().ID, "")
+	}
+	if err != nil {
+		if !errors.Is(err, spaces.ErrNotFound) {
+			s.log.Warn("could not read the draft of a shared page that is gone", "space", spaceID, "page", id, "error", err)
+		}
+		return nil, by, false
+	}
+	if d != nil && by.NeedsProof && !s.enter(c, by.Tenant) {
+		return nil, by, true
+	}
+	return d, by, false
+}
+
+// answerKeptDraft answers the 404 of a shared page that is gone with the caller's own
+// text, and says whether it answered. Nothing else is told of the page: its title only to
+// who could change it, as it may be theirs, and what the text names of the space is
+// hidden as ever.
+func (s *server) answerKeptDraft(c *call) bool {
+	d, by, done := s.keptDraft(c)
+	if d == nil {
+		return done
+	}
+	out := &sharedDraftResp{Version: d.Version, BaseRev: d.BaseRev, Updated: rfc3339(d.Updated), Stale: true}
+	if by.Title {
+		out.Title = d.Meta.Title()
+	}
+	// The folder is not known any more: a relative target is hidden whole.
+	out.Body, _ = export.Hider{Page: func(string, string) string { return "" }, Own: func(host string) bool { return s.hostOfApp(c, host) },
+		Code: s.targetCode(c.r.PathValue("space"))}.Targets(d.Body, "")
+	writeJSON(c.w, http.StatusNotFound, struct {
+		errorBody
+		Draft *sharedDraftResp `json:"draft"`
+	}{errorBody{Error: "not_found", Message: "The page is gone; the text you had not saved is kept."}, out})
+	return true
+}
+
+// endKeptDraft is DELETE …/draft of a shared page that is gone; it says whether it
+// answered.
+func (s *server) endKeptDraft(c *call) bool {
+	d, _, done := s.keptDraft(c)
+	if d == nil {
+		return done
+	}
+	q := c.r.URL.Query()
+	if v := q.Get("version"); v != "" && v != d.Version || q.Get("rev") != "" {
+		noSuchShared(c.w)
+		return true
+	}
+	// That version and no other: the page may be coming back.
+	if _, err := store.DeleteDraftVersion(c.r.Context(), s.opt.Store.Q(), c.r.PathValue("space"), c.r.PathValue("id"), c.user().ID, d.Version); err != nil {
+		s.fail(c.w, err)
+		return true
+	}
+	c.w.WriteHeader(http.StatusNoContent)
+	return true
 }
 
 // answerInvited answers for a person whom nothing but an invitation leads to the
@@ -614,14 +691,19 @@ func (s *server) hiderOf(ctx context.Context, c *call, sp *space.Space, p *space
 			f.Close()
 			return true
 		},
-		Own: func(host string) bool { return s.hostOfApp(c, host) },
-		Code: func(target string) string {
-			m := hmac.New(sha256.New, s.sharedPages.codeKey)
-			m.Write([]byte(spaceID + "\x00" + target))
-			return hex.EncodeToString(m.Sum(nil)[:8])
-		},
+		Own:  func(host string) bool { return s.hostOfApp(c, host) },
+		Code: s.targetCode(spaceID),
 	}
 	return h, open, nil
+}
+
+// targetCode is what stands for a target in a text of the space.
+func (s *server) targetCode(spaceID string) func(target string) string {
+	return func(target string) string {
+		m := hmac.New(sha256.New, s.sharedPages.codeKey)
+		m.Write([]byte(spaceID + "\x00" + target))
+		return hex.EncodeToString(m.Sum(nil)[:8])
+	}
 }
 
 // hostOfApp says whether a host is one the app is reached on: that of

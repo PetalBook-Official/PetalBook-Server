@@ -1049,6 +1049,9 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		if withScope {
 			body.Scope = qe.Scope()
 		}
+		if qe.Quiet {
+			body = errorBody{Error: body.Error, Message: body.Message}
+		}
 		writeJSON(w, status, body)
 	case errors.Is(err, spaces.ErrLimit):
 		writeError(w, http.StatusForbidden, "forbidden", strings.TrimPrefix(err.Error(), spaces.ErrLimit.Error()+": "))
