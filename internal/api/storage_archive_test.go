@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,9 @@ func TestArchiveAndRestoreThroughTheAPI(t *testing.T) {
 			t.Fatalf("a refused archive says why: %s", r.raw)
 		}
 		admin.do("DELETE", base+"/pages/"+pid+"/draft", nil).want(t, 204, "")
+		otto := a.addUser("otto", pw, "member")
+		link, key := linkOf(t, admin.do("PUT", base+"/sharing", byLinkPair("read")).want(t, 200, ""))
+		otto.openLink(link, key).want(t, 200, "")
 		// Archived: 202, and the space says so.
 		a.clock.Advance(48 * time.Hour)
 		ans := admin.do("POST", "/api/admin/spaces/"+sid+"/archive", nil).want(t, 202, "")
@@ -64,6 +68,11 @@ func TestArchiveAndRestoreThroughTheAPI(t *testing.T) {
 		a.auth.FlushAudit(ctxBG)
 		if rows := admin.do("GET", "/api/admin/audit?kind=space_archived", nil).want(t, 200, ""); !strings.Contains(rows.raw, sid) || !strings.Contains(rows.raw, `"by"`) {
 			t.Fatal(rows.raw)
+		}
+		// Who has it by its link is told that it is away, and not where it is kept.
+		theirs := theSpace(t, otto.do("GET", base, nil))
+		if got := fmt.Sprint(theirs["storage"]); theirs["sync"] != "local" || got != "map[assets:space cache:archived remote:<nil>]" {
+			t.Fatalf("by the link: %v %v", theirs["sync"], got)
 		}
 		// It cannot be archived twice.
 		admin.do("POST", "/api/admin/spaces/"+sid+"/archive", nil).want(t, 409, "conflict")

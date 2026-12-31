@@ -304,7 +304,7 @@ func TestDraftsLifecycle(t *testing.T) {
 		if cur, _ := store.GetDraft(ctx, st.Q(), "S", "P", "A"); cur.Held {
 			t.Fatal("held by a stale version")
 		}
-		store.DeletePageDrafts(ctx, st.Q(), "S", "P")
+		store.DeleteDraft(ctx, st.Q(), "S", "P", "A")
 		if _, err := store.GetDraft(ctx, st.Q(), "S", "P", "A"); err != store.ErrNotFound {
 			t.Fatal(err)
 		}

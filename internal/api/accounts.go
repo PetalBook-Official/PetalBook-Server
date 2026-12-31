@@ -88,9 +88,16 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 		out[i] = spaceResp{ID: s.ID, Name: s.Name, Role: s.Role, Permissions: s.Perms.Names(), CanExport: srv.canExport(ctx, s), Personal: s.Personal, Sync: s.Sync, Inbox: s.Inbox, Disabled: s.Disabled,
 			DirectRole: s.DirectRole, ViaGroups: s.ViaGroups, RoleName: s.RoleName, DirectRoleName: s.DirectRoleName,
 			Icon: localapi.SpaceIconOf(s.ID, s.Icon), Pinned: !s.PinnedAt.IsZero(), PinnedAt: pinnedAtOf(s.PinnedAt), VisitedAt: timeOrNil(s.VisitedAt),
-			ReadOnly:        readOnlyJSON(srv.spaces.ReadOnlyOf(s.ID, s.TenantID)),
-			ViaOrganization: s.ViaOrg, Added: s.Added, OpenTo: openToOf(s.OpenTo),
+			ReadOnly:        srv.readOnlyFor(ctx, s),
+			ViaOrganization: s.ViaOrg, ViaLink: s.ViaLink, Added: s.Added, OpenTo: openToOf(s.OpenTo),
 			AttachmentTypes: srv.attachmentTypes(ctx, s.TenantID)}
+		if s.LinkWrite {
+			out[i].StoreAfter = linkStoreAfter
+		}
+		if s.LinkOnly {
+			// Where the space is kept is its own affair: they are told only that it is away, or being brought back.
+			out[i].Sync, s.RemoteNotice, s.Assets, s.ArchivedAt = "local", nil, "", time.Time{}
+		}
 		if s.Cache != "" {
 			assets := s.Assets
 			if assets == "" {
@@ -1070,8 +1077,8 @@ func (s *server) createSpace(c *call) {
 	ctx := c.r.Context()
 	if req.General != nil {
 		a, ok := parseGeneral(req.General)
-		if !ok {
-			writeError(c.w, http.StatusBadRequest, "invalid", badGeneral)
+		if !ok || a.ByLink() { // a link is made for a space that is there
+			writeError(c.w, http.StatusBadRequest, "invalid", badNewGeneral)
 			return
 		}
 		if !s.single {

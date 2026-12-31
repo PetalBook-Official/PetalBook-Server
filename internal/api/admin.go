@@ -101,7 +101,7 @@ func (s *server) adminSpaceItems(c *call, rows []store.AdminSpace) []adminSpaceR
 		it := adminSpaceResp{ID: r.ID, Name: r.Name, Personal: r.Personal, Inbox: r.Inbox, Created: rfc3339(r.Created), Disabled: r.Disabled,
 			Members: r.Members, SizeBytes: r.SizeBytes, Sync: syncs[i], Tenant: r.TenantID, Storage: s.adminStorageOf(c.r.Context(), r),
 			Location: r.Location, Counted: r.Counted(), DisabledBy: orNull(r.DisabledBy),
-			OpenTo: openToOf(s.spaces.OpenToOf(c.r.Context(), r.TenantID, r.Personal, r.OrgRole))}
+			OpenTo: openToOf(s.spaces.OpenToOf(c.r.Context(), r.ID, r.TenantID, r.Personal))}
 		it.Storage.RemovedBytes = removed[r.ID]
 		if at := places[r.ID]; !r.Storage.AssetsRepo && (at == store.AttachmentsDisk || at == store.AttachmentsBucket) {
 			it.Storage.Assets = at

@@ -59,6 +59,33 @@ type access struct {
 	ended bool
 	// body: the body is read before the space is opened (bodyFirst, device.go).
 	body bool
+	// link: the route is open to somebody who has the space by its link only
+	// (byLink; Core's docs/api.md, "A whole space by its link"). For everybody a
+	// route does not say this of, there is no such space. linkNeed is what it asks
+	// of them beside need.
+	link     bool
+	linkNeed perm.Perm
+}
+
+// byLink is the access of a space route that also lets in who has the space by its
+// link only, as far as the link's permissions go. A route that changes something
+// has a cost for them in linkCosts (spacelink.go).
+func (a access) byLink() access {
+	if a.kind != kindSpace {
+		panic("api: only a route of a space is open by its link")
+	}
+	if a.device {
+		panic("api: a device keeps a copy, which no end of a link takes back")
+	}
+	a.link = true
+	return a
+}
+
+// byLinkTo is byLink for a route that asks more of them than of the space's people.
+func (a access) byLinkTo(need perm.Perm) access {
+	a = a.byLink()
+	a.linkNeed = need
+	return a
 }
 
 // on is the access of a route that belongs to a feature: while the caller's
@@ -509,9 +536,14 @@ var routeTable = []route{
 	{"GET", "/api/search", signedIn.always(), false, false, false, (*server).searchEverywhere},
 	// A space open to its organisation (sharing.go; Core's docs/api.md, "Sharing").
 	{"GET", "/api/spaces/open", signedIn.always(), true, false, false, (*server).listOpenSpaces},
-	{"GET", "/api/spaces/{space}", inSpace(perm.Read).always(), true, false, false, (*server).getSpace},
+	{"GET", "/api/spaces/{space}", inSpace(perm.Read).byLink().always(), true, false, false, (*server).getSpace},
 	{"GET", "/api/spaces/{space}/sharing", inSpace(perm.Read).always(), true, false, false, (*server).getSharing},
 	{"PUT", "/api/spaces/{space}/sharing", inSpace(perm.Members).always(), true, false, false, (*server).putSharing},
+	{"PATCH", "/api/spaces/{space}/sharing/link", inSpace(perm.Manage).always(), true, false, false, (*server).patchPageLink},
+	{"POST", "/api/spaces/{space}/sharing/link/renew", inSpace(perm.Manage).always(), true, false, false, (*server).renewPageLink},
+	{"GET", "/api/spaces/{space}/sharing/opened", inSpace(perm.Manage).always(), true, false, false, (*server).listPageOpened},
+	{"PUT", "/api/spaces/{space}/sharing/blocked/{user}", inSpace(perm.Manage).always(), true, false, false, (*server).blockPageOpener},
+	{"DELETE", "/api/spaces/{space}/sharing/blocked/{user}", inSpace(perm.Manage).always(), true, false, false, (*server).unblockPageOpener},
 	// One page open to more than its space, and its link (pagesharing.go; "Sharing one page, and links"). The
 	// steps by a link and the link itself need manage, which the change of the page's sharing checks itself.
 	{"GET", "/api/spaces/{space}/pages/{id}/sharing", inSpace(perm.Read).always(), true, false, false, (*server).getPageSharing},
@@ -544,56 +576,57 @@ var routeTable = []route{
 	{"POST", "/api/shared/{space}/{id}/assets", public.always(), true, true, true, (*server).postSharedAsset},
 	{"POST", "/api/shared/{space}/{id}/accept", signedIn.always(), true, false, false, (*server).acceptPageInvite},
 	{"DELETE", "/api/shared/{space}/{id}/accept", signedIn.always(), true, false, false, (*server).declinePageInvite},
+	{"DELETE", "/api/shared/{space}/me", signedIn.always(), true, false, false, (*server).leaveSharedSpace},
 	{"DELETE", "/api/shared/{space}/{id}/me", signedIn.always(), true, false, false, (*server).leaveSharedPage},
-	{"PUT", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).always(), true, false, false, (*server).addToList},
-	{"DELETE", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).always(), true, false, false, (*server).removeFromList},
+	{"PUT", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).byLink().always(), true, false, false, (*server).addToList},
+	{"DELETE", "/api/spaces/{space}/added", inSpaceMembership(perm.Read).byLink().always(), true, false, false, (*server).removeFromList},
 	{"POST", "/api/spaces", needs(authz.TenantSpacesCreate).always(), true, false, false, unlessCritical("create_space", (*server).createSpace)},
 	{"PATCH", "/api/spaces/{space}", inSpace(perm.Manage).always(), true, false, false, (*server).renameSpace},
-	{"PUT", "/api/spaces/{space}/pin", inSpaceMembership(perm.Read).always(), false, false, false, (*server).pinSpace},
-	{"DELETE", "/api/spaces/{space}/pin", inSpaceMembership(perm.Read).always(), false, false, false, (*server).unpinSpace},
+	{"PUT", "/api/spaces/{space}/pin", inSpaceMembership(perm.Read).byLink().always(), false, false, false, (*server).pinSpace},
+	{"DELETE", "/api/spaces/{space}/pin", inSpaceMembership(perm.Read).byLink().always(), false, false, false, (*server).unpinSpace},
 	{"PUT", "/api/spaces/{space}/icon", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutSpaceIcon)},
 	{"DELETE", "/api/spaces/{space}/icon", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).DeleteSpaceIcon)},
 
-	{"GET", "/api/spaces/{space}/pages", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).ListPages)},
-	{"GET", "/api/spaces/{space}/pages/groups", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetGroups)},
-	{"GET", "/api/spaces/{space}/views", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetViews)},
-	{"PUT", "/api/spaces/{space}/views", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PutViews)},
-	{"POST", "/api/spaces/{space}/pages", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).CreatePage)},
-	{"GET", "/api/spaces/{space}/pages/{id}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetPage)},
-	{"PUT", "/api/spaces/{space}/pages/{id}", inSpace(perm.Write).always(), false, false, false, pageEditing(shared((*localapi.Handlers).SavePage))},
-	{"DELETE", "/api/spaces/{space}/pages/{id}", inSpace(perm.Write).always(), false, false, false, freesRoom(shared((*localapi.Handlers).DeletePage))},
-	{"PUT", "/api/spaces/{space}/pages/{id}/draft", inSpace(perm.Write).always(), false, false, false, pageEditing(shared((*localapi.Handlers).PutDraft))},
-	{"DELETE", "/api/spaces/{space}/pages/{id}/draft", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).DeleteDraft)},
-	{"POST", "/api/spaces/{space}/pages/{id}/commit", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).CommitDraft)},
-	{"PATCH", "/api/spaces/{space}/pages/{id}/props", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PatchProps)},
-	{"GET", "/api/spaces/{space}/pages/{id}/backlinks", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetBacklinks)},
-	{"GET", "/api/spaces/{space}/pages/{id}/links", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetLinks)},
-	{"GET", "/api/spaces/{space}/pages/{id}/headings", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetHeadings)},
-	{"POST", "/api/spaces/{space}/pages/{id}/move", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).MovePage)},
-	{"GET", "/api/spaces/{space}/tree", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetTree)},
+	{"GET", "/api/spaces/{space}/pages", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).ListPages)},
+	{"GET", "/api/spaces/{space}/pages/groups", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetGroups)},
+	{"GET", "/api/spaces/{space}/views", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetViews)},
+	{"PUT", "/api/spaces/{space}/views", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).PutViews)},
+	{"POST", "/api/spaces/{space}/pages", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).CreatePage)},
+	{"GET", "/api/spaces/{space}/pages/{id}", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetPage)},
+	{"PUT", "/api/spaces/{space}/pages/{id}", inSpace(perm.Write).byLink().always(), false, false, false, pageEditing(shared((*localapi.Handlers).SavePage))},
+	{"DELETE", "/api/spaces/{space}/pages/{id}", inSpace(perm.Write).byLink().always(), false, false, false, freesRoom(shared((*localapi.Handlers).DeletePage))},
+	{"PUT", "/api/spaces/{space}/pages/{id}/draft", inSpace(perm.Write).byLink().always(), false, false, false, pageEditing(shared((*localapi.Handlers).PutDraft))},
+	{"DELETE", "/api/spaces/{space}/pages/{id}/draft", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).DeleteDraft)},
+	{"POST", "/api/spaces/{space}/pages/{id}/commit", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).CommitDraft)},
+	{"PATCH", "/api/spaces/{space}/pages/{id}/props", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).PatchProps)},
+	{"GET", "/api/spaces/{space}/pages/{id}/backlinks", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetBacklinks)},
+	{"GET", "/api/spaces/{space}/pages/{id}/links", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetLinks)},
+	{"GET", "/api/spaces/{space}/pages/{id}/headings", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetHeadings)},
+	{"POST", "/api/spaces/{space}/pages/{id}/move", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).MovePage)},
+	{"GET", "/api/spaces/{space}/tree", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetTree)},
 	{"GET", "/api/spaces/{space}/tenant", inSpace(perm.Read).always(), false, false, false, (*server).getSpaceTenant},
-	{"POST", "/api/spaces/{space}/folders", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).CreateFolder)},
-	{"POST", "/api/spaces/{space}/folders/move", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).MoveFolder)},
-	{"DELETE", "/api/spaces/{space}/folders", inSpace(perm.Write).always(), false, false, false, freesRoom(shared((*localapi.Handlers).DeleteFolder))},
-	{"POST", "/api/spaces/{space}/folders/pins", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PinPage)},
-	{"PUT", "/api/spaces/{space}/folders/pins", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PutPins)},
-	{"POST", "/api/spaces/{space}/pages/batch", inSpace(perm.Write).always(), false, false, false, freesRoom(shared((*localapi.Handlers).BatchPages))},
-	{"GET", "/api/spaces/{space}/tags", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetTags)},
-	{"PUT", "/api/spaces/{space}/tags/{tag}", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PutTag)},
-	{"POST", "/api/spaces/{space}/tags/rename", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).RenameTag)},
-	{"DELETE", "/api/spaces/{space}/tags", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).DeleteTag)},
-	{"GET", "/api/spaces/{space}/types", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetTypes)},
+	{"POST", "/api/spaces/{space}/folders", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).CreateFolder)},
+	{"POST", "/api/spaces/{space}/folders/move", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).MoveFolder)},
+	{"DELETE", "/api/spaces/{space}/folders", inSpace(perm.Write).byLink().always(), false, false, false, freesRoom(shared((*localapi.Handlers).DeleteFolder))},
+	{"POST", "/api/spaces/{space}/folders/pins", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).PinPage)},
+	{"PUT", "/api/spaces/{space}/folders/pins", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).PutPins)},
+	{"POST", "/api/spaces/{space}/pages/batch", inSpace(perm.Write).byLink().always(), false, false, false, freesRoom(shared((*localapi.Handlers).BatchPages))},
+	{"GET", "/api/spaces/{space}/tags", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetTags)},
+	{"PUT", "/api/spaces/{space}/tags/{tag}", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).PutTag)},
+	{"POST", "/api/spaces/{space}/tags/rename", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).RenameTag)},
+	{"DELETE", "/api/spaces/{space}/tags", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).DeleteTag)},
+	{"GET", "/api/spaces/{space}/types", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetTypes)},
 	{"PUT", "/api/spaces/{space}/types/{name}", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutType)},
 	{"DELETE", "/api/spaces/{space}/types/{name}", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).DeleteType)},
-	{"GET", "/api/spaces/{space}/appearance", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetAppearance)},
-	{"PUT", "/api/spaces/{space}/folders/style", inSpace(perm.Write).always(), false, false, false, shared((*localapi.Handlers).PutFolderStyle)},
-	{"GET", "/api/spaces/{space}/sources", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetSources)},
+	{"GET", "/api/spaces/{space}/appearance", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetAppearance)},
+	{"PUT", "/api/spaces/{space}/folders/style", inSpace(perm.Write).byLink().always(), false, false, false, shared((*localapi.Handlers).PutFolderStyle)},
+	{"GET", "/api/spaces/{space}/sources", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetSources)},
 	{"PUT", "/api/spaces/{space}/sources/presets", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutSourcePresets)},
 	{"POST", "/api/spaces/{space}/types/{name}/rename-field", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).RenameTypeField)},
 	{"PUT", "/api/spaces/{space}/folders/type", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutFolderType)},
-	{"GET", "/api/spaces/{space}/templates", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetTemplates)},
+	{"GET", "/api/spaces/{space}/templates", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetTemplates)},
 	{"PUT", "/api/spaces/{space}/templates/defaults", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutTemplateDefaults)},
-	{"GET", "/api/spaces/{space}/templates/{name}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetTemplate)},
+	{"GET", "/api/spaces/{space}/templates/{name}", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetTemplate)},
 	{"PUT", "/api/spaces/{space}/templates/{name}", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutTemplate)},
 	{"DELETE", "/api/spaces/{space}/templates/{name}", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).DeleteTemplate)},
 	{"GET", "/api/notifications", signedIn.always(), false, false, false, shared((*localapi.Handlers).ListNotifications)},
@@ -610,10 +643,10 @@ var routeTable = []route{
 	{"PUT", "/api/spaces/{space}/daily/settings", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutDailySettings)},
 	{"GET", "/api/spaces/{space}/daily/prefs", inSpace(perm.Read).always(), true, false, false, (*server).getDailyPrefs},
 	{"PUT", "/api/spaces/{space}/daily/prefs", inSpace(perm.Manage).always(), true, false, false, (*server).putDailyPrefs},
-	{"GET", "/api/spaces/{space}/favorites", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetFavorites)},
-	{"POST", "/api/spaces/{space}/favorites", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).AddFavorite)},
-	{"DELETE", "/api/spaces/{space}/favorites", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).DeleteFavorite)},
-	{"PUT", "/api/spaces/{space}/favorites/order", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).PutFavoritesOrder)},
+	{"GET", "/api/spaces/{space}/favorites", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).GetFavorites)},
+	{"POST", "/api/spaces/{space}/favorites", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).AddFavorite)},
+	{"DELETE", "/api/spaces/{space}/favorites", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).DeleteFavorite)},
+	{"PUT", "/api/spaces/{space}/favorites/order", inSpace(perm.Read).byLink().always(), false, false, false, shared((*localapi.Handlers).PutFavoritesOrder)},
 	{"POST", "/api/spaces/{space}/reindex", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).Reindex)},
 	// Attachments no page refers to: those who manage the space remove them after looking, and put them back.
 	{"POST", "/api/spaces/{space}/attachments/cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).CleanupAttachments)},
@@ -631,8 +664,8 @@ var routeTable = []route{
 	{"POST", "/api/spaces/{space}/publishing/github-pages/publish", inSpace(perm.Manage).always(), true, false, false, (*server).postGithubPagesPublish},
 	{"PUT", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutAutoCleanup)},
 
-	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).always(), false, false, true, ofType(unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset))))},
-	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).always(), false, false, false, (*server).getFile},
+	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).byLink().always(), false, false, true, ofType(unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset))))},
+	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).byLink().always(), false, false, false, (*server).getFile},
 	// Exports (Core's docs/api.md, "Exports and downloads"): whoever reads the space, unless exports.members says otherwise
 	// (the host decides). Not viewable: a view as a person never takes a file out.
 	{"GET", "/api/spaces/{space}/export/plan", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).PlanExport)},
@@ -650,8 +683,8 @@ var routeTable = []route{
 	{"DELETE", "/api/exports/{id}", signedIn.always(), true, false, false, (*server).deleteMyExport},
 	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, unlessCriticalZip(withinQuota(shared((*localapi.Handlers).ImportMarkdown)))},
 
-	{"GET", "/api/spaces/{space}/pages/{id}/history", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetHistory)},
-	{"GET", "/api/spaces/{space}/pages/{id}/versions/{commit}", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetVersion)},
+	{"GET", "/api/spaces/{space}/pages/{id}/history", inSpace(perm.Read).byLinkTo(perm.Write).always(), false, false, false, shared((*localapi.Handlers).GetHistory)},
+	{"GET", "/api/spaces/{space}/pages/{id}/versions/{commit}", inSpace(perm.Read).byLinkTo(perm.Write).always(), false, false, false, shared((*localapi.Handlers).GetVersion)},
 
 	{"GET", "/api/spaces/{space}/members", inSpace(perm.Read).always(), true, false, false, (*server).listMembers},
 	{"GET", "/api/spaces/{space}/members/effective", inSpace(perm.Read).always(), true, false, false, (*server).effectiveMembers},
@@ -1030,6 +1063,9 @@ func (s *server) handle(rt route) http.HandlerFunc {
 		}
 		s.noteActiveIn(c)
 		s.once(c, rt, func() {
+			if !s.linkGate(c, rt) {
+				return
+			}
 			rt.h(s, c)
 			s.touchPublic(c, rt)
 			s.countRouteEdit(c, rt)
@@ -1048,6 +1084,9 @@ func (s *server) noteActiveIn(c *call) {
 	// own, and a member working there does count.)
 	if s.single || c.p == nil || c.p.Grant != nil || c.p.Restricted || c.p.SessionID == "" || c.self == nil || c.self.User.ID != c.p.User.ID {
 		return
+	}
+	if c.sp != nil && c.sp.Info.LinkOnly {
+		return // a guest of the organisation, not one of its people
 	}
 	if err := s.opt.Store.NoteActive(c.r.Context(), c.p.User.ID, c.tenant(), s.now()); err != nil {
 		s.log.Warn("could not record a person's use of an organisation", "error", err)
@@ -1146,14 +1185,18 @@ func (s *server) openSpace(c *call, rt route) bool {
 		}
 		return true
 	}
+	ctx := r.Context()
+	if rt.access.link && s.countsLink(c) {
+		ctx = spaces.WithLink(ctx)
+	}
 	self := (rt.access.orSelf && r.PathValue("user") == c.p.User.ID) || rt.access.membership
 	var h *spaces.Handle
 	var err error
 	if self {
 		// Acting on one's own membership (leaving, pinning) needs no open space.
-		h, err = s.spaces.OpenMembership(r.Context(), c.p.User, spaceID)
+		h, err = s.spaces.OpenMembership(ctx, c.p.User, spaceID)
 		if errors.Is(err, spaces.ErrNotFound) && rt.method == http.MethodPut && rt.pattern == "/api/spaces/{space}/added" &&
-			s.spaces.AdminManages(r.Context(), c.p.User, c.p.Access, spaceID) {
+			s.spaces.AdminManages(ctx, c.p.User, c.p.Access, spaceID) {
 			// An administrator sees the space they manage: it is theirs to know of, not to add.
 			writeError(w, http.StatusForbidden, "no_permission", "The space is not open to you, so it cannot be added to your list.")
 			return false
@@ -1173,11 +1216,11 @@ func (s *server) openSpace(c *call, rt route) bool {
 			return true
 		}
 		if infoOnly {
-			h, err = s.spaces.OpenInfoAs(r.Context(), c.p.User, c.p.Access, spaceID, admit)
+			h, err = s.spaces.OpenInfoAs(ctx, c.p.User, c.p.Access, spaceID, admit)
 		} else if indexOnly(rt, r) {
-			h, err = s.spaces.OpenIndexAs(r.Context(), c.p.User, c.p.Access, spaceID, admit)
+			h, err = s.spaces.OpenIndexAs(ctx, c.p.User, c.p.Access, spaceID, admit)
 		} else {
-			h, err = s.spaces.OpenAs(r.Context(), c.p.User, c.p.Access, spaceID, admit)
+			h, err = s.spaces.OpenAs(ctx, c.p.User, c.p.Access, spaceID, admit)
 		}
 	}
 	if errors.Is(err, spaces.ErrRefused) {
@@ -1188,7 +1231,7 @@ func (s *server) openSpace(c *call, rt route) bool {
 		return false
 	}
 	c.sp = h
-	if !s.single && h.Info.TenantID != c.entered && !s.enter(c, h.Info.TenantID) {
+	if !s.single && !h.Info.LinkOnly && h.Info.TenantID != c.entered && !s.enter(c, h.Info.TenantID) {
 		// The way in as a member (leaving a space): no space was opened.
 		h.Release()
 		c.sp = nil
@@ -1206,12 +1249,16 @@ func (s *server) openSpace(c *call, rt route) bool {
 		return false
 	}
 	// What a space gives everyone in its organisation is no view: an administrator who has it reads as they do.
-	adminOnly := h.Info.ViaAdmin && !h.Info.ViaOrg
+	// So it is with its link.
+	adminOnly := h.Info.ViaAdmin && !h.Info.ViaOrg && !h.Info.ViaLink
 	if adminOnly {
 		h.Info.Perms, h.Info.Viewing = s.withView(c, rt, h.Info.Perms, spaceID)
 	}
 	if self {
 		need = perm.Read
+	}
+	if h.Info.LinkOnly && rt.access.linkNeed != 0 && !h.Info.Perms.Has(rt.access.linkNeed) {
+		need = rt.access.linkNeed
 	}
 	if !h.Info.Perms.Has(need) && !s.pageLetsEdit(c, rt) {
 		h.Release()

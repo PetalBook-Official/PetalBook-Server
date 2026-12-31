@@ -372,9 +372,9 @@ CREATE TABLE spaces (
   -- copy of that image, at most 16 KB, as base64 text ("" for the others).
   icon           TEXT COLLATE "C" NOT NULL DEFAULT '',
   icon_small     TEXT COLLATE "C" NOT NULL DEFAULT '',
-  -- What everyone in the space's organisation may do in it: '' nothing, 'viewer' or 'editor'
-  -- (Core's docs/api.md, "Sharing"). Always '' for a personal space and in the default tenant.
-  org_role       TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (org_role IN ('', 'viewer', 'editor')),
+  -- What the space's general access gives: '' nothing, 'viewer' or 'editor' (Core's
+  -- docs/api.md, "Sharing"). For whom is open_to.
+  open_role      TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_role IN ('', 'viewer', 'editor')),
   -- Where the attachments are: 'git' (the space's repository, or its attachment repository
   -- when remotes has one), 'disk' (DATA/attachments) or 'bucket' (the site's). No default on
   -- purpose: who makes a space says it. attachments_used and attachments_job are of the moves
@@ -386,12 +386,17 @@ CREATE TABLE spaces (
   attachments_job  TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- What the live attachments on the server's disk weigh (the sum of their rows), kept with
   -- them. size_bytes, asset_size, usage_bytes and usage_assets have it in them.
-  disk_bytes       BIGINT NOT NULL DEFAULT 0
+  disk_bytes       BIGINT NOT NULL DEFAULT 0,
+  -- Who has the general access besides the members: '' nobody, everyone in the organisation, or
+  -- also everyone with an account who opened the space's link (share_links with page_id '').
+  -- Always '' for a personal space, and never 'organization' in the default tenant.
+  open_to          TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_to IN ('', 'organization', 'signedIn')),
+  CHECK ((open_to = '') = (open_role = ''))
 );
 -- Whether the site's bucket is in use.
 CREATE INDEX spaces_bucket ON spaces(id) WHERE attachments = 'bucket';
--- The spaces open to their organisation: what the server holds in memory, and the list of them by name.
-CREATE INDEX spaces_open ON spaces(tenant_id, name_key, id) WHERE org_role <> '';
+-- The spaces open to more than their members: what the server holds in memory, and the list of them by name.
+CREATE INDEX spaces_open ON spaces(tenant_id, name_key, id) WHERE open_to <> '';
 -- The lists of spaces: one index for each sort, within a tenant and across all
 -- of them; the filters that pick a few rows (a pin, an exemption) or a column
 -- (where the remote stands) have their own.
@@ -489,6 +494,9 @@ CREATE TABLE drafts (
   held     BIGINT NOT NULL DEFAULT 0,
   due      BIGINT NOT NULL,
   applying BIGINT NOT NULL DEFAULT 0,
+  -- Written when the page is deleted: what its sharing, which ends then, still gave the author (1: the page; and 2:
+  -- only with the organisation's proof; and 4: its title to change). 0: nothing. It lets them have this text back.
+  shared   BIGINT NOT NULL DEFAULT 0,
   meta     TEXT COLLATE "C" NOT NULL,
   body     TEXT COLLATE "C" NOT NULL,
   PRIMARY KEY (space_id, page_id, user_id)
@@ -982,7 +990,8 @@ CREATE INDEX space_prefs_added ON space_prefs(user_id) WHERE added_at IS NOT NUL
 
 -- One page open to more than its space, and links (Core's docs/api.md, "Sharing one page, and links").
 -- open_to is the page's own choice ('' for the people of its space only) and open_role what it gives. A row also
--- stays for a page that is open to nobody while somebody is blocked from its links, or was added to it by name. title
+-- stays for a page that is open to nobody while somebody is blocked from its links, or was added to it by name. The row
+-- with page_id '' is only what the openers of the space's own link hang on: what a space is open to is in spaces. title
 -- is the last known one, for "Shared with me". gone_at is when the page was found missing; the daily sweep deletes the
 -- row 30 days later.
 CREATE TABLE page_sharing (
@@ -998,7 +1007,7 @@ CREATE TABLE page_sharing (
 );
 CREATE INDEX page_sharing_gone ON page_sharing(gone_at) WHERE gone_at IS NOT NULL;
 
--- The link of an item; page_id '' is reserved for a whole space. key_hash is the SHA-256 (hex) of the key and
+-- The link of a page, or of a whole space (page_id ''). key_hash is the SHA-256 (hex) of the key and
 -- key_sealed the key itself sealed with the server's secret box, to show the link again. ends is NULL for a link
 -- without an end. used is when it was last opened, written at most once a day: it keeps the space on the server.
 CREATE TABLE share_links (
@@ -1014,8 +1023,8 @@ CREATE TABLE share_links (
   UNIQUE (space_id, page_id)
 );
 
--- Who with an account opened a page by a link. The row opens the page while link_id is the page's link; blocked
--- keeps the person from every link of the page.
+-- Who with an account opened a page, or a whole space (page_id ''), by a link. The row opens it while link_id is its
+-- link; blocked keeps the person from every link of it.
 CREATE TABLE page_openers (
   space_id TEXT COLLATE "C" NOT NULL,
   page_id  TEXT COLLATE "C" NOT NULL,

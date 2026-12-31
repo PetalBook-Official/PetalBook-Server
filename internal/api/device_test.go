@@ -512,7 +512,7 @@ func TestADeviceOfASpaceWithoutRoom(t *testing.T) {
 	})
 }
 
-// Drafts are nobody's to give out, and go only with their page.
+// Drafts are nobody's to give out, and of a page that a device deletes only its person's own goes.
 func TestADeviceAndTheDrafts(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
@@ -522,6 +522,7 @@ func TestADeviceAndTheDrafts(t *testing.T) {
 			pg := newPage(t, tm.owner, tm.sid, title)
 			ids, urls = append(ids, pg["id"].(string)), append(urls, spacePath(tm.sid)+"/pages/"+pg["id"].(string))
 			tm.owner.draft(urls[len(urls)-1], pg["rev"].(string), title, "secret thoughts\n").want(t, 200, "")
+			tm.editor.draft(urls[len(urls)-1], pg["rev"].(string), title, "secret, mine\n").want(t, 200, "")
 		}
 		a.flush(tm.sid)
 		d := newDevice(t, a, tm.editor, "write", tm.sid)
@@ -532,8 +533,11 @@ func TestADeviceAndTheDrafts(t *testing.T) {
 		at := func(p string) obj { return obj{"commit": l.start["tip"], "path": p, "blob": l.files[p]["blob"]} }
 		d.apply(tm.sid, "chg-1", obj{"page": ids[0], "path": "Alpha.md", "deleted": true, "base": at("Alpha.md")},
 			obj{"page": ids[1], "path": "Beta.md", "content": l.texts["Beta.md"] + "phone\n", "base": at("Beta.md")}).want(t, 200, "")
-		if _, err := store.GetDraft(context.Background(), a.st.Q(), tm.sid, ids[0], tm.ownerID); err == nil {
-			t.Error("the draft of a deleted page is there")
+		if _, err := store.GetDraft(context.Background(), a.st.Q(), tm.sid, ids[0], tm.editorID); err == nil {
+			t.Error("the draft that who deleted the page had of it is there")
+		}
+		if dr, err := store.GetDraft(context.Background(), a.st.Q(), tm.sid, ids[0], tm.ownerID); err != nil || !strings.Contains(dr.Body, "secret") {
+			t.Errorf("another person's draft of the deleted page: %v %v", dr, err)
 		}
 		if dr, err := store.GetDraft(context.Background(), a.st.Q(), tm.sid, ids[1], tm.ownerID); err != nil || !strings.Contains(dr.Body, "secret") {
 			t.Errorf("the other draft: %v %v", dr, err)

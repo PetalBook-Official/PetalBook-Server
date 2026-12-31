@@ -347,8 +347,13 @@ func nameMap(ctx context.Context, q Q, query string, args ...any) (map[string]st
 type recycledTable struct {
 	name      string
 	user, grp string
-	// outside: the person may be of any tenant (they came by a link).
-	outside bool
+	// outside: the person may be of any tenant (they came by a link). own: what a
+	// person keeps in the space themselves, also one of any tenant who came by a
+	// link or by name; those rows are before these.
+	outside, own bool
+	// text: what a person typed and had not saved, which comes back for everybody
+	// who still has an account, whatever became of their way into the space.
+	text bool
 	// where keeps only these rows ("" for all of the space).
 	where string
 }
@@ -363,14 +368,14 @@ var recycledTables = []recycledTable{
 	{name: "space_daily"},
 	{name: "space_autoclean"},
 	{name: "folder_moves"},
-	{name: "favorites", user: "user_id"},
-	{name: "space_prefs", user: "user_id"},
-	{name: "drafts", user: "user_id"},
-	{name: "todos", user: "user_id"},
 	{name: "page_sharing"},
 	{name: "share_links"},
 	{name: "page_openers", user: "user_id", outside: true},
 	{name: "page_shares", user: "user_id", outside: true},
+	{name: "favorites", user: "user_id", own: true},
+	{name: "space_prefs", user: "user_id", own: true},
+	{name: "drafts", user: "user_id", text: true},
+	{name: "todos", user: "user_id", own: true},
 	{name: "share_invites", where: `page_id <> ''`}, // a restored space invites again
 }
 
@@ -774,9 +779,14 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 			where := `WHERE s.id = ?`
 			wargs := []any{item.SpaceID}
 			if userCol >= 0 {
-				if t.outside {
+				switch {
+				case t.outside, t.text:
 					from += ` JOIN users u ON u.id <> ''`
-				} else {
+				case t.own:
+					from += ` JOIN users u ON (` + inSpaceTenantSQL("u", "s") + `
+						OR EXISTS (SELECT 1 FROM page_openers o WHERE o.space_id = s.id AND o.user_id = u.id AND o.blocked = 0)
+						OR EXISTS (SELECT 1 FROM page_shares p WHERE p.space_id = s.id AND p.user_id = u.id))`
+				default:
 					from += ` JOIN users u ON ` + inSpaceTenantSQL("u", "s")
 				}
 				where += ` AND u.id = ? AND u.deleted_at IS NULL`

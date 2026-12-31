@@ -21,8 +21,11 @@ import (
 // list grows with the number of open spaces. The settings' limits are applied
 // each time access is asked for, never written into spaces.
 //
-// The map is loaded whole on first use. Every write of spaces.org_role (and
-// every move or removal of a space) calls refreshOpen after its commit, which
+// Who opened the link of a space (spacelink.go) has what it gives them beside
+// that, and only where a caller asks for it (WithLink).
+//
+// The map is loaded whole on first use. Every write of spaces.open_to and of a
+// space's link (and every takedown, move or removal of a space) calls refreshOpen after its commit, which
 // reads the row again under openMu; a load holds openMu from before its query
 // until the map is stored. So a read of rows and its store are one step, and
 // writers in any order end with the row's last value. A refresh that cannot
@@ -53,27 +56,48 @@ type orgStanding struct {
 
 type openSpace struct {
 	tenant string
+	link   *openLink       // nil unless access has the link
 	access settings.Access // as stored
 }
 
-func accessOfRole(role string) settings.Access {
-	switch role {
-	case store.OrgRoleViewer:
-		return settings.AccessRead
-	case store.OrgRoleEditor:
-		return settings.AccessEdit
+func openSpaceOf(r store.OpenSpaceRow) openSpace {
+	e := openSpace{tenant: r.TenantID, access: accessOf(r.Open)}
+	if e.access.ByLink() {
+		e.link = &openLink{id: r.LinkID, ends: r.Ends, down: r.TakenDown}
+	}
+	return e
+}
+
+// now is the access in effect: while the space is taken down its link is closed.
+func (e openSpace) now(rule settings.SharingRule) settings.Access {
+	a := rule.InEffect(e.access)
+	if e.link != nil && e.link.down {
+		return rule.Closed(a)
+	}
+	return a
+}
+
+func accessOf(o store.SpaceOpen) settings.Access {
+	for _, a := range settings.Accesses() {
+		if openOf(a) == o {
+			return a
+		}
 	}
 	return settings.AccessNone
 }
 
+func openOf(a settings.Access) store.SpaceOpen {
+	return store.SpaceOpen{To: openToOf(a.Step()), Role: roleOfAccess(a)}
+}
+
 func roleOfAccess(a settings.Access) string {
-	switch a {
-	case settings.AccessRead:
-		return store.OrgRoleViewer
-	case settings.AccessEdit:
-		return store.OrgRoleEditor
+	switch {
+	case a == settings.AccessNone:
+		return store.OpenRoleNone
+	case a.Edits():
+		return store.OpenRoleEditor
 	}
-	return store.OrgRoleNone
+	return store.OpenRoleViewer
 }
 
 // accessPerms is what an access gives: exactly the built-in viewer or editor.
@@ -84,14 +108,6 @@ func accessPerms(a settings.Access) perm.Set {
 	}
 	ps, _ := perm.ForRole(role)
 	return ps
-}
-
-// openWord is how Info.OpenTo says an access.
-func openWord(a settings.Access) string {
-	if a == settings.AccessNone {
-		return ""
-	}
-	return a.String()
 }
 
 // sharingRule is what the settings make of a shared space of the tenant: from
@@ -153,7 +169,7 @@ func (m *Manager) openEntry(ctx context.Context, id string) (openSpace, bool, er
 	m.at("sharing.loaded")
 	all := make(map[string]openSpace, len(rows))
 	for _, r := range rows {
-		all[r.ID] = openSpace{tenant: r.TenantID, access: accessOfRole(r.Role)}
+		all[r.ID] = openSpaceOf(r)
 	}
 	m.mu.Lock()
 	m.orgOpen = all
@@ -163,8 +179,8 @@ func (m *Manager) openEntry(ctx context.Context, id string) (openSpace, bool, er
 }
 
 // refreshOpen reads a space's row again into the map of open spaces. Call it
-// after the commit of anything that may have changed the space's organisation
-// or its stored access, or removed it.
+// after the commit of anything that may have changed the space's organisation,
+// its stored access, its link or a takedown, or removed it.
 func (m *Manager) refreshOpen(ctx context.Context, spaceID string) {
 	if m.single != nil {
 		return
@@ -179,19 +195,23 @@ func (m *Manager) refreshOpen(ctx context.Context, spaceID string) {
 	if !loaded {
 		return
 	}
-	tenant, role, err := store.SpaceOrgRole(ctx, m.opt.Store.Q(), spaceID)
+	row, err := store.GetOpenSpace(ctx, m.opt.Store.Q(), spaceID)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	switch {
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		m.log.Warn("could not read what a space is open to; the open spaces are read again", "space", spaceID, "error", err)
 		m.orgOpen = nil
-	case err != nil || role == store.OrgRoleNone:
+	case err != nil || row.Open.To == store.OpenToMembers:
 		delete(m.orgOpen, spaceID)
 	default:
-		m.orgOpen[spaceID] = openSpace{tenant: tenant, access: accessOfRole(role)}
+		m.orgOpen[spaceID] = openSpaceOf(row)
 	}
 }
+
+// SharingChanged is refreshOpen for a change made elsewhere: an administrator's
+// takedown of a space's publishing, which closes its links, and its end.
+func (m *Manager) SharingChanged(ctx context.Context, spaceID string) { m.refreshOpen(ctx, spaceID) }
 
 // dropUser forgets what is kept of one person, for a change of their own list.
 func (m *Manager) dropUser(userID string) {
@@ -200,24 +220,26 @@ func (m *Manager) dropUser(userID string) {
 	m.mu.Unlock()
 }
 
-// openTo is the access in effect for the organisation of a space.
-func (m *Manager) openTo(ctx context.Context, mt *spaceMeta) (string, error) {
-	if mt.personal || mt.tenant == store.DefaultTenantID {
-		return "", nil
+// openTo is the general access in effect of a space.
+func (m *Manager) openTo(ctx context.Context, mt *spaceMeta) (settings.Access, error) {
+	if mt.personal {
+		return settings.AccessNone, nil
 	}
 	e, ok, err := m.openEntry(ctx, mt.id)
 	if err != nil {
-		return "", err
+		return settings.AccessNone, err
 	}
-	stored := settings.AccessNone
-	if ok && e.tenant == mt.tenant {
-		stored = e.access
+	if !ok || e.tenant != mt.tenant {
+		e = openSpace{}
+		if mt.tenant == store.DefaultTenantID {
+			return settings.AccessNone, nil // no setting opens a space there
+		}
 	}
 	rule, err := m.sharingRule(ctx, mt.tenant)
 	if err != nil {
-		return "", err
+		return settings.AccessNone, err
 	}
-	return openWord(rule.InEffect(stored)), nil
+	return e.now(rule), nil
 }
 
 // effective is what the person holds in the space: the cell's permissions and
@@ -240,7 +262,7 @@ func (m *Manager) effective(ctx context.Context, u *userCells, spaceID string) (
 			if err != nil {
 				return 0, false, false, err
 			}
-			org = accessPerms(rule.InEffect(e.access)) & st.ceiling
+			org = accessPerms(e.now(rule).WithoutLink()) & st.ceiling
 		}
 	} else {
 		// With the access forced open, a space with no choice of its own is open
@@ -286,9 +308,16 @@ type Sharing struct {
 	Access, InEffect settings.Access
 	Allowed          []settings.Access
 	Reason           *settings.SharingReason
-	// CanChange: the caller manages members and the access is not forced.
-	// NarrowOnly: they are an administrator who is not a member.
-	CanChange, NarrowOnly bool
+	TakenDown        bool
+	// Link is nil for a space without one. LinkKey is its key, for who may change
+	// it ("" too when the server's secret key is another one than sealed it).
+	Link    *store.ShareLink
+	LinkKey string
+	Opened  int // for who manages the space
+	// CanChange: the caller manages members and the access is not forced. CanLink:
+	// they manage the space besides, and are a member. NarrowOnly: they are an
+	// administrator who is not a member.
+	CanChange, CanLink, NarrowOnly bool
 }
 
 // SharingOf is what the space of the handle is open to.
@@ -297,74 +326,106 @@ func (m *Manager) SharingOf(ctx context.Context, h *Handle) (Sharing, error) {
 		return Sharing{}, ErrNotFound
 	}
 	out := Sharing{Allowed: []settings.Access{settings.AccessNone}, NarrowOnly: h.Info.ViaAdmin}
-	if h.Info.Personal || h.Info.TenantID == store.DefaultTenantID {
+	if h.Info.Personal {
 		return out, nil
 	}
-	tenant, role, err := store.SpaceOrgRole(ctx, m.opt.Store.Q(), h.Info.ID)
+	q := m.opt.Store.Q()
+	row, err := store.GetOpenSpace(ctx, q, h.Info.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return out, ErrNotFound
 	}
 	if err != nil {
 		return out, err
 	}
-	rule, err := m.sharingRule(ctx, tenant)
+	rule, err := m.sharingRule(ctx, row.TenantID)
 	if err != nil {
 		return out, err
 	}
-	out.OrgID = tenant
-	if ref, ok := m.opt.Store.TenantRefOf(tenant); ok {
-		out.OrgName = ref.Name
+	if row.TenantID != store.DefaultTenantID {
+		out.OrgID = row.TenantID
+		if ref, ok := m.opt.Store.TenantRefOf(row.TenantID); ok {
+			out.OrgName = ref.Name
+		}
 	}
-	out.Access = accessOfRole(role)
-	out.InEffect = rule.InEffect(out.Access)
+	e := openSpaceOf(row)
+	out.Access, out.InEffect, out.TakenDown = e.access, e.now(rule), row.TakenDown
 	out.Allowed, out.Reason = rule.Allowed(), rule.Reason()
 	out.CanChange = h.Info.Perms.Has(perm.Members) && !rule.Forced
-	return out, nil
+	out.CanLink = h.Info.Perms.Has(perm.Members) && h.Info.Perms.Has(perm.Manage) && !h.Info.ViaAdmin
+	if row.LinkID == "" {
+		return out, nil
+	}
+	l, key, err := m.linkOf(ctx, q, h.Info.ID, "", out.CanLink)
+	if errors.Is(err, store.ErrNotFound) {
+		return out, nil // renewed or ended since
+	}
+	if err != nil {
+		return out, err
+	}
+	out.Link, out.LinkKey = &l, key
+	if h.Info.Perms.Has(perm.Manage) {
+		out.Opened, err = store.CountOpeners(ctx, q, l.SpaceID, "", l.ID, MaxOpenersCounted)
+	}
+	return out, err
+}
+
+// SharingChange is what SetSharing did: the choice there was (the one that was
+// asked for when nothing was written), the link it made and the one it deleted.
+type SharingChange struct {
+	From       settings.Access
+	Made, Gone string
 }
 
 // SetSharing stores the choice of the space of the handle, which the caller
-// holds `members` in, and returns the choice it replaced (want itself when
-// nothing was written). The refusals, in order: ErrPersonal,
-// ErrNoOrganization, ErrSharingForced, ErrTakeover (an administrator who is not
-// a member would widen it), ErrSharingRestricted, store.ErrOutranked.
-func (m *Manager) SetSharing(ctx context.Context, actorID string, h *Handle, want settings.Access) (from settings.Access, err error) {
+// holds `members` in, and makes or deletes its link. The refusals, in order:
+// ErrPersonal, ErrNoOrganization, ErrSharingForced, ErrTakeover (an administrator
+// who is not a member would widen it), ErrNoPermission (the link without
+// `manage`), ErrSharingRestricted, store.ErrOutranked.
+func (m *Manager) SetSharing(ctx context.Context, actorID string, h *Handle, want settings.Access) (out SharingChange, err error) {
 	switch {
 	case m.single != nil:
-		return 0, ErrNotFound
+		return out, ErrNotFound
 	case h.Info.Personal:
-		return 0, ErrPersonal
-	case h.Info.TenantID == store.DefaultTenantID:
-		return 0, ErrNoOrganization
+		return out, ErrPersonal
+	case h.Info.TenantID == store.DefaultTenantID && want.Step() == settings.StepOrganization:
+		return out, ErrNoOrganization
 	}
 	rule, err := m.sharingRule(ctx, h.Info.TenantID)
 	if err != nil {
-		return 0, err
+		return out, err
+	}
+	link, err := m.newLink(actorID, h.Info.ID, "", 0)
+	if err != nil {
+		return out, err
 	}
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		if err := store.LockSpace(ctx, q, h.Info.ID); err != nil {
 			return err
 		}
-		tenant, role, err := store.SpaceOrgRole(ctx, q, h.Info.ID)
+		row, err := store.GetOpenSpace(ctx, q, h.Info.ID)
 		if err != nil {
 			return err
 		}
-		if tenant != h.Info.TenantID {
+		if row.TenantID != h.Info.TenantID {
 			return ErrNotFound // moved since it was opened
 		}
-		from = accessOfRole(role)
+		from := accessOf(row.Open)
+		out.From = from
 		switch {
 		case from == want:
 			return nil
 		case rule.Forced:
 			return ErrSharingForced
-		case h.Info.ViaAdmin && want > from:
+		case h.Info.ViaAdmin && want.Wider(from):
 			return ErrTakeover
+		case (from.ByLink() || want.ByLink()) && !h.Info.Perms.Has(perm.Manage):
+			return ErrNoPermission
 		case !slices.Contains(rule.Allowed(), want):
 			return ErrSharingRestricted
 		}
 		// A member holds what they give or take away, by their own roles as
 		// stored: what the organisation's access gives them does not count.
-		if !h.Info.ViaAdmin && (from == settings.AccessEdit || want == settings.AccessEdit) {
+		if !h.Info.ViaAdmin && (from.Edits() || want.Edits()) {
 			ps, err := store.SpacePermsOf(ctx, q, h.Info.ID, actorID)
 			if err != nil {
 				return err
@@ -373,18 +434,29 @@ func (m *Manager) SetSharing(ctx context.Context, actorID string, h *Handle, wan
 				return store.ErrOutranked
 			}
 		}
-		return store.SetSpaceOrgRole(ctx, q, h.Info.ID, roleOfAccess(want))
+		if err := store.SetSpaceOpen(ctx, q, h.Info.ID, openOf(want)); err != nil {
+			return err
+		}
+		switch {
+		case want.ByLink() && row.LinkID == "":
+			out.Made = link.ID
+			return store.InsertShareLink(ctx, q, link, m.opt.Now())
+		case !want.ByLink() && row.LinkID != "":
+			out.Gone = row.LinkID
+			return store.DeletePageLink(ctx, q, h.Info.ID, "")
+		}
+		return nil
 	})
 	if errors.Is(err, store.ErrNotFound) {
-		return 0, ErrNotFound
+		return SharingChange{}, ErrNotFound
 	}
 	if err != nil {
-		return from, err
+		return SharingChange{From: out.From}, err
 	}
-	if from != want {
+	if out.From != want {
 		m.refreshOpen(ctx, h.Info.ID)
 	}
-	return from, nil
+	return out, nil
 }
 
 // --- a new space -------------------------------------------------------------
@@ -417,35 +489,35 @@ func (m *Manager) CheckNewAccess(ctx context.Context, userID string, a settings.
 	switch {
 	case rule.Forced && a != rule.InEffect(a):
 		return ErrSharingForced
-	case !rule.Forced && !slices.Contains(rule.Allowed(), a):
+	case !rule.Forced && !slices.Contains(rule.AllowedNew(), a):
 		return ErrSharingRestricted
 	}
 	return nil
 }
 
-// newSpaceRole is the choice to store in a shared space being made in the
+// newSpaceAccess is the choice to store in a shared space being made in the
 // tenant: what was asked for, else the organisation's default. Call it before
 // the transaction that makes the space (the settings are not read in one).
-func (m *Manager) newSpaceRole(ctx context.Context, tenant string) (string, error) {
+func (m *Manager) newSpaceAccess(ctx context.Context, tenant string) (settings.Access, error) {
 	if tenant == "" || tenant == store.DefaultTenantID {
-		return store.OrgRoleNone, nil
+		return settings.AccessNone, nil
 	}
 	rule, err := m.sharingRule(ctx, tenant)
 	if err != nil {
-		return "", err
+		return settings.AccessNone, err
 	}
 	a, asked := ctx.Value(newAccessKey{}).(settings.Access)
 	if !asked {
-		return roleOfAccess(rule.New()), nil
+		return rule.New(), nil
 	}
-	return roleOfAccess(a), nil
+	return a, nil
 }
 
-func storeNewRole(ctx context.Context, q store.Q, spaceID, role string) error {
-	if role == store.OrgRoleNone {
+func storeNewAccess(ctx context.Context, q store.Q, spaceID string, a settings.Access) error {
+	if a == settings.AccessNone {
 		return nil
 	}
-	return store.SetSpaceOrgRole(ctx, q, spaceID, role)
+	return store.SetSpaceOpen(ctx, q, spaceID, openOf(a))
 }
 
 // Shared completes the Info of a space just made or changed with what it is
@@ -460,29 +532,25 @@ func (m *Manager) Shared(ctx context.Context, userID string, in Info) Info {
 	return in
 }
 
-// OpenToOf is the access in effect of a shared space of the tenant whose stored
-// choice (spaces.org_role) is role: "read", "edit" or "" for none.
-func (m *Manager) OpenToOf(ctx context.Context, tenant string, personal bool, role string) string {
-	if m.single != nil || personal || tenant == store.DefaultTenantID {
-		return ""
+// OpenToOf is the general access in effect of a space, for the lists of the
+// administrators.
+func (m *Manager) OpenToOf(ctx context.Context, id, tenant string, personal bool) settings.Access {
+	if m.single != nil {
+		return settings.AccessNone
 	}
-	rule, err := m.sharingRule(ctx, tenant)
+	a, err := m.openTo(ctx, &spaceMeta{id: id, tenant: tenant, personal: personal})
 	if err != nil {
-		m.log.Warn("could not read the sharing settings", "tenant", tenant, "error", err)
-		return ""
+		m.log.Warn("could not read what a space is open to", "space", id, "error", err)
 	}
-	return openWord(rule.InEffect(accessOfRole(role)))
+	return a
 }
-
-// AccessOfRole is the access a stored choice (spaces.org_role) says.
-func AccessOfRole(role string) settings.Access { return accessOfRole(role) }
 
 // --- a person's own list ------------------------------------------------------
 
 // AddToList puts a space that is open to the person in their list; nothing for
 // a space they are a member of. ErrNotFound for one they cannot see,
-// ErrForbidden when the organisation's access gives them nothing (an
-// administrator who is viewing it), ErrListLimit.
+// ErrForbidden when neither the organisation's access nor the link gives them
+// anything (an administrator who is viewing it), ErrListLimit.
 func (m *Manager) AddToList(ctx context.Context, userID, spaceID string) error {
 	if m.single != nil {
 		return ErrNotFound
@@ -491,13 +559,13 @@ func (m *Manager) AddToList(ctx context.Context, userID, spaceID string) error {
 	if err != nil {
 		return err
 	}
-	_, member, viaOrg, err := m.effective(ctx, u, spaceID)
+	member, open, err := m.reaches(ctx, u, spaceID)
 	switch {
 	case err != nil:
 		return err
 	case member:
 		return nil
-	case !viaOrg:
+	case !open:
 		return ErrForbidden
 	}
 	var ok bool
@@ -529,13 +597,13 @@ func (m *Manager) RemoveFromList(ctx context.Context, userID, spaceID string) er
 	if err != nil {
 		return err
 	}
-	_, member, viaOrg, err := m.effective(ctx, u, spaceID)
+	member, open, err := m.reaches(ctx, u, spaceID)
 	switch {
 	case err != nil:
 		return err
 	case member:
 		return nil
-	case !viaOrg:
+	case !open:
 		return ErrNotFound
 	}
 	if err := m.opt.Store.Tx(ctx, func(q store.Q) error { return store.RemoveSpaceFromList(ctx, q, userID, spaceID) }); err != nil {
@@ -592,7 +660,7 @@ func (m *Manager) OpenSpaces(ctx context.Context, userID, tenant, query, afterKe
 	}
 	out := make([]OpenSpace, len(rows))
 	for i, r := range rows {
-		a := rule.InEffect(accessOfRole(r.Role))
+		a := rule.InEffect(accessOf(r.Open)).WithoutLink()
 		if a == settings.AccessEdit && !st.ceiling.Has(perm.Write) {
 			a = settings.AccessRead
 		}
