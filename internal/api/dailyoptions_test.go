@@ -64,7 +64,7 @@ func TestBuiltInOptionsAreListedAndChecked(t *testing.T) {
 			t.Fatalf("%v", asMap(ps[0])["options"])
 		}
 		v := asMap(asSlice(asMap(opts[0])["values"])[8])
-		if v["value"] != "i" || fmt.Sprint(v["label"]) != "map[en-US:Poetry zh-CN:诗词]" {
+		if v["value"] != "i" || fmt.Sprint(v["label"]) != "map[en-US:Poetry zh-CN:诗词 zh-TW:詩詞]" {
 			t.Fatalf("%v", v)
 		}
 		if len(asSlice(asMap(ps[1])["options"])) != 0 {

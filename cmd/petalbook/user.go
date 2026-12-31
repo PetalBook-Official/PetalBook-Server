@@ -121,7 +121,7 @@ func newUserAdd() *cobra.Command {
 	cmd.Flags().StringVar(&f.email, "email", "", "email address (not verified: the person confirms it in the app)")
 	cmd.Flags().StringVar(&f.username, "username", "", "the username (default: made from the name)")
 	cmd.Flags().BoolVar(&f.admin, "admin", false, "make the user an administrator")
-	cmd.Flags().StringVar(&f.lang, "lang", "", "the user's language (en-US, zh-CN; read loosely, none if it is no language)")
+	cmd.Flags().StringVar(&f.lang, "lang", "", "the user's language (en-US, zh-CN, zh-TW; read loosely, none if it is no language)")
 	return cmd
 }
 

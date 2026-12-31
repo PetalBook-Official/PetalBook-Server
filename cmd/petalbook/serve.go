@@ -149,7 +149,7 @@ says that is acceptable.
 
 --data DIR is accounts mode: people sign in with a password, a passkey or a
 provider (OpenID Connect, SAML or GitHub) that the administrators set up on the
-安全 page, each has a personal space and may make more, and the server
+Security page, each has a personal space and may make more, and the server
 may listen on any address. Spaces live in DIR/spaces/<id>, their indexes in
 DIR/cache/<id>, and the state database (users, sessions, drafts) in
 DIR/petalbook.db unless --database says otherwise. The first run prints a

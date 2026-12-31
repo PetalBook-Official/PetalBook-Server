@@ -1,5 +1,5 @@
 // Package welcomepages carries the built-in welcome pages in the binary: one folder for each language of the
-// registry that has content (en-US, zh-CN), ten pages in each. They are the pages the site's console can make a
+// registry that has content (en-US, zh-CN, zh-TW), ten pages in each. They are the pages the site's console can make a
 // welcome template of in one step (Core's docs/api.md, "Welcome pages").
 //
 // The copies are kept in step by hand with Core's welcome/ directory (see README.md here).
@@ -19,11 +19,11 @@ import (
 // Pages is the embedded set. The directories are named, not their files: names with spaces and
 // non-ASCII letters are embedded that way.
 //
-//go:embed en-US zh-CN
+//go:embed en-US zh-CN zh-TW
 var Pages embed.FS
 
 // Languages are the language folders, in the order the pages are written.
-var Languages = []string{"en-US", "zh-CN"}
+var Languages = []string{"en-US", "zh-CN", "zh-TW"}
 
 // Items reads every page of every language folder as an item to import: the page keeps the id its file
 // has (the links between the pages name those ids), and lies in its language's folder.

@@ -157,6 +157,12 @@ func TestTheWayBackToTheApp(t *testing.T) {
 	if got := page("android?code=c&state=s", "zh-CN", one); !strings.Contains(got, ">打开 PetalBook<") {
 		t.Error(got)
 	}
+	// Who reads Traditional Chinese by any of its names, and who reads Simplified.
+	for lang, want := range map[string]string{"zh-TW": "開啟", "zh-HK": "開啟", "zh-MO": "開啟", "zh-Hant-CN": "開啟", "zh": "打开", "zh-SG": "打开", "zh-Hans-TW": "打开"} {
+		if got := page("android?code=c&state=s", lang, one); !strings.Contains(got, ">"+want+" PetalBook<") {
+			t.Errorf("%s: %s", lang, got)
+		}
+	}
 	// The question cannot name another app.
 	got := page("android?state=s&code=%23Intent%3Bpackage%3Devil.app%3Bend&x=%22%3E%3Cb%3E", "en", one)
 	if strings.Count(got, "#Intent;") != 1 || strings.Contains(got, "package=evil.app") || strings.Contains(got, "<b>") {

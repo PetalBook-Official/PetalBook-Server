@@ -1,0 +1,542 @@
+{
+  "format": {
+    "colon": "：",
+    "decimal": ".",
+    "sizeUnits": [
+      "B",
+      "KiB",
+      "MiB",
+      "GiB",
+      "TiB",
+      "PiB"
+    ],
+    "size": "{value} {unit}",
+    "weekdays": [
+      "星期日",
+      "星期一",
+      "星期二",
+      "星期三",
+      "星期四",
+      "星期五",
+      "星期六"
+    ],
+    "weekdaysShort": [
+      "週日",
+      "週一",
+      "週二",
+      "週三",
+      "週四",
+      "週五",
+      "週六"
+    ],
+    "months": [
+      "1月",
+      "2月",
+      "3月",
+      "4月",
+      "5月",
+      "6月",
+      "7月",
+      "8月",
+      "9月",
+      "10月",
+      "11月",
+      "12月"
+    ],
+    "monthsShort": [
+      "1月",
+      "2月",
+      "3月",
+      "4月",
+      "5月",
+      "6月",
+      "7月",
+      "8月",
+      "9月",
+      "10月",
+      "11月",
+      "12月"
+    ],
+    "codeTime": "{year}-{month2}-{day2} {hour}:{minute} UTC",
+    "deletionTime": "{year} 年 {month} 月 {day} 日 {hour}:{minute}（UTC）",
+    "reminderTime": "{year}年{month}月{day}日 {weekdayShort} {hour}:{minute}",
+    "reminderZone": "{when}（{zone}）",
+    "reminderSpace": "{space} · {when}",
+    "placeOrder": ["country", "region", "city"],
+    "placeSeparator": " "
+  },
+  "common": {
+    "copyHint": "按鈕無法開啟？請複製此連結：",
+    "account": "{name}（{username}）",
+    "inviter": "{handle} ",
+    "inviterNamed": "{name}（{handle}）",
+    "ignore": "如果不是你本人操作，請忽略這封郵件，不會有任何變更。",
+    "linkOnce": "連結 {hours} 小時內有效，只能使用一次。",
+    "codePreheader": "驗證碼 {code}，{minutes} 分鐘內有效",
+    "requestedFrom": "要求來自 {from}，時間 {at}。",
+    "unknownAddress": "未知位址",
+    "pageCount": "{count} 頁",
+    "spaceCount": "{count} 個空間"
+  },
+  "verify": {
+    "subject": "確認你的電子郵件地址",
+    "title": "確認電子郵件地址",
+    "paragraph": "請確認 {email} 是你在 {site} 上的電子郵件。{linkOnce}",
+    "paragraphAccount": "請確認 {email} 是你在 {site} 上的電子郵件，對應帳號 {account}。{linkOnce}",
+    "button": "確認電子郵件",
+    "footer": "{ignore}"
+  },
+  "email_claim": {
+    "subject": "確認把這個電子郵件加到帳號",
+    "title": "新增電子郵件到帳號",
+    "paragraph": "有人要把 {email} 新增到 {site} 上的帳號 {account}。僅在這是你的電子郵件時確認。{linkOnce}",
+    "paragraph2": "如果另一個帳號持有此電子郵件但未確認過，它會從那個帳號移走。",
+    "button": "確認電子郵件",
+    "footer": "{ignore}"
+  },
+  "email_claim_primary": {
+    "subject": "確認這個電子郵件作為帳號的主要電子郵件",
+    "title": "確認主要電子郵件",
+    "paragraph": "有人要把 {email} 設為 {site} 上帳號 {account} 的主要電子郵件。確認後，它會成為你登入用的主要電子郵件，通知也寄到這裡。{linkOnce}",
+    "paragraphReplaces": "有人要把 {email} 設為 {site} 上帳號 {account} 的主要電子郵件。確認後，它會取代該帳號現在的電子郵件，成為登入用的主要電子郵件，通知也寄到這裡。{linkOnce}",
+    "paragraph2": "如果另一個帳號持有此電子郵件但未確認過，它會從那個帳號移走。",
+    "button": "確認電子郵件",
+    "footer": "{ignore}"
+  },
+  "email_held": {
+    "subject": "這個電子郵件已被使用",
+    "title": "這個電子郵件已被使用",
+    "paragraph": "有人要把 {email} 新增到 {site} 上的一個帳號。該電子郵件已經屬於那裡的一個帳號，因此沒有任何變更，也沒有產生連結。",
+    "footer": "如果是你本人操作，請登入持有該電子郵件的帳號，或先從該帳號刪除它。否則請忽略這封郵件。"
+  },
+  "register": {
+    "subject": "確認你的註冊",
+    "title": "確認註冊",
+    "paragraph": "請完成在 {site} 上建立帳號。{linkOnce}",
+    "button": "建立帳號",
+    "footer": "{ignore}"
+  },
+  "register_org": {
+    "subject": "確認你的註冊",
+    "title": "確認註冊",
+    "paragraph": "請完成在 {site} 上建立帳號和組織「{org}」，你將是這個組織的管理員。{linkOnce}",
+    "button": "建立帳號和組織",
+    "footer": "{ignore}"
+  },
+  "register_org_refused": {
+    "subject": "你的組織沒有建立",
+    "title": "組織沒有建立",
+    "paragraph": "有人要用此電子郵件在 {site} 上註冊並建立組織「{org}」。目前無法建立組織，因此什麼都沒有建立。請稍後再試。",
+    "footer": "{ignore}"
+  },
+  "register_join": {
+    "subject": "確認你的註冊",
+    "title": "確認註冊",
+    "paragraph": "請完成在 {site} 上建立帳號。你的電子郵件屬於組織「{org}」的網域，帳號會加入該組織。{linkOnce}",
+    "button": "建立帳號",
+    "footer": "{ignore}"
+  },
+  "register_join_request": {
+    "subject": "確認申請加入{org}",
+    "title": "確認加入申請",
+    "paragraph": "請確認你的電子郵件，並申請加入 {site} 上的組織「{org}」。組織管理員核准或拒絕後，會寄郵件告訴你。{linkOnce}",
+    "button": "確認申請",
+    "footer": "{ignore}",
+    "site": {
+      "subject": "確認你的註冊",
+      "title": "確認註冊",
+      "paragraph": "請確認你的電子郵件和在 {site} 上的註冊。網站管理員核准或拒絕後，會寄郵件告訴你；核准前不會建立帳號。{linkOnce}",
+      "button": "確認註冊",
+      "footer": "{ignore}"
+    }
+  },
+  "join_approved": {
+    "subject": "你已加入{org}",
+    "title": "你已加入{org}",
+    "paragraph": "你加入 {site} 上組織「{org}」的申請已獲得核准。請用帳號「{username}」和註冊時設定的密碼登入。",
+    "button": "登入"
+  },
+  "join_denied": {
+    "subject": "你加入{org}的申請沒有通過",
+    "title": "申請沒有通過",
+    "paragraph": "你加入 {site} 上組織「{org}」的申請未獲核准，因此沒有建立帳號。",
+    "footer": "如果你認為有誤，請聯絡該組織。"
+  },
+  "register_exists": {
+    "subject": "你已經有帳號了",
+    "title": "你已經有帳號了",
+    "paragraph": "有人要用此電子郵件在 {site} 上註冊，但它已經有帳號了。如果是你，可以重設密碼。{linkOnce}",
+    "button": "重設密碼",
+    "footer": "{ignore}"
+  },
+  "reset": {
+    "subject": "重設你的密碼",
+    "title": "重設密碼",
+    "paragraph": "請在 {site} 上設定新密碼。{linkOnce}再次申請後，之前的連結失效。",
+    "button": "重設密碼",
+    "footer": "如果不是你本人操作，請忽略這封郵件，密碼不會改變。",
+    "accounts": {
+      "paragraph": "{site} 上有多個帳號使用此電子郵件。每個連結 {hours} 小時內有效，只能使用一次；再次申請後，之前的連結失效。",
+      "button": "重設密碼"
+    }
+  },
+  "reset_sso": {
+    "subject": "請用 {provider} 登入",
+    "title": "請用 {provider} 登入",
+    "paragraph": "有人要重設你在 {site} 上的帳號密碼。你的帳號透過 {provider} 登入，沒有可重設的密碼，請直接用 {provider} 登入。",
+    "footer": "{ignore}",
+    "generic": {
+      "subject": "請使用單一登入",
+      "title": "請使用單一登入",
+      "paragraph": "有人要重設你在 {site} 上的帳號密碼。你的帳號透過單一登入進入，沒有可重設的密碼，請直接使用單一登入。",
+      "footer": "{ignore}"
+    }
+  },
+  "invite": {
+    "subject": "邀請你加入 {site}",
+    "title": "邀請你加入 {site}",
+    "paragraph": "你被邀請加入 {site}。已有帳號請登入，沒有帳號可以建立。連結 {days} 天內有效，只能使用一次。",
+    "button": "接受邀請",
+    "footer": "如果你沒有預期這封邀請，請忽略；接受之前不會有任何變更。"
+  },
+  "invite_code": {
+    "subject": "你的邀請驗證碼：{code}",
+    "title": "邀請驗證碼",
+    "paragraph": "請輸入此驗證碼，為 {site} 上的一份邀請確認此電子郵件。驗證碼 {minutes} 分鐘內有效，只能使用一次。",
+    "footer": "如果不是你本人要求的，請忽略這封郵件：沒有驗證碼的人不能以你的地址使用該邀請。請勿將驗證碼告訴任何人。"
+  },
+  "welcome": {
+    "subject": "管理員在 {site} 上為你建立了帳號",
+    "title": "你的帳號已建立",
+    "paragraph": "管理員在 {site} 上為你建立了帳號 {account}。請設定密碼。連結 {days} 天內有效，只能使用一次。",
+    "button": "設定密碼",
+    "footer": "如果你沒有預期這封郵件，請忽略；設定密碼之前帳號無法登入。"
+  },
+  "emergency_signin": {
+    "subject": "緊急帳號進入了 {org}",
+    "title": "緊急帳號已使用",
+    "paragraph": "{name}（{username}）用緊急帳號代替單一登入，進入了 {org}（{site}）。本次進入只能使用組織的管理功能，{hours} 小時後結束。",
+    "footer": "如果這未經同意，請透過單一登入進入，並檢查組織的成員和設定。"
+  },
+  "emergency_unready": {
+    "subject": "{org} 的緊急帳號不能用了",
+    "title": "沒有可用的緊急帳號",
+    "paragraph": "{name}（{username}）原本是 {org}（{site}）唯一可用的緊急帳號，現在不能用了：其最後一個通行密鑰已刪除，或帳號已停用。",
+    "footer": "該組織要求單一登入，身分提供者出問題時，沒有管理員能進入。請指定另一個緊急帳號，或請對方重新新增通行密鑰。"
+  },
+  "emergency_action": {
+    "subject": "緊急進入改變了 {org} 的進入方式",
+    "title": "登入設定已變更",
+    "paragraph2": "要求單一登入時，緊急進入只能使用管理功能且只有一小時；此變更使這一限制不再生效。",
+    "footer": "如果這未經同意，請檢查組織的登入設定和成員。",
+    "sso_only_off": {
+      "paragraph": "{name}（{username}）用緊急帳號進入 {org}（{site}）後，關閉了「只許單一登入」。"
+    },
+    "provider_disabled": {
+      "paragraph": "{name}（{username}）用緊急帳號進入 {org}（{site}）後，停用了一個登入方式。"
+    },
+    "provider_deleted": {
+      "paragraph": "{name}（{username}）用緊急帳號進入 {org}（{site}）後，刪除了一個登入方式。"
+    },
+    "sign_in_off": {
+      "paragraph": "{name}（{username}）用緊急帳號進入 {org}（{site}）後，做了一項變更，使單一登入無法再登入任何人。"
+    },
+    "other": {
+      "paragraph": "{name}（{username}）用緊急帳號進入 {org}（{site}）後，變更了組織的進入方式。"
+    }
+  },
+  "reverify_code": {
+    "subject": "你的驗證碼：{code}",
+    "title": "身分驗證碼",
+    "paragraph": "請輸入此驗證碼，在 {site} 上再次驗證身分。驗證碼 {minutes} 分鐘內有效。",
+    "footer": "請勿將驗證碼告訴任何人：它只用於你自己發起操作的頁面。如果不是你本人要求的，請忽略這封郵件，不會有任何變更。如果反覆收到，請修改密碼。"
+  },
+  "signin_code": {
+    "subject": "你的登入驗證碼：{code}",
+    "title": "登入驗證碼",
+    "paragraph": "請輸入此驗證碼，登入 {site} 上的帳號 {account}。驗證碼 {minutes} 分鐘內有效，只能使用一次。",
+    "footer": "如果不是你本人要求的，請忽略這封郵件：無法存取此電子郵件的人不能用它登入。請勿將驗證碼告訴任何人。"
+  },
+  "signup_code": {
+    "subject": "你的註冊驗證碼：{code}",
+    "title": "註冊驗證碼",
+    "paragraph": "請輸入此驗證碼，在 {site} 上用此電子郵件建立帳號。驗證碼 {minutes} 分鐘內有效，只能使用一次。",
+    "footer": "如果不是你本人要求的，請忽略這封郵件：沒有驗證碼不會建立帳號。請勿將驗證碼告訴任何人。"
+  },
+  "new_device": {
+    "subject": "新裝置登入了你的帳號",
+    "title": "新裝置登入了你的帳號",
+    "paragraph": "有人在一台近期沒有用過的裝置上登入了你在 {site} 的帳號 {account}。",
+    "time": "時間",
+    "device": "裝置",
+    "unknownDevice": "未知裝置",
+    "app": {
+      "name": "應用程式",
+      "web": "PetalBook 網頁版",
+      "desktop": "PetalBook 電腦版",
+      "ios": "PetalBook iPhone 和 iPad 版",
+      "android": "PetalBook Android 版"
+    },
+    "address": "IP",
+    "place": "大概地區",
+    "advice": "如果不是你本人，請修改密碼並登出其他裝置。"
+  },
+  "account_notice": {
+    "subject": "你的帳號有安全相關的變更",
+    "footer": "如果不是你本人操作，請修改密碼並告知管理員。",
+    "password_changed": {
+      "title": "密碼已修改",
+      "paragraph": "你帳號的密碼已修改，其他登入工作階段已結束。操作發生在 {site}。"
+    },
+    "passkey_added": {
+      "title": "已新增通行密鑰",
+      "paragraph": "你的帳號新增了一個通行密鑰。操作發生在 {site}。"
+    },
+    "passkey_removed": {
+      "title": "已刪除通行密鑰",
+      "paragraph": "你的帳號刪除了一個通行密鑰。操作發生在 {site}。"
+    },
+    "signin_linked": {
+      "title": "已關聯登入方式",
+      "paragraph": "你的帳號關聯了一個登入方式。操作發生在 {site}。"
+    },
+    "signin_linked_email": {
+      "title": "已關聯登入方式",
+      "paragraph": "你的帳號關聯了一個登入方式，它的電子郵件 {email} 已成為帳號的已驗證電子郵件。解除關聯後，該電子郵件仍會保留，直到將其刪除。操作發生在 {site}。"
+    },
+    "signin_unlinked": {
+      "title": "已解除登入方式",
+      "paragraph": "你的帳號解除了一個登入方式。操作發生在 {site}。"
+    },
+    "token_created": {
+      "title": "已建立 API 權杖",
+      "paragraph": "你的帳號建立了一個 API 權杖。操作發生在 {site}。"
+    },
+    "grant_approved": {
+      "title": "已授權應用程式",
+      "paragraph": "一個應用程式獲得了存取你帳號的授權。操作發生在 {site}。"
+    },
+    "other": {
+      "title": "帳號安全變更",
+      "paragraph": "操作發生在 {site}。"
+    }
+  },
+  "storage_alert": {
+    "subject": "{site} 的儲存快滿了",
+    "title": "儲存快滿了",
+    "paragraph": "{site} 的儲存已用 {percent}%。降下來之前，新附件和新空間暫停；儲存文字不受影響。",
+    "paragraph2": "請調高網站的儲存預算或增加磁碟。管理後台的「儲存與同步」頁列出佔用最多的組織和空間。",
+    "footer": "這封郵件一天最多寄送一次。"
+  },
+  "storage_waits_alert": {
+    "subject": "{site} 上有人在等空間還原",
+    "title": "有人在等空間還原",
+    "paragraph": "在 {site} 上，最近 30 天開啟的空間裡有 {percent}% 需要先還原，其中最慢的 5% 等了 {seconds} 秒或更久。",
+    "paragraph2": "伺服器已放慢回收，等待時間降下來後恢復。請調高網站的儲存預算或增加磁碟。管理後台的「儲存與同步」頁顯示等待情況。",
+    "footer": "這封郵件一天最多寄送一次。"
+  },
+  "quota_near": {
+    "bytes": {
+      "subject": "{site} 上的儲存快到上限了",
+      "title": "儲存快到上限了",
+      "paragraphPerson": "在 {site} 上，你的儲存已用 {used}，上限是 {limit}。",
+      "paragraphTenant": "在 {site} 上，組織「{org}」的儲存已用 {used}，上限是 {limit}。"
+    },
+    "pages": {
+      "subject": "{site} 上的頁數快到上限了",
+      "title": "頁數快到上限了",
+      "paragraphPerson": "在 {site} 上，你的頁數為 {used}，上限是 {limit}。",
+      "paragraphTenant": "在 {site} 上，組織「{org}」的頁數為 {used}，上限是 {limit}。"
+    },
+    "spaces": {
+      "subject": "{site} 上的空間數已達上限",
+      "title": "空間數已達上限",
+      "paragraphPerson": "在 {site} 上，你已有 {used}，達到了上限。",
+      "paragraphTenant": "在 {site} 上，組織「{org}」已有 {used}，達到了上限。",
+      "next": "如需新增空間，請先刪除一個，或請管理員調高上限。"
+    },
+    "person": {
+      "next": "超過上限後，計入它的空間會變成唯讀：可以閱讀，也可以刪除頁面和附件，但不能儲存或新增。請騰出一些空間，或請管理員調高。"
+    },
+    "tenant": {
+      "next": "超過上限後，計入它的空間會變成唯讀：可以閱讀，也可以刪除頁面和附件，但不能儲存或新增。請騰出一些空間，或請管理員調高。"
+    }
+  },
+  "quota_over": {
+    "bytes": {
+      "subject": "{site} 上的儲存超過上限了",
+      "title": "儲存超過上限了",
+      "paragraphPerson": "在 {site} 上，你的儲存已用 {used}，超過了上限 {limit}。",
+      "paragraphTenant": "在 {site} 上，組織「{org}」的儲存已用 {used}，超過了上限 {limit}。"
+    },
+    "pages": {
+      "subject": "{site} 上的頁數超過上限了",
+      "title": "頁數超過上限了",
+      "paragraphPerson": "在 {site} 上，你的頁數為 {used}，超過了上限 {limit}。",
+      "paragraphTenant": "在 {site} 上，組織「{org}」的頁數為 {used}，超過了上限 {limit}。"
+    },
+    "spaces": {
+      "subject": "{site} 上的空間數超過上限了",
+      "title": "空間數超過上限了",
+      "paragraphPerson": "在 {site} 上，你的空間數為 {used}，超過了上限 {limit}。",
+      "paragraphTenant": "在 {site} 上，組織「{org}」的空間數為 {used}，超過了上限 {limit}。",
+      "next": "如需新增空間，請先刪除一個，或請管理員調高上限。"
+    },
+    "next": "回到上限以內之前，計入它的空間都是唯讀：可以閱讀，也可以刪除頁面和附件，但不能儲存或新增。請刪除不需要的內容，把空間移到自己的儲存，或請管理員增加額度。"
+  },
+  "terms_changed": {
+    "subject": "{site} 的條款有變更",
+    "title": "條款有變更",
+    "paragraph": "{site} 的服務條款有變更。下次開啟 {site} 時，需要先閱讀並重新同意才能繼續使用。現在無需其他操作。",
+    "paragraphOrg": "{site} 上組織「{org}」的服務條款有變更。下次開啟 {site} 時，需要先閱讀並重新同意才能繼續使用。現在無需其他操作。"
+  },
+  "space_invite": {
+    "subject": "@{username} 邀請你加入空間",
+    "title": "{handle} 邀請你加入空間",
+    "paragraph": "{inviter}邀請你加入 {site} 上的一個空間。請使用電子郵件地址為 {email} 的帳號登入檢視邀請。",
+    "paragraphRegister": "{inviter}邀請你加入 {site} 上的一個空間。請使用電子郵件地址為 {email} 的帳號登入檢視邀請；如果沒有帳號，請使用此地址註冊。",
+    "button": "檢視邀請",
+    "footer": "如果你沒有預期這封郵件，請忽略。",
+    "stop": "不再接收邀請郵件"
+  },
+  "page_invite": {
+    "subject": "@{username} 與你共用了一個頁面",
+    "title": "{handle} 與你共用了一個頁面",
+    "paragraph": "{inviter}與你共用了 {site} 上的一個頁面。請使用電子郵件地址為 {email} 的帳號登入開啟頁面。",
+    "paragraphRegister": "{inviter}與你共用了 {site} 上的一個頁面。請使用電子郵件地址為 {email} 的帳號登入開啟頁面；如果沒有帳號，請使用此地址註冊。",
+    "button": "開啟頁面",
+    "footer": "如果你沒有預期這封郵件，請忽略。",
+    "stop": "不再接收邀請郵件"
+  },
+  "email_changed": {
+    "subject": "你帳號的電子郵件地址被改了",
+    "title": "電子郵件地址已變更",
+    "paragraph": "你在 {site} 上的帳號的電子郵件地址已變更。",
+    "footer": "如果不是你本人操作，請告知管理員。"
+  },
+  "email_added": {
+    "subject": "有一個電子郵件正在新增到你的帳號",
+    "title": "正在新增電子郵件",
+    "paragraph": "有要求要把 {email} 新增到你在 {site} 上的帳號。開啟寄給該電子郵件的連結後才會新增。",
+    "footer": "如果不是你本人操作，請在個人資料頁撤銷該要求並修改密碼。"
+  },
+  "email_removed": {
+    "subject": "你的帳號刪掉了一個電子郵件",
+    "title": "電子郵件已刪除",
+    "paragraph": "{email} 已從你在 {site} 上的帳號刪除。",
+    "footer": "如果不是你本人操作，請告知管理員。"
+  },
+  "email_primary": {
+    "subject": "你帳號的主要電子郵件改了",
+    "title": "主要電子郵件已變更",
+    "paragraph": "{email} 現在是你在 {site} 上帳號的主要電子郵件：用它登入，通知也寄到這裡。",
+    "footer": "如果不是你本人操作，請告知管理員。"
+  },
+  "test": {
+    "subject": "測試郵件",
+    "title": "寄信正常",
+    "paragraph": "這是來自 {site} 的測試郵件。"
+  },
+  "todo_reminder": {
+    "subject": "提醒",
+    "title": "提醒",
+    "why": "你在 PetalBook 中設定了提醒，因此收到此郵件。",
+    "stop": "管理提醒",
+    "pageGone": "此頁面已被刪除。",
+    "openPage": "開啟頁面",
+    "openTodos": "開啟待辦事項",
+    "single": "提醒：{title}",
+    "several": "{count} 則提醒",
+    "more": "另有 {count} 則。"
+  },
+  "report_received": {
+    "subject": "{site} 上有新的檢舉",
+    "title": "新的檢舉",
+    "button": "檢視檢舉",
+    "site": {
+      "paragraph": "{site} 上有一則發給網站管理員的新檢舉。請在管理後台檢視並處理。"
+    },
+    "org": {
+      "paragraph": "{site} 上有一則發給你所在組織的新檢舉。請在管理後台檢視並處理。"
+    }
+  },
+  "moderation_notice": {
+    "withdrawn": {
+      "subject": "關於「{title}」的處理決定已撤銷",
+      "title": "處理決定已撤銷",
+      "paragraph": "{site} 的管理員已撤銷關於「{title}」的處理決定。"
+    },
+    "taken": {
+      "subject": "管理員對「{title}」採取了措施",
+      "title": "管理員採取了措施",
+      "paragraph": "{site} 的管理員對「{title}」採取了措施：{actions}。原因：{category}。"
+    },
+    "newUsername": "你的新使用者名稱為 {username}，請用它或你的電子郵件登入。",
+    "objectFeedback": "如有異議，請透過「意見回饋」提出。",
+    "objectContact": "如有異議，請聯絡 {contact}。",
+    "actionSeparator": "；",
+    "category": {
+      "spam": "垃圾訊息、詐騙或惡意軟體",
+      "harassment": "騷擾、霸凌或威脅",
+      "hate": "針對特定群體的仇恨內容",
+      "sexual": "色情內容",
+      "child_safety": "涉及未成年人的性內容",
+      "violence": "暴力或自我傷害",
+      "privacy": "外洩隱私或冒充他人",
+      "copyright": "未經許可使用",
+      "other": "其他問題或違法內容"
+    },
+    "action": {
+      "warn": "警告",
+      "unpublish_space": "已下架該空間的公開頁面",
+      "disable_space": "已停用該空間",
+      "suspend_member": "已暫停你在該組織的成員身分",
+      "clear_profile": "已清除你的大頭貼、姓名和使用者名稱",
+      "disable_account": "已停用你的帳號"
+    }
+  },
+  "account_deletion_scheduled": {
+    "subject": "你的帳號已排定刪除",
+    "title": "帳號將被刪除",
+    "paragraph": "你已申請刪除在 {site} 上的帳號 {account}。帳號將於 {when} 刪除，即申請後 {days} 天。",
+    "paragraph2": "如需取消，請在此之前登入 {site}，無需其他操作。",
+    "paragraph3": "你已在所有裝置上登出，API 權杖和已連線應用程式的存取權限均已撤銷。",
+    "paragraph4": "帳號刪除後，你的個人空間、草稿和帳號相關資料無法復原。你在共用空間中編寫的頁面保留在這些空間中。",
+    "footer": "如果這不是你本人的申請，請登入以取消刪除，並修改密碼。"
+  },
+  "account_deletion_canceled": {
+    "subject": "你的帳號刪除已取消",
+    "title": "刪除已取消",
+    "paragraph": "由於你已登入，你在 {site} 上帳號 {account} 的排定刪除已取消，帳號保持不變。",
+    "paragraph2": "申請刪除時撤銷的 API 權杖和應用程式存取權限仍處於撤銷狀態。如有需要，請重新建立。",
+    "footer": "如果登入的不是你本人，請修改密碼。",
+    "apple": {
+      "subject": "你的帳號刪除已取消",
+      "title": "刪除已取消",
+      "paragraph": "你在 {site} 上的帳號 {account} 因「透過 Apple 登入」被終止而排定刪除。由於該帳號已可重新登入，刪除已取消，帳號保持不變。"
+    }
+  },
+  "account_deletion_blocked": {
+    "subject": "你的帳號未能刪除",
+    "title": "帳號未能刪除",
+    "paragraph2": "如需解決，請登入（登入會取消排定刪除），在帳號設定中完成相應調整，然後重新申請刪除。",
+    "last_admin": {
+      "paragraph": "你在 {site} 上的帳號 {account} 原定於 {when} 刪除，但未能執行：你是最後一位網站管理員，網站必須至少保留一位。系統每天重試一次。"
+    },
+    "last_org_admin": {
+      "paragraph": "你在 {site} 上的帳號 {account} 原定於 {when} 刪除，但未能執行：你是某個組織唯一的組織管理員，而該組織還有其他成員。系統每天重試一次。"
+    },
+    "needs_heir": {
+      "paragraph": "你在 {site} 上的帳號 {account} 原定於 {when} 刪除，但未能執行：你是某個共用空間唯一的擁有者，且沒有其他成員可以接管。系統每天重試一次。"
+    },
+    "other": {
+      "paragraph": "你在 {site} 上的帳號 {account} 原定於 {when} 刪除，但未能執行：仍有內容依賴此帳號。系統每天重試一次。"
+    }
+  },
+  "account_deleted": {
+    "subject": "你的帳號已刪除",
+    "title": "帳號已刪除",
+    "paragraph": "你在 {site} 上的帳號 {account} 已依你的申請刪除。個人空間、草稿和帳號相關資料已移除，此電子郵件在 {site} 上不再關聯任何帳號。",
+    "footer": "這是關於此帳號的最後一封郵件。"
+  }
+}

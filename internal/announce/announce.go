@@ -97,10 +97,19 @@ func Applies(it *Item, p Person, now time.Time) bool {
 	return false
 }
 
+// readAs are the languages somebody who uses lang reads, best first: theirs,
+// the one whose content theirs reads, and what is read next to that (zh-CN for
+// zh-TW). The last two are "" where there is none.
+func readAs(lang string) [3]string {
+	c := locale.ContentOf(lang)
+	l, _ := locale.Lookup(c)
+	return [3]string{lang, c, l.Next}
+}
+
 // Choose is the language of the text a person who uses lang reads, of those in
-// texts: theirs, else the one whose content theirs reads, else the default.
+// texts: the first they read (readAs), else the default.
 func Choose[T any](texts map[string]T, lang, def string) string {
-	for _, l := range []string{lang, locale.ContentOf(lang)} {
+	for _, l := range readAs(lang) {
 		if _, ok := texts[l]; ok {
 			return l
 		}

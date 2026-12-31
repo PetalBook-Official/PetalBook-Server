@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"petalbook.app/core/client/todos/repeat"
+	"petalbook.app/core/engine/locale"
 	"petalbook.app/server/internal/notify"
 	"strings"
 	"time"
@@ -191,7 +192,7 @@ func (m *Manager) accountExport(ctx context.Context, j *store.Job, p *jobs.Progr
 	if room <= 0 {
 		return ErrExportsFull
 	}
-	data, err := m.accountData(ctx, j.MadeBy, gatesOf(j))
+	data, lang, err := m.accountData(ctx, j.MadeBy, gatesOf(j))
 	if err != nil {
 		return err
 	}
@@ -207,7 +208,7 @@ func (m *Manager) accountExport(ctx context.Context, j *store.Job, p *jobs.Progr
 	pace := m.exportPacer(c.Duty)
 	cw := &countWriter{w: &lowprio.Writer{W: f, Ctx: ctx, Pacer: pace, Progress: func(n int64) { p.Step(0, n) }}, room: room}
 	p.SetTotal(int64(len(data)+1), 0)
-	err = writeAccountZip(ctx, zip.NewWriter(cw), data, pace, p, m.opt.Now())
+	err = writeAccountZip(ctx, zip.NewWriter(cw), data, lang, pace, p, m.opt.Now())
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -227,7 +228,7 @@ func (m *Manager) accountExport(ctx context.Context, j *store.Job, p *jobs.Progr
 	return nil
 }
 
-func writeAccountZip(ctx context.Context, zw *zip.Writer, files []acctFile, pace *lowprio.Pacer, p *jobs.Progress, now time.Time) error {
+func writeAccountZip(ctx context.Context, zw *zip.Writer, files []acctFile, lang string, pace *lowprio.Pacer, p *jobs.Progress, now time.Time) error {
 	put := func(name string, b []byte) error {
 		if err := pace.Wait(ctx); err != nil {
 			return err
@@ -249,7 +250,7 @@ func writeAccountZip(ctx context.Context, zw *zip.Writer, files []acctFile, pace
 		}
 		p.Step(1, 0)
 	}
-	if err := put("README.txt", []byte(accountReadme)); err != nil {
+	if err := put("README.txt", []byte(accountReadme(lang))); err != nil {
 		return err
 	}
 	p.Step(1, 0)
@@ -292,36 +293,37 @@ func (g acctGates) why(tenant string) string {
 
 // accountData reads the person's account data: the JSON files of the zip, in order. A person
 // that is gone makes the export fail.
-func (m *Manager) accountData(ctx context.Context, userID string, gates acctGates) ([]acctFile, error) {
+// accountData is the files of the archive and the person's language.
+func (m *Manager) accountData(ctx context.Context, userID string, gates acctGates) (files []acctFile, lang string, err error) {
 	q := m.opt.Store.Q()
 	now := m.opt.Now()
 	u, err := store.GetUser(ctx, q, store.AllTenants(), userID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	emails, err := store.UserEmails(ctx, q, userID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	links, err := store.AccountLinks(ctx, q, userID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	keys, err := store.AccountPasskeys(ctx, q, userID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	toks, err := store.AccountTokens(ctx, q, userID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	devices, err := store.AppDevicesOf(ctx, q, userID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	copies, err := store.OfflineCopiesOf(ctx, q, userID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	type emailOut struct {
@@ -421,23 +423,23 @@ func (m *Manager) accountData(ctx context.Context, userID string, gates acctGate
 
 	memberships, err := m.accountMemberships(ctx, u, tn, gates)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	notes, err := m.accountNotifications(ctx, userID, gates)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	signins, err := m.accountSignIns(ctx, userID, now, gates)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	todoDoc, err := m.accountTodos(ctx, userID, gates)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	blocked, err := store.ListBlocks(ctx, q, userID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	type blockOut struct {
 		Username string `json:"username"`
@@ -449,7 +451,7 @@ func (m *Manager) accountData(ctx context.Context, userID string, gates acctGate
 		bo = append(bo, blockOut{b.Username, b.Name, rfc(time.UnixMilli(b.Created))})
 	}
 	return []acctFile{{"account.json", account}, {"memberships.json", memberships}, {"notifications.json", notes}, {"sign-ins.json", signins}, {"todos.json", todoDoc},
-		{"blocks.json", map[string]any{"blocks": bo}}}, nil
+		{"blocks.json", map[string]any{"blocks": bo}}}, u.Lang, nil
 }
 
 // tenantNames looks organisations up by id, once each.
@@ -853,9 +855,17 @@ func (a *actorKinds) admin(actor, tenant string) bool {
 	return store.IsAdminRole(role)
 }
 
-var accountReadme = strings.Join([]string{
-	"Your PetalBook account data / 你的 PetalBook 账号数据",
-	"",
+// accountReadme is README.txt of the archive: in English and in the Chinese of
+// lang (Simplified for who reads no Chinese).
+func accountReadme(lang string) string {
+	title, chinese := accountTitleZhCN, accountReadmeZhCN
+	if locale.ContentOf(lang) == locale.ZhTW {
+		title, chinese = accountTitleZhTW, accountReadmeZhTW
+	}
+	return "Your PetalBook account data / " + title + "\n\n" + accountReadmeEn + "\n\n" + chinese + "\n"
+}
+
+var accountReadmeEn = strings.Join([]string{
 	"English",
 	"-------",
 	"This archive holds what the server keeps about your account. It never holds a password, a token value, a passkey's key or a session id.",
@@ -875,23 +885,4 @@ var accountReadme = strings.Join([]string{
 	"                      and your sessions that are open now. No one else's records are included.",
 	"Space contents are not in this archive. Export each space on its own: open its settings, General, Export space.",
 	"Times are UTC, in RFC 3339.",
-	"",
-	"中文",
-	"----",
-	"此压缩包包含服务器保存的与你的账号有关的数据，不包含密码、令牌的值、通行密钥的密钥或会话编号。",
-	"  account.json        你的个人资料、邮箱地址（及是否已验证）、语言、已关联的登录方式",
-	"                      （提供方、你在该提供方的账号名称，以及提供方识别你所用的编号 subject id；绝不含令牌）、",
-	"                      通行密钥的名称和日期，以及 API 令牌的名称、权限和日期。",
-	"  memberships.json    你所属的组织及你的角色和所在的群组，以及你能访问的空间及你在其中的角色。",
-	"                      你拥有的空间会被标出，并附有在应用中导出该空间的地址：把它接在你访问 PetalBook 所用的网址之后",
-	"                      （例如 https://notes.example.com + /settings/import?space=ID#space-export-title）。",
-	"                      申请时你这次登录还没有进入过的组织（要求用其单点登录的组织，或已停用的组织）只列出网址标识（slug），并标明 \"included\": false 及原因；",
-	"                      其数据、群组、空间和通知都不在其中：请先登录该组织，再重新申请账号数据，即可包含它。你收到的尚未处理的空间邀请也会列出。",
-	"  notifications.json  你的通知。",
-	"  todos.json          你的待办及其提醒。位于你已无权阅读的页面上的待办标为 lost，不含空间和页面。",
-	"  blocks.json         你屏蔽的人及屏蔽日期。此处不会说明是否有人屏蔽了你。",
-	"  sign-ins.json       你本人最近 90 天的登录和安全记录：时间、方式、地址、浏览器和结果，以及你当前仍有效的会话。不含他人的记录。",
-	"空间的内容不在此压缩包中，请逐个导出：打开该空间的设置，进入“常规”，使用“导出空间”。",
-	"时间均为 UTC，格式为 RFC 3339。",
-	"",
 }, "\n")
