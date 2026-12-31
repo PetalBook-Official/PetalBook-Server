@@ -461,7 +461,7 @@ func (d *diskMove) push(ctx context.Context, files []store.Attachment) (int, err
 			if i := slices.IndexFunc(chunk, func(f assetrepo.File) bool { return f.Rel == damaged.Rel }); i >= 0 {
 				size = chunk[i].Size
 			}
-			return 0, saidOf(damaged.Rel, size, codeAttachmentMissing, err, "The file of the attachment %s on the server is damaged. Upload it again under its name, or remove the attachment, and start the move again.", damaged.Rel)
+			return 0, saidOf(damaged.Rel, size, codeAttachmentMissing, err, "The file of the attachment %s on the server is damaged. Add the same file to its page again, under the same name, which puts it back; or remove the attachment. Then start the move again.", damaged.Rel)
 		case errors.Is(err, assetrepo.ErrNameTaken):
 			return 0, errDiskChanged // somebody pushed: looked at again
 		case tooLarge(err) || refusedLarge(err):
@@ -512,10 +512,10 @@ func (d *diskMove) sendChunk(ctx context.Context, todo []store.Attachment, suspe
 		path, err := m.keptPath(ctx, d.place, a, scratch)
 		if errors.Is(err, ErrAttachmentLost) {
 			if d.place == store.AttachmentsBucket {
-				return 0, nil, saidOf(a.Path, a.Bytes, codeAttachmentMissing, err, "The object of the attachment %s is missing in the bucket or is not what was written. It is kept as it is. Upload the file again under its name, or remove the attachment, and start the move again.", space.AssetsDir+"/"+a.Path)
+				return 0, nil, saidOf(a.Path, a.Bytes, codeAttachmentMissing, err, "The object of the attachment %s is missing in the bucket or is not what was written. It is kept as it is. Add the same file to its page again, under the same name, which puts it back; or remove the attachment. Then start the move again.", space.AssetsDir+"/"+a.Path)
 			}
 			m.noteLost(a, errors.Unwrap(err))
-			return 0, nil, saidOf(a.Path, a.Bytes, codeAttachmentMissing, err, "The file of the attachment %s is missing on the server. Upload it again under its name, or remove the attachment, and start the move again.", a.Path)
+			return 0, nil, saidOf(a.Path, a.Bytes, codeAttachmentMissing, err, "The file of the attachment %s is missing on the server. Add the same file to its page again, under the same name, which puts it back; or remove the attachment. Then start the move again.", a.Path)
 		} else if err != nil && d.place == store.AttachmentsBucket {
 			return 0, nil, err // the bucket cannot be had: tried again
 		} else if err != nil {
@@ -560,8 +560,8 @@ func (m *Manager) copyObject(ctx context.Context, a store.Attachment, dst string
 		return err
 	}
 	body, err := client.Get(ctx, client.Key(a.SpaceID, a.Object), a.Bytes)
-	if assetbucket.KindOf(err) == assetbucket.KindNotFound {
-		return lost(err)
+	if kind := assetbucket.KindOf(err); err != nil && (kind == assetbucket.KindNotFound || kind == assetbucket.KindChecksum) {
+		return lost(err) // not there, or of another length
 	} else if err != nil {
 		m.noteBucketState(false, err)
 		return err
@@ -638,8 +638,9 @@ func refusedLarge(err error) bool {
 	return false
 }
 
-// takeOut removes files from the repository that a move of this space put there and that
-// are no attachments, or other ones, by now. Any other file is never removed:
+// takeOut removes files from the repository that are no attachments, or other ones, by
+// now: those a move of this space put there, and those the space had a row for at that
+// path with those contents, whoever committed them. Any other file is never removed:
 // needed says that its path is, which ends the move; else it is left.
 func (d *diskMove) takeOut(ctx context.Context, rels []string, needed bool) error {
 	if len(rels) == 0 {
@@ -648,11 +649,15 @@ func (d *diskMove) takeOut(ctx context.Context, rels []string, needed bool) erro
 	if err := d.byServer(ctx); err != nil {
 		return err
 	}
+	had, err := store.AttachmentContents(ctx, d.m.opt.Store.Q(), d.id)
+	if err != nil {
+		return err
+	}
 	var gone []string
 	have := d.repo.Files()
 	for _, rel := range rels {
 		switch {
-		case d.mine[madeFile{rel, have[rel]}]:
+		case d.mine[madeFile{rel, have[rel]}] || had[[2]string{rel, have[rel]}]:
 			gone = append(gone, rel)
 		case needed:
 			return said(codeAttachmentsDiffer, nil, "The attachment repository has a different file at %s.", rel)
@@ -663,7 +668,7 @@ func (d *diskMove) takeOut(ctx context.Context, rels []string, needed bool) erro
 	}
 	sort.Strings(gone)
 	svc := d.m.serviceIdentity()
-	_, err := d.repo.RemoveFiles(ctx, gone, "Remove attachments that changed while they were being moved", svc, svc)
+	_, err = d.repo.RemoveFiles(ctx, gone, "Remove attachments that changed while they were being moved", svc, svc)
 	return err
 }
 

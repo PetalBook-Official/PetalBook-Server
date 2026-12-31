@@ -32,13 +32,14 @@ const (
 	codeRepoInUse         = "repo_in_use"
 	codeNoRight           = "forbidden"
 	codeSpaceGone         = "space_gone"
+	codeNoRoom            = "insufficient_storage"
 )
 
 // ConnectRetryable reports whether a connection that failed with the code may
 // be started again with what was given.
 func ConnectRetryable(code string) bool {
 	switch code {
-	case codeRemoteUnavailable, codeStalled, codeHistoryIncomplete, codeInternalFailure:
+	case codeRemoteUnavailable, codeStalled, codeHistoryIncomplete, codeInternalFailure, codeNoRoom:
 		return true
 	}
 	return false
@@ -200,6 +201,10 @@ func (m *Manager) prepareConnect(ctx context.Context, h *Handle, req ConnectRequ
 		}
 		name = u.Name
 	}
+	// Before a repository is made or anything is sent.
+	if err := m.checkConnectLimit(ctx, h, sp, req); err != nil {
+		return nil, err
+	}
 	if req.Create != nil {
 		if err := m.makeOwnRepo(ctx, sp, &req); err != nil {
 			return nil, err
@@ -239,6 +244,31 @@ func (m *Manager) prepareConnect(ctx context.Context, h *Handle, req ConnectRequ
 		return nil, err
 	}
 	return &preparedConnect{params: cp, token: a.row.TokenEnc, name: name, personal: sp.Personal}, nil
+}
+
+// checkConnectLimit is checkPushLimit for a connection of the space: its history goes to
+// the repository, and with it the attachments that follow by themselves. A connection
+// anew of the repository the space follows sends nothing it does not have.
+func (m *Manager) checkConnectLimit(ctx context.Context, h *Handle, sp *store.SpaceInfo, req ConnectRequest) error {
+	provider := ""
+	if req.Create != nil {
+		provider, req.CredType = req.Provider, CredConnection
+	} else {
+		if req.CredType == CredConnection {
+			provider = req.Provider
+		}
+		row, err := store.GetRemote(ctx, m.opt.Store.Q(), sp.ID, store.RoleContent)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err == nil && row.Connected() && store.NormRepoURL(row.URL) == store.NormRepoURL(req.URL) {
+			return nil
+		}
+	}
+	// What cannot be asked is refused further on, in its own words.
+	ask, err := m.askAttachments(ctx, sp, req)
+	kept := err == nil && (ask.want != nil || req.assets != nil)
+	return m.checkPushLimit(ctx, h, provider, req.URL, kept)
 }
 
 // begunBefore takes over how far the space's last connection got with beginning

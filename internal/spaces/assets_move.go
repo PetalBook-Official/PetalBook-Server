@@ -192,6 +192,10 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	if len(files) == 0 {
 		return m.assetsView(ctx, h, row), false, nil
 	}
+	// Before anything is sent.
+	if err := m.checkFileLimit(ctx, h, row.Provider, row.URL); err != nil {
+		return nil, false, err
+	}
 	var bytes int64
 	for _, f := range files {
 		bytes += f.Size
@@ -465,28 +469,42 @@ func (k moveKind) EndedInQueue(_ context.Context, j *store.Job) {
 	k.m.clearMoving(j.Subject)
 }
 
+// letGoUploads lets go of the uploads a cancelled job of the kind held, unless the space
+// has had another of the kind since, or a move of attachments goes on.
+func (m *Manager) letGoUploads(ctx context.Context, j *store.Job, kind string) {
+	// A start holds the uploads before its job can be seen.
+	lk := m.remoteLock(j.Subject)
+	if err := lk.LockContext(ctx); err == nil {
+		defer lk.Unlock()
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if kind != MoveKind {
+		mv, err := store.LastJobOf(rctx, m.opt.Store.Q(), MoveKind, j.Subject)
+		if err == nil && !store.JobEnded(mv.State) {
+			return
+		}
+	}
+	last, err := store.LastJobOf(rctx, m.opt.Store.Q(), kind, j.Subject)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		m.clearMoving(j.Subject)
+	case err != nil:
+		// Held for nothing they still go into the space; let go under another
+		// move they would be out of its sight.
+		m.log.Warn("could not see whether a cancelled move of attachments was followed by another; the uploads stay in the space", "space", j.Subject, "error", err)
+	case last.ID == j.ID:
+		m.clearMoving(j.Subject)
+	}
+}
+
 // Ended: a move cancelled while its wait was being written ran and ended in the
 // queue, and holds no uploads either. Another may have been asked for since.
 func (k moveKind) Ended(ctx context.Context, j *store.Job) {
 	if j.State != store.JobCancelled || directionOf(j) == MoveBack {
 		return
 	}
-	// A start holds the uploads before its job can be seen.
-	lk := k.m.remoteLock(j.Subject)
-	if err := lk.LockContext(ctx); err == nil {
-		defer lk.Unlock()
-	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	last, err := store.LastJobOf(rctx, k.m.opt.Store.Q(), MoveKind, j.Subject)
-	switch {
-	case err != nil:
-		// Held for nothing they still go into the space; let go under another
-		// move they would be out of its sight.
-		k.m.log.Warn("could not see whether a cancelled move of attachments was followed by another; the uploads stay in the space", "space", j.Subject, "error", err)
-	case last.ID == j.ID:
-		k.m.clearMoving(j.Subject)
-	}
+	k.m.letGoUploads(ctx, j, MoveKind)
 }
 
 func (k moveKind) Recover(_ context.Context, j *store.Job) jobs.Outcome {

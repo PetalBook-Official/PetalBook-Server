@@ -381,7 +381,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		madeRepos++
 		m.hook("repo-created")
 	} else if g.Create {
-		if repo, err = createNumbered(ctx, gh, plan, connections.NewRepoSpec{Name: g.Name, Private: g.Private, Description: g.Description}, numbered, stg.ID()); err != nil {
+		if repo, err = createNumbered(ctx, gh, plan, connections.NewRepoSpec{Name: g.Name, Private: g.Private, Description: g.Description}, numbered, stg.ID(), nil); err != nil {
 			return Info{}, err
 		}
 		g.Name = repo.Name
@@ -456,7 +456,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 				madeRepos++
 			}
 		} else {
-			arepo, err = createNumbered(ctx, gh, plan, connections.NewRepoSpec{Name: assetsName, Private: g.Private, Description: "Attachments of " + g.Name}, assetsNumbered, stg.ID())
+			arepo, err = createNumbered(ctx, gh, plan, connections.NewRepoSpec{Name: assetsName, Private: g.Private, Description: "Attachments of " + g.Name}, assetsNumbered, stg.ID(), nil)
 		}
 		if err != nil {
 			if !assetsOptional || !withoutSecondRepo(err) {

@@ -52,10 +52,40 @@ func (m *Manager) bucketBackendOf(ctx context.Context, id string) (bucketBackend
 	return bucketBackend{keptFiles{m, id, t}}, err
 }
 
-// Lost says that an upload of a file the table has is to be handed to Put while the
-// table may not be what the database has. Whether the object is there is not asked: it
-// is found missing when it is read.
-func (b bucketBackend) Lost(string) bool { return b.t.doubted() }
+// Lost says that an upload of a file the table has is to be handed to Put: while the
+// table may not be what the database has, and when its object is not there or is not what
+// was written.
+func (b bucketBackend) Lost(rel string) bool {
+	if b.t.doubted() {
+		return true
+	}
+	o, ok := b.t.lookup(rel)
+	if !ok {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(b.m.closedCtx(), time.Minute)
+	defer cancel()
+	return b.m.objectDamaged(ctx, o)
+}
+
+// objectDamaged reads the object of a and reports whether it is known not to be what was
+// written. A bucket that cannot be asked says nothing against it.
+func (m *Manager) objectDamaged(ctx context.Context, a store.Attachment) bool {
+	client, err := m.bucketClient(ctx)
+	if err != nil {
+		return false
+	}
+	body, err := client.Get(ctx, client.Key(a.SpaceID, a.Object), a.Bytes)
+	if err == nil {
+		defer body.Close()
+		_, err = io.Copy(io.Discard, newBlobChecker(body, a.Bytes, a.BlobID))
+	}
+	if errors.Is(err, errBlobMismatch) {
+		return true
+	}
+	var be *assetbucket.Error
+	return errors.As(err, &be) && (be.Kind == assetbucket.KindNotFound || be.Kind == assetbucket.KindChecksum)
+}
 
 // Direct: uploads go to the bucket, except while the attachments of the space
 // are being copied into it (they go into assets/ of the space then, and the
@@ -314,21 +344,27 @@ func (b bucketBackend) Put(ctx context.Context, files []space.AssetFile, author,
 	now := b.m.opt.Now()
 	var rows []store.Attachment
 	var from []space.AssetFile
-	ids := map[string]string{}
+	ids, instead := map[string]string{}, map[string]string{}
 	for _, f := range files {
 		id, size := f.ID, f.Size
 		if f.Path == "" {
 			id, size = gitstore.BlobID(f.Data), int64(len(f.Data))
 		}
 		had, ok := ids[f.Rel]
-		if cur, there := b.t.lookup(f.Rel); there {
-			had, ok = cur.BlobID, true
-		}
 		if ok {
 			if had != id {
 				return space.ErrExists
 			}
-			continue // the same contents are there already
+			continue
+		}
+		if cur, there := b.t.lookup(f.Rel); there {
+			if cur.BlobID != id {
+				return space.ErrExists
+			}
+			if !b.m.objectDamaged(ctx, cur) {
+				continue // the same contents are there already
+			}
+			instead[f.Rel] = cur.Object
 		}
 		ids[f.Rel] = id
 		rows = append(rows, store.Attachment{Object: attachstore.NewObjectID(), SpaceID: b.id, Path: f.Rel, Bytes: size, BlobID: id, Created: now})
@@ -352,7 +388,7 @@ func (b bucketBackend) Put(ctx context.Context, files []space.AssetFile, author,
 	}
 	var live []store.Attachment
 	if err := b.changing(ctx, func() (err error) {
-		live, err = store.FinishAttachments(ctx, b.m.opt.Store.Q(), b.id, store.AttachmentsBucket, rows, nil, now)
+		live, err = store.FinishAttachments(ctx, b.m.opt.Store.Q(), b.id, store.AttachmentsBucket, rows, instead, now)
 		return err
 	}, func() { b.t.set(live) }); err != nil {
 		return putFailed(err)

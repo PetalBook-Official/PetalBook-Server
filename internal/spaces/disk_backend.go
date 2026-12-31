@@ -10,8 +10,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"time"
 
 	"petalbook.app/core/engine/gitstore"
@@ -150,8 +152,25 @@ func (m *Manager) openKept(ctx context.Context, a store.Attachment) (*os.File, e
 	return f, nil
 }
 
+// checkKept is nil when the file of a row is there with its size and contents:
+// ErrAttachmentLost when it is not.
+func (m *Manager) checkKept(ctx context.Context, a store.Attachment) error {
+	f, err := m.openKept(ctx, a)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := io.Copy(io.Discard, newBlobChecker(f, a.Bytes, a.BlobID)); errors.Is(err, errBlobMismatch) {
+		return lost(err)
+	} else if err != nil {
+		return diskUnavailable(err)
+	}
+	return nil
+}
+
 // Lost reports whether an upload of the file is to be handed to Put though the table
-// has it: its file is not there, or nothing can be said. Put says what is wrong then.
+// has it: its file is not there or is another, or nothing can be said. Put says what is
+// wrong then.
 func (b diskBackend) Lost(rel string) bool {
 	if b.t.doubted() {
 		return true
@@ -162,12 +181,7 @@ func (b diskBackend) Lost(rel string) bool {
 	}
 	ctx, cancel := context.WithTimeout(b.m.closedCtx(), 10*time.Second)
 	defer cancel()
-	f, err := b.m.openKept(ctx, o)
-	if err != nil {
-		return true
-	}
-	f.Close()
-	return false
+	return b.m.checkKept(ctx, o) != nil
 }
 
 // --- writing --------------------------------------------------------------------------
@@ -245,9 +259,8 @@ func (b diskBackend) put(ctx context.Context, files []space.AssetFile) (err erro
 			if cur.BlobID != id {
 				return space.ErrExists
 			}
-			had, err := b.m.openKept(ctx, cur)
+			err := b.m.checkKept(ctx, cur)
 			if err == nil {
-				had.Close()
 				continue // the same contents are there already
 			}
 			if !errors.Is(err, ErrAttachmentLost) {
@@ -368,7 +381,8 @@ func (b diskBackend) giveUp(ctx context.Context, unused map[string]bool) {
 }
 
 // Restore puts removed files back, all or none, when their files are there: they are
-// looked at first.
+// looked at first. A file removed while the space was in the bucket is read from there,
+// written to the disk and checked, and only then is it an attachment again.
 func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, message string, author, committer gitstore.Identity) (string, error) {
 	// What was removed in the repository the attachments came back from has a commit. It
 	// goes first: the network can stop it, and what is on the disk stays there.
@@ -384,23 +398,72 @@ func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, me
 	if len(files) == 0 {
 		return "", nil
 	}
-	undo := undoOf(files)
-	rs, err := store.FindRemoved(ctx, b.m.opt.Store.Q(), b.id, undo)
+	rs, err := store.FindRemoved(ctx, b.m.opt.Store.Q(), b.id, undoOf(files))
 	if err != nil {
 		return "", restoreFailed(err)
 	}
+	if err := b.fresh(ctx); err != nil {
+		return "", err
+	}
+	var here []store.AttachmentUndo
 	var added int64
+	var away []space.AssetFile // what is in another place, fetched
+	var left []string          // and its objects there
+	scratch := ""
+	defer func() {
+		if scratch != "" {
+			os.RemoveAll(scratch)
+			os.Remove(filepath.Dir(scratch)) // when nothing else is in it
+		}
+	}()
 	for i, r := range rs {
-		f, err := b.m.openKept(ctx, r.Attachment)
+		if r.Place == store.AttachmentsDisk {
+			f, err := b.m.openKept(ctx, r.Attachment)
+			if errors.Is(err, ErrAttachmentLost) {
+				b.m.noteLost(r.Attachment, errors.Unwrap(err))
+				return "", &space.UnavailableError{Msg: "The file of a removed attachment is missing on the server; it cannot be put back.", Err: err}
+			} else if err != nil {
+				return "", err
+			}
+			f.Close()
+			here = append(here, store.AttachmentUndo{Path: r.Path, Removal: files[i].Removal, Object: r.Object})
+			added += r.Bytes
+			continue
+		}
+		if _, there := b.t.lookup(r.Path); there {
+			return "", space.ErrExists
+		}
+		if scratch == "" {
+			// Where a move back keeps what it fetched, and gone with it.
+			dir := b.m.assetsDir(b.id) + ".back"
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return "", diskUnavailable(err)
+			}
+			if scratch, err = os.MkdirTemp(dir, "undo-"); err != nil {
+				return "", diskUnavailable(err)
+			}
+		}
+		path, err := b.m.keptPath(ctx, r.Place, r.Attachment, scratch)
 		if errors.Is(err, ErrAttachmentLost) {
-			b.m.noteLost(r.Attachment, errors.Unwrap(err))
-			return "", &space.UnavailableError{Msg: "The file of a removed attachment is missing on the server; it cannot be put back.", Err: err}
+			return "", &space.UnavailableError{Msg: "The file of a removed attachment is missing or damaged in the bucket; it cannot be put back.", Err: err}
 		} else if err != nil {
+			return "", &space.UnavailableError{Msg: "The file of a removed attachment cannot be read now; try again.", Err: err}
+		}
+		away = append(away, space.AssetFile{Rel: r.Path, Path: path, ID: r.BlobID, Size: r.Bytes})
+		left = append(left, r.Object)
+	}
+	if len(away) > 0 {
+		// As an upload, which writes and checks them; their old objects then go.
+		if err := b.Put(ctx, away, author, committer); err != nil {
 			return "", err
 		}
-		f.Close()
-		undo[i].Object = r.Object
-		added += r.Bytes
+		if err := store.GiveUpRemoved(context.WithoutCancel(ctx), b.m.opt.Store.Q(), left, b.m.opt.Now()); err != nil {
+			b.m.log.Warn("the old files of attachments that were put back are deleted when their days are over", "space", b.id, "files", len(left), "error", err)
+		}
+		b.m.kickSweeper()
+	}
+	if len(here) == 0 {
+		return "", nil
 	}
 	// They count again from here: as an upload, with the others under way.
 	over, err := b.m.admitUpload(ctx, b.id, added)
@@ -408,5 +471,5 @@ func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, me
 		return "", err
 	}
 	defer over()
-	return "", b.restore(ctx, store.AttachmentsDisk, undo)
+	return "", b.restore(ctx, store.AttachmentsDisk, here)
 }

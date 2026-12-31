@@ -173,6 +173,8 @@ type gtRepo struct {
 	HTMLURL       string `json:"html_url"`
 	Private       bool   `json:"private"`
 	DefaultBranch string `json:"default_branch"`
+	CreatedAt     string `json:"created_at"`
+	Empty         bool   `json:"empty"`
 	Permissions   struct {
 		Push bool `json:"push"`
 	} `json:"permissions"`
@@ -180,7 +182,7 @@ type gtRepo struct {
 
 func (r gtRepo) info() repoInfo {
 	owner, name := splitFull(r.FullName)
-	return repoInfo{ID: r.ID, Owner: owner, Name: name, FullName: r.FullName, HTMLURL: r.HTMLURL, Private: r.Private,
+	return repoInfo{ID: r.ID, Owner: owner, Name: name, FullName: r.FullName, HTMLURL: r.HTMLURL, Private: r.Private, Created: madeAt(r.CreatedAt), Empty: r.Empty,
 		DefaultBranch: r.DefaultBranch, CanPush: r.Permissions.Push}
 }
 

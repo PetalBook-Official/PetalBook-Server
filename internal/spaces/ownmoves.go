@@ -119,6 +119,8 @@ type ownParams struct {
 	// end well, and are used again.
 	Repo       *ownRepo `json:"repo,omitempty"`
 	AssetsRepo *ownRepo `json:"assetsRepo,omitempty"`
+	// Asked is ownResult's, of that move.
+	Asked map[string]int64 `json:"asked,omitempty"`
 }
 
 // ownResult is where a move is, kept as the job's result.
@@ -146,6 +148,11 @@ type ownResult struct {
 	TooLarge     []TooLargeFile `json:"tooLarge,omitempty"`
 	TooLargeAll  int            `json:"tooLargeAll,omitempty"`
 	Limit        int64          `json:"limit,omitempty"`
+	// Asked is when each repository, by lower-case owner/name, was first asked of the
+	// platform (Unix milliseconds), written down before it was.
+	Asked map[string]int64 `json:"asked,omitempty"`
+	// Gone are the repositories of an earlier move that were found to be gone.
+	Gone []string `json:"gone,omitempty"`
 	// Told: the end of the batch was told, by this job's hand.
 	Told bool `json:"told,omitempty"`
 }
@@ -247,6 +254,16 @@ func (m *Manager) OwnSpaces(ctx context.Context, userID string) ([]OwnSpace, err
 			NotesMissing: !own.Meets(f.Mode, f.CredType, f.Provider), AssetsMissing: !ownAssets.MeetsAssets(f),
 			Notes: m.NoticeOfRow(row), Assets: m.AssetsNoticeOfRow(row),
 			ownAssets: f.Assets.Repo && !f.Assets.Site}
+		if s.ownAssets {
+			// Given its own repository, and not all of its attachments are in it.
+			pending, err := m.ownAssetsPending(ctx, id, userID)
+			if err != nil {
+				return nil, err
+			}
+			if pending {
+				s.ownAssets, s.AssetsMissing = false, true
+			}
+		}
 		if row.SizeBytes != nil {
 			s.Bytes = *row.SizeBytes
 		}
@@ -267,6 +284,32 @@ func (m *Manager) OwnSpaces(ctx context.Context, userID string) ([]OwnSpace, err
 	}
 	slices.SortStableFunc(out, func(a, b OwnSpace) int { return strings.Compare(store.FoldName(a.Name), store.FoldName(b.Name)) })
 	return out, nil
+}
+
+// ownAssetsPending reports that the space has an attachment repository which its
+// attachments have yet to go to: they are kept elsewhere, though they did not come back
+// from it, or the person's last move of the space did not get them there.
+func (m *Manager) ownAssetsPending(ctx context.Context, id, userID string) (bool, error) {
+	q := m.opt.Store.Q()
+	row, err := store.GetRemote(ctx, q, id, store.RoleAssets)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (row.URL == "" || row.MovedBack()) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if apart, err := m.keptApart(ctx, id); err != nil || apart {
+		return apart, err
+	}
+	j, err := store.LastJobOf(ctx, q, store.JobStorageOwn, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	p, r := ownOf(j)
+	return j.MadeBy == userID && j.State != store.JobDone && store.JobEnded(j.State) && p.Assets && !r.AssetsDone, nil
 }
 
 // does says what a move of the space would do for what is asked.
@@ -383,7 +426,7 @@ func (m *Manager) StartOwnMoves(ctx context.Context, userID string, req OwnMoves
 			continue
 		}
 		var big *AttachmentsTooLargeError
-		if err := m.ownFileLimit(ctx, s.ID, p.Descriptor().ID, assets); errors.As(err, &big) {
+		if err := m.ownFileLimit(ctx, s.ID, p.Descriptor().ID, notes, assets); errors.As(err, &big) {
 			skipped = append(skipped, OwnMoveSkip{ID: s.ID, Name: s.Name, Code: SkipTooLarge, TooLarge: big})
 			continue
 		} else if err != nil {
@@ -405,8 +448,16 @@ func (m *Manager) StartOwnMoves(ctx context.Context, userID string, req OwnMoves
 		if err != nil {
 			return started, skipped, err
 		}
-		_, err = m.runner().Enqueue(ctx, store.Job{ID: store.NewJobID(m.opt.Now()), TenantID: s.Tenant, Kind: store.JobStorageOwn, Subject: s.ID,
-			LockKey: spaceLock(s.ID), MadeBy: userID, MadeByName: u.Name, SiteOnly: true, Params: raw})
+		job := store.Job{ID: store.NewJobID(m.opt.Now()), TenantID: s.Tenant, Kind: store.JobStorageOwn, Subject: s.ID,
+			LockKey: spaceLock(s.ID), MadeBy: userID, MadeByName: u.Name, SiteOnly: true, Params: raw}
+		// The repositories it uses again are its space's while it waits, which is read of
+		// what a job has recorded (claimedByConnection).
+		if params.Repo != nil || params.AssetsRepo != nil {
+			if job.Result, err = json.Marshal(ownResult{Repo: params.Repo, AssetsRepo: params.AssetsRepo, Asked: params.Asked}); err != nil {
+				return started, skipped, err
+			}
+		}
+		_, err = m.runner().Enqueue(ctx, job)
 		if errors.Is(err, store.ErrJobLocked) {
 			skip(SkipBusy)
 			continue
@@ -430,38 +481,49 @@ func (p *ownParams) useAgain(j *store.Job) {
 		if made == nil {
 			made = given
 		}
-		if made == nil || named && !strings.EqualFold(made.Name, name) {
+		if made == nil || slices.Contains(br.Gone, made.URL) || named && !strings.EqualFold(made.Name, name) {
 			return nil
 		}
 		return made
+	}
+	// What was asked for and not written down is looked for again.
+	if p.Asked = br.Asked; p.Asked == nil {
+		p.Asked = bp.Asked
 	}
 	p.Repo = pick(br.Repo, bp.Repo, p.Named, p.Name)
 	p.AssetsRepo = pick(br.AssetsRepo, bp.AssetsRepo, p.AssetsNamed, p.AssetsName)
 }
 
-// ownFileLimit is checkFileLimit for a move of the space: the attachments that
-// stay where they are go to no platform. It does not fetch a space that is not
-// here.
-func (m *Manager) ownFileLimit(ctx context.Context, id, provider string, assets bool) error {
+// ownFileLimit is checkFileLimit for a move of the space, checkPushLimit where the notes
+// move: the attachments that stay where they are go to no platform. It does not fetch a
+// space that is not here.
+func (m *Manager) ownFileLimit(ctx context.Context, id, provider string, notes, assets bool) error {
 	if m.fileLimit(provider, "") <= 0 {
 		return nil
 	}
 	apart, err := m.keptApart(ctx, id)
-	if err != nil || apart && !assets {
+	if err != nil || apart && !assets && !notes {
 		return err
 	}
 	h := &Handle{Info: Info{ID: id}}
-	if !apart {
+	if !apart || notes {
 		st, err := store.GetSpaceStorage(ctx, m.opt.Store.Q(), id)
-		if err != nil || st.Cache == store.CacheEvicted || st.Cache == store.CacheArchived {
-			return err
-		}
-		sp, release, err := m.Acquire(ctx, id)
 		if err != nil {
 			return err
 		}
-		defer release()
-		h.Space = sp
+		if st.Cache != store.CacheEvicted && st.Cache != store.CacheArchived {
+			sp, release, err := m.Acquire(ctx, id)
+			if err != nil {
+				return err
+			}
+			defer release()
+			h.Space = sp
+		} else if !apart {
+			return nil
+		}
+	}
+	if notes {
+		return m.checkPushLimit(ctx, h, provider, "", apart && assets)
 	}
 	return m.checkFileLimit(ctx, h, provider, "")
 }
@@ -529,7 +591,14 @@ func (k ownKind) Recover(_ context.Context, j *store.Job) jobs.Outcome {
 	return jobs.Resume
 }
 
-func (k ownKind) Ended(ctx context.Context, j *store.Job) { k.over(ctx, j) }
+// Ended: a move cancelled while its wait was being written ran and ended in the queue,
+// and holds no uploads either. Another may have been asked for since.
+func (k ownKind) Ended(ctx context.Context, j *store.Job) {
+	if _, r := ownOf(j); j.State == store.JobCancelled && r.Moving == "git" {
+		k.m.letGoUploads(ctx, j, store.JobStorageOwn)
+	}
+	k.over(ctx, j)
+}
 
 func (k ownKind) EndedInQueue(ctx context.Context, j *store.Job) {
 	if _, r := ownOf(j); r.Moving == "git" {
@@ -673,6 +742,13 @@ func (k ownKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error 
 		return later
 	}
 	if r.failed != nil {
+		if r.failed.Code == codeNoRoom {
+			// Room may be made meanwhile.
+			say := &ConnectError{Code: codeNoRoom, Message: r.failed.Error, Err: err}
+			if later, ok := tryAgain(p.Now(), j, r.advanced, err, say); ok {
+				return later
+			}
+		}
 		p.Fail(*r.failed)
 		return errors.New(r.failed.Error)
 	}
@@ -680,7 +756,7 @@ func (k ownKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error 
 	m.log.Warn("moving a space to a repository of its person's failed", "space", r.id, "attempt", j.Attempt, "code", fail.Code, "error", gitstore.Scrub(err.Error()))
 	var limit *connections.Error
 	limited := errors.As(err, &limit) && limit.Code == connections.CodeRateLimited
-	if limited || transientConnect(actx, err) {
+	if limited || fail.Code == codeNoRoom || transientConnect(actx, err) {
 		if later, ok := tryAgain(p.Now(), j, r.advanced, err, fail); ok {
 			if limited {
 				r.res.LimitedUntil = later.At.Unix()
@@ -691,7 +767,9 @@ func (k ownKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error 
 			}
 			return later
 		}
-		fail = &ConnectError{Code: codeStalled, Message: stalledMessage, Err: err}
+		if fail.Code != codeNoRoom { // a full disk is still said as one
+			fail = &ConnectError{Code: codeStalled, Message: stalledMessage, Err: err}
+		}
 	}
 	var hie *HistoryIncompleteError
 	if err := r.checkpoint(); err != nil {
@@ -709,6 +787,8 @@ func (r *ownRun) failure(err error) *ConnectError {
 	case errors.As(err, &big):
 		r.res.TooLarge, r.res.TooLargeAll, r.res.Limit = big.Files, big.Count, big.Limit
 		return &ConnectError{Code: SkipTooLarge, Message: big.Error(), Err: err}
+	case errors.Is(err, ErrAttachmentsFull), noRoom(err):
+		return &ConnectError{Code: codeNoRoom, Message: noRoomMessage, Err: err}
 	case errors.Is(err, errMoverGone):
 		return &ConnectError{Code: codeNoRight, Message: errMoverGone.Error(), Err: err}
 	case errors.As(err, &ce) && ce.Code == connections.CodeNameTaken:
@@ -722,6 +802,9 @@ func (r *ownRun) failure(err error) *ConnectError {
 func (r *ownRun) run(ctx context.Context) error {
 	m, id := r.m, r.id
 	r.res.LimitedUntil = 0
+	if r.res.Asked == nil {
+		r.res.Asked = r.params.Asked
+	}
 	if r.res.Repo == nil {
 		r.res.Repo = r.params.Repo
 	}
@@ -812,34 +895,45 @@ func (r *ownRun) measure(ctx context.Context, h *Handle) error {
 		}
 	}
 	if r.params.Notes {
-		// What the history holds, and what is not committed yet: the files, the
-		// attachments aside.
-		root := h.Space.Root()
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				if rel, _ := filepath.Rel(root, path); rel == "assets" || rel == filepath.Join(".git", "lfs") {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			info, err := d.Info()
-			if err == nil {
-				r.res.NotesBytes += info.Size()
-			}
-			return err
-		})
+		n, err := notesWeight(h.Space.Root())
 		if err != nil {
 			return err
 		}
+		r.res.NotesBytes += n
 	}
 	if r.params.Assets {
 		r.res.AssetFiles, r.res.AssetsBytes = files, bytes
 	}
 	r.res.Measured = true
 	return r.checkpoint()
+}
+
+// notesWeight is what the history holds and what is not committed yet: the files of the
+// space, the attachments aside.
+func notesWeight(root string) (bytes int64, err error) {
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // gone since the folder was read
+		}
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if rel, _ := filepath.Rel(root, path); rel == "assets" || rel == filepath.Join(".git", "lfs") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err == nil {
+			bytes += info.Size()
+		}
+		return err
+	})
+	return bytes, err
 }
 
 // create makes the repositories the space lacks, and writes each down.
@@ -853,10 +947,13 @@ func (r *ownRun) create(ctx context.Context, h *Handle) error {
 		if err != nil {
 			return err
 		}
-		if r.params.Assets || !apart {
-			if err := m.checkFileLimit(ctx, h, r.params.Provider, ""); err != nil {
-				return err
-			}
+		if makeNotes {
+			err = m.checkPushLimit(ctx, h, r.params.Provider, "", r.params.Assets && apart)
+		} else if r.params.Assets || !apart {
+			err = m.checkFileLimit(ctx, h, r.params.Provider, "")
+		}
+		if err != nil {
+			return err
 		}
 	}
 	if err := r.measure(ctx, h); err != nil {
@@ -867,9 +964,33 @@ func (r *ownRun) create(ctx context.Context, h *Handle) error {
 	if err != nil {
 		return err
 	}
+	if err := r.stillThere(ctx, sp); err != nil {
+		return err
+	}
+	if makeAssets {
+		// A repository the space has already, which did not get them all: it is used.
+		row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err == nil && row.URL != "" && !row.MovedBack() {
+			p, err := m.provider(r.params.Provider)
+			if err != nil {
+				return err
+			}
+			if owner, name, ok := p.ParseRepoURL(row.URL); ok && row.Provider == r.params.Provider {
+				r.res.AssetsRepo = &ownRepo{URL: row.URL, Owner: owner, Name: name, FullName: owner + "/" + name, ID: row.RepoID, Provider: row.Provider}
+				makeAssets = false
+				if err := r.checkpoint(); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if makeNotes {
 		req := ConnectRequest{CredType: CredConnection, Provider: r.params.Provider, UserID: r.j.MadeBy, attachmentsLater: true,
-			Create: &ConnectCreate{Owner: r.params.Owner, Name: r.params.Name, Public: r.params.Public, Numbered: !r.params.Named}}
+			Create: &ConnectCreate{Owner: r.params.Owner, Name: r.params.Name, Public: r.params.Public, Numbered: !r.params.Named,
+				asking: r.asking(ctx, store.RoleContent)}}
 		if err := m.makeOwnRepo(ctx, sp, &req); err != nil {
 			return err
 		}
@@ -877,6 +998,8 @@ func (r *ownRun) create(ctx context.Context, h *Handle) error {
 		if err := r.checkpoint(); err != nil {
 			return err
 		}
+		r.advanced = true // a repository is had, which the next run has not to make
+		r.p.Advanced()
 	}
 	if makeAssets {
 		name := r.params.AssetsName
@@ -891,8 +1014,78 @@ func (r *ownRun) create(ctx context.Context, h *Handle) error {
 		if err := r.checkpoint(); err != nil {
 			return err
 		}
+		r.advanced = true // a repository is had, which the next run has not to make
+		r.p.Advanced()
 	}
 	return nil
+}
+
+// stillThere looks at the repositories an earlier move made and this one is to use. One
+// that is gone is forgotten, so that the next move makes another, and is named.
+func (r *ownRun) stillThere(ctx context.Context, sp *store.SpaceInfo) error {
+	if r.res.Prepared != nil {
+		return nil
+	}
+	for _, used := range []struct {
+		made, given *ownRepo
+		done        bool
+	}{{r.res.Repo, r.params.Repo, r.res.NotesDone}, {r.res.AssetsRepo, r.params.AssetsRepo, r.res.AssetsDone}} {
+		o := used.made
+		if o == nil || used.given == nil || o.URL != used.given.URL || used.done {
+			continue
+		}
+		p, err := r.m.provider(r.params.Provider)
+		if err != nil {
+			return err
+		}
+		_, _, err = resolveExisting(ctx, p, connections.ScopeOfSpace(sp.TenantID, sp.Personal), r.j.MadeBy, o.Owner, o.Name, o.Via)
+		if err == nil {
+			continue
+		}
+		var ce *connections.Error
+		if !errors.As(err, &ce) || ce.Code != connections.CodeNotFound && ce.Code != connections.CodeOwnerNotAllowed && ce.Code != connections.CodeRepoNotInInstall {
+			return err
+		}
+		r.res.Gone = append(r.res.Gone, o.URL)
+		if err := r.checkpoint(); err != nil {
+			return err
+		}
+		return &ConnectError{Code: codeRemoteUnavailable, Err: ce,
+			Message: fmt.Sprintf("The repository %s that was made for this move is not there any more, or cannot be reached. Move the space again to make another.", o.FullName)}
+	}
+	return nil
+}
+
+// asking records what the job asks its platform to make for the role.
+func (r *ownRun) asking(ctx context.Context, role string) *asking {
+	m := r.m
+	return &asking{
+		asked: func(name string) (time.Time, bool, error) {
+			key := strings.ToLower(r.params.Owner + "/" + name)
+			if at, ok := r.res.Asked[key]; ok {
+				return time.UnixMilli(at), true, nil
+			}
+			if r.res.Asked == nil {
+				r.res.Asked = map[string]int64{}
+			}
+			now := m.opt.Now()
+			r.res.Asked[key] = now.UnixMilli()
+			return now, false, r.checkpoint()
+		},
+		free: func(repo *connections.Repo) (bool, error) {
+			p, err := m.provider(r.params.Provider)
+			if err != nil {
+				return false, err
+			}
+			err = m.checkRepoFree(context.WithoutCancel(ctx), r.id, role, r.params.Provider, repo.ID, p.RepoURL(repo.Owner, repo.Name))
+			var used *RepoInUseError
+			if errors.As(err, &used) {
+				return false, nil
+			}
+			return err == nil, err
+		},
+		made: func() error { return m.moveHook(ctx, r.id, "own:made") },
+	}
 }
 
 func madeRepo(repo *connections.Repo, url, via, provider string) *ownRepo {
@@ -909,13 +1102,14 @@ func (r *ownRun) createAssets(ctx context.Context, sp *store.SpaceInfo, name str
 	if !p.ValidRepoName(name) || r.res.Repo != nil && strings.EqualFold(name, r.res.Repo.Name) {
 		return nil, invalidAt(p.Descriptor().ID, "the attachments need a repository of their own, of a usable name")
 	}
+	ctx0 := ctx
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 	defer cancel()
 	plan, err := planCreate(ctx, p, connections.ScopeOfSpace(sp.TenantID, sp.Personal), r.j.MadeBy, r.params.Owner)
 	if err != nil {
 		return nil, err
 	}
-	repo, err := createNumbered(ctx, p, plan, connections.NewRepoSpec{Name: name, Private: !r.params.Public, Description: "Attachments of " + sp.Name}, !r.params.AssetsNamed, sp.ID)
+	repo, err := createNumbered(ctx, p, plan, connections.NewRepoSpec{Name: name, Private: !r.params.Public, Description: "Attachments of " + sp.Name}, !r.params.AssetsNamed, sp.ID, r.asking(ctx0, store.RoleAssets))
 	if err != nil {
 		return nil, err
 	}

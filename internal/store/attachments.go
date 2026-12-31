@@ -783,6 +783,26 @@ func stepped(res sql.Result, err error) error {
 	return nil
 }
 
+// AttachmentContents are the paths and contents (path, blob id) the space has a row for,
+// live, removed or on its way out: what it can have had in a repository. A file whose
+// writing never ended is none of them.
+func AttachmentContents(ctx context.Context, q Q, spaceID string) (map[[2]string]bool, error) {
+	rows, err := q.Query(ctx, `SELECT path, blob_id FROM attachments WHERE space_id = ? AND state <> 'writing'`, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[[2]string]bool{}
+	for rows.Next() {
+		var at [2]string
+		if err := rows.Scan(&at[0], &at[1]); err != nil {
+			return nil, err
+		}
+		out[at] = true
+	}
+	return out, rows.Err()
+}
+
 // --- removed, and the undo --------------------------------------------------------------
 
 // RemovedAttachment is a file a cleanup removed, which can still be brought back.

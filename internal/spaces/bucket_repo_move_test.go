@@ -13,6 +13,7 @@ import (
 
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/connections/conntest"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -133,6 +134,15 @@ func (f *fromBucket) keptAll() {
 			f.t.Fatalf("%s: the object was deleted or changed", rel)
 		}
 	}
+}
+
+// keptAllBut is keptAll of every file but one.
+func (f *fromBucket) keptAllBut(bad string) {
+	f.t.Helper()
+	key := f.objects[bad]
+	delete(f.objects, bad)
+	f.keptAll()
+	f.objects[bad] = key
 }
 
 // inRepository: every live file is in the repository with its size and contents.
@@ -423,6 +433,15 @@ func TestAnObjectThatDoesNotMatchStopsTheMove(t *testing.T) {
 		}
 		if got, ok := f.fake.Object(f.objects[bad]); !ok || len(got) != len(good) {
 			t.Fatal("the object was not kept")
+		}
+		// One cut short says the same.
+		f.fake.Set(f.objects[bad], []byte(good[:len(good)-1]))
+		f.keptAllBut(bad)
+		if _, _, err := f.m.StartMove(ctx, f.h, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if v := f.waitMove(MoveFailed); v.Code != codeAttachmentMissing || v.Path != bad || !strings.Contains(v.Error, below(bad)) {
+			t.Fatalf("%+v", v)
 		}
 		// Put right, and started again.
 		f.fake.Set(f.objects[bad], []byte(good))
@@ -746,5 +765,35 @@ func TestARepositoryThatWaitsCanBeDisconnected(t *testing.T) {
 				t.Fatalf("read %s: %v", rel, err)
 			}
 		}
+	})
+}
+
+// A bucket that breaks off inside an object is away: the move waits and goes on.
+func TestABucketThatBreaksInsideAnObjectIsWaitedFor(t *testing.T) {
+	t.Cleanup(assetrepoChunk(1500))
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newFromBucket(t, st)
+		clock := &gateClock{}
+		f.h.Release()
+		f.rm.reopen(clock.options, serving, bucketOptions, f.mod)
+		h, err := f.m.Open(ctx, f.user, f.in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.h = h
+		defer h.Release()
+		f.fake.FailGets(&conntest.FileFaults{Cut: true, CutAfter: 1})
+		f.connect()
+		j, err := store.LastJobOf(ctx, st.Q(), MoveKind, f.in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j := waitJob(t, f.m, j.ID, func(j *store.Job) bool { return ended(j) || waitsAgain(j) }); ended(j) {
+			t.Fatalf("the move ended %s: %q %+v", j.State, j.Error, j.Failed)
+		}
+		f.fake.FailGets(nil)
+		f.keptAll()
+		clock.pass()
+		f.moved()
 	})
 }

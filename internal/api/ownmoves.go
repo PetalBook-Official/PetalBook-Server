@@ -42,7 +42,7 @@ func ownCursor(c *call) (limit int, after string, ok bool) {
 	if t := v.Get("limit"); t != "" {
 		n, err := strconv.Atoi(t)
 		if err != nil || n < 1 {
-			writeError(c.w, http.StatusBadRequest, "invalid", "limit is a number from 1 to 200.")
+			writeError(c.w, http.StatusBadRequest, "invalid", "Limit is a number from 1 to 200.")
 			return 0, "", false
 		}
 		limit = min(n, ownPageMost)
