@@ -3,7 +3,6 @@ package api_test
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"petalbook.app/server/internal/forge/forgetest"
 	"petalbook.app/server/internal/store"
@@ -141,64 +140,21 @@ func TestAnOrganisationsModesAreItsOwnAndPersonalSpacesAreNotAskedAboutThem(t *t
 	})
 }
 
-func TestTheModesTheSiteAllowsDeriveTheRequirementOfARemote(t *testing.T) {
+// The modes say which places there are, the level whether a repository is asked
+// for: a mode that is taken away gives no space a last day.
+func TestAModeThatIsTakenAwayGivesNoSpaceALastDay(t *testing.T) {
 	t.Parallel()
-	n := &netSwitch{}
-	eachAccounts(t, storageOpts(n, nil), func(t *testing.T, a *acc) {
+	eachAccounts(t, storageOpts(&netSwitch{}, nil), func(t *testing.T, a *acc) {
 		admin := a.setup("kazuha", pw)
-		// What the space of the administrator is asked for: the notice it carries.
-		require := func() any {
-			for _, s := range admin.do("GET", "/api/spaces", nil).body["spaces"].([]any) {
-				if s.(map[string]any)["personal"] == true {
-					if n, _ := s.(map[string]any)["storage"].(map[string]any)["remote"].(map[string]any); n != nil {
-						return n["required"]
-					}
-				}
-			}
-			return nil
+		admin.putSetting("storage.remotes.graceDays", 1).want(t, 200, "")
+		restrictToOwn(t, admin)
+		a.clock.Advance(3 * day)
+		writeLocal(admin).want(t, 201, "")
+		if r := admin.do("GET", "/api/admin/storage", nil).want(t, 200, ""); r.body["affected"].(map[string]any)["overdue"] != float64(0) {
+			t.Fatal(r.raw)
 		}
-		if require() != nil {
-			t.Fatal("a requirement before any rule")
-		}
-		admin.putSetting("storage.remotes.scope", "all").want(t, 200, "")
-		admin.putSetting("storage.remotes.graceDays", 10).want(t, 200, "")
-		// A default of "own" with every mode still allowed implies nothing.
-		admin.do("PUT", "/api/admin/settings/storage.mode", map[string]any{"value": "own"}).want(t, 200, "")
-		if require() != nil {
-			t.Fatal("a default alone made a requirement")
-		}
-		// "server" no longer allowed: a remote is required, with the grace period of the rule.
-		r := admin.do("PUT", "/api/admin/settings/storage.mode", map[string]any{"lower": map[string]any{"mode": "restrict", "options": []string{"own", "tenant"}}}).want(t, 200, "")
-		if require() != "any" || r.body["remotes"].(map[string]any)["inGrace"] != float64(1) {
-			t.Fatal(require(), r.raw)
-		}
-		// A space with a remote is the only kind that can be made, and the notice names the requirement.
+		// A new space still needs a place that is allowed.
 		admin.do("POST", "/api/spaces", map[string]any{"name": "Local"}).want(t, 409, "remote_required")
-		var note map[string]any
-		for _, s := range admin.do("GET", "/api/spaces", nil).body["spaces"].([]any) {
-			if s.(map[string]any)["personal"] == true {
-				note = s.(map[string]any)["storage"].(map[string]any)["remote"].(map[string]any)
-			}
-		}
-		if note == nil || note["required"] != "any" || note["overdue"] != false {
-			t.Fatalf("%v", note)
-		}
-		// Past the grace period the space is read only, as for any requirement.
-		a.clock.Advance(11 * 24 * time.Hour)
-		sid := admin.personalSpace()
-		admin.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"meta": map[string]any{"title": "Late"}, "body": "x\n"}).want(t, 409, "remote_required")
-		// A requirement of its own wins over the derived one.
-		admin.putSetting("storage.remotes.require", "any").want(t, 200, "")
-		admin.putSetting("storage.remotes.require", "").want(t, 200, "")
-		if require() != "any" {
-			t.Fatal("the derived requirement is gone while the modes still leave out the server")
-		}
-		// Allowing the server again lifts it.
-		r = admin.do("PUT", "/api/admin/settings/storage.mode", map[string]any{"lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
-		if require() != nil || r.body["remotes"].(map[string]any)["overdue"] != float64(0) {
-			t.Fatal(require(), r.raw)
-		}
-		admin.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"meta": map[string]any{"title": "Again"}, "body": "x\n"}).want(t, 201, "")
 	})
 }
 

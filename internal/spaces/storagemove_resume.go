@@ -201,7 +201,15 @@ func (r *moveRun) movedBefore(ctx context.Context) (bool, error) {
 			release()
 		}
 	}
-	m.auditMove(ctx, &MovePlan{SpaceID: id, From: rs.from, To: r.req.To, TenantID: rs.j.TenantID}, r.req, r.job)
+	pl := &MovePlan{SpaceID: id, From: rs.from, To: r.req.To, TenantID: rs.j.TenantID}
+	if rs.from == ModeSite {
+		kept, err := store.SiteRepoKept(ctx, m.opt.Store.Q(), id)
+		if err != nil {
+			return false, err
+		}
+		pl.kept = kept
+	}
+	m.auditMove(ctx, pl, r.req, r.job)
 	return true, nil
 }
 

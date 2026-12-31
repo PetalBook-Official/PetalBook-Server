@@ -887,11 +887,7 @@ func (m *Manager) AssetsRemote(ctx context.Context, h *Handle) (*AssetsView, err
 func (m *Manager) needSpaceRemote(ctx context.Context, id string) (*store.Remote, error) {
 	r, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleContent)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !r.Connected()) {
-		require := "any"
-		if r := m.Storage().Remotes.Require; r != nil {
-			require = *r
-		}
-		return nil, &RequiredError{Require: require, Msg: "The space has to follow a remote repository before it can have an attachment repository."}
+		return nil, &RequiredError{Require: m.Storage().Remotes.Require, Msg: "The space has to follow a remote repository before it can have an attachment repository."}
 	}
 	return r, err
 }

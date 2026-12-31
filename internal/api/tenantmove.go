@@ -187,12 +187,11 @@ func (s *server) checkMergeRoomNow(ctx context.Context, j *store.Job, src, dst s
 	if quota := s.spaces.TenantRoom(ctx, dst, nsp, nbytes, npages); quota != nil {
 		return quota
 	}
-	if _, sum, err := s.spaces.MergeAttachments(ctx, src, dst, 0); err != nil {
+	blocked, err := s.spaces.FindMergeBlockers(ctx, src, dst, 0)
+	if err != nil {
 		return err
-	} else if sum != nil {
-		return sum
 	}
-	return nil
+	return blocked.Refusal()
 }
 
 func tenantParamsOf(j *store.Job) (p tenantJobParams) {
@@ -357,6 +356,10 @@ func (s *server) adminMoveSpaceTenant(c *call) {
 		s.fail(c.w, store.ErrMoveOwnerRequired)
 		return
 	}
+	if pl.Storage.OneWay != nil {
+		s.fail(c.w, pl.Storage.OneWay)
+		return
+	}
 	if pl.Quota != nil {
 		s.answerQuota(c, pl.Quota)
 		return
@@ -414,6 +417,10 @@ func (s *server) movePlanResp(pl *spaces.TenantMovePlan) map[string]any {
 	for _, g := range pl.Preview.Groups {
 		groups = append(groups, map[string]string{"id": g.ID, "name": g.Name, "role": g.Role})
 	}
+	storage := map[string]any{"move": pl.Storage.Needed, "from": pl.Storage.From, "to": pl.Storage.To, "blocked": pl.Storage.Blocked, "bytes": pl.Bytes}
+	if e := pl.Storage.OneWay; e != nil {
+		storage["blocked"], storage["reason"], storage["message"] = true, e.Reason, e.Msg
+	}
 	return map[string]any{
 		"dryRun": true, "space": map[string]string{"id": pl.SpaceID, "name": pl.Name},
 		"from": s.tenantRefOf(pl.From), "to": s.tenantRefOf(pl.To),
@@ -421,7 +428,7 @@ func (s *server) movePlanResp(pl *spaces.TenantMovePlan) map[string]any {
 		"groups": groups, "groupCount": pl.Preview.GroupsN,
 		"ownerRequired": pl.Preview.OwnerRequired,
 		"general":       generalOf(pl.Access),
-		"storage":       map[string]any{"move": pl.Storage.Needed, "from": pl.Storage.From, "to": pl.Storage.To, "blocked": pl.Storage.Blocked, "bytes": pl.Bytes},
+		"storage":       storage,
 		"attachments":   attachmentsPlan(map[string]any{"blocked": pl.Attachments.Blocked}, pl.Attachments),
 		"quota":         quotaResp(pl.Quota),
 		"publishing":    map[string]any{"off": pl.PublishSite || pl.PublishGithub, "site": pl.PublishSite, "githubPages": pl.PublishGithub},
@@ -442,7 +449,8 @@ func attachmentsPlan(out map[string]any, a spaces.TenantAttachments) map[string]
 
 // moveOne moves one space and does what follows: the one thing a space move and a
 // merge share. audit says the move writes its own audit row and tells its people
-// (a single move; a merge writes its own).
+// (a single move; a merge writes its own). A merge was held to the one-way rule for
+// all its spaces when it began, and is not stopped halfway by a rule set since.
 func (s *server) moveOne(ctx context.Context, j *store.Job, p *jobs.Progress, mp tenantJobParams, space string, audit bool) error {
 	now := s.now()
 	mv := spaces.TenantMove{SpaceID: space, From: mp.From, To: mp.To, Owner: mp.Owner, KeepGroups: !audit, Job: j.ID}
@@ -458,10 +466,16 @@ func (s *server) moveOne(ctx context.Context, j *store.Job, p *jobs.Progress, mp
 	}
 	if audit {
 		// The quota and the place of the attachments are looked at again, as they are now.
-		if pl, err := s.spaces.PlanTenantMove(ctx, space, mp.To, mp.Owner); err == nil {
-			if pl.Quota != nil {
-				return pl.Quota
-			}
+		pl, err := s.spaces.PlanTenantMove(ctx, space, mp.To, mp.Owner)
+		switch {
+		case errors.Is(err, spaces.ErrMoveSameTenant): // an earlier run moved it: what follows is left
+		case err != nil:
+			return err
+		case pl.Storage.OneWay != nil:
+			return pl.Storage.OneWay
+		case pl.Quota != nil:
+			return pl.Quota
+		default:
 			if err := pl.Attachments.Refusal(); err != nil {
 				return err
 			}
@@ -570,7 +584,7 @@ func (s *server) afterSpaceMoved(ctx context.Context, j *store.Job, p *jobs.Prog
 	case need.Needed && need.To == "":
 		serr = &jobError{"no_storage_target", errors.New("the organization allows no storage place the space could go to; it stays where it is and keeps working")}
 	case need.Needed:
-		if err := s.spaces.RunMove(ctx, spaces.MoveRequest{SpaceID: space, To: need.To, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity}, j.ID, nil); err != nil {
+		if err := s.spaces.RunMove(ctx, spaces.MoveRequest{SpaceID: space, To: need.To, By: j.MadeBy, ByName: j.MadeByName, Capacity: j.Capacity, Follows: true}, j.ID, nil); err != nil {
 			// The job says what people may read; the rest is logged.
 			s.log.Warn("moving a space after its organization changed failed", "space", space, "error", gitstore.Scrub(err.Error()))
 			f := spaces.MoveFailure(err)
@@ -692,20 +706,19 @@ func (s *server) adminMergeTenant(c *call) {
 		return
 	}
 	quota := s.spaces.TenantRoom(ctx, req.Target, nsp, nbytes, npages)
-	first, blocked, err := s.spaces.MergeAttachments(ctx, src, req.Target, mergeBlockers)
+	blocked, err := s.spaces.FindMergeBlockers(ctx, src, req.Target, mergeBlockers)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
 	if req.DryRun {
-		blockers := make([]map[string]any, 0, len(first))
-		for _, b := range first {
+		blockers := make([]map[string]any, 0, len(blocked.First))
+		for _, b := range blocked.First {
 			code, msg := errorCodeOf(s, b.Refusal())
+			if b.OneWay != nil {
+				code = b.OneWay.Reason
+			}
 			blockers = append(blockers, attachmentsPlan(map[string]any{"space": b.SpaceID, "name": b.Name, "reason": code, "message": msg}, b.TenantAttachments))
-		}
-		blockerCount := 0
-		if blocked != nil {
-			blockerCount = blocked.Spaces
 		}
 		nc, err := store.TenantNotCarried(ctx, q, src)
 		if err != nil {
@@ -722,7 +735,7 @@ func (s *server) adminMergeTenant(c *call) {
 			"groups":      map[string]int{"total": counts.Groups, "renamed": counts.Renamed},
 			"spaces":      map[string]int64{"total": nsp, "bytes": nbytes, "pages": npages, "open": nopen},
 			"invitations": counts.Invites, "requests": counts.Requests,
-			"quota": quotaResp(quota), "blockers": blockers, "blockerCount": blockerCount,
+			"quota": quotaResp(quota), "blockers": blockers, "blockerCount": blocked.Count,
 			"notCarried": map[string]any{"settings": orEmpty(nc.Settings), "providers": provs, "domains": orEmpty(nc.Domains), "hosts": orEmpty(nc.Hosts),
 				"roles": nc.Roles, "storageTargets": nc.Targets},
 		})
@@ -732,8 +745,8 @@ func (s *server) adminMergeTenant(c *call) {
 		s.answerQuota(c, quota)
 		return
 	}
-	if blocked != nil {
-		s.fail(c.w, blocked)
+	if err := blocked.Refusal(); err != nil {
+		s.fail(c.w, err)
 		return
 	}
 	params, _ := json.Marshal(tenantJobParams{From: src, To: req.Target, IP: s.auth.ClientAddr(c.r), SrcDisabled: s.opt.Store.TenantDisabled(src)})

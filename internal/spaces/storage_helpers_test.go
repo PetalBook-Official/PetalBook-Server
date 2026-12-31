@@ -45,8 +45,8 @@ func setStorage(m *Manager, ctx context.Context, patch StoragePatch) (StorageSet
 	if cur.Remotes.Scope != next.Remotes.Scope {
 		write(settings.StorageRemotesScope, next.Remotes.Scope)
 	}
-	if deref(cur.Remotes.Require) != deref(next.Remotes.Require) {
-		write(settings.StorageRemotesRequire, deref(next.Remotes.Require))
+	if cur.Remotes.Require != next.Remotes.Require {
+		write(settings.StorageRemotesRequire, next.Remotes.Require)
 	}
 	if cur.Remotes.GraceDays != next.Remotes.GraceDays {
 		write(settings.StorageRemotesGraceDays, int64(next.Remotes.GraceDays))

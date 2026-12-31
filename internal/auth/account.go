@@ -532,10 +532,7 @@ func (s *Service) ChangePassword(ctx context.Context, p *Principal, newPassword 
 
 // requirementOf is the site's requirement of a remote now.
 func (s *Service) requirement() string {
-	if r := s.cfg.Spaces.Storage().Remotes.Require; r != nil {
-		return *r
-	}
-	return ""
+	return s.cfg.Spaces.Storage().Required()
 }
 
 // UnlinkAccount removes one of the user's linked accounts unless that would

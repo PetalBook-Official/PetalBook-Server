@@ -372,10 +372,14 @@ func TestNothingIsLeftWhenGitHubRefusesTheRepository(t *testing.T) {
 		}
 		// A bad name never reaches GitHub.
 		before := len(e.f.Requests())
-		for _, name := range []string{"", "a b", "x.git", "..", strings.Repeat("a", 101)} {
+		for _, name := range []string{"a b", "x.git", "..", strings.Repeat("a", 101)} {
 			if _, err = e.create("A", "tang", name, true); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("%q: %v", name, err)
 			}
+		}
+		// Only a repository that is made may go without one.
+		if _, err = e.create("A", "tang", "", false); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%v", err)
 		}
 		if _, err = e.m.CreateWithSync(ctx, e.user.ID, "A", "", SyncCreate{Provider: "github", Owner: "tang", Name: "ok", Description: "bad\x01", Create: true}); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%v", err)
@@ -1306,15 +1310,18 @@ func TestARequirementOfAProviderTakesOnlyAConnectionThroughIt(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		e := newGHEnv(t, st)
-		r := "github"
-		if _, _, err := setStorage(e.m, ctx, func(s *StorageSettings) error { s.Remotes.Require = &r; return nil }); err != nil {
+		if _, _, err := setStorage(e.m, ctx, func(s *StorageSettings) error { s.Remotes.Require, s.Remotes.Scope = "github", LevelNew; return nil }); err != nil {
 			t.Fatal(err)
 		}
 		var re *RequiredError
-		if _, err := e.m.Create(ctx, e.user.ID, "Local"); !errors.As(err, &re) || re.Require != "github" {
-			t.Fatalf("a local space under a requirement of github: %v", err)
+		local, err := e.m.Create(ctx, e.user.ID, "Local")
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, err := e.m.CreateWithRemote(ctx, e.user.ID, "Plain", "", ConnectRequest{URL: "https://example.test/x.git", CredType: CredToken, Token: "t"}); !errors.As(err, &re) {
+		if n, err := e.m.Notice(ctx, local.ID); err != nil || n == nil || n.Required != "github" {
+			t.Fatalf("a space on the server under a requirement of github: %+v %v", n, err)
+		}
+		if _, err := e.m.CreateWithRemote(ctx, e.user.ID, "Plain", "", ConnectRequest{URL: "https://example.test/x.git", CredType: CredToken, Token: "t"}); !errors.As(err, &re) || re.Reason != ReasonNotAccepted {
 			t.Fatalf("a plain address under a requirement of github: %v", err)
 		}
 		in, err := e.create("Synced", "kazuhahub", "synced", true)
@@ -1325,8 +1332,7 @@ func TestARequirementOfAProviderTakesOnlyAConnectionThroughIt(t *testing.T) {
 			t.Fatalf("a space synced through github is asked for more: %+v %v", n, err)
 		}
 		// A provider the server does not have is not a value of the setting.
-		other := "gitlab"
-		if _, _, err := setStorage(e.m, ctx, func(s *StorageSettings) error { s.Remotes.Require = &other; return nil }); !errors.Is(err, ErrInvalid) {
+		if _, _, err := setStorage(e.m, ctx, func(s *StorageSettings) error { s.Remotes.Require = "gitlab"; return nil }); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%v", err)
 		}
 	})
@@ -1394,8 +1400,7 @@ func TestAnOrgDisconnectingGitHubLosesItsSpacesAccessWithinTheGrace(t *testing.T
 		e := newGHEnv(t, st)
 		e.svc.OnAccessLost(e.m.AccessLost)
 		e.org()
-		r := "github"
-		if _, _, err := setStorage(e.m, ctx, func(s *StorageSettings) error { s.Remotes.Require = &r; return nil }); err != nil {
+		if _, _, err := setStorage(e.m, ctx, func(s *StorageSettings) error { s.Remotes.Require, s.Remotes.Scope = "github", LevelNew; return nil }); err != nil {
 			t.Fatal(err)
 		}
 		in, err := e.create("Org notes", "kazuhahub", "org-notes", true)

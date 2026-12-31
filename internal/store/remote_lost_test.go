@@ -53,7 +53,7 @@ func TestASpaceThatLosesItsGitHubRemoteGetsItsGraceAgain(t *testing.T) {
 				}
 				put(5)
 				policy := func(now time.Time) store.RemotePolicy {
-					return store.RemotePolicy{Require: "github", Since: made.Add(-time.Hour), Grace: grace, Now: now}
+					return store.RemotePolicy{Require: "github", From: made.Add(-time.Hour), Since: made.Add(-time.Hour), Grace: grace, Now: now}
 				}
 				// The counts, the two lists and the settled usage numbers agree on what
 				// the space is at a time.

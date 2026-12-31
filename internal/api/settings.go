@@ -259,6 +259,25 @@ func (s *server) closedRegistration(ctx context.Context, key string) {
 	}
 }
 
+// beforeStorageRule is asked before a write of the level that asks for
+// repositories of people's own, or of the modes a space may be in: neither may
+// leave the other without a way (the level's own look is its binding's). They are
+// written one at a time, until done is called; it is never nil.
+func (s *server) beforeStorageRule(ctx context.Context, tenant, key string, ch settings.Change) (done func(), err error) {
+	none := func() {}
+	if s.spaces == nil || key != settings.StorageRemotesScope && key != settings.StorageMode {
+		return none, nil
+	}
+	s.levelMu.Lock()
+	if key == settings.StorageMode {
+		if err := s.spaces.CheckModes(ctx, tenant, ch); err != nil {
+			s.levelMu.Unlock()
+			return none, err
+		}
+	}
+	return s.levelMu.Unlock, nil
+}
+
 func (s *server) adminPutSetting(c *call) {
 	key := c.r.PathValue("key")
 	ch, tok, ok := s.readChange(c, false)
@@ -295,6 +314,12 @@ func (s *server) adminPutSetting(c *call) {
 		return
 	}
 	ch.By = c.user().ID
+	done, err := s.beforeStorageRule(ctx, "", key, ch)
+	if err != nil {
+		s.failSetting(c, err)
+		return
+	}
+	defer done()
 	affected, err := s.settings.SetSite(ctx, key, ch)
 	if err != nil {
 		s.failSetting(c, err)
@@ -313,8 +338,24 @@ func (s *server) adminPutSetting(c *call) {
 		// The storage budget and its advanced section have a kind of their own.
 		kind = "storage_settings_changed"
 	}
-	s.audit(c, auth.AuditEvent{Kind: kind, Actor: c.user().ID, Tenant: "-",
-		Detail: noted(map[string]any{"key": key, "layer": "site", "source": "manual", "from": before.Site, "to": after.Site}, ch.Lower, ch.HasLower)})
+	detail := map[string]any{"key": key, "layer": "site", "source": "manual", "from": before.Site, "to": after.Site}
+	var remotes *spaces.Affected
+	var ruleErr error
+	if ch.HasValue && strings.HasPrefix(key, "storage.remotes.") && s.spaces != nil {
+		// The requirement changed: what is cached of it goes, the people's counts
+		// follow it. The change is written, so it is in the audit log even when this fails.
+		var aff spaces.Affected
+		if aff, ruleErr = s.spaces.StoragePolicyChanged(ctx); ruleErr == nil {
+			remotes = &aff
+			set := s.spaces.Storage().Remotes
+			detail["policy"] = map[string]any{"from": optTime(set.From), "since": optTime(set.Since), "inGrace": aff.InGrace, "overdue": aff.Overdue, "exempt": aff.Exempt}
+		}
+	}
+	s.audit(c, auth.AuditEvent{Kind: kind, Actor: c.user().ID, Tenant: "-", Detail: noted(detail, ch.Lower, ch.HasLower)})
+	if ruleErr != nil {
+		s.failSetting(c, ruleErr)
+		return
+	}
 	d, _ := s.settings.Def(key)
 	out := struct {
 		siteSettingResp
@@ -326,17 +367,7 @@ func (s *server) adminPutSetting(c *call) {
 	if ch.HasLower {
 		out.Affected = &affected
 	}
-	// storage.mode's modes allowed derive the requirement when none is set.
-	if (ch.HasValue && (strings.HasPrefix(key, "storage.remotes.") || key == settings.StorageHosts) || key == settings.StorageMode && (ch.HasValue || ch.HasLower)) && s.spaces != nil {
-		// The requirement changed: what is cached of it goes, the people's counts
-		// follow it.
-		aff, err := s.spaces.StoragePolicyChanged(ctx)
-		if err != nil {
-			s.failSetting(c, err)
-			return
-		}
-		out.Remotes = &aff
-	}
+	out.Remotes = remotes
 	writeJSON(c.w, http.StatusOK, out)
 }
 
@@ -417,6 +448,12 @@ func (s *server) adminPutTenantSetting(c *call) {
 	if signInRule(key) && !s.requireFreshIn(c, t.ID) {
 		return
 	}
+	done, err := s.beforeStorageRule(ctx, t.ID, key, ch)
+	if err != nil {
+		s.failSetting(c, err)
+		return
+	}
+	defer done()
 	emOff := key == settings.SigninSSOOnly && !s.single && s.auth != nil && s.emergencyHolds(c, t.ID) && s.auth.SSOOnlyOn(ctx, t.ID)
 	res, err := s.settings.SetTenantResult(ctx, t.ID, key, ch)
 	if err != nil {
@@ -605,9 +642,18 @@ func (s *server) mySettings(c *call) {
 			}
 			continue
 		}
-		if d.Key == settings.StorageRemotesScope || d.Key == settings.StorageMoveCooldownHours {
-			// The site's alone, told so that the web app can word a move: whether a repository of one's
-			// own is asked for, and how long a moved space waits.
+		if d.Key == settings.StorageRemotesScope && s.spaces != nil {
+			// Whether a repository of one's own is suggested or asked for here.
+			level, err := s.spaces.LevelFor(ctx, c.tenant())
+			if err != nil {
+				s.fail(c.w, err)
+				return
+			}
+			out = append(out, item{Key: d.Key, Effective: level})
+			continue
+		}
+		if d.Key == settings.StorageMoveCooldownHours {
+			// The site's alone, told so that the web app can word a move: how long a moved space waits.
 			out = append(out, item{Key: d.Key, Effective: eff[d.Key].Value})
 			continue
 		}

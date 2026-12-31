@@ -16,22 +16,35 @@ import (
 // gitea is Gitea and Forgejo, Codeberg included (codeberg.org runs Forgejo):
 // REST API v1, OAuth 2 with PKCE.
 //
-// Scopes: none are asked for. A Gitea OAuth2 application's token is as wide as
-// the person's own rights and an authorisation request carries no scope that
-// narrows it (a Gitea that honours scopes grants the default when none is
-// asked); the administration page says so.
+// Scopes: Gitea from 1.23 and Forgejo from 9 narrow an application's token to
+// the scopes it asks for. An older one ignores or refuses them and its token is
+// as wide as the person's own rights, so it is asked for none, and neither is a
+// host that does not say its version; the administration page says so.
 type gitea struct{}
 
 func (gitea) typ() string        { return "gitea" }
-func (gitea) scopes() []string   { return nil }
 func (gitea) tokenPath() string  { return "/login/oauth/access_token" }
 func (gitea) revokePath() string { return "" } // Gitea has no token revocation endpoint; people revoke the application in their settings
 func (gitea) gitUser() string    { return connections.GitUsernameForType("gitea") }
 func (gitea) maxOwnerDepth() int { return 1 }
 
-func (gitea) authorizeURL(base, clientID, redirect, state, challenge string) string {
+// scopes: creating a repository is a write of the person's own account or of the
+// organization it is made in; the rest is what is done with the repository.
+func (gitea) scopes(version string) []string {
+	own, _, forgejo := strings.Cut(version, "+gitea-")
+	major, minor, ok := minorOf(own)
+	if !ok || (forgejo && major < 9) || (!forgejo && (major < 1 || major == 1 && minor < 23)) {
+		return nil
+	}
+	return []string{"write:repository", "write:user", "write:organization"}
+}
+
+func (g gitea) authorizeURL(base, version, clientID, redirect, state, challenge string) string {
 	q := url.Values{"client_id": {clientID}, "redirect_uri": {redirect}, "response_type": {"code"}, "state": {state},
 		"code_challenge": {challenge}, "code_challenge_method": {"S256"}}
+	if s := g.scopes(version); len(s) > 0 {
+		q.Set("scope", strings.Join(s, " "))
+	}
 	return base + "/login/oauth/authorize?" + q.Encode()
 }
 
@@ -217,6 +230,15 @@ func (gitea) repos(ctx context.Context, c *client, tok string, page int, q strin
 func (gitea) getRepo(ctx context.Context, c *client, tok, owner, name string) (*repoInfo, error) {
 	var r gtRepo
 	if _, err := c.do(ctx, request{method: http.MethodGet, path: "/api/v1/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name), bearer: tok, kind: "get_repo"}, &r); err != nil {
+		return nil, err
+	}
+	i := r.info()
+	return &i, nil
+}
+
+func (gitea) repoByID(ctx context.Context, c *client, tok string, id int64) (*repoInfo, error) {
+	var r gtRepo
+	if _, err := c.do(ctx, request{method: http.MethodGet, path: "/api/v1/repositories/" + idString(id), bearer: tok, kind: "get_repo"}, &r); err != nil {
 		return nil, err
 	}
 	i := r.info()

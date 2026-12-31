@@ -44,8 +44,7 @@ func TestSpacesSyncingWithAPersonsTokensLoseAccessWhenTheTokensGo(t *testing.T) 
 						t.Fatal(err)
 					}
 				}
-				admin.putSetting("storage.remotes.require", "any").want(t, 200, "")
-				admin.putSetting("storage.remotes.scope", "all").want(t, 200, "")
+				a.level(t, "all")
 				admin.putSetting("storage.remotes.graceDays", 5).want(t, 200, "")
 				a.clock.Advance(6 * 24 * time.Hour) // far past what the requirement gave a space
 				note := func(c *client) map[string]any {

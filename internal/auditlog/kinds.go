@@ -258,6 +258,9 @@ var registered = []Kind{
 	{Name: "space_unarchived", Category: Admin},
 	// A space moved between storage modes or targets (3.6): its tenant sees it.
 	{Name: "space_storage_moved", Category: Admin},
+	// A space connected to another repository without its earlier versions, as the one
+	// it followed is gone.
+	{Name: "remote_connected", Category: Admin},
 	// A space moved to another organisation, or to or from the personal home, and an
 	// organisation merged into another (5.14 part 3).
 	{Name: "space_moved_tenant", Category: Admin},

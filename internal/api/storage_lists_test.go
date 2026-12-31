@@ -129,8 +129,7 @@ func TestAdminSpaceListDeadlineFilters(t *testing.T) {
 		admin := a.setup("kazuha", pw)
 		tang := a.addUser("tang", pw, "member")
 		old := tang.do("POST", "/api/spaces", map[string]any{"name": "Old"}).want(t, 201, "").body["id"].(string)
-		admin.do("PUT", "/api/admin/settings/storage.remotes.require", map[string]any{"value": "any"}).want(t, 200, "")
-		admin.do("PUT", "/api/admin/settings/storage.remotes.scope", map[string]any{"value": "all"}).want(t, 200, "")
+		a.level(t, "all")
 		admin.do("PUT", "/api/admin/settings/storage.remotes.graceDays", map[string]any{"value": 10}).want(t, 200, "")
 		a.clock.Advance(3 * 24 * time.Hour)
 		// The API refuses a new space without a remote now; one made some other way (an import, a restore) is what the deadline is about.

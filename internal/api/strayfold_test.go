@@ -88,43 +88,45 @@ func TestTokensOffForOneTenantRefuseThereOnly(t *testing.T) {
 	})
 }
 
-// The storage policy's "since" is observed state, kept in a record when the
-// requirement of a remote changes its form.
+// The cut-off and the start of the days are observed state, kept in a record as
+// the level changes.
 func TestTheRemoteRequirementKeepsItsSince(t *testing.T) {
 	t.Parallel()
-	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
-		root := a.setup("root", pw)
-		since := func() any {
-			return root.do("GET", "/api/admin/storage", nil).want(t, 200, "").body["remotes"].(map[string]any)["since"]
+	eachAccounts(t, ghOpts, func(t *testing.T, a *acc) {
+		root, _ := ghSetup(t, a)
+		times := func() (from, since any) {
+			r := root.do("GET", "/api/admin/storage", nil).want(t, 200, "").body["remotes"].(map[string]any)
+			return r["from"], r["since"]
 		}
-		if since() != nil {
-			t.Fatalf("since with nothing required: %v", since())
+		if f, s := times(); f != nil || s != nil {
+			t.Fatalf("while nothing is asked: %v %v", f, s)
 		}
-		a.clock.Advance(0)
-		r := root.do("PUT", "/api/admin/settings/storage.remotes.require", map[string]any{"value": "any"}).want(t, 200, "")
+		r := root.putSetting("storage.remotes.scope", "new").want(t, 200, "")
 		if r.body["remotes"] == nil {
-			t.Fatalf("the answer does not say how many spaces the requirement asks something of: %s", r.raw)
+			t.Fatalf("the answer does not say how many spaces are asked something: %s", r.raw)
 		}
-		first := since()
-		if first == nil {
-			t.Fatal("no since once something is required")
+		from, since := times()
+		if from == nil || from != since {
+			t.Fatalf("%v %v", from, since)
 		}
-		// The same requirement again keeps it; a changed scope starts the grace afresh.
+		a.auth.FlushAudit(ctxBG)
+		if l := root.do("GET", "/api/admin/audit?kind=setting_changed", nil).want(t, 200, ""); !strings.Contains(l.raw, `"policy":{"exempt":0,"from":`) {
+			t.Fatalf("the audit row does not say since when: %s", l.raw)
+		}
 		a.clock.Advance(3600e9)
-		root.do("PUT", "/api/admin/settings/storage.remotes.require", map[string]any{"value": "any"}).want(t, 200, "")
-		if since() != first {
-			t.Fatalf("an unchanged requirement moved since: %v %v", first, since())
+		root.putSetting("storage.remotes.scope", "new").want(t, 200, "")
+		if f, s := times(); f != from || s != since {
+			t.Fatalf("an unchanged level moved them: %v %v", f, s)
 		}
-		root.do("PUT", "/api/admin/settings/storage.remotes.scope", map[string]any{"value": "all"}).want(t, 200, "")
-		if since() == first {
-			t.Fatal("a changed scope kept the old since")
+		root.putSetting("storage.remotes.scope", "all").want(t, 200, "")
+		if f, s := times(); f != from || s == since {
+			t.Fatalf("every space: %v %v", f, s)
 		}
-		root.do("PUT", "/api/admin/settings/storage.remotes.require", map[string]any{"value": ""}).want(t, 200, "")
-		if since() != nil {
-			t.Fatalf("since stays with nothing required: %v", since())
+		root.putSetting("storage.remotes.scope", "suggest").want(t, 200, "")
+		if f, s := times(); f != nil || s != nil {
+			t.Fatalf("suggested only: %v %v", f, s)
 		}
-		// A provider the server does not have cannot be required.
-		root.do("PUT", "/api/admin/settings/storage.remotes.require", map[string]any{"value": "nowhere"}).want(t, 400, "invalid")
+		root.putSetting("storage.remotes.require", "nowhere").want(t, 400, "invalid")
 	})
 }
 

@@ -38,10 +38,11 @@ const (
 // StorageSettings is the site's storage policy.
 type StorageSettings struct {
 	Remotes struct {
-		Require   *string   `json:"require"` // nil, "any" or the id of a provider ("github")
-		Scope     string    `json:"scope"`   // "new" or "all"
+		Require   string    `json:"require"` // which platform counts: "any" or the id of a provider ("github")
+		Scope     string    `json:"scope"`   // the level: "off", "suggest", "new" or "all"
 		GraceDays int       `json:"graceDays"`
-		Since     time.Time `json:"since"` // when the requirement took its present form
+		From      time.Time `json:"from"`  // the cut-off: when spaces began to be asked (zero while none is)
+		Since     time.Time `json:"since"` // the start of the days of those that were there
 	} `json:"remotes"`
 	Hosts struct {
 		Allowed []string `json:"allowed"`
@@ -55,11 +56,31 @@ type StorageSettings struct {
 	Advanced StorageAdvanced `json:"advanced"`
 }
 
+// The levels of storage.remotes.scope, loosest first.
+const (
+	LevelOff     = "off"
+	LevelSuggest = "suggest"
+	LevelNew     = "new"
+	LevelAll     = "all"
+)
+
+// AsksLevel reports whether a level asks spaces for a repository of their own.
+func AsksLevel(level string) bool { return level == LevelNew || level == LevelAll }
+
+// Required is what the site asks of spaces now: "any" or the id of a provider,
+// "" while its level asks nothing.
+func (s StorageSettings) Required() string {
+	if !AsksLevel(s.Remotes.Scope) {
+		return ""
+	}
+	return s.Remotes.Require
+}
+
 // DefaultStorage is the policy of a server whose administrator has not
 // changed anything.
 func DefaultStorage() StorageSettings {
 	var s StorageSettings
-	s.Remotes.Scope = "new"
+	s.Remotes.Scope, s.Remotes.Require = LevelSuggest, "any"
 	s.Remotes.GraceDays = DefaultGraceDays
 	s.Hosts.Allowed = append([]string{}, gitstore.DefaultHosts...)
 	s.Advanced, _ = resolveAdvanced(nil)
@@ -77,9 +98,18 @@ type RemoteNotice struct {
 // (409 remote_required).
 type RequiredError struct {
 	Require  string
-	Deadline time.Time // zero for a new space or a removal
+	Reason   string
+	Deadline time.Time // of a space that is past it
 	Msg      string
 }
+
+// Why a RequiredError refuses.
+const (
+	ReasonOverdue     = "overdue"      // the space is past its last day
+	ReasonOneWay      = "one_way"      // a space does not leave a repository of its own
+	ReasonNewSpace    = "new_space"    // a space made without what is required
+	ReasonNotAccepted = "not_accepted" // a remote or a credential that does not count
+)
 
 func (e *RequiredError) Error() string { return e.Msg }
 
@@ -129,30 +159,44 @@ type derivedStorage struct {
 // took its present form: observed state, not a setting.
 const sinceRecord = "storage"
 
-// sinceRec is when the requirement in force took its present form, and which
-// requirement that was (policyKey): the grace period counts from Since, so a
-// change of anything the requirement is made of starts it afresh.
+// sinceRec is the record: the level and the platform it was written for, the
+// cut-off (From) and the start of the days (Since) they have. The times are zero
+// while the level asks nothing.
 type sinceRec struct {
+	From    time.Time `json:"from"`
 	Since   time.Time `json:"since"`
-	Key     string    `json:"key"`
 	Require string    `json:"require"`
 	Scope   string    `json:"scope"`
 }
 
-// nextSince is when the requirement (require, scope) took its form, given the
-// record of the one before: now when it begins, changes what is required or
-// widens the scope to every space, nothing when it ends, and what it was when
-// only the hosts changed or the scope narrowed, so the spaces it covered stay
-// covered and no grace period is shortened or made longer by the change.
-func nextSince(old sinceRec, require, scope string, now time.Time) time.Time {
-	now = now.UTC().Truncate(time.Millisecond)
-	switch {
-	case require == "":
-		return time.Time{}
-	case old.Require == "", old.Require != require, old.Scope != "all" && scope == "all":
-		return now
+// holds reports whether the record is the one of this level and platform. A
+// record without a cut-off was not written for a level that asks.
+func (r sinceRec) holds(level, require string) bool {
+	if !AsksLevel(level) {
+		return r.From.IsZero() && r.Since.IsZero()
 	}
-	return old.Since
+	return r.Scope == level && r.Require == require && !r.From.IsZero()
+}
+
+// next is the record of a level and platform that follow those of r. The cut-off
+// is when the level began to ask and stays while it does. The days start again
+// when another platform counts, or when every space is asked instead of the new
+// ones: no change of these puts a last day in the past.
+func (r sinceRec) next(level, require string, now time.Time) sinceRec {
+	now = now.UTC().Truncate(time.Millisecond)
+	n := sinceRec{Require: require, Scope: level}
+	if !AsksLevel(level) {
+		return n
+	}
+	if r.From.IsZero() || !AsksLevel(r.Scope) {
+		n.From, n.Since = now, now
+		return n
+	}
+	n.From, n.Since = r.From, r.Since
+	if r.Require != require || r.Scope == LevelNew && level == LevelAll {
+		n.Since = now
+	}
+	return n
 }
 
 // initStorage reads the Git version and binds the storage settings; it is
@@ -213,37 +257,153 @@ func (m *Manager) bindSettings() {
 		Check: func(ctx context.Context, _ string, v any) (any, error) {
 			r, _ := v.(string)
 			r = strings.TrimSpace(r)
-			if r == connections.GitID {
-				return nil, bad(`storage.remotes.require is "", "any" or the id of a provider`)
-			}
-			if r != "" && r != "any" {
-				// A provider this server has: requiring one it does not have would
-				// leave nobody a way to meet the requirement.
-				if _, ok := m.opt.Connections.Get(r); !ok {
-					return nil, bad(`storage.remotes.require is "", "any" or the id of a provider of this server`)
-				}
-				p, err := m.provider(r)
-				if err != nil {
-					return nil, err
-				}
-				if in, err := p.Info(ctx, ""); err != nil {
-					return nil, err
-				} else if !in.Configured {
-					d := p.Descriptor()
-					return nil, connections.Errorf(d.ID, http.StatusConflict, connections.CodeNotConfigured, "This server has no %s connection set up; set it up before requiring it.", d.Name)
-				}
-			}
-			return r, nil
+			return r, m.requireCheck(ctx, r)
+		},
+	})
+	set.Bind(settings.StorageRemotesScope, settings.SiteBinding{
+		Check: func(ctx context.Context, tenant string, v any) (any, error) {
+			level, _ := v.(string)
+			return level, m.CheckLevel(ctx, tenant, level, m.Storage().Remotes.Require)
 		},
 	})
 	set.Bind(settings.StorageAdvanced, settings.SiteBinding{Check: m.advancedCheck})
 	m.bindAdvancedKeys()
 }
 
-// policyKey names a requirement: what is required, of which spaces, on which
-// hosts. Anything that changes it starts the grace period again.
-func policyKey(require, scope string, hosts []string) string {
-	return require + "|" + scope + "|" + strings.Join(hosts, ",")
+// requireCheck refuses a value of storage.remotes.require that is not "any" or a
+// provider of this server that is set up: requiring another would leave nobody a
+// way to meet it.
+func (m *Manager) requireCheck(ctx context.Context, r string) error {
+	if r == "any" {
+		return nil
+	}
+	if _, ok := m.opt.Connections.Get(r); !ok || r == connections.GitID {
+		return fmt.Errorf(`%w: storage.remotes.require is "any" or the id of a provider of this server`, ErrInvalid)
+	}
+	return m.providerSetUp(ctx, r)
+}
+
+// providerSetUp refuses with 409 provider_not_configured while the provider is
+// not set up.
+func (m *Manager) providerSetUp(ctx context.Context, id string) error {
+	p, err := m.provider(id)
+	if err != nil {
+		return err
+	}
+	in, err := p.Info(ctx, "")
+	if err != nil {
+		return err
+	}
+	if !in.Configured {
+		d := p.Descriptor()
+		return connections.Errorf(d.ID, http.StatusConflict, connections.CodeNotConfigured, "This server has no %s connection set up; set it up before requiring it.", d.Name)
+	}
+	return nil
+}
+
+// PlatformSetUp reports whether people can connect a repository through a
+// platform: some provider is set up.
+func (m *Manager) PlatformSetUp(ctx context.Context) (bool, error) {
+	for _, p := range m.opt.Connections.List() {
+		if p.Descriptor().ID == connections.GitID {
+			continue
+		}
+		in, err := p.Info(ctx, "")
+		if err != nil {
+			return false, err
+		}
+		if in.Configured {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// CheckLevel refuses a level of the site ("") or an organization that people
+// would have no way to meet: no platform is set up, or not the one that counts,
+// or the modes allowed leave no place that is a repository of one's own.
+func (m *Manager) CheckLevel(ctx context.Context, tenant, level, require string) error {
+	if !AsksLevel(level) {
+		return nil
+	}
+	if require != "any" {
+		if err := m.providerSetUp(ctx, require); err != nil {
+			return err
+		}
+	} else if ok, err := m.PlatformSetUp(ctx); err != nil {
+		return err
+	} else if !ok {
+		return connections.Errorf("", http.StatusConflict, connections.CodeNotConfigured, "This server has no platform set up where people could connect a repository; set one up before asking for one.")
+	}
+	r, err := m.st.set.StorageModeRule(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	return checkOwnPlace(r.Allowed)
+}
+
+// checkOwnPlace refuses modes without a place that is a repository of one's own.
+func checkOwnPlace(allowed []string) error {
+	if slices.ContainsFunc(allowed, store.OwnMode) {
+		return nil
+	}
+	return &settings.Error{Code: settings.CodeConflict, Msg: "storage.remotes.scope asks for repositories of people's own, and storage.mode allows none: allow own or tenant."}
+}
+
+// CheckModes refuses a change of storage.mode that would leave spaces that are
+// asked for a repository of their own no place for one. tenant "" is the site.
+func (m *Manager) CheckModes(ctx context.Context, tenant string, ch settings.Change) error {
+	if m.single != nil {
+		return nil
+	}
+	m.initStorage(ctx)
+	asks := AsksLevel(m.Storage().Remotes.Scope)
+	if !asks && tenant != "" {
+		var err error
+		if asks, err = m.orgAsks(ctx, tenant); err != nil {
+			return err
+		}
+	}
+	if !asks {
+		return nil
+	}
+	allowed, err := m.st.set.ModesAfter(ctx, tenant, ch)
+	if err != nil {
+		return err
+	}
+	return checkOwnPlace(allowed)
+}
+
+// orgAsks reports whether the organization has the level all of its own (set by
+// its administrators, or for it by the site's): a space of it needs a repository
+// from the start. It has no last days, which are the site's alone.
+func (m *Manager) orgAsks(ctx context.Context, tenant string) (bool, error) {
+	m.initStorage(ctx)
+	e, err := m.st.set.Get(ctx, tenant, settings.StorageRemotesScope)
+	if err != nil {
+		return false, err
+	}
+	return e.Value == LevelAll && (e.Source == settings.Tenant || e.ByRule), nil
+}
+
+// LevelFor is the level in effect for the organization: its own when it is the
+// stricter, else the site's. It is off where it would suggest a repository and no
+// platform is set up.
+func (m *Manager) LevelFor(ctx context.Context, tenant string) (string, error) {
+	level := m.Storage().Remotes.Scope
+	own, err := m.orgAsks(ctx, tenant)
+	if err != nil {
+		return "", err
+	}
+	if own {
+		return LevelAll, nil
+	}
+	if level == LevelSuggest {
+		if ok, err := m.PlatformSetUp(ctx); err != nil || !ok {
+			return LevelOff, err
+		}
+	}
+	return level, nil
 }
 
 func (m *Manager) readSince(ctx context.Context) (sinceRec, error) {
@@ -261,13 +421,18 @@ func (m *Manager) readSince(ctx context.Context) (sinceRec, error) {
 	return rec, nil
 }
 
-// SettlePolicy keeps the record of when the requirement took its present form
-// in step with the settings: when the requirement in force (derived from
-// storage.mode or set, with its scope and hosts) is not the one the record
-// names, the record is written for it, "now" for a requirement and nothing for
-// none. A change never makes a space overdue sooner than the grace period the
-// change itself gives. It runs at start and after a write of any setting the
-// requirement is made of, outside any transaction (it reads settings).
+// levelOf is the site's level and the platform that counts, from its settings.
+func levelOf(eff map[string]*settings.Effective) (level, require string) {
+	level, _ = eff[settings.StorageRemotesScope].Value.(string)
+	if require, _ = eff[settings.StorageRemotesRequire].Value.(string); require == "" {
+		require = "any"
+	}
+	return level, require
+}
+
+// SettlePolicy keeps the record of the cut-off and the start of the days in step
+// with the settings (sinceRec.next). It runs at start and after a write of
+// storage.remotes.scope or .require, outside any transaction (it reads settings).
 func (m *Manager) SettlePolicy(ctx context.Context) error {
 	if m.single != nil {
 		return nil
@@ -277,22 +442,15 @@ func (m *Manager) SettlePolicy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	require, _ := eff[settings.StorageRemotesRequire].Value.(string)
-	if require == "" {
-		require = m.derivedRequire(eff)
-	}
-	scope, _ := eff[settings.StorageRemotesScope].Value.(string)
-	hosts, _ := eff[settings.StorageHosts].Value.([]string)
-	key := policyKey(require, scope, hosts)
+	level, require := levelOf(eff)
 	rec, err := m.readSince(ctx)
 	if err != nil {
 		return err
 	}
-	if rec.Key == key {
+	if rec.holds(level, require) {
 		return nil
 	}
-	rec = sinceRec{Key: key, Require: require, Scope: scope, Since: nextSince(rec, require, scope, m.opt.Now())}
-	raw, _ := json.Marshal(rec)
+	raw, _ := json.Marshal(rec.next(level, require, m.opt.Now()))
 	if _, err := store.PutRecord(ctx, m.opt.Store.Q(), sinceRecord, string(raw), m.opt.Now()); err != nil {
 		return err
 	}
@@ -350,42 +508,28 @@ func (m *Manager) defaultStorage() StorageSettings {
 
 func (m *Manager) buildStorage(ctx context.Context, eff map[string]*settings.Effective) (StorageSettings, bool) {
 	var s StorageSettings
-	str := func(k string) string { v, _ := eff[k].Value.(string); return v }
 	num := func(k string) *int64 {
 		if n, ok := eff[k].Value.(int64); ok {
 			return &n
 		}
 		return nil
 	}
-	if r := str(settings.StorageRemotesRequire); r != "" {
-		s.Remotes.Require = &r
-	}
-	s.Remotes.Scope = str(settings.StorageRemotesScope)
+	s.Remotes.Scope, s.Remotes.Require = levelOf(eff)
 	s.Remotes.GraceDays = int(*num(settings.StorageRemotesGraceDays))
-	if s.Remotes.Require == nil {
-		// No requirement of its own: the modes the site allows may imply one.
-		if r := m.derivedRequire(eff); r != "" {
-			s.Remotes.Require = &r
-		}
-	}
-	hosts, _ := eff[settings.StorageHosts].Value.([]string)
-	// When the requirement in force took its form. A record that is for another
-	// requirement than the one the settings now make (a change not settled yet,
-	// or a server that started with the settings changed) says "now": a grace
-	// period never starts in the past.
-	key := policyKey(deref(s.Remotes.Require), s.Remotes.Scope, hosts)
+	// A record that is for another level or platform (a change not settled yet, or
+	// a server that started with the settings changed) is taken as settling would
+	// leave it: no last day is in the past for it.
 	rec, err := m.readSince(ctx)
 	unsettled := false
-	switch {
-	case err != nil:
-		m.log.Warn("could not read when the remote requirement took its form", "error", err)
-		s.Remotes.Since = nextSince(sinceRec{}, deref(s.Remotes.Require), s.Remotes.Scope, m.opt.Now())
-	case rec.Key != key:
-		unsettled = true
-		s.Remotes.Since = nextSince(rec, deref(s.Remotes.Require), s.Remotes.Scope, m.opt.Now())
-	default:
-		s.Remotes.Since = rec.Since
+	if err != nil {
+		m.log.Warn("could not read since when spaces are asked for a repository", "error", err)
+		rec = sinceRec{}
 	}
+	if !rec.holds(s.Remotes.Scope, s.Remotes.Require) {
+		unsettled = err == nil
+		rec = rec.next(s.Remotes.Scope, s.Remotes.Require, m.opt.Now())
+	}
+	s.Remotes.From, s.Remotes.Since = rec.From, rec.Since
 	s.Hosts.Allowed, _ = eff[settings.StorageHosts].Value.([]string)
 	s.Hosts.Allowed = append([]string{}, s.Hosts.Allowed...)
 	s.LocalSpaces.MaxBytes = num(settings.StorageLocalMaxBytes)
@@ -416,6 +560,49 @@ func (m *Manager) StoragePolicyChanged(ctx context.Context) (Affected, error) {
 	return m.Affected(ctx)
 }
 
+// RulePreview is what a level, a platform and a number of days would ask of the
+// spaces, and the code a write of them would be refused with ("" for none).
+type RulePreview struct {
+	store.PolicyPreview
+	Refused string
+}
+
+// PreviewRule works out a change of storage.remotes.* that is not made.
+func (m *Manager) PreviewRule(ctx context.Context, level, require string, days int) (RulePreview, error) {
+	var out RulePreview
+	if err := m.requireCheck(ctx, require); err != nil {
+		if out.Refused = refusalCode(err); out.Refused != connections.CodeNotConfigured {
+			return out, err
+		}
+	} else if err := m.CheckLevel(ctx, "", level, require); err != nil {
+		if out.Refused = refusalCode(err); out.Refused == "" {
+			return out, err
+		}
+	}
+	cur := m.Storage().Remotes
+	rec := sinceRec{From: cur.From, Since: cur.Since, Require: cur.Require, Scope: cur.Scope}
+	if !rec.holds(level, require) {
+		rec = rec.next(level, require, m.opt.Now())
+	}
+	next := store.RemotePolicy{Now: m.opt.Now(), Require: require, All: level == LevelAll, From: rec.From, Since: rec.Since, Grace: time.Duration(days) * 24 * time.Hour}
+	var err error
+	out.PolicyPreview, err = store.PreviewPolicy(ctx, m.opt.Store.Q(), m.remotePolicy(), next, AsksLevel(level), store.DefaultTenantID)
+	return out, err
+}
+
+// refusalCode is the code of a refusal of a setting ("" for any other error).
+func refusalCode(err error) string {
+	var ce *connections.Error
+	var se *settings.Error
+	switch {
+	case errors.As(err, &ce):
+		return ce.Code
+	case errors.As(err, &se):
+		return se.Code
+	}
+	return ""
+}
+
 // GitInfo is the Git the server runs and whether it can make partial clones.
 func (m *Manager) GitInfo() (version string, partial bool) {
 	m.initStorage(context.Background())
@@ -428,12 +615,7 @@ func (m *Manager) HostsFromFlag() bool { return m.opt.HostsFromFlag }
 // remotePolicy is the requirement of a remote, for the queries.
 func (m *Manager) remotePolicy() store.RemotePolicy {
 	s := m.Storage()
-	p := store.RemotePolicy{Now: m.opt.Now()}
-	if s.Remotes.Require != nil {
-		p.Require = *s.Remotes.Require
-	}
-	p.All = s.Remotes.Scope == "all"
-	p.Since = s.Remotes.Since
+	p := store.RemotePolicy{Now: m.opt.Now(), Require: s.Required(), All: s.Remotes.Scope == LevelAll, From: s.Remotes.From, Since: s.Remotes.Since}
 	p.Grace = time.Duration(s.Remotes.GraceDays) * 24 * time.Hour
 	return p
 }
@@ -453,13 +635,6 @@ type Affected struct {
 	InGrace int `json:"inGrace"`
 	Overdue int `json:"overdue"`
 	Exempt  int `json:"exempt"`
-}
-
-func deref(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
 }
 
 // Affected counts the spaces the requirement asks something of now: one query.
@@ -506,19 +681,6 @@ func (m *Manager) dropFacts(id string) {
 // PolicyChanged tells the manager that an exemption of a user changed.
 func (m *Manager) PolicyChanged() { m.dropFacts("") }
 
-// acceptable reports whether a remote meets the requirement: its credential
-// type ("" for none) and the provider it goes through. "any" takes any remote;
-// a provider's id takes a connection through that provider.
-func acceptable(require, cred, provider string) bool {
-	switch require {
-	case "":
-		return true
-	case "any":
-		return cred != ""
-	}
-	return cred == CredConnection && provider == require
-}
-
 // Notice says what requirement a space does not meet, with its deadline; nil
 // when it meets it, is exempt, or is not asked.
 func (m *Manager) Notice(ctx context.Context, id string) (*RemoteNotice, error) {
@@ -533,14 +695,15 @@ func (m *Manager) Notice(ctx context.Context, id string) (*RemoteNotice, error) 
 	if err != nil {
 		return nil, err
 	}
-	if f.Exempt || f.OwnerExempt || acceptable(p.Require, f.CredType, f.Provider) {
-		return nil, nil
-	}
-	dl, ok := p.Deadline(f.Created, f.RemoteLost)
+	return noticeOf(p, f), nil
+}
+
+func noticeOf(p store.RemotePolicy, f store.PolicyFacts) *RemoteNotice {
+	last, ok := p.LastDay(f)
 	if !ok {
-		return nil, nil
+		return nil
 	}
-	return &RemoteNotice{Required: p.Require, Deadline: dl, Overdue: p.Now.After(dl)}, nil
+	return &RemoteNotice{Required: p.Require, Deadline: last, Overdue: p.Now.After(last)}
 }
 
 // CheckWritable refuses a change to the files of a space that is past its
@@ -550,15 +713,15 @@ func (m *Manager) CheckWritable(id string) error {
 	if m.single != nil {
 		return nil
 	}
-	if m.Storage().Remotes.Require == nil {
+	if m.Storage().Required() == "" {
 		return nil // the usual case: one load
 	}
 	n, err := m.Notice(context.Background(), id)
 	if err != nil || n == nil || !n.Overdue {
 		return nil // a failed lookup does not stop someone writing
 	}
-	return &RequiredError{Require: n.Required, Deadline: n.Deadline,
-		Msg: "This space is past its deadline for following a remote repository (" + m.describeRequire(n.Required) + "), so it is read only until it does."}
+	return &RequiredError{Reason: ReasonOverdue, Require: n.Required, Deadline: n.Deadline,
+		Msg: "This space is past the last day for a repository of its own (" + m.describeRequire(n.Required) + "), so it is read only until it is in one."}
 }
 
 func (m *Manager) describeRequire(r string) string {
@@ -576,36 +739,49 @@ func (m *Manager) providerName(id string) string {
 	return id
 }
 
-// CheckNewSpace refuses a new space that does not have what the policy
-// requires, before anything is made. cred is the credential type the request
-// brings ("" for none) and provider the provider it goes through; exempt
-// users are not asked.
-func (m *Manager) CheckNewSpace(ctx context.Context, userID, cred, provider string) error {
+// CheckNewSpace refuses a new space of the tenant that does not have what is
+// asked, before anything is made. own says the space is made in a repository of
+// its own (the person's or the organization's), with a credential of the type
+// cred through the provider. One without is made all the same, with a last day,
+// unless there are no days or the organization's own level asks for a repository
+// from the start. Exempt people are not asked.
+func (m *Manager) CheckNewSpace(ctx context.Context, userID, tenantID string, own bool, cred, provider string) error {
 	if m.single != nil {
 		return nil
 	}
 	p := m.remotePolicy()
-	if !p.Active() || acceptable(p.Require, cred, provider) {
-		return nil
+	var e *RequiredError
+	if own {
+		if !p.Active() || store.Accepts(p.Require, cred, provider) {
+			return nil
+		}
+		e = &RequiredError{Reason: ReasonNotAccepted, Require: p.Require,
+			Msg: "This server requires a repository " + m.describeRequire(p.Require) + ": make the space with storage.sync on " + m.providerName(p.Require) + "."}
+	} else {
+		org, err := m.orgAsks(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		if !org && (!p.Active() || p.Grace > 0) {
+			return nil
+		}
+		who, require := "This server", p.Require
+		if org {
+			who = "This organization"
+		}
+		if require == "" {
+			require = "any"
+		}
+		e = &RequiredError{Reason: ReasonNewSpace, Require: require,
+			Msg: who + " requires a new space to be in a repository of its own " + m.describeRequire(require) + ": give storage.sync or a remote."}
 	}
 	if u, err := store.GetUser(ctx, m.opt.Store.Q(), store.AllTenants(), userID); err == nil && u.RemoteExempt { // the creator, by id
 		return nil
 	}
-	msg := "This server requires a space to follow a remote repository"
-	if p.Require != "any" {
-		msg += " " + m.describeRequire(p.Require) + ": make it with storage.sync on " + m.providerName(p.Require)
-	} else {
-		msg += " on an allowed host: give a remote or storage.sync"
-	}
-	return &RequiredError{Require: p.Require, Msg: msg + "."}
+	return e
 }
 
-// CheckRemoval refuses removing the remote of a space the policy asks for one.
-//
-// Besides the site's requirement, an organisation whose own rules leave out the
-// "server" mode (so a space of its own must follow a remote) does not let one
-// go back to the server: the space's tenant decides, exempt spaces and people
-// excepted.
+// CheckRemoval refuses removing the remote of a space that has to keep one.
 func (m *Manager) CheckRemoval(ctx context.Context, id string) error {
 	if m.single != nil {
 		return nil
@@ -616,10 +792,45 @@ func (m *Manager) CheckRemoval(ctx context.Context, id string) error {
 	return m.checkRemovalPolicy(ctx, id)
 }
 
-// checkRemovalPolicy is CheckRemoval's look at the rules: whether the space may
-// be without a remote (what a move to the server asks, which leaves a target on
-// purpose).
+// checkRemovalPolicy is CheckRemoval's look at the rules, which a move to the
+// server asks too: the way out of a repository of one's own may be closed
+// (checkOneWay), and an organization whose modes leave "server" out lets no space
+// go back to the server's disk.
 func (m *Manager) checkRemovalPolicy(ctx context.Context, id string) error {
+	if m.single != nil {
+		return nil
+	}
+	if err := m.checkOneWay(ctx, id, ""); err != nil {
+		return err
+	}
+	return m.checkServerMode(ctx, id)
+}
+
+// checkServerMode is the second of checkRemovalPolicy's rules.
+func (m *Manager) checkServerMode(ctx context.Context, id string) error {
+	f, err := m.policyFacts(ctx, id)
+	if err != nil {
+		return err
+	}
+	if f.Exempt || f.OwnerExempt || f.Personal { // a personal space is not asked about an organization's modes
+		return nil
+	}
+	r, err := m.st.set.StorageModeRule(ctx, f.TenantID)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(r.Allowed, ModeServer) {
+		return &RequiredError{Reason: ReasonOneWay, Require: "any", Msg: "This organization requires a space to follow a remote repository; it cannot be removed."}
+	}
+	return nil
+}
+
+// checkOneWay refuses to let a space leave a repository of its own, the person's
+// or the organization's, for a place of the site's (the server's disk or its
+// organization) while the site's level asks for one, or the own level of the
+// organization the space is in or goes to ("" for none). When the space was made
+// or connected does not matter; an exempt one is free.
+func (m *Manager) checkOneWay(ctx context.Context, id, to string) error {
 	if m.single != nil {
 		return nil
 	}
@@ -627,50 +838,52 @@ func (m *Manager) checkRemovalPolicy(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if f.Exempt || f.OwnerExempt {
+	if f.Exempt || f.OwnerExempt || !store.OwnMode(f.Mode) {
 		return nil
-	}
-	if !f.Personal { // the personal space is made local whatever the modes say
-		m.initStorage(ctx)
-		r, err := m.st.set.StorageModeRule(ctx, f.TenantID)
-		if err != nil {
-			return err
-		}
-		if !slices.Contains(r.Allowed, ModeServer) {
-			return &RequiredError{Require: "any", Msg: "This organization requires a space to follow a remote repository; it cannot be removed."}
-		}
 	}
 	p := m.remotePolicy()
-	if !p.Active() {
+	if p.Active() {
+		return &RequiredError{Reason: ReasonOneWay, Require: p.Require,
+			Msg: "This server requires spaces to be in a repository of their own, so this one cannot leave its repository; it can go to another one."}
+	}
+	if f.Personal {
 		return nil
 	}
-	if _, ok := p.Deadline(f.Created, f.RemoteLost); !ok {
-		return nil // not covered by a requirement of new spaces only
+	for _, t := range []string{f.TenantID, to} {
+		if t == "" {
+			continue
+		}
+		if org, err := m.orgAsks(ctx, t); err != nil {
+			return err
+		} else if org {
+			return &RequiredError{Reason: ReasonOneWay, Require: "any",
+				Msg: "This organization requires spaces to be in a repository of their own, so this one cannot leave its repository; it can go to another one."}
+		}
 	}
-	return &RequiredError{Require: p.Require, Msg: "This server requires the space to follow a remote repository; it cannot be removed."}
+	return nil
 }
 
-// CheckCredential refuses a credential the requirement does not accept: its
-// type and the provider it goes through.
+// CheckCredential refuses a credential the requirement does not accept (its type
+// and the provider it goes through) for a space that is asked, and for one that
+// would leave a repository that counts. A space nobody asks, in a repository that
+// never counted, may renew what it has.
 func (m *Manager) CheckCredential(ctx context.Context, id, cred, provider string) error {
 	if m.single != nil {
 		return nil
 	}
 	p := m.remotePolicy()
-	if !p.Active() || acceptable(p.Require, cred, provider) {
+	if !p.Active() || store.Accepts(p.Require, cred, provider) {
 		return nil
 	}
 	f, err := m.policyFacts(ctx, id)
 	if err != nil {
 		return err
 	}
-	if f.Exempt || f.OwnerExempt {
+	if f.Exempt || f.OwnerExempt || !p.Asks(f) && !p.Meets(f.Mode, f.CredType, f.Provider) {
 		return nil
 	}
-	if _, ok := p.Deadline(f.Created, f.RemoteLost); !ok {
-		return nil // not covered by a requirement of new spaces only
-	}
-	return &RequiredError{Require: p.Require, Msg: "This server requires a remote repository " + m.describeRequire(p.Require) + "; use a connection to " + m.providerName(p.Require) + "."}
+	return &RequiredError{Reason: ReasonNotAccepted, Require: p.Require,
+		Msg: "This server requires a remote repository " + m.describeRequire(p.Require) + "; use a connection to " + m.providerName(p.Require) + "."}
 }
 
 // --- a limit on local spaces -------------------------------------------------------
@@ -816,13 +1029,5 @@ func (m *Manager) LastUsed(db time.Time, id string) time.Time { return m.lastUse
 
 // NoticeOfRow is Notice for a row the administration's list has read.
 func (m *Manager) NoticeOfRow(r store.AdminSpace) *RemoteNotice {
-	p := m.remotePolicy()
-	if !p.Active() || r.Storage.Exempt || r.OwnerExempt || acceptable(p.Require, r.CredType, r.Provider) {
-		return nil
-	}
-	dl, ok := p.Deadline(r.Created, r.RemoteLostAt)
-	if !ok {
-		return nil
-	}
-	return &RemoteNotice{Required: p.Require, Deadline: dl, Overdue: p.Now.After(dl)}
+	return noticeOf(m.remotePolicy(), r.PolicyFacts())
 }

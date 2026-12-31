@@ -702,6 +702,22 @@ func (a *acc) setSetting(t *testing.T, key string, v any) {
 	}
 }
 
+// level puts the site's level of storage.remotes.scope in force as it is stored,
+// without the check that a platform is set up: most tests follow plain addresses.
+func (a *acc) level(t *testing.T, level string) spaces.Affected {
+	t.Helper()
+	if err := store.PutLayeredFields(t.Context(), a.st.Q(), store.LayeredRow{Layer: string(settings.Site), Key: settings.StorageRemotesScope,
+		Value: `"` + level + `"`, Updated: a.clock.Now()}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	settings.Of(a.st).Invalidate()
+	aff, err := a.mgr.StoragePolicyChanged(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return aff
+}
+
 // jsonText is v as JSON text, for comparing what a response holds.
 func jsonText(v any) string {
 	raw, _ := json.Marshal(v)

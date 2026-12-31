@@ -106,6 +106,25 @@ func LeaveSiteReposBehind(ctx context.Context, q Q, spaceID string, at time.Time
 	return int(n), nil
 }
 
+// KeepSiteRepo marks the "used" content repository of the space at the site's
+// targets as released: the space moved away and the repository may hold what the
+// space has not, so the server never deletes it.
+func KeepSiteRepo(ctx context.Context, q Q, spaceID string) error {
+	_, err := q.Exec(ctx, `UPDATE storage_target_repos SET state = ?
+		WHERE space_id = ? AND role = ? AND state = ? AND target_id IN (SELECT id FROM storage_targets WHERE owner = 'site')`,
+		TargetRepoReleased, spaceID, RoleContent, TargetRepoUsed)
+	return err
+}
+
+// SiteRepoKept reports whether KeepSiteRepo kept a repository of the space.
+func SiteRepoKept(ctx context.Context, q Q, spaceID string) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM storage_target_repos
+		WHERE space_id = ? AND role = ? AND state = ? AND target_id IN (SELECT id FROM storage_targets WHERE owner = 'site')`,
+		spaceID, RoleContent, TargetRepoReleased).Scan(&n)
+	return n > 0, err
+}
+
 // WaitRepo records that a repository the server should delete could not be (it
 // was in the state r says, or is waiting already): why it should be, in which tenant
 // (for the audit), the reason it was not and when to look again. since is kept

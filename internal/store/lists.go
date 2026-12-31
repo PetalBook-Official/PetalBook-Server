@@ -14,6 +14,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -247,83 +248,54 @@ type SpaceFilter struct {
 	Limit int
 }
 
-// lacksViaSQL is the SQL that a space s lacks a remote of the kind the policy
-// requires, from the columns of the space: it follows none, or another provider,
-// or a remote that lost its access (its installation is no longer the owner's,
-// or the person it syncs with no longer holds tokens), which counts as none.
-// The deadline lists, the counts of each person and the counts of the summary
-// all use it.
-func lacksViaSQL(p RemotePolicy) (string, []any) {
-	lost := `(s.remote_via NOT IN ('', 'git') AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = s.id AND r.role = 'content' AND r.url <> '' AND NOT ` + usableRemote + `))`
-	if p.Require != "any" {
-		return `(s.remote_via <> ? OR ` + lost + `)`, []any{p.Require}
-	}
-	return `(s.remote_via = '' OR ` + lost + `)`, nil
-}
-
-// deadlineCond is the SQL that keeps the spaces in their grace period or past
-// their deadline under a policy: a range of created, and the rest are columns
-// (the space lacks what is required, is not exempt, and has no exempt owner).
-// sc is the scope the list is in; the ranges of the grace list are searched
-// within it.
+// deadlineCond is the SQL that keeps the spaces in their days or past their last
+// one under a policy. askedSQL and lastDaySQL decide; the set of ids beside them
+// only names every space that can be one, as ranges of an index (created;
+// spaces_lost and spaces_lost_t, which hold the spaces that lost a remote, and
+// which the literal "<> 0" lets the planner use). An OR of the ranges in the one
+// WHERE makes SQLite walk the whole created index, so they are put to the
+// database as a union, inside the scope sc of the list.
 func deadlineCond(p RemotePolicy, which string, sc Scope) (string, []any) {
-	if !p.Active() {
-		return "1 = 0", nil
+	since, from, cut := ms(p.Since), ms(p.From), ms(p.Now)-p.Grace.Milliseconds()
+	overdue := which == "overdue"
+	if !p.Active() || overdue && since >= cut {
+		return "1 = 0", nil // nobody's days ended before they began
 	}
-	lacks, args := lacksViaSQL(p)
-	exempt := `s.exempt = 0 AND NOT EXISTS (SELECT 1 FROM space_members om JOIN users ou ON ou.id = om.user_id WHERE om.space_id = s.id AND om.role = 'owner' AND ou.remote_exempt <> 0)`
-	since, now, grace := ms(p.Since), ms(p.Now), p.Grace.Milliseconds()
-	// A space made since the requirement began is due at created + grace; an
-	// older one (when the requirement is for every space) at since + grace; and
-	// one that lost its GitHub remote at the later of that and the loss + grace
-	// (remote_lost_at; the partial indexes spaces_lost and spaces_lost_t hold
-	// only those, and the literal "<> 0" is what lets the planner use them).
-	if which == "overdue" {
-		// Past the deadline: past the one from the start, and past the loss's.
-		parts := []string{`(s.created >= ? AND s.created < ?)`}
-		pargs := []any{since, now - grace}
-		if p.All && since+grace < now {
-			parts, pargs = append(parts, `s.created < ?`), append(pargs, since)
-		}
-		return lacks + ` AND ` + exempt + ` AND (` + strings.Join(parts, " OR ") + `) AND s.remote_lost_at < ?`, append(append(args, pargs...), now-grace)
-	}
-	// Each term is a range of one index (created; spaces_lost, which holds only
-	// the spaces that lost a remote), inside the scope. An OR of them in the one
-	// WHERE makes SQLite walk the whole created index, so the terms are put to
-	// the database as one set of ids, the union of the ranges, and the spaces
-	// are looked up in it by their key. t is the alias of the table in a term.
 	type term struct {
 		sql  string
 		args []any
 	}
-	from := now - grace
-	if since > from {
-		from = since
+	lost := func(least int64) term { return term{`d.remote_lost_at <> 0 AND d.remote_lost_at >= ?`, []any{least}} }
+	var terms []term
+	switch {
+	case overdue && p.All:
+		terms = []term{{`d.created < ?`, []any{cut}}}
+	case overdue:
+		terms = []term{{`d.created >= ? AND d.created < ?`, []any{from, cut}}, lost(from)}
+	case since >= cut && p.All:
+		// Everybody's days are still running.
+		terms = []term{{`d.created >= ?`, []any{int64(math.MinInt64)}}}
+	case since >= cut:
+		terms = []term{{`d.created >= ?`, []any{from}}, lost(from)}
+	case p.All:
+		terms = []term{{`d.created >= ?`, []any{cut}}, lost(cut)}
+	default:
+		terms = []term{{`d.created >= ?`, []any{max(from, cut)}}, lost(cut)}
 	}
-	terms := []func(t string) term{
-		func(t string) term { return term{t + `.created >= ?`, []any{from}} },
-	}
-	if p.All && since+grace >= now {
-		terms = append(terms, func(t string) term { return term{t + `.created < ?`, []any{since}} })
-	}
-	// Still in grace through the loss: covered by the requirement, and lost
-	// since now - grace.
-	terms = append(terms, func(t string) term {
-		cover, cargs := t+`.created >= ?`, []any{since}
-		if p.All {
-			cover, cargs = `1 = 1`, nil
-		}
-		return term{`(` + t + `.remote_lost_at <> 0 AND ` + t + `.remote_lost_at >= ? AND ` + cover + `)`, append([]any{now - grace}, cargs...)}
-	})
 	var sub []string
 	var sargs []any
-	for _, mk := range terms {
-		tm := mk("d")
+	for _, tm := range terms {
 		scope, scargs := sc.spaceCond("d.tenant_id", "d.personal_of IS NULL")
 		sub = append(sub, `SELECT d.id FROM spaces d WHERE `+scope+` AND `+tm.sql)
 		sargs = append(append(sargs, scargs...), tm.args...)
 	}
-	return lacks + ` AND ` + exempt + ` AND s.id IN (` + strings.Join(sub, " UNION ALL ") + `)`, append(args, sargs...)
+	asked, aargs := askedSQL(p)
+	last, largs := lastDaySQL(p)
+	op := ` >= `
+	if overdue {
+		op = ` < `
+	}
+	return asked + ` AND ` + last + op + `CAST(? AS BIGINT) AND s.id IN (` + strings.Join(sub, " UNION ALL ") + `)`, concat(aargs, largs, ms(p.Now), sargs)
 }
 
 // ListAllSpaces returns one page of the spaces in the scope: the first owner and
@@ -798,17 +770,14 @@ func (s *Store) SettleDeadlines(ctx context.Context, p RemotePolicy) (changed in
 	type pair struct{ grace, overdue int64 }
 	want := map[string]pair{}
 	if p.Active() {
-		lacks, largs := lacksViaSQL(p)
-		exempt := `s.exempt = 0 AND NOT EXISTS (SELECT 1 FROM space_members om JOIN users ou ON ou.id = om.user_id WHERE om.space_id = s.id AND om.role = 'owner' AND ou.remote_exempt <> 0)`
-		dl, dargs := deadlineSQL(p)
+		asked, aargs := askedSQL(p)
+		last, largs := lastDaySQL(p)
 		// The two counts of each person and, with usage_user '', of each tenant.
-		query := `SELECT s.usage_user, s.tenant_id,
-			COALESCE(SUM(CASE WHEN ` + dl + ` >= CAST(? AS BIGINT) THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN ` + dl + ` < CAST(? AS BIGINT) THEN 1 ELSE 0 END), 0)
-			FROM spaces s WHERE ` + lacks + ` AND ` + exempt + ` AND ` + dl + ` IS NOT NULL GROUP BY s.usage_user, s.tenant_id`
-		// The placeholders, in order: the deadline and now for each of the two
-		// sums, what is lacked, and the deadline once more.
-		args := concat(dargs, ms(p.Now), dargs, ms(p.Now), largs, dargs)
+		query := `SELECT x.usage_user, x.tenant_id,
+			COALESCE(SUM(CASE WHEN x.last >= CAST(? AS BIGINT) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN x.last < CAST(? AS BIGINT) THEN 1 ELSE 0 END), 0)
+			FROM (SELECT s.usage_user, s.tenant_id, ` + last + ` AS last FROM spaces s WHERE ` + asked + `) x WHERE x.last IS NOT NULL GROUP BY x.usage_user, x.tenant_id`
+		args := concat(ms(p.Now), ms(p.Now), largs, aargs)
 		rows, err := s.Q().Query(ctx, query, args...)
 		if err != nil {
 			return 0, err

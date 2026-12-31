@@ -53,6 +53,9 @@ type StorageNeed struct {
 	From    string
 	To      string
 	Blocked bool
+	// OneWay is the refusal of a place that is no repository of its own, for a
+	// space that has one and is asked for one; nil when the space may go there.
+	OneWay *RequiredError
 }
 
 // TenantAttachments is what a move to another organisation finds of a space's attachments.
@@ -257,49 +260,113 @@ func (m *Manager) weighAttachments(ctx context.Context, a TenantAttachments, id 
 	return a, nil
 }
 
-// AttachmentsBlocker is a space whose attachments keep it from a merge.
-type AttachmentsBlocker struct {
+// MergeBlocker is a space that keeps an organization from a merge: its attachments
+// are where the other does not allow them, or it would leave a repository of its own
+// (OneWay).
+type MergeBlocker struct {
 	SpaceID, Name string
 	TenantAttachments
+	OneWay *RequiredError
 }
 
-// MergeAttachments finds the spaces of src whose attachments are where dst does not allow
-// them: how many they are, and the first of them, at most most.
-func (m *Manager) MergeAttachments(ctx context.Context, src, dst string, most int) (first []AttachmentsBlocker, sum *AttachmentsNotAllowedError, err error) {
+// Refusal is why the space cannot come along.
+func (b MergeBlocker) Refusal() error {
+	if b.OneWay != nil {
+		return b.OneWay
+	}
+	return b.TenantAttachments.Refusal()
+}
+
+// MergeBlockers are the spaces that keep a merge from being made: how many, and the
+// first of them, at most as many as were asked for.
+type MergeBlockers struct {
+	First       []MergeBlocker
+	Count       int
+	oneWay      *RequiredError
+	attachments *AttachmentsNotAllowedError
+}
+
+// Refusal is what a merge is refused with, nil when nothing blocks it.
+func (b *MergeBlockers) Refusal() error {
+	switch {
+	case b.oneWay != nil:
+		return b.oneWay
+	case b.attachments != nil:
+		return b.attachments
+	}
+	return nil
+}
+
+// oneWayTo refuses a space that would leave a repository of its own by going to the
+// organization to, where need says what becomes of its place.
+func (m *Manager) oneWayTo(ctx context.Context, id, to string, need StorageNeed) (*RequiredError, error) {
+	if !need.Needed || need.To != ModeServer && need.To != ModeSite {
+		return nil, nil
+	}
+	var one *RequiredError
+	if err := m.checkOneWay(ctx, id, to); err != nil && !errors.As(err, &one) {
+		return nil, err
+	}
+	return one, nil
+}
+
+// FindMergeBlockers looks at every space of src for a merge into dst.
+func (m *Manager) FindMergeBlockers(ctx context.Context, src, dst string, most int) (*MergeBlockers, error) {
+	out := &MergeBlockers{}
 	pol, err := m.assetsPolicyOf(ctx, dst)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	q := m.opt.Store.Q()
 	for after := ""; ; {
 		ids, err := store.TenantSpaceIDs(ctx, q, src, after, mergeLook)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if err := m.readPlaces(ctx, ids); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		for _, id := range ids {
 			after = id
 			mode, _, err := store.GetSpaceMode(ctx, q, id)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			need, err := m.storageNeed(ctx, mode, dst)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			a, err := m.attachmentsIn(ctx, id, dst, need, pol, func(user string) (bool, error) {
 				return store.ManagesAfterMove(ctx, q, id, dst, user, "", true)
 			})
 			if err != nil {
-				return nil, nil, err
+				return nil, err
+			}
+			one, err := m.oneWayTo(ctx, id, dst, need)
+			if err != nil {
+				return nil, err
+			}
+			if !a.Blocked && one == nil {
+				continue
+			}
+			out.Count++
+			if len(out.First) < most {
+				row, err := store.GetAdminSpace(ctx, q, store.AllTenants(), id) // of the organisation being merged, by id
+				if err != nil {
+					return nil, err
+				}
+				out.First = append(out.First, MergeBlocker{id, row.Name, a, one})
+			}
+			if one != nil && out.oneWay == nil {
+				out.oneWay = one
 			}
 			if !a.Blocked {
 				continue
 			}
+			sum := out.attachments
 			if sum == nil {
 				sum = &AttachmentsNotAllowedError{TenantAttachments: TenantAttachments{Place: a.Place, Blocked: true, Unreachable: a.Unreachable}}
+				out.attachments = sum
 			}
 			sum.Spaces++
 			sum.Bytes += a.Bytes
@@ -308,16 +375,9 @@ func (m *Manager) MergeAttachments(ctx context.Context, src, dst string, most in
 			} else {
 				sum.Files += a.Files
 			}
-			if len(first) < most {
-				row, err := store.GetAdminSpace(ctx, q, store.AllTenants(), id) // of the organisation being merged, by id
-				if err != nil {
-					return nil, nil, err
-				}
-				first = append(first, AttachmentsBlocker{id, row.Name, a})
-			}
 		}
 		if len(ids) < mergeLook {
-			return first, sum, nil
+			return out, nil
 		}
 	}
 }
@@ -423,6 +483,9 @@ func (m *Manager) PlanTenantMove(ctx context.Context, id, to, owner string) (*Te
 		return nil, err
 	}
 	if pl.Storage, err = m.storageNeed(ctx, mode, to); err != nil {
+		return nil, err
+	}
+	if pl.Storage.OneWay, err = m.oneWayTo(ctx, id, to, pl.Storage); err != nil {
 		return nil, err
 	}
 	pol, err := m.assetsPolicyOf(ctx, to)

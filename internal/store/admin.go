@@ -57,6 +57,12 @@ type AdminSpace struct {
 	StorageMode, StorageTarget string
 }
 
+// PolicyFacts is what the requirement of a repository looks at in the row.
+func (r AdminSpace) PolicyFacts() PolicyFacts {
+	return PolicyFacts{Created: r.Created, RemoteLost: r.RemoteLostAt, TenantID: r.TenantID, Personal: r.Personal, Mode: r.StorageMode,
+		Exempt: r.Storage.Exempt, OwnerExempt: r.OwnerExempt, CredType: r.CredType, Provider: r.Provider}
+}
+
 // Counted reports whether the space counts toward quotas (see LocationCounts).
 func (s AdminSpace) Counted() bool { return LocationCounts(s.Location) }
 
