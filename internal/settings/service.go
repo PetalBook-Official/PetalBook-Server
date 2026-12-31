@@ -95,7 +95,7 @@ type Service struct {
 	ruleGen atomic.Uint64
 	anyOn   sync.Map      // key -> *atomic.Pointer[anyOn], see MayBeOn
 	serials atomic.Uint64 // numbers the snapshots (see Site, Version)
-	// The spaces' own values of ai.access, read again when spaceGen moves.
+	// The spaces' own values of thirdParty.access, read again when spaceGen moves.
 	spaceGen  atomic.Uint64
 	spaceMu   sync.Mutex
 	spaceSnap atomic.Pointer[spaceRows]

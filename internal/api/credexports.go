@@ -12,7 +12,7 @@ import (
 	"petalbook.app/server/internal/spaces"
 )
 
-// An API token and an authorization of an AI app reach a space only where their
+// An API token and an authorization of a third-party app reach a space only where their
 // person may export it (exports.members): no copy of it leaves by them. The
 // question is asked here alone, of every such credential as it is presented, and
 // what follows sees a grant that does not name the space. The credential as it

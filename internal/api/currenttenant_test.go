@@ -299,9 +299,9 @@ func TestMCPFollowsTheTenantOfTheToken(t *testing.T) {
 		}
 		cB.tool("folders_list", map[string]any{"space": inB}).refused(t, "not_found")
 		// A tenant with MCP off: its tokens are refused with feature_off.
-		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/ai.access", map[string]any{"value": "off"}).want(t, 200, "")
+		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/thirdParty.access", map[string]any{"value": "off"}).want(t, 200, "")
 		off := a.bearer(secA, "").tool("spaces_list", nil)
-		if off.r.code != 403 || off.r.body["error"] != "feature_off" || off.r.body["feature"] != "ai.access" {
+		if off.r.code != 403 || off.r.body["error"] != "feature_off" || off.r.body["feature"] != "thirdParty.access" {
 			t.Fatalf("%d %s", off.r.code, off.r.raw)
 		}
 	})

@@ -540,7 +540,7 @@ func (s *server) audit(c *call, ev auth.AuditEvent) {
 // --- administration -----------------------------------------------------------
 
 func (s *server) adminListTokens(c *call) {
-	reach, ok := s.aiReach(c, authz.TenantTokensRead)
+	reach, ok := s.thirdPartyReach(c, authz.TenantTokensRead)
 	if !ok {
 		return
 	}
@@ -589,7 +589,7 @@ func (s *server) adminListTokens(c *call) {
 }
 
 func (s *server) adminRevokeToken(c *call) {
-	reach, ok := s.aiReach(c, authz.TenantTokensRevoke)
+	reach, ok := s.thirdPartyReach(c, authz.TenantTokensRevoke)
 	if !ok {
 		return
 	}

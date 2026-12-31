@@ -7,9 +7,9 @@ import (
 	"petalbook.app/server/internal/settings"
 )
 
-// judgeGrant asks the settings what a token or an authorization of an AI app
+// judgeGrant asks the settings what a token or an authorization of a third-party app
 // may do as it is presented (tokens.Service.Judge), and leaves p with no more
-// than that. On /mcp (mcp) each space's own ai.access counts too: a space that
+// than that. On /mcp (mcp) each space's own thirdParty.access counts too: a space that
 // has it off is not named by the grant, one that has it read is only read. It
 // is asked again once a body that was long on its way is here. An error is a
 // refusal of the request. The credential as it is stored is not changed.

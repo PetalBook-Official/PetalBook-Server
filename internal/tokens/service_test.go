@@ -405,7 +405,7 @@ func TestOnlyFailedTokensCount(t *testing.T) {
 	})
 }
 
-// Machine access is two settings, tokens.access and ai.access: switched off
+// Machine access is two settings, tokens.access and thirdParty.access: switched off
 // for everyone by the site's, for one tenant by a rule for it, and only that
 // tenant's people are refused.
 func TestSwitchedOff(t *testing.T) {
@@ -431,7 +431,7 @@ func TestSwitchedOff(t *testing.T) {
 			t.Fatal(err)
 		}
 		// MCP alone is the other switch.
-		if _, err := set.SetSite(ctx, settings.AIAccess, off); err != nil {
+		if _, err := set.SetSite(ctx, settings.ThirdPartyAccess, off); err != nil {
 			t.Fatal(err)
 		}
 		if tok, _ := f.svc.TokensOn(ctx, ""); !tok {

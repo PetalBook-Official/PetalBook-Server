@@ -14,8 +14,8 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// What AI apps and API tokens may do, and which apps may be connected
-// (docs/api.md, "AI apps and tokens: who limits them, who disconnects them").
+// What third-party apps and API tokens may do, and which apps may be connected
+// (docs/api.md, "Third-party apps and tokens: who limits them, who disconnects them").
 // Everything here is read from the cache: a request is judged without a query.
 
 // The values of an access setting, loosest first in its Choices.
@@ -60,7 +60,7 @@ func StricterAccess(a, b string) string {
 	return MachineOff
 }
 
-// Access is ai.access or tokens.access for a tenant ("" the site's own). It is
+// Access is thirdParty.access or tokens.access for a tenant ("" the site's own). It is
 // off when it cannot be read.
 func (s *Service) Access(ctx context.Context, tenant, key string) (string, error) {
 	e, err := s.Get(ctx, tenant, key)
@@ -71,7 +71,7 @@ func (s *Service) Access(ctx context.Context, tenant, key string) (string, error
 	return StricterAccess(v, MachineWrite), nil
 }
 
-// MaxDays is ai.maxDays or tokens.maxDays for a tenant; 0 is no limit. A caller
+// MaxDays is thirdParty.maxDays or tokens.maxDays for a tenant; 0 is no limit. A caller
 // refuses on an error.
 func (s *Service) MaxDays(ctx context.Context, tenant, key string) (int64, error) {
 	e, err := s.Get(ctx, tenant, key)
@@ -84,7 +84,7 @@ func (s *Service) MaxDays(ctx context.Context, tenant, key string) (int64, error
 
 // --- apps ------------------------------------------------------------------
 
-// The modes of ai.apps, and the entry for every app that answers to a program
+// The modes of thirdParty.apps, and the entry for every app that answers to a program
 // on its person's own device.
 const (
 	AppsAny    = "any"
@@ -92,18 +92,18 @@ const (
 	AppLocal   = "@local"
 )
 
-// MaxAppEntries is the most entries of each list of ai.apps.
+// MaxAppEntries is the most entries of each list of thirdParty.apps.
 const MaxAppEntries = 200
 
-// AIAppsDoc is one layer's ai.apps.
-type AIAppsDoc struct {
+// ThirdPartyAppsDoc is one layer's thirdParty.apps.
+type ThirdPartyAppsDoc struct {
 	Mode  string   `json:"mode"`
 	Allow []string `json:"allow"`
 	Block []string `json:"block"`
 }
 
 // doc is the document as decoded JSON has it.
-func (a AIAppsDoc) doc() map[string]any {
+func (a ThirdPartyAppsDoc) doc() map[string]any {
 	list := func(l []string) []any {
 		out := make([]any, len(l))
 		for i, s := range l {
@@ -114,21 +114,21 @@ func (a AIAppsDoc) doc() map[string]any {
 	return map[string]any{"mode": a.Mode, "allow": list(a.Allow), "block": list(a.Block)}
 }
 
-// parseAIApps reads and normalizes a document.
-func parseAIApps(v any) (AIAppsDoc, error) {
-	var out AIAppsDoc
+// parseThirdPartyApps reads and normalizes a document.
+func parseThirdPartyApps(v any) (ThirdPartyAppsDoc, error) {
+	var out ThirdPartyAppsDoc
 	m, ok := v.(map[string]any)
 	if !ok {
-		return out, bad(`%s is {"mode":"any" or "listed","allow":[…],"block":[…]}`, AIApps)
+		return out, bad(`%s is {"mode":"any" or "listed","allow":[…],"block":[…]}`, ThirdPartyApps)
 	}
 	for k := range m {
 		if k != "mode" && k != "allow" && k != "block" {
-			return out, bad("%s has no field %s", AIApps, k)
+			return out, bad("%s has no field %s", ThirdPartyApps, k)
 		}
 	}
 	out.Mode, _ = m["mode"].(string)
 	if out.Mode != AppsAny && out.Mode != AppsListed {
-		return out, bad("%s: mode is any or listed", AIApps)
+		return out, bad("%s: mode is any or listed", ThirdPartyApps)
 	}
 	for _, f := range []struct {
 		name string
@@ -140,10 +140,10 @@ func parseAIApps(v any) (AIAppsDoc, error) {
 		}
 		l, ok := toStrings(m[f.name])
 		if !ok {
-			return out, bad("%s: %s is a list of text", AIApps, f.name)
+			return out, bad("%s: %s is a list of text", ThirdPartyApps, f.name)
 		}
 		if len(l) > MaxAppEntries {
-			return out, bad("%s: %s has at most %d entries", AIApps, f.name, MaxAppEntries)
+			return out, bad("%s: %s has at most %d entries", ThirdPartyApps, f.name, MaxAppEntries)
 		}
 		for _, entry := range l {
 			n, err := NormalizeApp(entry)
@@ -158,8 +158,8 @@ func parseAIApps(v any) (AIAppsDoc, error) {
 	return out, nil
 }
 
-func checkAIApps(v any) (any, error) {
-	a, err := parseAIApps(v)
+func checkThirdPartyApps(v any) (any, error) {
+	a, err := parseThirdPartyApps(v)
 	if err != nil {
 		return nil, err
 	}
@@ -312,11 +312,34 @@ func hostName(h string) bool {
 	return true
 }
 
-// AppRules are the two layers of ai.apps as a tenant meets them: the site's
+// addsNoRefusedApp refuses an organization's list (next) that newly names as
+// allowed an app the site (its value, or its rule's for the organization) does
+// not allow. An app the list has already (own) stays, without effect.
+func addsNoRefusedApp(site, own, next any) error {
+	above, err := parseThirdPartyApps(site)
+	if err != nil {
+		return err
+	}
+	n, err := parseThirdPartyApps(next)
+	if err != nil {
+		return err
+	}
+	// A stored list that cannot be read has no app in it.
+	had, _ := parseThirdPartyApps(own)
+	rules := AppRules{Site: above}
+	for _, app := range n.Allow {
+		if ok, _ := rules.Allows(app); !ok && !slices.Contains(had.Allow, app) {
+			return &Error{Code: CodeAppNotAllowed, Entry: app, Msg: "This app is not allowed."}
+		}
+	}
+	return nil
+}
+
+// AppRules are the two layers of thirdParty.apps as a tenant meets them: the site's
 // (or its rule's for the tenant) and the organization's own (nil: none).
 type AppRules struct {
-	Site AIAppsDoc
-	Org  *AIAppsDoc
+	Site ThirdPartyAppsDoc
+	Org  *ThirdPartyAppsDoc
 }
 
 // Allows says whether an app may be used, and which layer blocks it by name
@@ -341,12 +364,12 @@ func (r AppRules) Allows(app string) (ok bool, blockedBy Layer) {
 // either is, the apps every listed one of them lists, and what either blocks.
 // Documents that cannot be read leave the second as it is.
 func appsTogether(site, org any) any {
-	a, errA := parseAIApps(site)
-	b, errB := parseAIApps(org)
+	a, errA := parseThirdPartyApps(site)
+	b, errB := parseThirdPartyApps(org)
 	if errA != nil || errB != nil {
 		return org
 	}
-	out := AIAppsDoc{Mode: AppsAny, Allow: union(a.Allow, b.Allow), Block: union(a.Block, b.Block)}
+	out := ThirdPartyAppsDoc{Mode: AppsAny, Allow: union(a.Allow, b.Allow), Block: union(a.Block, b.Block)}
 	switch {
 	case a.Mode == AppsListed && b.Mode == AppsListed:
 		out.Allow = slices.DeleteFunc(slices.Clone(a.Allow), func(x string) bool { return !slices.Contains(b.Allow, x) })
@@ -382,9 +405,9 @@ func (r AppRules) Listed() bool {
 	return r.Site.Mode == AppsListed || r.Org != nil && r.Org.Mode == AppsListed
 }
 
-// Apps is ai.apps for a tenant. A caller refuses on an error.
+// Apps is thirdParty.apps for a tenant. A caller refuses on an error.
 func (s *Service) Apps(ctx context.Context, tenant string) (AppRules, error) {
-	e, err := s.Get(ctx, tenant, AIApps)
+	e, err := s.Get(ctx, tenant, ThirdPartyApps)
 	if err != nil {
 		return AppRules{}, err
 	}
@@ -393,11 +416,11 @@ func (s *Service) Apps(ctx context.Context, tenant string) (AppRules, error) {
 	if e.Tenant != nil {
 		site = e.Floor
 	}
-	if out.Site, err = parseAIApps(site); err != nil {
+	if out.Site, err = parseThirdPartyApps(site); err != nil {
 		return AppRules{}, err
 	}
 	if e.Tenant != nil && e.Tenant.InEffect && e.Tenant.Value != nil {
-		org, err := parseAIApps(e.Tenant.Value)
+		org, err := parseThirdPartyApps(e.Tenant.Value)
 		if err != nil {
 			return AppRules{}, err
 		}
@@ -452,14 +475,14 @@ func (s *Service) checkBase(ctx context.Context, q store.Q, d *Def, tenant strin
 
 // --- spaces -----------------------------------------------------------------
 
-// spaceRows are the spaces that have a value of ai.access of their own.
+// spaceRows are the spaces that have a value of thirdParty.access of their own.
 type spaceRows struct {
 	gen uint64
 	m   map[string]string
 }
 
-// SpaceAI is ai.access of a space.
-type SpaceAI struct {
+// SpaceThirdParty is thirdParty.access of a space.
+type SpaceThirdParty struct {
 	// Set is the space's own value, "" for none.
 	Set string
 	// Max is its organization's value, which the space never has more than,
@@ -470,7 +493,7 @@ type SpaceAI struct {
 	Locked bool
 }
 
-// HoldSpace closes a space to AI apps until release is called: for one whose
+// HoldSpace closes a space to third-party apps until release is called: for one whose
 // value is being stored or taken away with the space itself. release reads the
 // spaces' values anew before it opens the space again.
 func (s *Service) HoldSpace(space string) (release func()) {
@@ -514,7 +537,7 @@ func (s *Service) spaceValues(ctx context.Context) (map[string]string, error) {
 	}
 	m := map[string]string{}
 	for _, r := range rows {
-		if r.Key != AIAccess || r.Value == "" {
+		if r.Key != ThirdPartyAccess || r.Value == "" {
 			continue
 		}
 		v, err := decode(r.Value)
@@ -528,14 +551,14 @@ func (s *Service) spaceValues(ctx context.Context) (map[string]string, error) {
 	return m, nil
 }
 
-// SpaceAccess is ai.access of a space of the tenant. A value of the space's
+// SpaceAccess is thirdParty.access of a space of the tenant. A value of the space's
 // own only ever makes it stricter. Effective is off when it cannot be read.
-func (s *Service) SpaceAccess(ctx context.Context, tenant, space string) (SpaceAI, error) {
-	out := SpaceAI{Max: MachineOff, Effective: MachineOff, By: Site}
+func (s *Service) SpaceAccess(ctx context.Context, tenant, space string) (SpaceThirdParty, error) {
+	out := SpaceThirdParty{Max: MachineOff, Effective: MachineOff, By: Site}
 	if s.heldSpace(space) {
 		return out, nil
 	}
-	e, err := s.Get(ctx, tenant, AIAccess)
+	e, err := s.Get(ctx, tenant, ThirdPartyAccess)
 	if err != nil {
 		return out, err
 	}
@@ -558,14 +581,14 @@ func (s *Service) SpaceAccess(ctx context.Context, tenant, space string) (SpaceA
 func (s *Service) SetSpaceAccess(ctx context.Context, tenant, space string, value *string, by string) error {
 	if value != nil {
 		if !slices.Contains(accessChoices(), *value) {
-			return bad("%s is one of off, read, write", AIAccess)
+			return bad("%s is one of off, read, write", ThirdPartyAccess)
 		}
 		cur, err := s.SpaceAccess(ctx, tenant, space)
 		if err != nil {
 			return err
 		}
 		if cur.Locked {
-			return &Error{Code: CodeLocked, Msg: AIAccess + " is locked for spaces."}
+			return &Error{Code: CodeLocked, Msg: ThirdPartyAccess + " is locked for spaces."}
 		}
 		if StricterAccess(*value, cur.Max) != *value {
 			return &Error{Code: CodeRestricted, Msg: "A space cannot allow more than its organization does."}
@@ -577,9 +600,9 @@ func (s *Service) SetSpaceAccess(ctx context.Context, tenant, space string, valu
 			return err
 		}
 		if value == nil {
-			return store.DeleteLayered(ctx, q, string(Space), space, AIAccess, store.SourceManual)
+			return store.DeleteLayered(ctx, q, string(Space), space, ThirdPartyAccess, store.SourceManual)
 		}
-		return store.PutLayered(ctx, q, store.LayeredRow{Layer: string(Space), LayerID: space, Key: AIAccess,
+		return store.PutLayered(ctx, q, store.LayeredRow{Layer: string(Space), LayerID: space, Key: ThirdPartyAccess,
 			Value: strconv.Quote(*value), SetBy: by, Updated: s.now()})
 	})
 	s.spaceGen.Add(1)

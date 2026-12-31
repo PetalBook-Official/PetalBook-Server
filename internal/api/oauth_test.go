@@ -744,11 +744,11 @@ func TestMachineAccessSwitchTurnsOAuthOff(t *testing.T) {
 		b.tool("folders_list", map[string]any{"space": tm.sid}).ok(t)
 		// The authorization server is there while its discovery document is.
 		oauth := func() bool { return admin.do("GET", "/.well-known/oauth-authorization-server", nil).code == 200 }
-		if !oauth() || admin.siteValue("ai.access") != "write" || admin.siteValue("tokens.access") != "write" {
+		if !oauth() || admin.siteValue("thirdParty.access") != "write" || admin.siteValue("tokens.access") != "write" {
 			t.Fatal("OAuth, MCP and tokens are on")
 		}
-		admin.switchFeature("ai.access", false).want(t, 200, "")
-		if oauth() || admin.siteValue("ai.access") != "off" || admin.siteValue("tokens.access") != "write" {
+		admin.switchFeature("thirdParty.access", false).want(t, 200, "")
+		if oauth() || admin.siteValue("thirdParty.access") != "off" || admin.siteValue("tokens.access") != "write" {
 			t.Fatal("MCP off takes the authorization server with it, and tokens stay on")
 		}
 		// Everything of the authorization server is 404, in the OAuth shape.
@@ -773,7 +773,7 @@ func TestMachineAccessSwitchTurnsOAuthOff(t *testing.T) {
 			t.Fatal(l)
 		}
 		// Back on: the grant works as before.
-		admin.switchFeature("ai.access", true).want(t, 200, "")
+		admin.switchFeature("thirdParty.access", true).want(t, 200, "")
 		b.tool("folders_list", map[string]any{"space": tm.sid}).ok(t)
 		refreshWith(t, a, g.cid, g.refresh).want(t, 200, "")
 		tm.owner.do("DELETE", "/api/account/grants/"+l[0].(map[string]any)["id"].(string), nil).want(t, 204, "")
@@ -793,7 +793,7 @@ func TestNoAuthorizationServerWithoutIt(t *testing.T) {
 		admin.do("GET", "/api/account/grants", nil).want(t, 404, "not_found")
 		admin.do("GET", "/api/admin/grants", nil).want(t, 404, "not_found")
 		admin.do("GET", "/api/oauth/consent?req=x", nil).want(t, 404, "not_found")
-		if admin.siteValue("ai.access") != "write" {
+		if admin.siteValue("thirdParty.access") != "write" {
 			t.Fatal("MCP is on")
 		}
 	})
@@ -1166,7 +1166,7 @@ func TestOAuthEndpointsAnswerInTheOAuthShape(t *testing.T) {
 	})
 }
 
-// The authorization server follows the ai.access of the person it acts for
+// The authorization server follows the thirdParty.access of the person it acts for
 // (their tenant's), as /mcp does: at the authorization, the code's exchange and
 // each refresh.
 func TestOAuthFollowsTheTenantsMCP(t *testing.T) {
@@ -1176,7 +1176,7 @@ func TestOAuthFollowsTheTenantsMCP(t *testing.T) {
 		gA := grant(t, a, f.memA, "read", f.spaceA)
 		gB := grant(t, a, f.memB, "read", f.spaceB)
 		// The site's on, tenant B's off: B's people are refused, A's are not.
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/ai.access", map[string]any{"value": "off"}).want(t, 200, "")
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/thirdParty.access", map[string]any{"value": "off"}).want(t, 200, "")
 		_, ch := pkcePair("b")
 		// The person may bind a grant to their personal home, where MCP is on, so the consent page comes; B is
 		// there marked off, and a grant bound to B is refused.
@@ -1197,14 +1197,14 @@ func TestOAuthFollowsTheTenantsMCP(t *testing.T) {
 		gA.refresh = r.body["refresh_token"].(string)
 		// A code approved before the switch is not exchanged after it.
 		v, ch := pkcePair("c")
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/ai.access", map[string]any{"value": nil}).want(t, 200, "")
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/thirdParty.access", map[string]any{"value": nil}).want(t, 200, "")
 		code := approve(t, f.memB, params(gB.cid, ch), "read", f.spaceB)
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/ai.access", map[string]any{"value": "off"}).want(t, 200, "")
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/thirdParty.access", map[string]any{"value": "off"}).want(t, 200, "")
 		exchange(t, a, gB.cid, code, v).want(t, 400, "invalid_grant")
 
 		// The site's off but not forced, tenant B's on: the server answers, for B only.
-		f.root.do("PUT", "/api/admin/settings/ai.access", map[string]any{"value": "off", "lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/ai.access", map[string]any{"value": "write"}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/settings/thirdParty.access", map[string]any{"value": "off", "lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/thirdParty.access", map[string]any{"value": "write"}).want(t, 200, "")
 		a.newClient("").do("GET", "/.well-known/oauth-authorization-server", nil).want(t, 200, "")
 		grant(t, a, f.memB, "read", f.spaceB)
 		refreshWith(t, a, gA.cid, gA.refresh).want(t, 400, "invalid_grant")
@@ -1213,7 +1213,7 @@ func TestOAuthFollowsTheTenantsMCP(t *testing.T) {
 			t.Fatalf("an authorization for a tenant without MCP: %d %s", r.code, r.raw)
 		}
 		// Forced off for everybody: nothing of it is there.
-		f.root.do("PUT", "/api/admin/settings/ai.access", map[string]any{"value": "off", "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/settings/thirdParty.access", map[string]any{"value": "off", "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
 		a.newClient("").do("GET", "/.well-known/oauth-authorization-server", nil).want(t, 404, "not_found")
 	})
 }

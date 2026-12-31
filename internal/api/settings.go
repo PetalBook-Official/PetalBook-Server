@@ -30,7 +30,7 @@ func (s *server) failSetting(c *call, err error) {
 	switch se.Code {
 	case settings.CodeNotFound:
 		status = http.StatusNotFound
-	case settings.CodeConflict, settings.CodeLocked, settings.CodeRestricted, settings.CodeDefaultFollowsSite, "mail_not_configured", "sso_only_with_registration", "needs_tenancy", "needs_mail", "welcome_too_large":
+	case settings.CodeConflict, settings.CodeLocked, settings.CodeRestricted, settings.CodeAppNotAllowed, settings.CodeDefaultFollowsSite, "mail_not_configured", "sso_only_with_registration", "needs_tenancy", "needs_mail", "welcome_too_large":
 		status = http.StatusConflict
 	}
 	if se.Entry == "" && se.Key == "" && se.Current == nil {
@@ -180,9 +180,9 @@ func (s *server) readChange(c *call, tenantLayer bool) (settings.Change, string,
 			return ch, "", false
 		}
 	}
-	// base is the document a value of ai.apps was made from.
+	// base is the document a value of thirdParty.apps was made from.
 	if raw, ok := req["base"]; ok {
-		if c.r.PathValue("key") != settings.AIApps {
+		if c.r.PathValue("key") != settings.ThirdPartyApps {
 			writeError(c.w, http.StatusBadRequest, "invalid", "Unknown field base.")
 			return ch, "", false
 		}
@@ -307,11 +307,11 @@ func (s *server) beforeStorageRule(ctx context.Context, tenant, key string, ch s
 	return s.levelMu.Unlock, nil
 }
 
-// appsBase holds a write of ai.apps to say which document it was made from
+// appsBase holds a write of thirdParty.apps to say which document it was made from
 // (base), so that one administrator's write does not undo another's unseen. A
 // rule for one tenant is the site's own and has none.
 func appsBase(c *call, key string, ch *settings.Change) bool {
-	if key != settings.AIApps {
+	if key != settings.ThirdPartyApps {
 		return true
 	}
 	if ch.HasSiteLock || ch.HasSiteRule && !ch.HasValue {

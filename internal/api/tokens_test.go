@@ -642,7 +642,7 @@ func TestAccessSwitchesAndTheTokenList(t *testing.T) {
 		admin := a.setup("kazuha", pw)
 		tm := newTeam(t, a)
 		// Both on by default; oauth is only read.
-		if admin.siteValue("tokens.access") != "write" || admin.siteValue("ai.access") != "write" {
+		if admin.siteValue("tokens.access") != "write" || admin.siteValue("thirdParty.access") != "write" {
 			t.Fatal("tokens and mcp are on by default")
 		}
 		if admin.do("GET", "/.well-known/oauth-authorization-server", nil).code == 200 {
@@ -653,7 +653,7 @@ func TestAccessSwitchesAndTheTokenList(t *testing.T) {
 		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 200, "")
 		// Off: every token says so, nothing is deleted, the app still works.
 		admin.switchFeature("tokens.access", false).want(t, 200, "")
-		if admin.siteValue("tokens.access") != "off" || admin.siteValue("ai.access") != "write" {
+		if admin.siteValue("tokens.access") != "off" || admin.siteValue("thirdParty.access") != "write" {
 			t.Fatal("only tokens are off")
 		}
 		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 403, "feature_off")
@@ -664,9 +664,9 @@ func TestAccessSwitchesAndTheTokenList(t *testing.T) {
 			t.Fatal(got)
 		}
 		admin.switchFeature("tokens.access", true).want(t, 200, "")
-		admin.switchFeature("ai.access", false).want(t, 200, "")
+		admin.switchFeature("thirdParty.access", false).want(t, 200, "")
 		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 200, "")
-		if admin.siteValue("ai.access") != "off" || admin.siteValue("tokens.access") != "write" {
+		if admin.siteValue("thirdParty.access") != "off" || admin.siteValue("tokens.access") != "write" {
 			t.Fatal("only mcp is off")
 		}
 		// Only administrators.

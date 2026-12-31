@@ -51,8 +51,8 @@ func TestProfileSeedsAnEmptyDatabaseOnceAndOnlyOnce(t *testing.T) {
 			t.Fatal(seeded, err)
 		}
 		m, _, _ := s.Site(ctx)
-		if m[settings.AIAccess].Value != settings.MachineOff || m[settings.TokensAccess].Value != settings.MachineOff {
-			t.Fatalf("not seeded: %v %v", m[settings.AIAccess].Value, m[settings.TokensAccess].Value)
+		if m[settings.ThirdPartyAccess].Value != settings.MachineOff || m[settings.TokensAccess].Value != settings.MachineOff {
+			t.Fatalf("not seeded: %v %v", m[settings.ThirdPartyAccess].Value, m[settings.TokensAccess].Value)
 		}
 		rows, err := store.ListLayered(ctx, st.Q(), store.LayeredSite, "")
 		if err != nil || len(rows) == 0 {
@@ -74,7 +74,7 @@ func TestProfileSeedsAnEmptyDatabaseOnceAndOnlyOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		// An administrator can change a seeded value: it is a default, not a lock.
-		if _, err := s.SetSite(ctx, settings.AIAccess, settings.Change{HasValue: true, Value: settings.MachineWrite}); err != nil {
+		if _, err := s.SetSite(ctx, settings.ThirdPartyAccess, settings.Change{HasValue: true, Value: settings.MachineWrite}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -90,7 +90,7 @@ func TestProfileIsRefusedOnADatabaseThatHasBeenUsed(t *testing.T) {
 		if seeded, err := s.SeedProfile(ctx, settings.ProfileCN); err == nil || seeded || !strings.Contains(err.Error(), "default") {
 			t.Fatal(seeded, err)
 		}
-		if m, _, _ := s.Site(ctx); m[settings.AIAccess].Value != settings.MachineWrite {
+		if m, _, _ := s.Site(ctx); m[settings.ThirdPartyAccess].Value != settings.MachineWrite {
 			t.Fatal("a refused profile changed a value")
 		}
 		if seeded, err := s.SeedProfile(ctx, settings.ProfileDefault); err != nil || seeded {

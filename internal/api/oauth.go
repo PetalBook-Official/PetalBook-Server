@@ -246,7 +246,7 @@ func (s *server) consentTenants(c *call, app string) ([]consentTenant, bool) {
 			}
 		}
 		t := consentTenant{ID: id, Slug: ref.Slug, Name: ref.Name, Home: id == store.DefaultTenantID, Enabled: l.access != settings.MachineOff, Access: l.access, Reason: l.reason}
-		days, err := s.settings.MaxDays(ctx, id, settings.AIMaxDays)
+		days, err := s.settings.MaxDays(ctx, id, settings.ThirdPartyMaxDays)
 		if err != nil {
 			s.fail(c.w, err)
 			return nil, false
@@ -303,9 +303,9 @@ func (s *server) oauthConsentInfo(c *call) {
 		}
 		switch own.Effective {
 		case settings.MachineOff:
-			may = may.cap(own.Effective, reasonAIOff)
+			may = may.cap(own.Effective, reasonThirdPartyOff)
 		case settings.MachineRead:
-			may = may.cap(own.Effective, reasonAIRead)
+			may = may.cap(own.Effective, reasonThirdPartyRead)
 		}
 		export := s.canExport(ctx, in)
 		if !export {
@@ -364,7 +364,7 @@ func (s *server) mayConnect(c *call, tenant, app string, ids []string) bool {
 		return false
 	}
 	switch place.reason {
-	case reasonAIOff:
+	case reasonThirdPartyOff:
 		s.refuseMCPOff(c.w)
 		return false
 	case reasonApp:
@@ -379,7 +379,7 @@ func (s *server) mayConnect(c *call, tenant, app string, ids []string) bool {
 			return false
 		}
 		if own.Effective == settings.MachineOff {
-			writeError(c.w, http.StatusBadRequest, "invalid", "AI apps are turned off for the space "+clipID(id)+".")
+			writeError(c.w, http.StatusBadRequest, "invalid", "Third-party apps are turned off for the space "+clipID(id)+".")
 			return false
 		}
 	}

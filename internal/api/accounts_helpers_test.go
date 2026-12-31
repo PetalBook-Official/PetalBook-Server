@@ -724,7 +724,7 @@ func jsonText(v any) string {
 	return string(raw)
 }
 
-// switchFeature turns a feature (tokens.access, ai.access) off for every
+// switchFeature turns a feature (tokens.access, thirdParty.access) off for every
 // organisation, which is the value off and a lock, or back to on with nothing
 // locked: PUT /api/admin/settings/{key}.
 func (c *client) switchFeature(key string, on bool) result {
@@ -734,7 +734,7 @@ func (c *client) switchFeature(key string, on bool) result {
 		lower = map[string]any{"mode": "lock"}
 	}
 	var value any = on
-	if key == "ai.access" || key == "tokens.access" {
+	if key == "thirdParty.access" || key == "tokens.access" {
 		value = map[bool]string{true: "write", false: "off"}[on]
 	}
 	return c.do("PUT", "/api/admin/settings/"+key, map[string]any{"value": value, "lower": lower})

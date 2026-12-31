@@ -11,7 +11,7 @@ import (
 
 func mayBeOn(t *testing.T, s *settings.Service) bool {
 	t.Helper()
-	on, err := s.MayBeOn(ctx, settings.AIAccess)
+	on, err := s.MayBeOn(ctx, settings.ThirdPartyAccess)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,14 +20,14 @@ func mayBeOn(t *testing.T, s *settings.Service) bool {
 
 func siteMCP(t *testing.T, s *settings.Service, v string, l *settings.Lower) {
 	t.Helper()
-	if _, err := s.SetSite(ctx, settings.AIAccess, settings.Change{HasValue: true, Value: v, HasLower: true, Lower: l}); err != nil {
+	if _, err := s.SetSite(ctx, settings.ThirdPartyAccess, settings.Change{HasValue: true, Value: v, HasLower: true, Lower: l}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func mcpRule(t *testing.T, s *settings.Service, r *settings.Rule) {
 	t.Helper()
-	if err := s.SetTenant(ctx, ten, settings.AIAccess, settings.Change{Site: true, HasSiteRule: true, SiteRule: r, By: "U1"}); err != nil {
+	if err := s.SetTenant(ctx, ten, settings.ThirdPartyAccess, settings.Change{Site: true, HasSiteRule: true, SiteRule: r, By: "U1"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -108,7 +108,7 @@ func TestMayBeOnFollowsTheSiteAndEveryRule(t *testing.T) {
 		if err := store.InsertPlan(ctx, st.Q(), store.Plan{ID: "P1", Slug: "team", Name: "Team"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetPlanRules(ctx, "P1", "U1", map[string]*settings.Rule{settings.AIAccess: {Value: "write", Lower: lower(settings.Lock)}}); err != nil {
+		if err := s.SetPlanRules(ctx, "P1", "U1", map[string]*settings.Rule{settings.ThirdPartyAccess: {Value: "write", Lower: lower(settings.Lock)}}); err != nil {
 			t.Fatal(err)
 		}
 		if mayBeOn(t, s) {
@@ -126,13 +126,13 @@ func TestMayBeOnFollowsTheSiteAndEveryRule(t *testing.T) {
 			t.Fatal("the manual rule covers the plan's")
 		}
 		mcpRule(t, s, nil)
-		if err := s.SetPlanRules(ctx, "P1", "U1", map[string]*settings.Rule{settings.AIAccess: nil}); err != nil {
+		if err := s.SetPlanRules(ctx, "P1", "U1", map[string]*settings.Rule{settings.ThirdPartyAccess: nil}); err != nil {
 			t.Fatal(err)
 		}
 		if mayBeOn(t, s) {
 			t.Fatal("the plan's rule removed")
 		}
-		if err := s.SetPlanRules(ctx, "P1", "U1", map[string]*settings.Rule{settings.AIAccess: {Value: "write", Lower: lower(settings.Lock)}}); err != nil {
+		if err := s.SetPlanRules(ctx, "P1", "U1", map[string]*settings.Rule{settings.ThirdPartyAccess: {Value: "write", Lower: lower(settings.Lock)}}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.SetTenantPlan(ctx, ten, ""); err != nil {

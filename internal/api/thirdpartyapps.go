@@ -14,19 +14,19 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// The connected AI apps: what a grant is and can do now, what is ended or made
-// smaller, and how that is written down ("AI apps and tokens: who limits them,
+// The connected third-party apps: what a grant is and can do now, what is ended or made
+// smaller, and how that is written down ("Third-party apps and tokens: who limits them,
 // who disconnects them" in docs/api.md).
 
 // Why a grant can do less than it was given.
 const (
-	reasonAIOff   = "ai_off"
-	reasonAIRead  = "ai_read"
-	reasonApp     = "app_not_allowed"
-	reasonExpired = "expired"
-	reasonSSO     = "sso"
-	reasonRole    = "role"
-	reasonExport  = "export"
+	reasonThirdPartyOff  = "third_party_off"
+	reasonThirdPartyRead = "third_party_read"
+	reasonApp            = "app_not_allowed"
+	reasonExpired        = "expired"
+	reasonSSO            = "sso"
+	reasonRole           = "role"
+	reasonExport         = "export"
 )
 
 // Who ended or reduced a grant, as the audit says it.
@@ -56,12 +56,12 @@ func (l level) cap(access, reason string) level {
 // placeLevel is what an app may do in a tenant, before anything of a space or a person.
 func (s *server) placeLevel(ctx context.Context, tenant, app string) (level, error) {
 	l := level{access: settings.MachineWrite}
-	v, err := s.settings.Access(ctx, tenant, settings.AIAccess)
+	v, err := s.settings.Access(ctx, tenant, settings.ThirdPartyAccess)
 	if err != nil {
 		return l, err
 	}
 	if v == settings.MachineOff {
-		return l.cap(v, reasonAIOff), nil
+		return l.cap(v, reasonThirdPartyOff), nil
 	}
 	rules, err := s.settings.Apps(ctx, tenant)
 	if err != nil {
@@ -70,7 +70,7 @@ func (s *server) placeLevel(ctx context.Context, tenant, app string) (level, err
 	if ok, _ := rules.Allows(app); !ok {
 		return l.cap(settings.MachineOff, reasonApp), nil
 	}
-	return l.cap(v, reasonAIRead), nil
+	return l.cap(v, reasonThirdPartyRead), nil
 }
 
 type grantSpace struct {
@@ -91,7 +91,7 @@ type grantResp struct {
 	Tenant string      `json:"tenant"`
 	Access string      `json:"access"`
 	// Effective is what the grant can do now, and Reason why that is less than
-	// Access; Ends is when ai.maxDays ends it.
+	// Access; Ends is when thirdParty.maxDays ends it.
 	Effective string       `json:"effective"`
 	Reason    *string      `json:"reason"`
 	Ends      *string      `json:"ends"`
@@ -122,7 +122,7 @@ func (s *server) grantViews(ctx context.Context, rows []store.OAuthGrantRow, wit
 	now := s.tokens.Now()
 	out := make([]grantResp, len(rows))
 	for i, g := range rows {
-		days, err := s.settings.MaxDays(ctx, g.TenantID, settings.AIMaxDays)
+		days, err := s.settings.MaxDays(ctx, g.TenantID, settings.ThirdPartyMaxDays)
 		if err != nil {
 			return nil, err
 		}
@@ -173,9 +173,9 @@ func (s *server) grantViews(ctx context.Context, rows []store.OAuthGrantRow, wit
 			}
 			switch own.Effective {
 			case settings.MachineOff:
-				l = l.cap(own.Effective, reasonAIOff)
+				l = l.cap(own.Effective, reasonThirdPartyOff)
 			case settings.MachineRead:
-				l = l.cap(own.Effective, reasonAIRead)
+				l = l.cap(own.Effective, reasonThirdPartyRead)
 			}
 			name := st.Name
 			if st.Perms == 0 {

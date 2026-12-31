@@ -10,8 +10,8 @@ import (
 	"petalbook.app/server/internal/perm"
 )
 
-// What the lists of AI apps, and the ending of them, ask of the database
-// ("AI apps and tokens: who limits them, who disconnects them" in docs/api.md).
+// What the lists of third-party apps, and the ending of them, ask of the database
+// ("Third-party apps and tokens: who limits them, who disconnects them" in docs/api.md).
 // Each reading is one statement or two, whatever the number of people.
 
 // GrantStanding is one way the owner of a grant holds one of the spaces it

@@ -18,7 +18,7 @@ import (
 // for them (src/i18n), chosen by the key.
 var featureNames = map[string]string{
 	settings.TokensAccess:           "API tokens",
-	settings.AIAccess:               "AI apps",
+	settings.ThirdPartyAccess:       "third-party apps",
 	settings.FeatureTenancy:         "multiple tenants",
 	settings.FeatureAdminView:       "administrator view of spaces",
 	settings.FeatureAuditDownload:   "audit log download",
@@ -120,7 +120,7 @@ func (s *server) gateTokensFor(c *call, tenant string) bool {
 	return s.gateOne(c, tenant, settings.TokensAccess)
 }
 
-// refuseMCPOff answers a grant asked for where ai.access is off.
+// refuseMCPOff answers a grant asked for where thirdParty.access is off.
 func (s *server) refuseMCPOff(w http.ResponseWriter) {
-	s.refuse(w, featureOffError(settings.AIAccess, ""))
+	s.refuse(w, featureOffError(settings.ThirdPartyAccess, ""))
 }

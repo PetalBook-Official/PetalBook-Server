@@ -251,7 +251,7 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 		m.markDisabled(id, was)
 		return nil, err
 	}
-	// Closed to AI apps while its settings travel to the bin with it.
+	// Closed to third-party apps while its settings travel to the bin with it.
 	release := settings.Of(m.opt.Store).HoldSpace(id)
 	defer release()
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
@@ -569,7 +569,7 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 		}
 	}
 	var out store.RestoreOutcome
-	// Closed to AI apps until the settings that come back with it are read.
+	// Closed to third-party apps until the settings that come back with it are read.
 	release := settings.Of(m.opt.Store).HoldSpace(it.SpaceID)
 	defer release()
 	err = m.opt.Store.Tx(ctx, func(tq store.Q) error {

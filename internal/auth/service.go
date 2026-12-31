@@ -397,7 +397,7 @@ type Grant struct {
 	// Proof is how the session that made the credential had proved itself to
 	// Tenant (see store.APIToken.Proof): what GrantGate judges at a request.
 	Proof store.Proof
-	// App and Made are of an authorization of an AI app and of an API token:
+	// App and Made are of an authorization of a third-party app and of an API token:
 	// which app it is ("" for a token and an app that is not known), and when it
 	// was approved or made. The settings judge both at each request.
 	App  string

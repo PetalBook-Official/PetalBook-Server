@@ -50,11 +50,11 @@ func TestTheMachineAccessSettings(t *testing.T) {
 	t.Parallel()
 	s := settings.New(nil)
 	layers := map[string][]settings.Layer{
-		settings.AIAccess:      {settings.Site, settings.Tenant, settings.Space},
-		settings.TokensAccess:  {settings.Site, settings.Tenant},
-		settings.AIApps:        {settings.Site, settings.Tenant},
-		settings.AIMaxDays:     {settings.Site, settings.Tenant},
-		settings.TokensMaxDays: {settings.Site, settings.Tenant},
+		settings.ThirdPartyAccess:  {settings.Site, settings.Tenant, settings.Space},
+		settings.TokensAccess:      {settings.Site, settings.Tenant},
+		settings.ThirdPartyApps:    {settings.Site, settings.Tenant},
+		settings.ThirdPartyMaxDays: {settings.Site, settings.Tenant},
+		settings.TokensMaxDays:     {settings.Site, settings.Tenant},
 	}
 	for key, want := range layers {
 		d, ok := s.Def(key)
@@ -65,14 +65,14 @@ func TestTheMachineAccessSettings(t *testing.T) {
 			t.Errorf("%s: layers %v", key, d.Layers)
 		}
 		mode := settings.Tighten
-		if key == settings.AIApps {
+		if key == settings.ThirdPartyApps {
 			mode = settings.Allow
 		}
 		if d.Lower.Mode != mode {
 			t.Errorf("%s: lower %s", key, d.Lower.Mode)
 		}
 	}
-	for _, key := range []string{settings.AIAccess, settings.TokensAccess} {
+	for _, key := range []string{settings.ThirdPartyAccess, settings.TokensAccess} {
 		d, _ := s.Def(key)
 		if d.Default != "write" || !d.Outward {
 			t.Errorf("%s: %v outward %v", key, d.Default, d.Outward)
@@ -83,7 +83,7 @@ func TestTheMachineAccessSettings(t *testing.T) {
 			t.Error("still a setting:", key)
 		}
 	}
-	for _, key := range []string{settings.AIMaxDays, settings.TokensMaxDays} {
+	for _, key := range []string{settings.ThirdPartyMaxDays, settings.TokensMaxDays} {
 		d, _ := s.Def(key)
 		if d.Default != nil {
 			t.Errorf("%s: default %v", key, d.Default)
@@ -100,29 +100,29 @@ func TestAnOrganizationOnlyMakesAccessStricterUnlessTheSiteAllows(t *testing.T) 
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		s := settings.New(st)
-		setSite(t, s, settings.AIAccess, "read", "")
-		if err := setOrg(t, s, settings.AIAccess, "write"); codeOf(err) != settings.CodeRestricted {
+		setSite(t, s, settings.ThirdPartyAccess, "read", "")
+		if err := setOrg(t, s, settings.ThirdPartyAccess, "write"); codeOf(err) != settings.CodeRestricted {
 			t.Fatal(err)
 		}
-		if err := setOrg(t, s, settings.AIAccess, "off"); err != nil {
+		if err := setOrg(t, s, settings.ThirdPartyAccess, "off"); err != nil {
 			t.Fatal(err)
 		}
-		if got := access(t, s, ten, settings.AIAccess); got != "off" {
+		if got := access(t, s, ten, settings.ThirdPartyAccess); got != "off" {
 			t.Fatal(got)
 		}
-		if got := access(t, s, "", settings.AIAccess); got != "read" {
+		if got := access(t, s, "", settings.ThirdPartyAccess); got != "read" {
 			t.Fatal(got)
 		}
-		setSite(t, s, settings.AIAccess, "off", settings.Allow)
-		if err := setOrg(t, s, settings.AIAccess, "write"); err != nil {
+		setSite(t, s, settings.ThirdPartyAccess, "off", settings.Allow)
+		if err := setOrg(t, s, settings.ThirdPartyAccess, "write"); err != nil {
 			t.Fatal(err)
 		}
-		if got := access(t, s, ten, settings.AIAccess); got != "write" {
+		if got := access(t, s, ten, settings.ThirdPartyAccess); got != "write" {
 			t.Fatal(got)
 		}
 		// Back under tighten, the organization's looser value counts no more.
-		setSite(t, s, settings.AIAccess, "off", settings.Tighten)
-		if got := access(t, s, ten, settings.AIAccess); got != "off" {
+		setSite(t, s, settings.ThirdPartyAccess, "off", settings.Tighten)
+		if got := access(t, s, ten, settings.ThirdPartyAccess); got != "off" {
 			t.Fatal(got)
 		}
 	})
@@ -134,24 +134,24 @@ func TestAccessMayBeOn(t *testing.T) {
 		s := settings.New(st)
 		on := func(want bool) {
 			t.Helper()
-			got, err := s.MayBeOn(ctx, settings.AIAccess)
+			got, err := s.MayBeOn(ctx, settings.ThirdPartyAccess)
 			if err != nil || got != want {
 				t.Fatal(got, err)
 			}
 		}
 		on(true)
-		setSite(t, s, settings.AIAccess, "off", settings.Tighten)
+		setSite(t, s, settings.ThirdPartyAccess, "off", settings.Tighten)
 		on(false)
-		setSite(t, s, settings.AIAccess, "off", settings.Allow)
+		setSite(t, s, settings.ThirdPartyAccess, "off", settings.Allow)
 		on(true)
-		setSite(t, s, settings.AIAccess, "off", settings.Lock)
+		setSite(t, s, settings.ThirdPartyAccess, "off", settings.Lock)
 		on(false)
-		setSite(t, s, settings.AIAccess, "read", settings.Lock)
+		setSite(t, s, settings.ThirdPartyAccess, "read", settings.Lock)
 		on(true)
 	})
 }
 
-// --profile cn leaves AI apps and API tokens off, and an organization can
+// --profile cn leaves third-party apps and API tokens off, and an organization can
 // turn them on.
 func TestCNLeavesMachineAccessOffForAnOrganizationToTurnOn(t *testing.T) {
 	t.Parallel()
@@ -160,7 +160,7 @@ func TestCNLeavesMachineAccessOffForAnOrganizationToTurnOn(t *testing.T) {
 		if _, err := s.SeedProfile(ctx, settings.ProfileCN); err != nil {
 			t.Fatal(err)
 		}
-		for _, key := range []string{settings.AIAccess, settings.TokensAccess} {
+		for _, key := range []string{settings.ThirdPartyAccess, settings.TokensAccess} {
 			if got := access(t, s, "", key); got != "off" {
 				t.Fatal(key, got)
 			}
@@ -176,7 +176,7 @@ func TestCNLeavesMachineAccessOffForAnOrganizationToTurnOn(t *testing.T) {
 				}
 			}
 		}
-		if on, err := s.MayBeOn(ctx, settings.AIAccess); err != nil || !on {
+		if on, err := s.MayBeOn(ctx, settings.ThirdPartyAccess); err != nil || !on {
 			t.Fatal(on, err)
 		}
 	})
@@ -239,24 +239,25 @@ func TestTheAppLayersAreReadTogether(t *testing.T) {
 			}
 		}
 		allowed("", true, "")
-		setSite(t, s, settings.AIApps, apps("any", []string{"a.example"}, []string{"bad.example"}), "")
-		if err := setOrg(t, s, settings.AIApps, apps("listed", []string{"A.example", "bad.example"}, nil)); err != nil {
+		// The organization names them before the site blocks one: it cannot newly allow what the site does not.
+		if err := setOrg(t, s, settings.ThirdPartyApps, apps("listed", []string{"A.example", "bad.example"}, nil)); err != nil {
 			t.Fatal(err)
 		}
+		setSite(t, s, settings.ThirdPartyApps, apps("any", []string{"a.example"}, []string{"bad.example"}), "")
 		allowed("a.example", true, "")
 		allowed("sub.a.example", false, "")
 		allowed("bad.example", false, settings.Site)
 		allowed("b.example", false, "")
 		allowed("", false, "")
-		setSite(t, s, settings.AIApps, apps("listed", []string{"b.example"}, nil), "")
+		setSite(t, s, settings.ThirdPartyApps, apps("listed", []string{"b.example"}, nil), "")
 		allowed("a.example", false, "")
 		allowed("b.example", false, "")
-		if err := setOrg(t, s, settings.AIApps, apps("any", nil, []string{"b.example"})); err != nil {
+		if err := setOrg(t, s, settings.ThirdPartyApps, apps("any", nil, []string{"b.example"})); err != nil {
 			t.Fatal(err)
 		}
 		allowed("b.example", false, settings.Tenant)
 		// Locked, the organization's document counts for nothing.
-		setSite(t, s, settings.AIApps, apps("any", nil, nil), settings.Lock)
+		setSite(t, s, settings.ThirdPartyApps, apps("any", nil, nil), settings.Lock)
 		allowed("b.example", true, "")
 	})
 }
@@ -273,12 +274,12 @@ func TestTheAppDocumentIsChecked(t *testing.T) {
 			"mode": apps("some", nil, nil), "long": apps("listed", long, nil), "shape": []any{},
 			"unknown": map[string]any{"mode": "any", "deny": []any{}},
 		} {
-			if err := setOrg(t, s, settings.AIApps, bad); codeOf(err) != settings.CodeInvalid {
+			if err := setOrg(t, s, settings.ThirdPartyApps, bad); codeOf(err) != settings.CodeInvalid {
 				t.Error(name, err)
 			}
 		}
 		var e *settings.Error
-		if err := setOrg(t, s, settings.AIApps, apps("any", nil, []string{"https://x.example/a"})); !errors.As(err, &e) || e.Entry != "https://x.example/a" {
+		if err := setOrg(t, s, settings.ThirdPartyApps, apps("any", nil, []string{"https://x.example/a"})); !errors.As(err, &e) || e.Entry != "https://x.example/a" {
 			t.Fatal(err)
 		}
 	})
@@ -292,10 +293,10 @@ func TestTheAppDocumentIsNotOverwrittenBlindly(t *testing.T) {
 		write := func(tenant string, v, base any) error {
 			ch := settings.Change{HasValue: true, Value: v, HasBase: true, Base: base, By: "U1"}
 			if tenant == "" {
-				_, err := s.SetSite(ctx, settings.AIApps, ch)
+				_, err := s.SetSite(ctx, settings.ThirdPartyApps, ch)
 				return err
 			}
-			return s.SetTenant(ctx, tenant, settings.AIApps, ch)
+			return s.SetTenant(ctx, tenant, settings.ThirdPartyApps, ch)
 		}
 		one, two := apps("any", nil, []string{"one.example"}), apps("any", nil, []string{"two.example"})
 		for _, tenant := range []string{"", ten} {
@@ -323,21 +324,21 @@ func TestMaxDays(t *testing.T) {
 		s := settings.New(st)
 		days := func(tenant string, want int64) {
 			t.Helper()
-			n, err := s.MaxDays(ctx, tenant, settings.AIMaxDays)
+			n, err := s.MaxDays(ctx, tenant, settings.ThirdPartyMaxDays)
 			if err != nil || n != want {
 				t.Fatal(n, err)
 			}
 		}
 		days(ten, 0)
-		setSite(t, s, settings.AIMaxDays, int64(30), "")
+		setSite(t, s, settings.ThirdPartyMaxDays, int64(30), "")
 		days(ten, 30)
 		for _, v := range []any{int64(31), nil} {
-			if err := setOrg(t, s, settings.AIMaxDays, v); v != nil && codeOf(err) != settings.CodeRestricted {
+			if err := setOrg(t, s, settings.ThirdPartyMaxDays, v); v != nil && codeOf(err) != settings.CodeRestricted {
 				t.Fatal(v, err)
 			}
 			days(ten, 30)
 		}
-		if err := setOrg(t, s, settings.AIMaxDays, int64(7)); err != nil {
+		if err := setOrg(t, s, settings.ThirdPartyMaxDays, int64(7)); err != nil {
 			t.Fatal(err)
 		}
 		days(ten, 7)
@@ -363,7 +364,7 @@ func TestASpaceHasNoMoreThanItsOrganization(t *testing.T) {
 			t.Fatal(err)
 		}
 		check("read", "read")
-		if err := setOrg(t, s, settings.AIAccess, "off"); err != nil {
+		if err := setOrg(t, s, settings.ThirdPartyAccess, "off"); err != nil {
 			t.Fatal(err)
 		}
 		check("read", "off")
@@ -391,7 +392,7 @@ func TestASpaceHasNoMoreThanItsOrganization(t *testing.T) {
 	})
 }
 
-// The value in effect of ai.apps is what both layers leave together, and so is
+// The value in effect of thirdParty.apps is what both layers leave together, and so is
 // what a lock of the site's writes down.
 func TestTheAppListInEffectIsBothLayersTogether(t *testing.T) {
 	t.Parallel()
@@ -399,18 +400,18 @@ func TestTheAppListInEffectIsBothLayersTogether(t *testing.T) {
 		s := settings.New(st)
 		is := func(want map[string]any) {
 			t.Helper()
-			e, err := s.Get(ctx, ten, settings.AIApps)
+			e, err := s.Get(ctx, ten, settings.ThirdPartyApps)
 			if err != nil || fmt.Sprint(e.Value) != fmt.Sprint(want) {
 				t.Fatalf("%v %v, want %v", e.Value, err, want)
 			}
 		}
-		setSite(t, s, settings.AIApps, apps("listed", []string{"a.example", "b.example", "c.example"}, []string{"d.example"}), "")
-		if err := setOrg(t, s, settings.AIApps, apps("listed", []string{"b.example", "c.example", "e.example"}, []string{"c.example"})); err != nil {
+		if err := setOrg(t, s, settings.ThirdPartyApps, apps("listed", []string{"b.example", "c.example", "e.example"}, []string{"c.example"})); err != nil {
 			t.Fatal(err)
 		}
+		setSite(t, s, settings.ThirdPartyApps, apps("listed", []string{"a.example", "b.example", "c.example"}, []string{"d.example"}), "")
 		both := apps("listed", []string{"b.example", "c.example"}, []string{"d.example", "c.example"})
 		is(both)
-		if err := s.SetTenant(ctx, ten, settings.AIApps, settings.Change{Site: true, HasSiteLock: true, SiteLock: true, By: "U1"}); err != nil {
+		if err := s.SetTenant(ctx, ten, settings.ThirdPartyApps, settings.Change{Site: true, HasSiteLock: true, SiteLock: true, By: "U1"}); err != nil {
 			t.Fatal(err)
 		}
 		is(both)
@@ -443,7 +444,7 @@ func TestASpaceHeldIsClosed(t *testing.T) {
 		release := s.HoldSpace(space)
 		effective("off")
 		// Stored behind this process's back, as a restore stores it.
-		if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: string(settings.Space), LayerID: space, Key: settings.AIAccess, Value: `"read"`, Updated: time.Now()}); err != nil {
+		if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: string(settings.Space), LayerID: space, Key: settings.ThirdPartyAccess, Value: `"read"`, Updated: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
 		release()

@@ -59,8 +59,8 @@ func newSite(t *testing.T, backend string) *site {
 	for _, sp := range [][3]string{{"S1", "Notes", ""}, {"S2", "Evicted", "evicted"}, {"S3", "Archived", "archived"}, {"S4", "Gone", ""}} {
 		exec(`INSERT INTO spaces(id, name, created, cache_state, attachments) VALUES (?, ?, 1, ?, 'git')`, sp[0], sp[1], sp[2])
 	}
-	// A space's own value of ai.access travels with the site.
-	if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: "space", LayerID: "S1", Key: "ai.access", Value: `"off"`, Updated: time.UnixMilli(1)}); err != nil {
+	// A space's own value of thirdParty.access travels with the site.
+	if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: "space", LayerID: "S1", Key: "thirdParty.access", Value: `"off"`, Updated: time.UnixMilli(1)}); err != nil {
 		t.Fatal(err)
 	}
 	// Attachments lacking, and a move of attachments under way.

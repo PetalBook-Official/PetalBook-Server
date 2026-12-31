@@ -30,6 +30,6 @@ These pages are your own copy. Change them as you like, or delete them.
 6. [Spaces and people](Spaces%20and%20people.md "6HFGX07KBD"): spaces, members, organizations
 7. [History and safety](History%20and%20safety.md "6HFGX1VWY0"): versions, restore, recycle bin
 8. [Your own Git repository](Your%20own%20Git%20repository.md "6HFGX27QZX"): sync to GitHub, GitLab and others
-9. [API and AI assistants](API%20and%20AI%20assistants.md "6HFGX3RG90"): tokens and MCP
+9. [API and third-party apps](API%20and%20third-party%20apps.md "6HFGX3RG90"): tokens and MCP
 
 Next: [Writing basics](Writing%20basics.md "6HFGWVYBWF")

@@ -227,7 +227,7 @@ func (s *Service) Challenge() string {
 
 // On says whether the authorization server answers at all: whether MCP can be
 // on for anybody (tokens.MCPAnywhere). Whom it serves is each person's own
-// ai.access, their tenant's (see OnFor), at the authorization, the
+// thirdParty.access, their tenant's (see OnFor), at the authorization, the
 // exchange of a code and each refresh, as at /mcp.
 func (s *Service) On(ctx context.Context) (bool, error) {
 	return s.cfg.Machine.MCPAnywhere(ctx)

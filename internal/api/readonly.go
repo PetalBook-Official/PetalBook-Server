@@ -109,9 +109,9 @@ var allowedOverQuota = map[string]bool{
 	"POST /api/spaces/{space}/members/batch":                                  true,
 	"PATCH /api/spaces/{space}/members/{user}":                                true,
 	"DELETE /api/spaces/{space}/members/{user}":                               true,
-	"PUT /api/spaces/{space}/ai/access":                                       true, // rows of the state database, as the two below
-	"DELETE /api/spaces/{space}/ai/grants":                                    true,
-	"DELETE /api/spaces/{space}/ai/grants/{id}":                               true,
+	"PUT /api/spaces/{space}/third-party/access":                              true, // rows of the state database, as the two below
+	"DELETE /api/spaces/{space}/third-party/grants":                           true,
+	"DELETE /api/spaces/{space}/third-party/grants/{id}":                      true,
 	"DELETE /api/spaces/{space}/invited/{id}":                                 true,
 	"POST /api/spaces/{space}/invited/{id}/resend":                            true,
 	"POST /api/spaces/{space}/remote/key":                                     true,

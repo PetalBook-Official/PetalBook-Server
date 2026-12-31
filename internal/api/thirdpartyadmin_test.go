@@ -14,19 +14,19 @@ import (
 )
 
 // What administrators see and end of connected apps and API tokens (Core's
-// docs/api.md, "AI apps and tokens: who limits them, who disconnects them").
+// docs/api.md, "Third-party apps and tokens: who limits them, who disconnects them").
 
-type adminAIFx struct {
-	*aiFx
+type adminThirdPartyFx struct {
+	*thirdPartyFx
 	// The grants: of mem-a in A at one.example, of mem-b in B at bee.example,
 	// and of the site's administrator in their personal home at home.example.
 	a1, b1, h1 granted
 	memBToken  *client
 }
 
-func newAdminAIFx(t *testing.T, a *acc) *adminAIFx {
+func newAdminThirdPartyFx(t *testing.T, a *acc) *adminThirdPartyFx {
 	t.Helper()
-	f := &adminAIFx{aiFx: newAIFx(t, a)}
+	f := &adminThirdPartyFx{thirdPartyFx: newThirdPartyFx(t, a)}
 	f.a1 = grantAt(t, a, f.memA, "one.example", "write", f.spaceA)
 	f.b1 = grantAt(t, a, f.memB, "bee.example", "write", f.spaceB)
 	f.h1 = grantAt(t, a, f.root, "home.example", "read", f.root.personalSpace())
@@ -37,7 +37,7 @@ func newAdminAIFx(t *testing.T, a *acc) *adminAIFx {
 
 // theirs is what only tenant B and the personal home have: none of it may be in
 // an answer to an administrator of A.
-func (f *adminAIFx) theirs(t *testing.T, r result) {
+func (f *adminThirdPartyFx) theirs(t *testing.T, r result) {
 	t.Helper()
 	for _, s := range []string{"bee.example", "home.example", f.tenB, f.spaceB, f.userB, mustUserID(t, f.a, "root"), "mem-b", "Member B"} {
 		if strings.Contains(r.raw, s) {
@@ -46,7 +46,7 @@ func (f *adminAIFx) theirs(t *testing.T, r result) {
 	}
 }
 
-func (f *adminAIFx) live(t *testing.T, g granted, want bool) {
+func (f *adminThirdPartyFx) live(t *testing.T, g granted, want bool) {
 	t.Helper()
 	r := f.a.bearer(g.access, "").rpc("tools/list", nil)
 	if (r.code == 200) != want {
@@ -66,18 +66,18 @@ func appsOf(t *testing.T, r result) map[string]map[string]any {
 func TestWhoReachesTheAdministrationOfApps(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAdminAIFx(t, a)
+		f := newAdminThirdPartyFx(t, a)
 		id := grantOf(t, f.memB, "bee.example")["id"].(string)
 		rootID := grantOf(t, f.root, "home.example")["id"].(string)
 		routes := []struct {
 			method, path string
 			body         any
 		}{
-			{"GET", "/api/admin/ai/apps", nil},
+			{"GET", "/api/admin/third-party/apps", nil},
 			{"GET", "/api/admin/grants", nil},
 			{"GET", "/api/admin/tokens", nil},
-			{"GET", "/api/admin/ai/policy", nil},
-			{"POST", "/api/admin/ai/disconnect", map[string]any{"all": true}},
+			{"GET", "/api/admin/third-party/policy", nil},
+			{"POST", "/api/admin/third-party/disconnect", map[string]any{"all": true}},
 			{"POST", "/api/admin/tokens/revoke", map[string]any{"all": true}},
 			{"DELETE", "/api/admin/grants/" + id, map[string]any{}},
 			{"DELETE", "/api/admin/tokens/x", map[string]any{}},
@@ -99,11 +99,11 @@ func TestWhoReachesTheAdministrationOfApps(t *testing.T) {
 			}
 		}
 		// Another organization is not there for an administrator, and nor is what is bound to it.
-		for _, p := range []string{"/api/admin/ai/apps", "/api/admin/grants", "/api/admin/tokens", "/api/admin/ai/policy"} {
+		for _, p := range []string{"/api/admin/third-party/apps", "/api/admin/grants", "/api/admin/tokens", "/api/admin/third-party/policy"} {
 			f.admA.do("GET", p+"?tenant="+f.tenB, nil).want(t, 404, "not_found")
 			f.theirs(t, f.admA.do("GET", p, nil).want(t, 200, ""))
 		}
-		for _, p := range []string{"/api/admin/ai/disconnect", "/api/admin/tokens/revoke"} {
+		for _, p := range []string{"/api/admin/third-party/disconnect", "/api/admin/tokens/revoke"} {
 			f.admA.do("POST", p+"?tenant="+f.tenB, map[string]any{"all": true}).want(t, 404, "not_found")
 		}
 		f.admA.do("DELETE", "/api/admin/grants/"+id, nil).want(t, 404, "not_found")
@@ -113,13 +113,13 @@ func TestWhoReachesTheAdministrationOfApps(t *testing.T) {
 				t.Fatal(q, got.raw)
 			}
 		}
-		got := f.admA.do("GET", "/api/admin/ai/apps?user="+f.userB, nil).want(t, 200, "")
+		got := f.admA.do("GET", "/api/admin/third-party/apps?user="+f.userB, nil).want(t, 200, "")
 		if len(objects(t, got.body["items"])) != 0 || fmt.Sprint(got.body["total"]) != "map[apps:0 grants:0 people:0]" {
 			t.Fatal(got.raw)
 		}
 		// Naming what is not theirs ends nothing, and says nothing of it.
 		for _, body := range []map[string]any{{"user": f.userB}, {"app": "bee.example"}, {"app": "home.example"}, {"user": "nobody"}} {
-			r := f.admA.do("POST", "/api/admin/ai/disconnect", body).want(t, 200, "")
+			r := f.admA.do("POST", "/api/admin/third-party/disconnect", body).want(t, 200, "")
 			if r.body["ended"] != float64(0) || r.body["people"] != float64(0) || r.body["kept"] != float64(0) {
 				t.Fatal(body, r.raw)
 			}
@@ -131,10 +131,10 @@ func TestWhoReachesTheAdministrationOfApps(t *testing.T) {
 		f.live(t, f.h1, true)
 		f.memBToken.do("GET", spacePath(f.spaceB)+"/pages", nil).want(t, 200, "")
 		// The site's administrator sees all of it, or one organization's.
-		if got := appsOf(t, f.root.do("GET", "/api/admin/ai/apps", nil).want(t, 200, "")); got["bee.example"] == nil || got["one.example"] == nil || got["home.example"] == nil {
+		if got := appsOf(t, f.root.do("GET", "/api/admin/third-party/apps", nil).want(t, 200, "")); got["bee.example"] == nil || got["one.example"] == nil || got["home.example"] == nil {
 			t.Fatal(got)
 		}
-		if got := appsOf(t, f.root.do("GET", "/api/admin/ai/apps?tenant="+f.tenB, nil).want(t, 200, "")); len(got) != 2 || got["bee.example"] == nil || got["one.example"] != nil {
+		if got := appsOf(t, f.root.do("GET", "/api/admin/third-party/apps?tenant="+f.tenB, nil).want(t, 200, "")); len(got) != 2 || got["bee.example"] == nil || got["one.example"] != nil {
 			t.Fatal(got)
 		}
 		f.admB.do("DELETE", "/api/admin/grants/"+id, nil).want(t, 204, "")
@@ -145,11 +145,11 @@ func TestWhoReachesTheAdministrationOfApps(t *testing.T) {
 func TestTheListOfConnectedApps(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAdminAIFx(t, a)
+		f := newAdminThirdPartyFx(t, a)
 		grantAt(t, a, f.admA, "one.example", "read", f.spaceA)
 		grantAt(t, a, f.memA, "two.example", "read", f.spaceA)
-		f.org(t, "ai.apps", map[string]any{"mode": "any", "block": []any{"two.example"}})
-		r := f.admA.do("GET", "/api/admin/ai/apps?sort=people", nil).want(t, 200, "")
+		f.org(t, "thirdParty.apps", map[string]any{"mode": "any", "block": []any{"two.example"}})
+		r := f.admA.do("GET", "/api/admin/third-party/apps?sort=people", nil).want(t, 200, "")
 		items := objects(t, r.body["items"])
 		if len(items) != 3 || items[0]["app"] != "one.example" || items[0]["people"] != float64(2) || items[0]["grants"] != float64(2) {
 			t.Fatal(r.raw)
@@ -168,7 +168,7 @@ func TestTheListOfConnectedApps(t *testing.T) {
 			var seen []string
 			cursor := ""
 			for range 5 {
-				p := f.admA.do("GET", "/api/admin/ai/apps?limit=1&sort="+sort+"&cursor="+cursor, nil).want(t, 200, "")
+				p := f.admA.do("GET", "/api/admin/third-party/apps?limit=1&sort="+sort+"&cursor="+cursor, nil).want(t, 200, "")
 				for _, m := range objects(t, p.body["items"]) {
 					seen = append(seen, m["app"].(string))
 				}
@@ -180,11 +180,11 @@ func TestTheListOfConnectedApps(t *testing.T) {
 				t.Fatal(sort, seen)
 			}
 		}
-		if got := appsOf(t, f.admA.do("GET", "/api/admin/ai/apps?q=TWO", nil).want(t, 200, "")); len(got) != 1 || got["two.example"] == nil {
+		if got := appsOf(t, f.admA.do("GET", "/api/admin/third-party/apps?q=TWO", nil).want(t, 200, "")); len(got) != 1 || got["two.example"] == nil {
 			t.Fatal(got)
 		}
 		for _, bad := range []string{"limit=0", "limit=201", "sort=x", "cursor=!!"} {
-			f.admA.do("GET", "/api/admin/ai/apps?"+bad, nil).want(t, 400, "invalid")
+			f.admA.do("GET", "/api/admin/third-party/apps?"+bad, nil).want(t, 400, "invalid")
 		}
 		g := f.admA.do("GET", "/api/admin/grants?app=two.example", nil).want(t, 200, "")
 		row := objects(t, g.body["items"])
@@ -212,30 +212,30 @@ func toldOf(t *testing.T, c *client) []map[string]any {
 func TestAnAdministratorDisconnects(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAdminAIFx(t, a)
+		f := newAdminThirdPartyFx(t, a)
 		grantAt(t, a, f.memA, "two.example", "read", f.spaceA)
 		for _, body := range []map[string]any{{}, {"all": true, "app": "one.example"}, {"all": true, "user": f.userA}, {"user": f.userA, "block": true}, {"all": false}, {"app": "https://one.example/x"}} {
-			f.admA.do("POST", "/api/admin/ai/disconnect", body).want(t, 400, "invalid")
+			f.admA.do("POST", "/api/admin/third-party/disconnect", body).want(t, 400, "invalid")
 		}
 		// The site keeps organizations from writing their list: nothing is ended.
-		f.root.do("PUT", "/api/admin/settings/ai.apps", map[string]any{"value": map[string]any{"mode": "any", "allow": []any{}, "block": []any{}},
+		f.root.do("PUT", "/api/admin/settings/thirdParty.apps", map[string]any{"value": map[string]any{"mode": "any", "allow": []any{}, "block": []any{}},
 			"base": map[string]any{"mode": "any", "allow": []any{}, "block": []any{}}, "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
-		if r := f.admA.do("POST", "/api/admin/ai/disconnect", map[string]any{"app": "one.example", "block": true}); r.code < 400 {
+		if r := f.admA.do("POST", "/api/admin/third-party/disconnect", map[string]any{"app": "one.example", "block": true}); r.code < 400 {
 			t.Fatal(r.raw)
 		}
 		f.live(t, f.a1, true)
-		f.root.do("PUT", "/api/admin/settings/ai.apps", map[string]any{"lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/settings/thirdParty.apps", map[string]any{"lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
 
-		r := f.admA.do("POST", "/api/admin/ai/disconnect", map[string]any{"app": "ONE.example", "block": true}).want(t, 200, "")
+		r := f.admA.do("POST", "/api/admin/third-party/disconnect", map[string]any{"app": "ONE.example", "block": true}).want(t, 200, "")
 		if r.body["ended"] != float64(1) || r.body["people"] != float64(1) || r.body["kept"] != float64(0) {
 			t.Fatal(r.raw)
 		}
 		f.live(t, f.a1, false)
-		rules := f.admA.do("GET", "/api/admin/ai/policy", nil).want(t, 200, "").raw
+		rules := f.admA.do("GET", "/api/admin/third-party/policy", nil).want(t, 200, "").raw
 		if !strings.Contains(rules, `"one.example"`) {
 			t.Fatal(rules)
 		}
-		if r := f.admA.do("POST", "/api/admin/ai/disconnect", map[string]any{"app": "one.example", "block": true}).want(t, 200, ""); r.body["ended"] != float64(0) {
+		if r := f.admA.do("POST", "/api/admin/third-party/disconnect", map[string]any{"app": "one.example", "block": true}).want(t, 200, ""); r.body["ended"] != float64(0) {
 			t.Fatal(r.raw)
 		}
 		n := toldOf(t, f.memA)
@@ -247,7 +247,7 @@ func TestAnAdministratorDisconnects(t *testing.T) {
 			t.Fatal(n[0])
 		}
 
-		if r := f.admA.do("POST", "/api/admin/ai/disconnect", map[string]any{"all": true}).want(t, 200, ""); r.body["ended"] != float64(2) {
+		if r := f.admA.do("POST", "/api/admin/third-party/disconnect", map[string]any{"all": true}).want(t, 200, ""); r.body["ended"] != float64(2) {
 			t.Fatal(r.raw) // the fixture's grant of @local and the one of two.example
 		}
 		if n := toldOf(t, f.memA); len(n) != 2 {
@@ -281,11 +281,11 @@ func TestAnAdministratorDisconnects(t *testing.T) {
 func TestASiteAdministratorsGrantsAreKept(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAdminAIFx(t, a)
+		f := newAdminThirdPartyFx(t, a)
 		f.root.do("PATCH", "/api/users/"+f.userA, map[string]any{"siteAdmin": true, "role": "admin"}).want(t, 200, "")
 		id := grantOf(t, f.memA, "one.example")["id"].(string)
 		f.admA.do("DELETE", "/api/admin/grants/"+id, nil).want(t, 403, "forbidden")
-		r := f.admA.do("POST", "/api/admin/ai/disconnect", map[string]any{"all": true}).want(t, 200, "")
+		r := f.admA.do("POST", "/api/admin/third-party/disconnect", map[string]any{"all": true}).want(t, 200, "")
 		if r.body["ended"] != float64(0) || r.body["kept"] != float64(2) {
 			t.Fatal(r.raw)
 		}
@@ -293,7 +293,7 @@ func TestASiteAdministratorsGrantsAreKept(t *testing.T) {
 			t.Fatal(r.raw)
 		}
 		f.live(t, f.a1, true)
-		if r := f.root.do("POST", "/api/admin/ai/disconnect?tenant="+f.tenA, map[string]any{"all": true}).want(t, 200, ""); r.body["ended"] != float64(2) || r.body["kept"] != float64(0) {
+		if r := f.root.do("POST", "/api/admin/third-party/disconnect?tenant="+f.tenA, map[string]any{"all": true}).want(t, 200, ""); r.body["ended"] != float64(2) || r.body["kept"] != float64(0) {
 			t.Fatal(r.raw)
 		}
 	})
@@ -302,9 +302,9 @@ func TestASiteAdministratorsGrantsAreKept(t *testing.T) {
 func TestThePolicyInOneAnswer(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
-		f.root.do("PUT", "/api/admin/settings/ai.apps", map[string]any{"value": map[string]any{"mode": "any", "block": []any{"bad.example"}}, "base": map[string]any{"mode": "any", "allow": []any{}, "block": []any{}}}).want(t, 200, "")
-		f.org(t, "ai.apps", map[string]any{"mode": "listed", "allow": []any{"good.example"}})
+		f := newThirdPartyFx(t, a)
+		f.root.do("PUT", "/api/admin/settings/thirdParty.apps", map[string]any{"value": map[string]any{"mode": "any", "block": []any{"bad.example"}}, "base": map[string]any{"mode": "any", "allow": []any{}, "block": []any{}}}).want(t, 200, "")
+		f.org(t, "thirdParty.apps", map[string]any{"mode": "listed", "allow": []any{"good.example"}})
 		keys := func(r result) map[string]map[string]any {
 			out := map[string]map[string]any{}
 			for _, m := range objects(t, r.body["settings"]) {
@@ -315,40 +315,40 @@ func TestThePolicyInOneAnswer(t *testing.T) {
 			}
 			return out
 		}
-		r := f.admA.do("GET", "/api/admin/ai/policy", nil).want(t, 200, "")
+		r := f.admA.do("GET", "/api/admin/third-party/policy", nil).want(t, 200, "")
 		got := keys(r)
-		if got["ai.access"]["effective"] != "write" || got["ai.access"]["editable"] != true {
+		if got["thirdParty.access"]["effective"] != "write" || got["thirdParty.access"]["editable"] != true {
 			t.Fatal(r.raw)
 		}
-		if fmt.Sprint(got["ai.apps"]["entries"]) != "[map[app:bad.example by:site list:block] map[app:good.example by:tenant list:allow]]" {
-			t.Fatal(got["ai.apps"]["entries"])
+		if fmt.Sprint(got["thirdParty.apps"]["entries"]) != "[map[app:bad.example by:site list:block] map[app:good.example by:tenant list:allow]]" {
+			t.Fatal(got["thirdParty.apps"]["entries"])
 		}
-		if fmt.Sprint(got["ai.apps"]["limit"]) != "map[mode:any]" {
-			t.Fatal(got["ai.apps"]["limit"])
+		if fmt.Sprint(got["thirdParty.apps"]["limit"]) != "map[mode:any]" {
+			t.Fatal(got["thirdParty.apps"]["limit"])
 		}
 		f.root.do("PUT", "/api/admin/settings/tokens.access", map[string]any{"lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
-		if got := keys(f.admA.do("GET", "/api/admin/ai/policy", nil).want(t, 200, "")); got["tokens.access"]["editable"] != false || got["tokens.access"]["reason"] == nil {
+		if got := keys(f.admA.do("GET", "/api/admin/third-party/policy", nil).want(t, 200, "")); got["tokens.access"]["editable"] != false || got["tokens.access"]["reason"] == nil {
 			t.Fatal(got["tokens.access"])
 		}
-		site := keys(f.root.do("GET", "/api/admin/ai/policy", nil).want(t, 200, ""))
-		if site["ai.apps"]["limit"] != nil {
-			t.Fatal(site["ai.apps"]["limit"])
+		site := keys(f.root.do("GET", "/api/admin/third-party/policy", nil).want(t, 200, ""))
+		if site["thirdParty.apps"]["limit"] != nil {
+			t.Fatal(site["thirdParty.apps"]["limit"])
 		}
-		if site["ai.apps"]["editable"] != true || fmt.Sprint(site["ai.apps"]["entries"]) != "[map[app:bad.example by:site list:block]]" {
-			t.Fatal(site["ai.apps"])
+		if site["thirdParty.apps"]["editable"] != true || fmt.Sprint(site["thirdParty.apps"]["entries"]) != "[map[app:bad.example by:site list:block]]" {
+			t.Fatal(site["thirdParty.apps"])
 		}
 		// A rule of the site for this organization stands in place of the site's own list.
-		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/ai.apps", map[string]any{"siteRule": map[string]any{"value": map[string]any{"mode": "listed", "allow": []any{"only.example"}, "block": []any{}}}}).want(t, 200, "")
-		ruled := keys(f.root.do("GET", "/api/admin/ai/policy?tenant="+f.tenA, nil).want(t, 200, ""))
-		if fmt.Sprint(ruled["ai.apps"]["limit"]) != "map[mode:listed]" || fmt.Sprint(ruled["ai.apps"]["entries"]) != "[map[app:only.example by:site list:allow] map[app:good.example by:tenant list:allow]]" {
-			t.Fatal(ruled["ai.apps"])
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/thirdParty.apps", map[string]any{"siteRule": map[string]any{"value": map[string]any{"mode": "listed", "allow": []any{"only.example"}, "block": []any{}}}}).want(t, 200, "")
+		ruled := keys(f.root.do("GET", "/api/admin/third-party/policy?tenant="+f.tenA, nil).want(t, 200, ""))
+		if fmt.Sprint(ruled["thirdParty.apps"]["limit"]) != "map[mode:listed]" || fmt.Sprint(ruled["thirdParty.apps"]["entries"]) != "[map[app:only.example by:site list:allow] map[app:good.example by:tenant list:allow]]" {
+			t.Fatal(ruled["thirdParty.apps"])
 		}
-		f.root.do("GET", "/api/admin/ai/policy?tenant=nothing", nil).want(t, 404, "not_found")
+		f.root.do("GET", "/api/admin/third-party/policy?tenant=nothing", nil).want(t, 404, "not_found")
 	})
 }
 
 // crowd adds people of tenant A, each a member of Space A with a grant of it.
-func crowd(t *testing.T, a *acc, f *aiFx, from, to int) {
+func crowd(t *testing.T, a *acc, f *thirdPartyFx, from, to int) {
 	t.Helper()
 	ctx := context.Background()
 	now := a.clock.Now()
@@ -391,19 +391,19 @@ func statements(t *testing.T, a *acc, c *client, path string) int64 {
 func TestTheListsAskNoMoreOfTheDatabaseForMorePeople(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		crowd(t, a, f, 0, 3)
 		type ask struct {
 			c    *client
 			path string
 		}
 		asks := []ask{
-			{f.admA, "/api/admin/ai/apps?limit=200"},
-			{f.admA, "/api/admin/ai/apps?q=crowd&sort=used"},
+			{f.admA, "/api/admin/third-party/apps?limit=200"},
+			{f.admA, "/api/admin/third-party/apps?q=crowd&sort=used"},
 			{f.admA, "/api/admin/grants?limit=200"},
 			{f.admA, "/api/admin/grants?q=crowd&space=" + f.spaceA},
-			{f.admA, spacePath(f.spaceA) + "/ai"},
-			{f.admA, spacePath(f.spaceA) + "/ai/grants?limit=200"},
+			{f.admA, spacePath(f.spaceA) + "/third-party"},
+			{f.admA, spacePath(f.spaceA) + "/third-party/grants?limit=200"},
 		}
 		few := make([]int64, len(asks))
 		for i, x := range asks {
@@ -415,7 +415,7 @@ func TestTheListsAskNoMoreOfTheDatabaseForMorePeople(t *testing.T) {
 				t.Errorf("%s: %d statements for 3 people, %d for 300", x.path, few[i], got)
 			}
 		}
-		r := f.admA.do("POST", "/api/admin/ai/disconnect", map[string]any{"all": true}).want(t, 200, "")
+		r := f.admA.do("POST", "/api/admin/third-party/disconnect", map[string]any{"all": true}).want(t, 200, "")
 		if r.body["ended"].(float64) != 301 {
 			t.Fatal(r.raw)
 		}
@@ -425,7 +425,7 @@ func TestTheListsAskNoMoreOfTheDatabaseForMorePeople(t *testing.T) {
 func TestATokenPastTheAgeLimitIsNotOneOfTheLiveOnes(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		ctx := context.Background()
 		made := a.clock.Now().Add(-48 * time.Hour)
 		for i := range 49 { // and the fixture's one
@@ -444,18 +444,18 @@ func TestATokenPastTheAgeLimitIsNotOneOfTheLiveOnes(t *testing.T) {
 func TestAnAppIsBlockedWhileTheListIsWritten(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		var wg sync.WaitGroup
 		codes := make([]int, 8)
 		for i := range codes {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				codes[i] = f.admA.do("POST", "/api/admin/ai/disconnect", map[string]any{"app": fmt.Sprintf("b%d.example", i), "block": true}).code
+				codes[i] = f.admA.do("POST", "/api/admin/third-party/disconnect", map[string]any{"app": fmt.Sprintf("b%d.example", i), "block": true}).code
 			}()
 		}
 		wg.Wait()
-		got := f.admA.do("GET", "/api/admin/ai/policy", nil).want(t, 200, "").raw
+		got := f.admA.do("GET", "/api/admin/third-party/policy", nil).want(t, 200, "").raw
 		for i, code := range codes {
 			if code != 200 || !strings.Contains(got, fmt.Sprintf(`"b%d.example"`, i)) {
 				t.Fatal(codes, got)

@@ -14,7 +14,7 @@ func TestASpacesSettingsGoWithIt(t *testing.T) {
 		mkSpace(t, st, "S1", "one")
 		mkSpace(t, st, "S2", "two")
 		for _, id := range []string{"S1", "S2"} {
-			if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: store.LayeredSpace, LayerID: id, Key: "ai.access", Value: `"off"`}); err != nil {
+			if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: store.LayeredSpace, LayerID: id, Key: "thirdParty.access", Value: `"off"`}); err != nil {
 				t.Fatal(err)
 			}
 		}

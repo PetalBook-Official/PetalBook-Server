@@ -6,7 +6,7 @@ import (
 	"petalbook.app/server/internal/settings"
 )
 
-// AppOf is which app an authorization is of, as ai.apps names it (docs/api.md,
+// AppOf is which app an authorization is of, as thirdParty.apps names it (docs/api.md,
 // "Which app"): "@local" when its answer goes to the person's own device (a
 // loopback address, or a native app's own scheme), whatever else the client
 // says; else the host of a client id that is an https URL; else the host of the

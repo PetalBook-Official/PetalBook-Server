@@ -286,16 +286,16 @@ const (
 	RateMailPerDay        = "rate.mailPerDay"
 	RateOutboundPerMinute = "rate.outboundPerMinute"
 
-	// What AI apps and API tokens may do (access.go): nothing, reading, or
-	// writing. ai.access governs /mcp and has a space layer too; tokens.access
+	// What third-party apps and API tokens may do (access.go): nothing, reading, or
+	// writing. thirdParty.access governs /mcp and has a space layer too; tokens.access
 	// governs what an API token does.
-	AIAccess     = "ai.access"
-	TokensAccess = "tokens.access"
+	ThirdPartyAccess = "thirdParty.access"
+	TokensAccess     = "tokens.access"
 	// Which apps may be connected, a document; and how many days an app's grant
 	// and an API token last (null: no limit).
-	AIApps        = "ai.apps"
-	AIMaxDays     = "ai.maxDays"
-	TokensMaxDays = "tokens.maxDays"
+	ThirdPartyApps    = "thirdParty.apps"
+	ThirdPartyMaxDays = "thirdParty.maxDays"
+	TokensMaxDays     = "tokens.maxDays"
 	// LimitsCredentialPerMinute is how many requests one API token or one OAuth
 	// grant may make a minute, on top of the tenant's rate.* limits: the
 	// site's value is the default, a tenant may lower it for its own credentials.
@@ -579,10 +579,10 @@ func baseDefinitions() []*Def {
 		{Key: QuotaPagesPerPerson, Kind: Limit, Layers: []Layer{Site, Tenant, Person}, Default: nil, Min: 1, Max: 1 << 40, Nullable: true, Lower: Lower{Mode: Allow}},
 
 		// Machine access, and whether tenants exist at all.
-		{Key: AIAccess, Kind: Choice, Layers: []Layer{Site, Tenant, Space}, Default: MachineWrite, Choices: accessChoices(), Lower: Lower{Mode: Tighten}, Strict: StrictOrder, Outward: true},
+		{Key: ThirdPartyAccess, Kind: Choice, Layers: []Layer{Site, Tenant, Space}, Default: MachineWrite, Choices: accessChoices(), Lower: Lower{Mode: Tighten}, Strict: StrictOrder, Outward: true},
 		{Key: TokensAccess, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: MachineWrite, Choices: accessChoices(), Lower: Lower{Mode: Tighten}, Strict: StrictOrder, Outward: true},
-		{Key: AIApps, Kind: Doc, Layers: []Layer{Site, Tenant}, Default: AIAppsDoc{Mode: AppsAny}.doc(), Lower: Lower{Mode: Allow}, Check: checkAIApps},
-		{Key: AIMaxDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: nil, Min: 1, Max: 3650, Nullable: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: ThirdPartyApps, Kind: Doc, Layers: []Layer{Site, Tenant}, Default: ThirdPartyAppsDoc{Mode: AppsAny}.doc(), Lower: Lower{Mode: Allow}, Check: checkThirdPartyApps},
+		{Key: ThirdPartyMaxDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: nil, Min: 1, Max: 3650, Nullable: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: TokensMaxDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: nil, Min: 1, Max: 3650, Nullable: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: FeatureSCIM, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Allow}},
 		{Key: FeatureFeedback, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},

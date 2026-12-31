@@ -13,16 +13,18 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// What the managers of a space say of AI apps in it: the space's own level of
-// ai.access, the grants of its people that name it, and taking it out of them.
+// What the managers of a space say of third-party apps in it: the space's own level of
+// thirdParty.access, the grants of its people that name it, and taking it out of them.
 // Of a grant's other spaces they are told nothing.
 
-type spaceAIResp struct {
+type spaceThirdPartyResp struct {
 	Access struct {
 		Value     *string `json:"value"`
 		Effective string  `json:"effective"`
 		Max       string  `json:"max"`
 		By        string  `json:"by"`
+		// Locked says the organization or the site keeps spaces from setting one.
+		Locked bool `json:"locked"`
 	} `json:"access"`
 	People int `json:"people"`
 	Grants int `json:"grants"`
@@ -40,7 +42,7 @@ func (s *server) spaceGrantsFilter(c *call) (store.GrantFilter, bool) {
 	return store.GrantFilter{Space: in.ID, SpaceTenant: in.TenantID, Reaching: true, SpaceOpen: open, UsedSince: s.liveSince()}, true
 }
 
-func (s *server) getSpaceAI(c *call) {
+func (s *server) getSpaceThirdParty(c *call) {
 	if !s.oauthThere(c) {
 		return
 	}
@@ -54,11 +56,11 @@ func (s *server) getSpaceAI(c *call) {
 	if !ok {
 		return
 	}
-	var out spaceAIResp
+	var out spaceThirdPartyResp
 	if a.Set != "" {
 		out.Access.Value = &a.Set
 	}
-	out.Access.Effective, out.Access.Max, out.Access.By = a.Effective, a.Max, string(a.By)
+	out.Access.Effective, out.Access.Max, out.Access.By, out.Access.Locked = a.Effective, a.Max, string(a.By), a.Locked
 	if out.Grants, out.People, err = store.CountGrants(ctx, s.opt.Store.Q(), f); err != nil {
 		s.fail(c.w, err)
 		return
@@ -66,7 +68,7 @@ func (s *server) getSpaceAI(c *call) {
 	writeJSON(c.w, http.StatusOK, out)
 }
 
-func (s *server) putSpaceAI(c *call) {
+func (s *server) putSpaceThirdParty(c *call) {
 	if !s.oauthThere(c) {
 		return
 	}
@@ -108,9 +110,9 @@ func (s *server) putSpaceAI(c *call) {
 			tenant = ""
 		}
 		s.audit(c, auth.AuditEvent{Kind: "setting_changed", Actor: c.user().ID, Tenant: tenant,
-			Detail: map[string]any{"key": settings.AIAccess, "layer": "space", "space": in.ID, "source": "manual", "from": word(before.Set), "to": word(to)}})
+			Detail: map[string]any{"key": settings.ThirdPartyAccess, "layer": "space", "space": in.ID, "source": "manual", "from": word(before.Set), "to": word(to)}})
 	}
-	s.getSpaceAI(c)
+	s.getSpaceThirdParty(c)
 }
 
 type spaceGrantResp struct {

@@ -28,4 +28,4 @@ Settings → Sync shows the state: "OK", "Unreachable", "Paused" or "Problem". W
 - [ ] Read the notes under "Connect with" on SSH deploy keys and HTTPS tokens.
 - [ ] When you want to connect, make an empty repository on your platform, then come back and fill in its address.
 
-Next: [API and AI assistants](API%20and%20AI%20assistants.md "6HFGX3RG90")
+Next: [API and third-party apps](API%20and%20third-party%20apps.md "6HFGX3RG90")

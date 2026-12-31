@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-// What the managers of a space say of AI apps in it (Core's docs/api.md, "AI
+// What the managers of a space say of third-party apps in it (Core's docs/api.md, "Third-party
 // apps and tokens: who limits them, who disconnects them").
 
-type spaceAIFx struct {
-	*aiFx
+type spaceThirdPartyFx struct {
+	*thirdPartyFx
 	// Grants of mem-a, a member of Space A who does not manage it: one that
 	// names Space A and their own spaces, one that names Space A alone.
 	both, only granted
@@ -20,24 +20,24 @@ type spaceAIFx struct {
 	path       string
 }
 
-func newSpaceAIFx(t *testing.T, a *acc) *spaceAIFx {
+func newSpaceThirdPartyFx(t *testing.T, a *acc) *spaceThirdPartyFx {
 	t.Helper()
-	f := &spaceAIFx{aiFx: newAIFx(t, a)}
+	f := &spaceThirdPartyFx{thirdPartyFx: newThirdPartyFx(t, a)}
 	f.both = grantAt(t, a, f.memA, "one.example", "write", f.spaceA, f.own, f.other)
 	f.only = grantAt(t, a, f.memA, "two.example", "read", f.spaceA)
 	f.bothID = grantOf(t, f.memA, "one.example")["id"].(string)
-	f.path = spacePath(f.spaceA) + "/ai"
+	f.path = spacePath(f.spaceA) + "/third-party"
 	return f
 }
 
-func (f *spaceAIFx) spaceGrants(t *testing.T, query string) (result, []map[string]any) {
+func (f *spaceThirdPartyFx) spaceGrants(t *testing.T, query string) (result, []map[string]any) {
 	t.Helper()
 	r := f.admA.do("GET", f.path+"/grants"+query, nil).want(t, 200, "")
 	return r, objects(t, r.body["items"])
 }
 
 // clean: the answer says nothing of the grant's other spaces.
-func (f *spaceAIFx) clean(t *testing.T, r result) {
+func (f *spaceThirdPartyFx) clean(t *testing.T, r result) {
 	t.Helper()
 	for _, s := range []string{f.own, f.other, f.spaceB, f.tenB, "bee.example"} {
 		if strings.Contains(r.raw, s) {
@@ -46,10 +46,10 @@ func (f *spaceAIFx) clean(t *testing.T, r result) {
 	}
 }
 
-func TestWhoReachesTheAIOfASpace(t *testing.T) {
+func TestWhoReachesTheThirdPartyAppsOfASpace(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newSpaceAIFx(t, a)
+		f := newSpaceThirdPartyFx(t, a)
 		grantAt(t, a, f.memB, "bee.example", "write", f.spaceB)
 		_, mine := mkToken(t, f.admA, "write", nil, f.spaceA)
 		phone := a.signInApp(t, "adm-a")
@@ -84,7 +84,7 @@ func TestWhoReachesTheAIOfASpace(t *testing.T) {
 	})
 }
 
-func (f *spaceAIFx) live(t *testing.T, g granted, want bool) {
+func (f *spaceThirdPartyFx) live(t *testing.T, g granted, want bool) {
 	t.Helper()
 	r := f.a.bearer(g.access, "").rpc("tools/list", nil)
 	if (r.code == 200) != want {
@@ -95,7 +95,7 @@ func (f *spaceAIFx) live(t *testing.T, g granted, want bool) {
 func TestTheLevelOfASpace(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newSpaceAIFx(t, a)
+		f := newSpaceThirdPartyFx(t, a)
 		grantAt(t, a, f.admA, "one.example", "read", f.spaceA)
 		is := func(r result, value any, effective, max, by string) {
 			t.Helper()
@@ -115,15 +115,24 @@ func TestTheLevelOfASpace(t *testing.T) {
 		if byID(t, grantOf(t, f.memA, "one.example")["spaces"], f.spaceA)["effective"] != "read" {
 			t.Fatal("the space's level")
 		}
-		f.org(t, "ai.access", "read")
+		f.org(t, "thirdParty.access", "read")
 		is(f.admA.do("GET", f.path, nil).want(t, 200, ""), "read", "read", "read", "tenant")
 		f.admA.do("PUT", f.path+"/access", map[string]any{"value": "write"}).want(t, 409, "setting_restricted")
 		is(f.admA.do("PUT", f.path+"/access", map[string]any{"value": nil}).want(t, 200, ""), nil, "read", "read", "tenant")
 		for _, bad := range []map[string]any{{}, {"value": "all"}, {"value": "off", "x": 1}} {
 			f.admA.do("PUT", f.path+"/access", bad).want(t, 400, "invalid")
 		}
+		// A lock above leaves a space nothing to set, which the answer says.
+		if r.body["access"].(map[string]any)["locked"] != false {
+			t.Fatal(r.raw)
+		}
+		f.root.do("PUT", "/api/admin/settings/thirdParty.access", map[string]any{"lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
+		if got := f.admA.do("GET", f.path, nil).want(t, 200, ""); got.body["access"].(map[string]any)["locked"] != true {
+			t.Fatal(got.raw)
+		}
+		f.admA.do("PUT", f.path+"/access", map[string]any{"value": "off"}).want(t, 409, "setting_locked")
 		rows := f.admA.do("GET", "/api/admin/audit?kind=setting_changed", nil).want(t, 200, "").raw
-		for _, want := range []string{`"layer":"space"`, `"space":"` + f.spaceA + `"`, `"key":"ai.access"`} {
+		for _, want := range []string{`"layer":"space"`, `"space":"` + f.spaceA + `"`, `"key":"thirdParty.access"`} {
 			if !strings.Contains(rows, want) {
 				t.Fatalf("no %s in %s", want, rows)
 			}
@@ -134,7 +143,7 @@ func TestTheLevelOfASpace(t *testing.T) {
 func TestAManagerTakesASpaceOutOfGrants(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newSpaceAIFx(t, a)
+		f := newSpaceThirdPartyFx(t, a)
 		grantAt(t, a, f.admA, "one.example", "read", f.spaceA)
 		r, rows := f.spaceGrants(t, "")
 		f.clean(t, r)
@@ -218,7 +227,7 @@ func TestAManagerTakesASpaceOutOfGrants(t *testing.T) {
 func TestSomebodyWithoutTheSpaceIsLeftOutOfItsList(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newSpaceAIFx(t, a)
+		f := newSpaceThirdPartyFx(t, a)
 		f.admA.do("DELETE", spacePath(f.spaceA)+"/members/"+f.userA, nil).want(t, 204, "")
 		// Still there through a group, which only reads.
 		if _, rows := f.spaceGrants(t, "?app=one.example"); len(rows) != 1 || rows[0]["effective"] != "read" {

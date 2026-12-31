@@ -31,7 +31,7 @@ func (p approved) redeem(t *testing.T, a *acc) result {
 func TestAnApprovedCodeEndsWithTheRest(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		refused := func(p approved) {
 			t.Helper()
 			if r := p.redeem(t, a); r.code != 400 || r.body["error"] != "invalid_grant" {
@@ -48,14 +48,14 @@ func TestAnApprovedCodeEndsWithTheRest(t *testing.T) {
 		if listed() != 1 {
 			t.Fatal("an approval that was not redeemed is listed")
 		}
-		if got := f.admA.do("GET", "/api/admin/ai/apps", nil).want(t, 200, ""); fmt.Sprint(got.body["total"]) != "map[apps:1 grants:1 people:1]" {
+		if got := f.admA.do("GET", "/api/admin/third-party/apps", nil).want(t, 200, ""); fmt.Sprint(got.body["total"]) != "map[apps:1 grants:1 people:1]" {
 			t.Fatal(got.raw)
 		}
-		if got := f.admA.do("GET", spacePath(f.spaceA)+"/ai", nil).want(t, 200, ""); got.body["grants"] != float64(1) {
+		if got := f.admA.do("GET", spacePath(f.spaceA)+"/third-party", nil).want(t, 200, ""); got.body["grants"] != float64(1) {
 			t.Fatal(got.raw)
 		}
 		// The administrator's disconnect ends it, and counts only what was connected.
-		if r := f.admA.do("POST", "/api/admin/ai/disconnect", map[string]any{"all": true}).want(t, 200, ""); r.body["ended"] != float64(1) {
+		if r := f.admA.do("POST", "/api/admin/third-party/disconnect", map[string]any{"all": true}).want(t, 200, ""); r.body["ended"] != float64(1) {
 			t.Fatal(r.raw)
 		}
 		refused(p)
@@ -67,14 +67,14 @@ func TestAnApprovedCodeEndsWithTheRest(t *testing.T) {
 		refused(p)
 
 		p = approveOnly(t, a, f.memA, "write", f.spaceA)
-		if r := f.admA.do("DELETE", spacePath(f.spaceA)+"/ai/grants?all=true", nil).want(t, 200, ""); r.body["removed"] != float64(0) {
+		if r := f.admA.do("DELETE", spacePath(f.spaceA)+"/third-party/grants?all=true", nil).want(t, 200, ""); r.body["removed"] != float64(0) {
 			t.Fatal(r.raw)
 		}
 		refused(p)
 
 		// One with another space is redeemed for what it holds then.
 		p = approveOnly(t, a, f.memA, "write", f.spaceA, f.own)
-		f.admA.do("DELETE", spacePath(f.spaceA)+"/ai/grants?all=true", nil).want(t, 200, "")
+		f.admA.do("DELETE", spacePath(f.spaceA)+"/third-party/grants?all=true", nil).want(t, 200, "")
 		r := p.redeem(t, a).want(t, 200, "")
 		use := a.bearer(r.body["access_token"].(string), "")
 		f.write(use, f.own).ok(t)
@@ -88,16 +88,16 @@ func TestAnApprovedCodeEndsWithTheRest(t *testing.T) {
 func TestIdleConnectionsAreNotCountedAsEnded(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		old := a.clock.Now().Add(-200 * 24 * time.Hour)
 		if err := store.InsertOAuthGrant(context.Background(), a.st.Q(), store.OAuthGrant{ID: "IDLE000001", UserID: f.userA, TenantID: f.tenA, ClientID: "c", ClientName: "Old",
 			Access: "read", Resource: mcpRes, Created: old, LastUsed: old, RefreshHash: "x", Spaces: []store.TokenSpace{{ID: f.spaceA}}}); err != nil {
 			t.Fatal(err)
 		}
-		if r := f.admA.do("POST", "/api/admin/ai/disconnect", map[string]any{"all": true}).want(t, 200, ""); r.body["ended"] != float64(1) {
+		if r := f.admA.do("POST", "/api/admin/third-party/disconnect", map[string]any{"all": true}).want(t, 200, ""); r.body["ended"] != float64(1) {
 			t.Fatal(r.raw)
 		}
-		f.admA.do("POST", "/api/admin/ai/disconnect?tenant="+f.tenB, map[string]any{"all": true}).want(t, 404, "not_found")
+		f.admA.do("POST", "/api/admin/third-party/disconnect?tenant="+f.tenB, map[string]any{"all": true}).want(t, 404, "not_found")
 		if r := f.admA.do("GET", "/api/admin/grants?tenant="+f.tenB, nil); r.body["message"] != "That organization was not found." {
 			t.Fatal(r.raw)
 		}
@@ -107,9 +107,9 @@ func TestIdleConnectionsAreNotCountedAsEnded(t *testing.T) {
 func TestAnAppThatIsOnlyNotListedIsBlockedByNobody(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
-		f.org(t, "ai.apps", map[string]any{"mode": "listed", "allow": []any{"other.example"}})
-		m := appsOf(t, f.admA.do("GET", "/api/admin/ai/apps", nil).want(t, 200, ""))["@local"]
+		f := newThirdPartyFx(t, a)
+		f.org(t, "thirdParty.apps", map[string]any{"mode": "listed", "allow": []any{"other.example"}})
+		m := appsOf(t, f.admA.do("GET", "/api/admin/third-party/apps", nil).want(t, 200, ""))["@local"]
 		if m["allowed"] != false || m["blockedBy"] != nil {
 			t.Fatal(m)
 		}
@@ -119,12 +119,12 @@ func TestAnAppThatIsOnlyNotListedIsBlockedByNobody(t *testing.T) {
 func TestASpacesLevelGoesWithTheSpace(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		f.space(t, f.spaceA, "off")
 		reader := f.admA
 		level := func() {
 			t.Helper()
-			got := reader.do("GET", spacePath(f.spaceA)+"/ai", nil).want(t, 200, "").body["access"].(map[string]any)
+			got := reader.do("GET", spacePath(f.spaceA)+"/third-party", nil).want(t, 200, "").body["access"].(map[string]any)
 			if got["value"] != "off" || got["effective"] != "off" {
 				t.Fatal(got)
 			}
@@ -148,7 +148,7 @@ func TestASpacesLevelGoesWithTheSpace(t *testing.T) {
 				t.Fatal("the settings revision did not move when the space went")
 			}
 			// Whatever reads the spaces' values meanwhile finds none of it.
-			f.memA.do("GET", spacePath(f.own)+"/ai", nil).want(t, 200, "")
+			f.memA.do("GET", spacePath(f.own)+"/third-party", nil).want(t, 200, "")
 			f.admA.do("POST", "/api/admin/recycle/"+item+"/restore", map[string]any{}).want(t, 200, "")
 			if rev() <= recycled {
 				t.Fatal("the settings revision did not move when the space came back")
@@ -165,7 +165,7 @@ func TestASpacesLevelGoesWithTheSpace(t *testing.T) {
 			if j := waitJob(t, f.root, r.body["job"].(map[string]any)["id"].(string)); j["state"] != "done" {
 				t.Fatal(j)
 			}
-			got := f.memB.do("GET", spacePath(f.spaceA)+"/ai", nil).want(t, 200, "")
+			got := f.memB.do("GET", spacePath(f.spaceA)+"/third-party", nil).want(t, 200, "")
 			if got.body["access"].(map[string]any)["value"] != "off" {
 				t.Fatal(got.raw)
 			}
@@ -176,7 +176,7 @@ func TestASpacesLevelGoesWithTheSpace(t *testing.T) {
 func TestASpaceTakenOutReachesThoseWithoutAccessUnsaid(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newSpaceAIFx(t, a)
+		f := newSpaceThirdPartyFx(t, a)
 		f.admA.do("DELETE", spacePath(f.spaceA)+"/members/"+f.userA, nil).want(t, 204, "")
 		f.admA.do("DELETE", "/api/admin/groups/"+f.groupA+"/members/"+f.userA, nil).want(t, 204, "")
 		for _, q := range []string{"?app=one.example", "?all=true"} {
@@ -202,7 +202,7 @@ func TestASpaceTakenOutReachesThoseWithoutAccessUnsaid(t *testing.T) {
 func TestATokenIsCountedAsEndedOnce(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		ctx := context.Background()
 		now := a.clock.Now()
 		insert := func(id string, expires time.Time) {
@@ -250,15 +250,15 @@ func TestATokenIsCountedAsEndedOnce(t *testing.T) {
 func TestALockShutsNothingTheSiteBlocks(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		site := map[string]any{"mode": "any", "allow": []any{}, "block": []any{"bad.example"}}
-		f.root.do("PUT", "/api/admin/settings/ai.apps", map[string]any{"value": site, "base": map[string]any{"mode": "any", "allow": []any{}, "block": []any{}}}).want(t, 200, "")
-		f.org(t, "ai.apps", map[string]any{"mode": "any", "block": []any{"x.example"}})
+		f.root.do("PUT", "/api/admin/settings/thirdParty.apps", map[string]any{"value": site, "base": map[string]any{"mode": "any", "allow": []any{}, "block": []any{}}}).want(t, 200, "")
+		f.org(t, "thirdParty.apps", map[string]any{"mode": "any", "block": []any{"x.example"}})
 		effective := func() {
 			t.Helper()
-			r := f.admA.do("GET", "/api/admin/ai/policy", nil).want(t, 200, "")
+			r := f.admA.do("GET", "/api/admin/third-party/policy", nil).want(t, 200, "")
 			for _, m := range objects(t, r.body["settings"]) {
-				if m["key"] == "ai.apps" {
+				if m["key"] == "thirdParty.apps" {
 					got := fmt.Sprint(m["effective"])
 					if !strings.Contains(got, "bad.example") || !strings.Contains(got, "x.example") {
 						t.Fatal(got)
@@ -267,7 +267,7 @@ func TestALockShutsNothingTheSiteBlocks(t *testing.T) {
 			}
 		}
 		effective()
-		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/ai.apps", map[string]any{"siteLock": true}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/thirdParty.apps", map[string]any{"siteLock": true}).want(t, 200, "")
 		effective()
 		apps, err := f.s.Apps(context.Background(), f.tenA)
 		if err != nil {
@@ -284,39 +284,39 @@ func TestALockShutsNothingTheSiteBlocks(t *testing.T) {
 func TestABlockIsJudgedByWhatIsInEffect(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAdminAIFx(t, a)
+		f := newAdminThirdPartyFx(t, a)
 		none := map[string]any{"mode": "any", "allow": []any{}, "block": []any{}}
 		block := map[string]any{"app": "one.example", "block": true}
-		f.org(t, "ai.apps", map[string]any{"mode": "any", "block": []any{"one.example"}})
+		f.org(t, "thirdParty.apps", map[string]any{"mode": "any", "block": []any{"one.example"}})
 		if _, err := f.s.Apps(context.Background(), f.tenA); err != nil {
 			t.Fatal(err)
 		}
 		// Another server took the entry out: this one's memory still has it.
-		if err := store.PutLayeredFields(context.Background(), a.st.Q(), store.LayeredRow{Layer: "tenant", LayerID: f.tenA, Key: "ai.apps",
+		if err := store.PutLayeredFields(context.Background(), a.st.Q(), store.LayeredRow{Layer: "tenant", LayerID: f.tenA, Key: "thirdParty.apps",
 			Value: `{"mode":"any","allow":[],"block":[]}`, Updated: a.clock.Now()}, true, false); err != nil {
 			t.Fatal(err)
 		}
-		f.admA.do("POST", "/api/admin/ai/disconnect", block).want(t, 200, "")
-		row, err := store.GetLayered(context.Background(), a.st.Q(), "tenant", f.tenA, "ai.apps", store.SourceManual)
+		f.admA.do("POST", "/api/admin/third-party/disconnect", block).want(t, 200, "")
+		row, err := store.GetLayered(context.Background(), a.st.Q(), "tenant", f.tenA, "thirdParty.apps", store.SourceManual)
 		if err != nil || !strings.Contains(row.Value, "one.example") {
 			t.Fatal(row, err)
 		}
 
 		// The organization's list is out of effect under the site's lock: nothing is ended.
 		grantAt(t, a, f.memA, "two.example", "read", f.spaceA)
-		f.org(t, "ai.apps", map[string]any{"mode": "any", "block": []any{}})
-		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/ai.apps", map[string]any{"siteRule": map[string]any{"value": none, "lower": map[string]any{"mode": "lock"}}}).want(t, 200, "")
+		f.org(t, "thirdParty.apps", map[string]any{"mode": "any", "block": []any{}})
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/thirdParty.apps", map[string]any{"siteRule": map[string]any{"value": none, "lower": map[string]any{"mode": "lock"}}}).want(t, 200, "")
 		for _, app := range []string{"two.example", "three.example"} {
 			if app == "three.example" {
 				// An entry that is stored but not in effect is no block either.
-				if err := store.PutLayeredFields(context.Background(), a.st.Q(), store.LayeredRow{Layer: "tenant", LayerID: f.tenA, Key: "ai.apps",
+				if err := store.PutLayeredFields(context.Background(), a.st.Q(), store.LayeredRow{Layer: "tenant", LayerID: f.tenA, Key: "thirdParty.apps",
 					Value: `{"mode":"any","allow":[],"block":["three.example"]}`, Updated: a.clock.Now()}, true, false); err != nil {
 					t.Fatal(err)
 				}
 			}
-			f.admA.do("POST", "/api/admin/ai/disconnect", map[string]any{"app": app, "block": true}).want(t, 409, "setting_locked")
+			f.admA.do("POST", "/api/admin/third-party/disconnect", map[string]any{"app": app, "block": true}).want(t, 409, "setting_locked")
 		}
-		if got := appsOf(t, f.admA.do("GET", "/api/admin/ai/apps", nil).want(t, 200, ""))["two.example"]; got == nil {
+		if got := appsOf(t, f.admA.do("GET", "/api/admin/third-party/apps", nil).want(t, 200, ""))["two.example"]; got == nil {
 			t.Fatal("a grant was ended though nothing was blocked")
 		}
 	})

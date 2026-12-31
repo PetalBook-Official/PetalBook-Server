@@ -16,7 +16,7 @@ import (
 
 // Every route says which feature it belongs to, or that it belongs to none, so
 // a new route cannot forget to choose; a feature it names is a setting
-// that is a feature (ai.access and tokens.access are two); a public route belongs to none (nobody is known to ask
+// that is a feature (thirdParty.access and tokens.access are two); a public route belongs to none (nobody is known to ask
 // which tenant's feature); and what a feature gates is checked once, in handle.
 func TestEveryRouteDeclaresItsFeatureOrIsAlwaysOn(t *testing.T) {
 	t.Parallel()

@@ -1322,7 +1322,7 @@ CREATE TABLE oauth_grants (
   refresh_gen  BIGINT NOT NULL DEFAULT 0,
   -- app is which app the grant is of, as worked out when it was approved: a
   -- host, or @local for one that runs on its person's own device; '' when that
-  -- is not known. ai.apps is judged by it.
+  -- is not known. thirdParty.apps is judged by it.
   app          TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- pending_until is 0 for a grant that is in use. Approval stores the grant
   -- with the time its authorization code expires here: it is in no list and no

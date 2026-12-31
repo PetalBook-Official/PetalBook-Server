@@ -39,7 +39,7 @@ type Error struct {
 	Code       string
 	Msg        string
 	RetryAfter time.Duration // Status 429 only
-	// Feature is the setting a feature_off refusal is about (tokens.access or ai.access).
+	// Feature is the setting a feature_off refusal is about (tokens.access or thirdParty.access).
 	Feature string
 	// App is the app an app_not_allowed refusal is about: "" for one that is not
 	// known and for an API token, nil for every other refusal.
@@ -544,12 +544,12 @@ func (s *Service) TokensOn(ctx context.Context, tenant string) (bool, error) {
 }
 
 // MCPOn says whether MCP, and with it the authorization server, is on for a
-// tenant: ai.access is not "off".
+// tenant: thirdParty.access is not "off".
 func (s *Service) MCPOn(ctx context.Context, tenant string) (bool, error) {
-	return s.featureOn(ctx, tenant, settings.AIAccess)
+	return s.featureOn(ctx, tenant, settings.ThirdPartyAccess)
 }
 
-// MCPAnywhere says whether MCP can be on for anybody: the site's ai.access is
+// MCPAnywhere says whether MCP can be on for anybody: the site's thirdParty.access is
 // not off; or off without being forced, so that a tenant may switch it on for
 // itself; or a rule for some tenant (the site's, billing's, its plan's) turns
 // it on or lets the tenant do so (settings.MayBeOn). While it is false the
@@ -559,7 +559,7 @@ func (s *Service) MCPAnywhere(ctx context.Context) (bool, error) {
 	if s.set == nil {
 		return true, nil
 	}
-	return s.set.MayBeOn(ctx, settings.AIAccess)
+	return s.set.MayBeOn(ctx, settings.ThirdPartyAccess)
 }
 
 func (s *Service) featureOn(ctx context.Context, tenant, key string) (bool, error) {

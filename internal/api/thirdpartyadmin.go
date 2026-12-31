@@ -20,7 +20,7 @@ import (
 // organisation's only what is bound to their organisation, a site
 // administrator all of it, or one organisation's with ?tenant=.
 
-type aiReach struct {
+type thirdPartyReach struct {
 	// tenant is the one the request is held to, "" for every tenant.
 	tenant string
 	// site: the caller holds the key across the site.
@@ -33,33 +33,33 @@ func noSuchOrganization(c *call) {
 	writeError(c.w, http.StatusNotFound, "not_found", "That organization was not found.")
 }
 
-// aiReach is what the request of an administrator covers, or the refusal.
-func (s *server) aiReach(c *call, key authz.Key) (aiReach, bool) {
+// thirdPartyReach is what the request of an administrator covers, or the refusal.
+func (s *server) thirdPartyReach(c *call, key authz.Key) (thirdPartyReach, bool) {
 	asked := c.r.URL.Query().Get("tenant")
 	if c.siteWide(key) {
 		if asked != "" {
 			_, err := store.GetTenant(c.r.Context(), s.opt.Store.Q(), asked)
 			if errors.Is(err, store.ErrNotFound) {
 				noSuchOrganization(c)
-				return aiReach{}, false
+				return thirdPartyReach{}, false
 			}
 			if err != nil {
 				s.fail(c.w, err)
-				return aiReach{}, false
+				return thirdPartyReach{}, false
 			}
 		}
-		return aiReach{tenant: asked, site: true}, true
+		return thirdPartyReach{tenant: asked, site: true}, true
 	}
 	if !c.can(key) || c.tenant() == "" || c.tenant() == store.DefaultTenantID {
 		// The personal home is no organisation: what is there is the person's account's.
 		s.accountNotHeld(c)
-		return aiReach{}, false
+		return thirdPartyReach{}, false
 	}
 	if asked != "" && asked != c.tenant() {
 		noSuchOrganization(c)
-		return aiReach{}, false
+		return thirdPartyReach{}, false
 	}
-	return aiReach{tenant: c.tenant()}, true
+	return thirdPartyReach{tenant: c.tenant()}, true
 }
 
 // protected says whether the caller may not end what this person has bound to
@@ -211,7 +211,7 @@ func parseCursor(cur string) (n int64, text string, ok bool) {
 }
 
 func (s *server) adminListApps(c *call) {
-	reach, ok := s.aiReach(c, authz.TenantTokensRead)
+	reach, ok := s.thirdPartyReach(c, authz.TenantTokensRead)
 	if !ok || !s.oauthThere(c) {
 		return
 	}
@@ -304,7 +304,7 @@ type adminGrantResp struct {
 }
 
 func (s *server) adminListGrants(c *call) {
-	reach, ok := s.aiReach(c, authz.TenantTokensRead)
+	reach, ok := s.thirdPartyReach(c, authz.TenantTokensRead)
 	if !ok || !s.oauthThere(c) {
 		return
 	}
@@ -357,7 +357,7 @@ func (s *server) adminListGrants(c *call) {
 }
 
 func (s *server) adminRevokeGrant(c *call) {
-	reach, ok := s.aiReach(c, authz.TenantTokensRevoke)
+	reach, ok := s.thirdPartyReach(c, authz.TenantTokensRevoke)
 	if !ok || !s.oauthThere(c) {
 		return
 	}
@@ -406,7 +406,7 @@ func oneTarget(app bool, user string, all bool) bool {
 }
 
 func (s *server) adminDisconnect(c *call) {
-	reach, ok := s.aiReach(c, authz.TenantTokensRevoke)
+	reach, ok := s.thirdPartyReach(c, authz.TenantTokensRevoke)
 	if !ok || !s.oauthThere(c) {
 		return
 	}
@@ -474,7 +474,7 @@ func (s *server) adminDisconnect(c *call) {
 // blockApp adds app to the block list of the caller's layer: the organisation's
 // the request is held to, else the site's. The list is added to, never written
 // over: a write made meanwhile is read and added to again.
-func (s *server) blockApp(ctx context.Context, c *call, reach aiReach, app string) bool {
+func (s *server) blockApp(ctx context.Context, c *call, reach thirdPartyReach, app string) bool {
 	may := c.can(authz.SiteSettingsManage)
 	if reach.tenant != "" {
 		may = c.can(authz.TenantSettingsWrite) || c.siteWide(authz.TenantSettingsWrite)
@@ -492,7 +492,7 @@ func (s *server) blockApp(ctx context.Context, c *call, reach aiReach, app strin
 	// What another server changed counts: the lists are read from the database
 	// before the write, and judged from it after.
 	s.settings.Invalidate()
-	e, err := s.settings.Get(ctx, reach.tenant, settings.AIApps)
+	e, err := s.settings.Get(ctx, reach.tenant, settings.ThirdPartyApps)
 	if err != nil {
 		s.failSetting(c, err)
 		return false
@@ -543,11 +543,11 @@ func (s *server) blockApp(ctx context.Context, c *call, reach aiReach, app strin
 		ch := settings.Change{HasValue: true, Value: doc, HasBase: true, Base: base, By: c.user().ID}
 		layer, tenant := "site", "-"
 		if reach.tenant == "" {
-			_, err = s.settings.SetSite(ctx, settings.AIApps, ch)
+			_, err = s.settings.SetSite(ctx, settings.ThirdPartyApps, ch)
 		} else {
 			layer, tenant = "tenant", reach.tenant
 			ch.Site = c.siteWide(authz.TenantSettingsWrite)
-			err = s.settings.SetTenant(ctx, reach.tenant, settings.AIApps, ch)
+			err = s.settings.SetTenant(ctx, reach.tenant, settings.ThirdPartyApps, ch)
 		}
 		var se *settings.Error
 		if errors.As(err, &se) && se.Code == settings.CodeConflict {
@@ -558,7 +558,7 @@ func (s *server) blockApp(ctx context.Context, c *call, reach aiReach, app strin
 			s.failSetting(c, err)
 			return false
 		}
-		detail := map[string]any{"key": settings.AIApps, "layer": layer, "source": "manual", "from": base, "to": doc}
+		detail := map[string]any{"key": settings.ThirdPartyApps, "layer": layer, "source": "manual", "from": base, "to": doc}
 		if reach.tenant != "" {
 			detail["tenant"] = reach.tenant
 		}
@@ -579,7 +579,7 @@ func (s *server) auditToken(c *call, t store.TokenRow, by string) {
 }
 
 func (s *server) adminRevokeTokens(c *call) {
-	reach, ok := s.aiReach(c, authz.TenantTokensRevoke)
+	reach, ok := s.thirdPartyReach(c, authz.TenantTokensRevoke)
 	if !ok {
 		return
 	}
@@ -656,9 +656,9 @@ type policyItem struct {
 	Effective any                  `json:"effective"`
 	Reason    *reasonView          `json:"reason,omitempty"`
 	Editable  bool                 `json:"editable"`
-	// Entries are those of ai.apps in both layers.
+	// Entries are those of thirdParty.apps in both layers.
 	Entries *[]appEntry `json:"entries,omitempty"`
-	// Limit is what stands above an organization's own ai.apps: the site's, or
+	// Limit is what stands above an organization's own thirdParty.apps: the site's, or
 	// the site's rule for this organization.
 	Limit *appsLimit `json:"limit,omitempty"`
 }
@@ -667,7 +667,7 @@ type appsLimit struct {
 	Mode string `json:"mode"`
 }
 
-// appEntries are the entries of one layer's ai.apps, the allowed ones first.
+// appEntries are the entries of one layer's thirdParty.apps, the allowed ones first.
 func appEntries(doc any, by string) []appEntry {
 	m, _ := doc.(map[string]any)
 	var out []appEntry
@@ -688,13 +688,13 @@ func appEntries(doc any, by string) []appEntry {
 	return out
 }
 
-func (s *server) adminAIPolicy(c *call) {
-	reach, ok := s.aiReach(c, authz.TenantTokensRead)
+func (s *server) adminThirdPartyPolicy(c *call) {
+	reach, ok := s.thirdPartyReach(c, authz.TenantTokensRead)
 	if !ok {
 		return
 	}
 	out := []policyItem{}
-	for _, key := range []string{settings.AIAccess, settings.TokensAccess, settings.AIApps, settings.AIMaxDays, settings.TokensMaxDays} {
+	for _, key := range []string{settings.ThirdPartyAccess, settings.TokensAccess, settings.ThirdPartyApps, settings.ThirdPartyMaxDays, settings.TokensMaxDays} {
 		e, err := s.settings.Get(c.r.Context(), reach.tenant, key)
 		if err != nil {
 			s.failSetting(c, err)
@@ -709,7 +709,7 @@ func (s *server) adminAIPolicy(c *call) {
 			site := c.siteWide(authz.TenantSettingsWrite)
 			it.Editable = reach.tenant != store.DefaultTenantID && (site || c.can(authz.TenantSettingsWrite) && e.Above.Mode != settings.Lock && !(e.Tenant != nil && e.Tenant.SiteLocked))
 		}
-		if key == settings.AIApps {
+		if key == settings.ThirdPartyApps {
 			entries := []appEntry{}
 			site := e.Site.Value
 			if reach.tenant != "" {

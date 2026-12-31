@@ -30,6 +30,6 @@ PetalBook 用來寫筆記。每個頁面都是一個一般的 Markdown 檔案，
 6. [空間與協作](空間與協作.md "6JFGWPYPZ6")：空間、成員、組織
 7. [版本記錄與安全](版本記錄與安全.md "6JFGWQY3FV")：版本、還原、資源回收筒
 8. [連接你自己的 Git 儲存庫](連接你自己的%20Git%20儲存庫.md "6JFGWR6BJK")：同步到 GitHub、GitLab 等
-9. [API 與 AI 助手](API%20與%20AI%20助手.md "6JFGWSCE6A")：權杖和 MCP
+9. [API 與第三方應用程式](API%20與第三方應用程式.md "6JFGWSCE6A")：權杖和 MCP
 
 下一頁：[寫作基礎](寫作基礎.md "6JFGWHXYK6")

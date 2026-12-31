@@ -14,37 +14,37 @@ import (
 	"petalbook.app/server/internal/settings"
 )
 
-// What AI apps and API tokens may do is asked of the settings at each request
-// (Core's docs/api.md, "AI apps and tokens: who limits them, who disconnects
+// What third-party apps and API tokens may do is asked of the settings at each request
+// (Core's docs/api.md, "Third-party apps and tokens: who limits them, who disconnects
 // them").
 
-type aiFx struct {
+type thirdPartyFx struct {
 	credFx
 	s     *settings.Service
 	token *client
 	app   granted
 }
 
-func newAIFx(t *testing.T, a *acc) *aiFx {
+func newThirdPartyFx(t *testing.T, a *acc) *thirdPartyFx {
 	t.Helper()
-	f := &aiFx{credFx: newCredFx(t, a), s: settings.Of(a.st)}
+	f := &thirdPartyFx{credFx: newCredFx(t, a), s: settings.Of(a.st)}
 	_, secret := mkToken(t, f.memA, "write", nil, f.spaceA, f.own)
 	f.token = a.bearer(secret, "")
 	f.app = grant(t, a, f.memA, "write", f.spaceA, f.own)
 	return f
 }
 
-func (f *aiFx) oauth() *client { return f.a.bearer(f.app.access, "") }
+func (f *thirdPartyFx) oauth() *client { return f.a.bearer(f.app.access, "") }
 
 // org sets the value organisation A has of a setting; nil: it follows the site.
-func (f *aiFx) org(t *testing.T, key string, v any) {
+func (f *thirdPartyFx) org(t *testing.T, key string, v any) {
 	t.Helper()
 	if err := f.s.SetTenant(context.Background(), f.tenA, key, settings.Change{HasValue: true, Value: v, By: "test"}); err != nil {
 		t.Fatal(key, v, err)
 	}
 }
 
-func (f *aiFx) space(t *testing.T, id string, v any) {
+func (f *thirdPartyFx) space(t *testing.T, id string, v any) {
 	t.Helper()
 	var word *string
 	if s, ok := v.(string); ok {
@@ -65,11 +65,11 @@ func listedToolNames(t *testing.T, c *client) []string {
 	return out
 }
 
-func (f *aiFx) write(c *client, space string) toolRes {
+func (f *thirdPartyFx) write(c *client, space string) toolRes {
 	return c.tool("page_create", map[string]any{"space": space, "title": "New", "body": "x\n"})
 }
 
-func (f *aiFx) post(c *client) result {
+func (f *thirdPartyFx) post(c *client) result {
 	return c.do("POST", spacePath(f.spaceA)+"/pages", map[string]any{"meta": map[string]any{"title": "Rest"}, "body": "x\n"})
 }
 
@@ -84,7 +84,7 @@ func featureOffIs(t *testing.T, r result, key string) {
 func TestTheAccessLevelsAreJudgedAtEachRequest(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		app := f.oauth()
 		for _, c := range []*client{app, f.token} {
 			if !slices.Contains(listedToolNames(t, c), "page_create") {
@@ -93,20 +93,20 @@ func TestTheAccessLevelsAreJudgedAtEachRequest(t *testing.T) {
 			f.write(c, f.spaceA).ok(t)
 		}
 
-		f.org(t, "ai.access", "read")
+		f.org(t, "thirdParty.access", "read")
 		for _, c := range []*client{app, f.token} {
 			if n := listedToolNames(t, c); slices.Contains(n, "page_create") || !slices.Contains(n, "page_get") {
 				t.Fatal(n)
 			}
 			f.write(c, f.spaceA).refused(t, "token_scope")
 		}
-		f.post(f.token).want(t, 201, "") // ai.access is of /mcp alone
+		f.post(f.token).want(t, 201, "") // thirdParty.access is of /mcp alone
 
-		f.org(t, "ai.access", "off")
-		featureOffIs(t, app.rpc("tools/list", nil), "ai.access")
-		featureOffIs(t, f.token.rpc("tools/list", nil), "ai.access")
+		f.org(t, "thirdParty.access", "off")
+		featureOffIs(t, app.rpc("tools/list", nil), "thirdParty.access")
+		featureOffIs(t, f.token.rpc("tools/list", nil), "thirdParty.access")
 		f.post(f.token).want(t, 201, "")
-		f.org(t, "ai.access", "write")
+		f.org(t, "thirdParty.access", "write")
 
 		f.org(t, "tokens.access", "read")
 		f.post(f.token).want(t, 403, "token_scope")
@@ -132,7 +132,7 @@ func TestTheAccessLevelsAreJudgedAtEachRequest(t *testing.T) {
 func TestASpacesOwnAccessIsOfMCPAlone(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		f.space(t, f.spaceA, "read")
 		for _, c := range []*client{f.oauth(), f.token} {
 			f.write(c, f.spaceA).refused(t, "token_scope")
@@ -168,8 +168,8 @@ func TestASpacesOwnAccessIsOfMCPAlone(t *testing.T) {
 func TestOnlyListedAppsAreAllowed(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
-		f.org(t, "ai.apps", map[string]any{"mode": "listed", "allow": []any{}})
+		f := newThirdPartyFx(t, a)
+		f.org(t, "thirdParty.apps", map[string]any{"mode": "listed", "allow": []any{}})
 		for _, c := range []*client{f.oauth(), f.token} {
 			r := c.rpc("tools/list", nil).want(t, 403, "app_not_allowed")
 			if _, ok := r.body["app"].(string); !ok {
@@ -179,7 +179,7 @@ func TestOnlyListedAppsAreAllowed(t *testing.T) {
 		f.post(f.token).want(t, 201, "")
 		// The authorization stays, and is refreshed.
 		refreshWith(t, a, f.app.cid, f.app.refresh).want(t, 200, "")
-		f.org(t, "ai.apps", map[string]any{"mode": "listed", "allow": []any{"@local"}})
+		f.org(t, "thirdParty.apps", map[string]any{"mode": "listed", "allow": []any{"@local"}})
 		f.oauth().rpc("tools/list", nil).want(t, 200, "")
 		f.token.rpc("tools/list", nil).want(t, 403, "app_not_allowed")
 	})
@@ -188,17 +188,17 @@ func TestOnlyListedAppsAreAllowed(t *testing.T) {
 func TestAuthorizationsAndTokensAgeOut(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		_, forever := mkToken(t, f.memA, "read", ptr(0), f.spaceA)
 		a.clock.Advance(24*time.Hour - 5*time.Minute)
-		f.org(t, "ai.maxDays", 1)
+		f.org(t, "thirdParty.maxDays", 1)
 		r := refreshWith(t, a, f.app.cid, f.app.refresh).want(t, 200, "")
 		f.app.access, f.app.refresh = r.body["access_token"].(string), r.body["refresh_token"].(string)
 		f.oauth().rpc("tools/list", nil).want(t, 200, "")
 		a.clock.Advance(6 * time.Minute)
 		f.oauth().rpc("tools/list", nil).want(t, 401, "token_expired")
 		refreshWith(t, a, f.app.cid, f.app.refresh).want(t, 400, "invalid_grant")
-		f.org(t, "ai.maxDays", 2)
+		f.org(t, "thirdParty.maxDays", 2)
 		f.oauth().rpc("tools/list", nil).want(t, 200, "")
 
 		old := a.bearer(forever, "")
@@ -248,7 +248,7 @@ func (o *onFirstRead) Read(p []byte) (int, error) {
 func TestASettingMadeStricterHoldsForABodyThatArrivesLate(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		late := func(c *client, path, body, key string, v any) result {
 			t.Helper()
 			f.org(t, key, nil)
@@ -261,8 +261,8 @@ func TestASettingMadeStricterHoldsForABodyThatArrivesLate(t *testing.T) {
 		featureOffIs(t, late(f.token, pages, rest, "tokens.access", "off"), "tokens.access")
 		f.org(t, "tokens.access", nil)
 		call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"page_create","arguments":{"space":"` + f.spaceA + `","title":"Late","body":"x\n"}}}`
-		featureOffIs(t, late(f.oauth(), "/mcp", call, "ai.access", "off"), "ai.access")
-		r := late(f.oauth(), "/mcp", call, "ai.access", "read").want(t, 200, "")
+		featureOffIs(t, late(f.oauth(), "/mcp", call, "thirdParty.access", "off"), "thirdParty.access")
+		r := late(f.oauth(), "/mcp", call, "thirdParty.access", "read").want(t, 200, "")
 		if !strings.Contains(r.raw, "token_scope") {
 			t.Fatal(r.raw)
 		}
@@ -273,9 +273,9 @@ func TestASettingMadeStricterHoldsForABodyThatArrivesLate(t *testing.T) {
 func TestJudgingACredentialAddsNoQuery(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
-		f.org(t, "ai.access", "read")
-		f.org(t, "ai.maxDays", 30)
+		f := newThirdPartyFx(t, a)
+		f.org(t, "thirdParty.access", "read")
+		f.org(t, "thirdParty.maxDays", 30)
 		f.org(t, "tokens.maxDays", 30)
 		f.space(t, f.own, "read")
 		var asked atomic.Int64
@@ -295,13 +295,13 @@ func TestJudgingACredentialAddsNoQuery(t *testing.T) {
 	})
 }
 
-// A write of ai.apps says which document it was made from, a bad entry is
+// A write of thirdParty.apps says which document it was made from, a bad entry is
 // named, and the audit names the layer and the organisation.
 func TestAppListWritesAndTheirAudit(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
-		path := "/api/admin/tenants/" + f.tenA + "/settings/ai.apps"
+		f := newThirdPartyFx(t, a)
+		path := "/api/admin/tenants/" + f.tenA + "/settings/thirdParty.apps"
 		empty := map[string]any{"mode": "any", "allow": []any{}, "block": []any{}}
 		one := map[string]any{"mode": "any", "block": []any{"One.Example"}}
 		f.admA.do("PUT", path, map[string]any{"value": one}).want(t, 400, "invalid")
@@ -318,7 +318,7 @@ func TestAppListWritesAndTheirAudit(t *testing.T) {
 		f.admA.do("PUT", path, map[string]any{"value": empty, "base": cur}).want(t, 200, "")
 
 		rows := f.admA.do("GET", "/api/admin/audit?kind=setting_changed", nil).want(t, 200, "").raw
-		for _, want := range []string{`"layer":"tenant"`, `"tenant":"` + f.tenA + `"`, `"key":"ai.apps"`} {
+		for _, want := range []string{`"layer":"tenant"`, `"tenant":"` + f.tenA + `"`, `"key":"thirdParty.apps"`} {
 			if !strings.Contains(rows, want) {
 				t.Fatalf("no %s in %s", want, rows)
 			}

@@ -14,7 +14,7 @@ import (
 	"petalbook.app/server/internal/api"
 )
 
-// A token or an AI app's authorization reaches a space only where its person may
+// A token or a third-party app's authorization reaches a space only where its person may
 // export it (Core's docs/api.md, "Policy: `exports.members`").
 
 // credFx is mem-a of the two-organisation fixture, who writes in Space A without

@@ -10,7 +10,7 @@ import (
 )
 
 // Judge is what the settings leave of a credential as it is presented: an API
-// token, or an authorization of an AI app (docs/api.md, "AI apps and tokens: who
+// token, or an authorization of a third-party app (docs/api.md, "Third-party apps and tokens: who
 // limits them, who disconnects them"). The answer is the grant, or one that only
 // reads, or a refusal (*Error); any other error is a setting that could not be
 // read, which refuses too. mcp says the request is one of /mcp. It is read from
@@ -25,7 +25,7 @@ func (s *Service) Judge(ctx context.Context, g *auth.Grant, mcp bool) (*auth.Gra
 	app := g.Kind != "token"
 	days := settings.TokensMaxDays
 	if app {
-		days = settings.AIMaxDays
+		days = settings.ThirdPartyMaxDays
 	}
 	n, err := s.set.MaxDays(ctx, g.Tenant, days)
 	if err != nil {
@@ -43,7 +43,7 @@ func (s *Service) Judge(ctx context.Context, g *auth.Grant, mcp bool) (*auth.Gra
 		keys = append(keys, settings.TokensAccess)
 	}
 	if app || mcp {
-		keys = append(keys, settings.AIAccess)
+		keys = append(keys, settings.ThirdPartyAccess)
 	}
 	access := settings.MachineWrite
 	for _, key := range keys {
@@ -76,9 +76,9 @@ func (s *Service) Judge(ctx context.Context, g *auth.Grant, mcp bool) (*auth.Gra
 	return g, nil
 }
 
-// Off is the refusal of a credential where ai.access or tokens.access is off.
+// Off is the refusal of a credential where thirdParty.access or tokens.access is off.
 func Off(key string) *Error {
-	msg := "AI apps are turned off for this organization."
+	msg := "Third-party apps are turned off for this organization."
 	if key == settings.TokensAccess {
 		msg = "API tokens are turned off for this organization."
 	}
@@ -101,12 +101,12 @@ func Outlived(made time.Time, days int64, now time.Time) bool {
 }
 
 // GrantOutlived says whether an authorization of an app approved at made is past
-// ai.maxDays of its tenant.
+// thirdParty.maxDays of its tenant.
 func (s *Service) GrantOutlived(ctx context.Context, tenant string, made time.Time) (bool, error) {
 	if s.set == nil {
 		return false, nil
 	}
-	n, err := s.set.MaxDays(ctx, tenant, settings.AIMaxDays)
+	n, err := s.set.MaxDays(ctx, tenant, settings.ThirdPartyMaxDays)
 	if err != nil {
 		return true, err
 	}

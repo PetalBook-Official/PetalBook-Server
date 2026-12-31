@@ -1,9 +1,9 @@
 ---
 id: 6HFGX3RG90
-title: API and AI assistants
+title: API and third-party apps
 created: 2026-12-17
 ---
-This page shows briefly how to let a script or an AI assistant read and write your pages without handing over your password.
+This page shows briefly how to let a script or a third-party app read and write your pages without handing over your password.
 
 ## API tokens
 
@@ -11,9 +11,9 @@ Go to Settings → API tokens and press "New token". Give it a name, choose "Rea
 
 A token can never do more than you can: it works only in the spaces you ticked, and it cannot manage members or a space's settings. If you lose it or no longer need it, press "Revoke" and it stops working at once.
 
-## MCP and AI assistants
+## MCP and third-party apps
 
-MCP (the Model Context Protocol) lets an AI assistant or another compatible client read your pages, and change them when it has read and write access. "Connect an MCP client", on the same settings page, gives the server address and two ways to connect:
+MCP (the Model Context Protocol) lets an app such as Claude, or another compatible client, read your pages, and change them when it has read and write access. "Connect an MCP client", on the same settings page, gives the server address and two ways to connect:
 
 - By signing in (OAuth): add the address in the client. It opens an approval page, where you sign in and choose the spaces and the access level. No token to copy.
 - With an API token: set the client to send the header Authorization: Bearer followed by the token.

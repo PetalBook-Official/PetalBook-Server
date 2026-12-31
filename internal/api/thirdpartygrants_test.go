@@ -9,7 +9,7 @@ import (
 	"petalbook.app/server/internal/store"
 )
 
-// A person's connected apps and the consent page (Core's docs/api.md, "AI apps
+// A person's connected apps and the consent page (Core's docs/api.md, "Third-party apps
 // and tokens: who limits them, who disconnects them").
 
 // grantAt is grant for an app whose answer goes to host: a grant of that app.
@@ -77,7 +77,7 @@ func isGrant(t *testing.T, g map[string]any, access, effective, reason string) {
 func TestAGrantSaysWhatItCanDoNow(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		grantAt(t, a, f.memA, "one.example", "write", f.spaceA, f.own)
 		g := grantOf(t, f.memA, "one.example")
 		isGrant(t, g, "write", "write", "")
@@ -89,18 +89,18 @@ func TestAGrantSaysWhatItCanDoNow(t *testing.T) {
 				t.Fatal(sp)
 			}
 		}
-		f.org(t, "ai.maxDays", 30)
+		f.org(t, "thirdParty.maxDays", 30)
 		if g := grantOf(t, f.memA, "one.example"); g["ends"] == nil {
 			t.Fatal(g)
 		}
-		f.org(t, "ai.access", "read")
-		isGrant(t, grantOf(t, f.memA, "one.example"), "write", "read", "ai_read")
-		f.org(t, "ai.apps", map[string]any{"mode": "any", "block": []any{"one.example"}})
+		f.org(t, "thirdParty.access", "read")
+		isGrant(t, grantOf(t, f.memA, "one.example"), "write", "read", "third_party_read")
+		f.org(t, "thirdParty.apps", map[string]any{"mode": "any", "block": []any{"one.example"}})
 		isGrant(t, grantOf(t, f.memA, "one.example"), "write", "off", "app_not_allowed")
-		f.org(t, "ai.apps", nil)
-		f.org(t, "ai.access", "off")
-		isGrant(t, grantOf(t, f.memA, "one.example"), "write", "off", "ai_off")
-		f.org(t, "ai.access", nil)
+		f.org(t, "thirdParty.apps", nil)
+		f.org(t, "thirdParty.access", "off")
+		isGrant(t, grantOf(t, f.memA, "one.example"), "write", "off", "third_party_off")
+		f.org(t, "thirdParty.access", nil)
 
 		f.space(t, f.spaceA, "off")
 		g = grantOf(t, f.memA, "one.example")
@@ -109,7 +109,7 @@ func TestAGrantSaysWhatItCanDoNow(t *testing.T) {
 			t.Fatal(g)
 		}
 		f.space(t, f.own, "read")
-		isGrant(t, grantOf(t, f.memA, "one.example"), "write", "read", "ai_read")
+		isGrant(t, grantOf(t, f.memA, "one.example"), "write", "read", "third_party_read")
 		f.space(t, f.spaceA, nil)
 		f.space(t, f.own, nil)
 
@@ -121,7 +121,7 @@ func TestAGrantSaysWhatItCanDoNow(t *testing.T) {
 func TestAPersonMakesAGrantSmallerAndEndsGrants(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		one := grantAt(t, a, f.memA, "one.example", "write", f.spaceA, f.own)
 		grantAt(t, a, f.memA, "one.example", "read", f.own)
 		grantAt(t, a, f.memA, "two.example", "read", f.own)
@@ -189,7 +189,7 @@ func consentOf(t *testing.T, c *client, p authParams) (string, result) {
 func TestTheConsentPageSaysWhatMayBeApproved(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		cid := registerClient(t, a, "Notes helper")
 		_, ch := pkcePair("a")
 		p := params(cid, ch)
@@ -212,26 +212,26 @@ func TestTheConsentPageSaysWhatMayBeApproved(t *testing.T) {
 		check(r, "tenants", f.tenA, "write", "")
 		check(r, "spaces", f.spaceA, "write", "")
 
-		f.org(t, "ai.maxDays", 90)
-		f.org(t, "ai.access", "read")
+		f.org(t, "thirdParty.maxDays", 90)
+		f.org(t, "thirdParty.access", "read")
 		req, r := consentOf(t, f.memA, p)
-		check(r, "tenants", f.tenA, "read", "ai_read")
-		check(r, "spaces", f.spaceA, "read", "ai_read")
+		check(r, "tenants", f.tenA, "read", "third_party_read")
+		check(r, "spaces", f.spaceA, "read", "third_party_read")
 		if r.body["maxDays"] != float64(90) || byID(t, r.body["tenants"], f.tenA)["maxDays"] != float64(90) {
 			t.Fatal(r.raw)
 		}
 		// More than the level allows is not refused: the level narrows it.
 		decide(t, f.memA, req, true, "write", f.spaceA).want(t, 200, "")
-		f.org(t, "ai.access", nil)
+		f.org(t, "thirdParty.access", nil)
 
 		f.space(t, f.spaceA, "off")
 		req, r = consentOf(t, f.memA, p)
-		check(r, "spaces", f.spaceA, "off", "ai_off")
+		check(r, "spaces", f.spaceA, "off", "third_party_off")
 		check(r, "spaces", f.own, "write", "")
 		decide(t, f.memA, req, true, "write", f.spaceA).want(t, 400, "invalid")
 		f.space(t, f.spaceA, nil)
 
-		f.org(t, "ai.apps", map[string]any{"mode": "listed", "allow": []any{}})
+		f.org(t, "thirdParty.apps", map[string]any{"mode": "listed", "allow": []any{}})
 		req, r = consentOf(t, f.memA, p)
 		check(r, "tenants", f.tenA, "off", "app_not_allowed")
 		check(r, "spaces", f.own, "off", "app_not_allowed")
@@ -241,7 +241,7 @@ func TestTheConsentPageSaysWhatMayBeApproved(t *testing.T) {
 		if got := decide(t, f.memA, req, true, "write", f.own).want(t, 403, "app_not_allowed"); got.body["app"] != "@local" {
 			t.Fatal(got.raw)
 		}
-		f.org(t, "ai.apps", nil)
+		f.org(t, "thirdParty.apps", nil)
 
 		f.set(t, "off")
 		req, r = consentOf(t, f.memA, p)
@@ -253,11 +253,11 @@ func TestTheConsentPageSaysWhatMayBeApproved(t *testing.T) {
 		f.set(t, "readers")
 
 		// Off for the organization: the page is reached and says why, and nothing can be approved there.
-		f.org(t, "ai.access", "off")
+		f.org(t, "thirdParty.access", "off")
 		req, r = consentOf(t, f.memA, p)
-		check(r, "tenants", f.tenA, "off", "ai_off")
-		check(r, "spaces", f.own, "off", "ai_off")
-		if got := decide(t, f.memA, req, true, "write", f.own).want(t, 403, "feature_off"); got.body["feature"] != "ai.access" {
+		check(r, "tenants", f.tenA, "off", "third_party_off")
+		check(r, "spaces", f.own, "off", "third_party_off")
+		if got := decide(t, f.memA, req, true, "write", f.own).want(t, 403, "feature_off"); got.body["feature"] != "thirdParty.access" {
 			t.Fatal(got.raw)
 		}
 	})
@@ -266,7 +266,7 @@ func TestTheConsentPageSaysWhatMayBeApproved(t *testing.T) {
 func TestNothingOfAnOrganisationIsListedForConsentWithoutItsProof(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
-		f := newAIFx(t, a)
+		f := newThirdPartyFx(t, a)
 		cid := registerClient(t, a, "Notes helper")
 		_, ch := pkcePair("a")
 		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/signin.passkeyRoles", map[string]any{"value": []string{"member"}}).want(t, 200, "")

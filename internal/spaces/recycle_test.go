@@ -212,7 +212,7 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if _, err := q.Exec(ctx, `INSERT INTO space_daily(space_id, inherit, apis) VALUES (?, 0, '["a"]')`, info.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PutLayered(ctx, q, store.LayeredRow{Layer: "space", LayerID: info.ID, Key: "ai.access", Value: `"off"`, Updated: f.clock()}); err != nil {
+	if err := store.PutLayered(ctx, q, store.LayeredRow{Layer: "space", LayerID: info.ID, Key: "thirdParty.access", Value: `"off"`, Updated: f.clock()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.RecordFolderMove(ctx, q, info.ID, "Old", "New", f.clock()); err != nil {
@@ -365,7 +365,7 @@ func TestRecycleKeepsEverythingAndRestoreGivesItBack(t *testing.T) {
 			}
 		}
 		// A setting that somebody wrote for it since is not in the way of the restore.
-		if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: "space", LayerID: info.ID, Key: "ai.access", Value: `"write"`, Updated: f.clock()}); err != nil {
+		if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: "space", LayerID: info.ID, Key: "thirdParty.access", Value: `"write"`, Updated: f.clock()}); err != nil {
 			t.Fatal(err)
 		}
 		// The directories are in the bin, whole: the history is the same.

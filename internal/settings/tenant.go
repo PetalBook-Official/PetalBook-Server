@@ -303,7 +303,7 @@ func tenantEffective(d *Def, site SiteView, rules []*RuleView, tv *TenantView, n
 	e.Value = e.Above.Nearest(d, e.Value)
 	// The two lists of apps are read together: what is in effect, and what a
 	// lock writes down, is what both leave.
-	if d.Key == AIApps && tv.Value != nil && tv.InEffect {
+	if d.Key == ThirdPartyApps && tv.Value != nil && tv.InEffect {
 		e.Value = appsTogether(e.Floor, e.Value)
 	}
 	e.Below = e.Above
@@ -530,6 +530,15 @@ func (s *Service) setTenant(ctx context.Context, tenant, key string, ch Change, 
 		}
 		if !above.AllowsOver(d, val, aboveValue) {
 			return res, nil, &Error{Code: CodeRestricted, Msg: key + ": " + describe(d, above)}
+		}
+		if d.Key == ThirdPartyApps {
+			var own any
+			if eff.Tenant != nil {
+				own = eff.Tenant.Value
+			}
+			if err := addsNoRefusedApp(aboveValue, own, val); err != nil {
+				return res, nil, err
+			}
 		}
 		raw, err := json.Marshal(val)
 		if err != nil {

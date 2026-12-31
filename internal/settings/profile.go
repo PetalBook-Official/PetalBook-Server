@@ -33,7 +33,7 @@ var profiles = map[string][]KeyValue{
 	ProfileDefault: nil,
 	ProfileCN: {
 		// Off, and each organization may turn them on for itself.
-		{Key: AIAccess, Value: MachineOff, Lower: &Lower{Mode: Allow}},
+		{Key: ThirdPartyAccess, Value: MachineOff, Lower: &Lower{Mode: Allow}},
 		{Key: TokensAccess, Value: MachineOff, Lower: &Lower{Mode: Allow}},
 	},
 }

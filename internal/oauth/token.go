@@ -341,9 +341,9 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		end("idle")
 		return
 	}
-	// A grant older than ai.maxDays is not refreshed; it is kept, and works again when the setting allows it.
+	// A grant older than thirdParty.maxDays is not refreshed; it is kept, and works again when the setting allows it.
 	if outlived, err := s.cfg.Machine.GrantOutlived(ctx, g.TenantID, g.Created); err != nil {
-		s.fail(w, "reading ai.maxDays", err)
+		s.fail(w, "reading thirdParty.maxDays", err)
 		return
 	} else if outlived {
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the authorization is too old; authorize again")

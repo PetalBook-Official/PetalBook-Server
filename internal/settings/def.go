@@ -286,7 +286,7 @@ func (d *Def) Has(l Layer) bool { return slices.Contains(d.Layers, l) }
 // IsFeature reports whether the setting is a feature: a whole thing a tenant may
 // or may not have, a boolean named features.* (and mail.ownSender and
 // accounts.multipleEmails). A route that belongs to one is refused while it is
-// off (the route table's access.on). ai.access and tokens.access are two too,
+// off (the route table's access.on). thirdParty.access and tokens.access are two too,
 // on while they are not "off" (see IsOn).
 func (d *Def) IsFeature() bool {
 	return d.isAccess() || d.Kind == Bool && (strings.HasPrefix(d.Key, "features.") || d.Key == MailOwnSender || d.Key == AccountsMultipleEmails)
@@ -327,6 +327,9 @@ const (
 	CodeConflict   = "conflict"
 	CodeLocked     = "setting_locked"
 	CodeRestricted = "setting_restricted"
+	// CodeAppNotAllowed: an organization's list of apps that would newly allow
+	// one the site does not allow.
+	CodeAppNotAllowed = "app_not_allowed"
 	// CodeAboveMax: a value the site gives above the maximum it holds that
 	// value to (its own restriction, or its rule's for one tenant), which
 	// would only be capped.

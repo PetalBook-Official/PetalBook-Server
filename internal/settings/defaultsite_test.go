@@ -101,7 +101,7 @@ func TestStrayRowsOfTheDefaultOrganisationAreIgnored(t *testing.T) {
 			{Layer: store.LayeredTenant, Key: settings.RegistrationMode, Value: `"open"`},
 			{Layer: store.LayeredTenant, Key: settings.GroupsAdminsAppoint, Value: `true`},
 			{Layer: store.LayeredSite, Key: settings.QuotaSpaces, Value: `9`, Lower: `{"mode":"lock"}`},
-			{Layer: store.LayeredSite, Key: settings.AIAccess, Value: `"write"`, Lower: `{"mode":"lock"}`},
+			{Layer: store.LayeredSite, Key: settings.ThirdPartyAccess, Value: `"write"`, Lower: `{"mode":"lock"}`},
 		} {
 			r.LayerID, r.Source, r.Updated = store.DefaultTenantID, store.SourceManual, at
 			if err := store.PutLayered(ctx, q, r); err != nil {
@@ -134,7 +134,7 @@ func TestStrayRowsOfTheDefaultOrganisationAreIgnored(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, k := range []string{settings.RegistrationMode, settings.GroupsAdminsAppoint, settings.QuotaSpaces, settings.QuotaPages, settings.AIAccess} {
+		for _, k := range []string{settings.RegistrationMode, settings.GroupsAdminsAppoint, settings.QuotaSpaces, settings.QuotaPages, settings.ThirdPartyAccess} {
 			if !reflect.DeepEqual(home[k].Value, site[k].Value) || home[k].Tenant != nil {
 				t.Errorf("%s: the default organisation has %v (%+v), the site %v", k, home[k].Value, home[k].Tenant, site[k].Value)
 			}

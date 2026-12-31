@@ -356,7 +356,7 @@ var routeTable = []route{
 	{"DELETE", "/api/account/join-requests/{id}", signedIn.always(), true, false, false, (*server).withdrawJoin},
 	{"GET", "/api/account/tenants/{tenant}/leave", signedIn.always(), true, false, false, (*server).leavePlan},
 	{"DELETE", "/api/account/tenants/{tenant}", signedIn.always(), true, false, false, (*server).leaveTenant},
-	// The grant is bound to an organisation the person chooses; the handlers say of each what may be approved there, and refuse with feature_off when AI apps can be on for nobody.
+	// The grant is bound to an organisation the person chooses; the handlers say of each what may be approved there, and refuse with feature_off when third-party apps can be on for nobody.
 	{"GET", "/api/oauth/consent", signedIn.always(), true, false, false, (*server).oauthConsentInfo},
 	{"POST", "/api/oauth/consent", signedIn.always(), true, false, false, (*server).oauthConsentDecide},
 
@@ -538,9 +538,9 @@ var routeTable = []route{
 	{"GET", "/api/admin/tokens", needs(authz.TenantTokensRead).always(), true, false, false, (*server).adminListTokens},
 	{"DELETE", "/api/admin/tokens/{id}", needs(authz.TenantTokensRevoke).always(), true, false, false, (*server).adminRevokeToken},
 	{"GET", "/api/admin/grants", needs(authz.TenantTokensRead).always(), true, false, false, (*server).adminListGrants},
-	{"GET", "/api/admin/ai/apps", needs(authz.TenantTokensRead).always(), true, false, false, (*server).adminListApps},
-	{"POST", "/api/admin/ai/disconnect", needs(authz.TenantTokensRevoke).always(), true, false, false, (*server).adminDisconnect},
-	{"GET", "/api/admin/ai/policy", needs(authz.TenantTokensRead).always(), true, false, false, (*server).adminAIPolicy},
+	{"GET", "/api/admin/third-party/apps", needs(authz.TenantTokensRead).always(), true, false, false, (*server).adminListApps},
+	{"POST", "/api/admin/third-party/disconnect", needs(authz.TenantTokensRevoke).always(), true, false, false, (*server).adminDisconnect},
+	{"GET", "/api/admin/third-party/policy", needs(authz.TenantTokensRead).always(), true, false, false, (*server).adminThirdPartyPolicy},
 	{"POST", "/api/admin/tokens/revoke", needs(authz.TenantTokensRevoke).always(), true, false, false, (*server).adminRevokeTokens},
 	{"GET", "/api/admin/permissions", needs(authz.TenantPermissionsRead).always(), true, false, false, (*server).adminPermissions},
 	{"DELETE", "/api/admin/grants/{id}", needs(authz.TenantTokensRevoke).always(), true, false, false, (*server).adminRevokeGrant},
@@ -550,12 +550,12 @@ var routeTable = []route{
 	// A space open to its organisation (sharing.go; Core's docs/api.md, "Sharing").
 	{"GET", "/api/spaces/open", signedIn.always(), true, false, false, (*server).listOpenSpaces},
 	{"GET", "/api/spaces/{space}", inSpace(perm.Read).byLink().always(), true, false, false, (*server).getSpace},
-	// AI apps in a space, for those who manage it.
-	{"GET", "/api/spaces/{space}/ai", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).getSpaceAI},
-	{"PUT", "/api/spaces/{space}/ai/access", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).putSpaceAI},
-	{"GET", "/api/spaces/{space}/ai/grants", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).listSpaceGrants},
-	{"DELETE", "/api/spaces/{space}/ai/grants", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).removeSpaceFromGrants},
-	{"DELETE", "/api/spaces/{space}/ai/grants/{id}", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).removeSpaceFromGrant},
+	// Third-party apps in a space, for those who manage it.
+	{"GET", "/api/spaces/{space}/third-party", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).getSpaceThirdParty},
+	{"PUT", "/api/spaces/{space}/third-party/access", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).putSpaceThirdParty},
+	{"GET", "/api/spaces/{space}/third-party/grants", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).listSpaceGrants},
+	{"DELETE", "/api/spaces/{space}/third-party/grants", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).removeSpaceFromGrants},
+	{"DELETE", "/api/spaces/{space}/third-party/grants/{id}", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).removeSpaceFromGrant},
 	{"GET", "/api/spaces/{space}/sharing", inSpace(perm.Read).always(), true, false, false, (*server).getSharing},
 	{"PUT", "/api/spaces/{space}/sharing", inSpace(perm.Members).always(), true, false, false, (*server).putSharing},
 	{"PATCH", "/api/spaces/{space}/sharing/link", inSpace(perm.Manage).always(), true, false, false, (*server).patchPageLink},
