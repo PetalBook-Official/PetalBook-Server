@@ -253,6 +253,25 @@ func okSpace(space string) bool {
 	return space != "" && !strings.ContainsAny(space, `/\`) && space[0] != '.'
 }
 
+// IDs are the contents of the space the cache has, for a caller that does not know
+// their ids.
+func (c *Cache) IDs(space string) []string {
+	if !okSpace(space) {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Join(c.dir, space))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && ValidID(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
 // Open opens the cached or temporary file for reading. fs.ErrNotExist when it is not there.
 // A read moves the file to the front of the queue (at most once an hour).
 func (c *Cache) Open(space, id string) (*os.File, fs.FileInfo, error) {

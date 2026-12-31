@@ -15,6 +15,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -294,13 +295,17 @@ func (c *copies) write(ctx context.Context, rel, blob, path, dir string) bool {
 
 // unreachable is the refusal for an old repository that is gone.
 func (m *Manager) unreachable(ctx context.Context, id string, sp *space.Space) error {
-	r, _, err := m.assetRepo(ctx, id)
-	if err != nil || r == nil || !r.Known() {
-		return &AssetsUnreachableError{-1, -1}
-	}
 	c, err := m.copiesOf(ctx, id, sp)
 	if err != nil {
 		return err
+	}
+	r, _, err := m.assetRepo(ctx, id)
+	if err != nil || r == nil || !r.Known() {
+		_, none, err := c.namedFiles(ctx, nil)
+		if err != nil {
+			return err
+		}
+		return &AssetsUnreachableError{int64(len(none)), -1}
 	}
 	e := &AssetsUnreachableError{}
 	for rel, blob := range r.Files() {
@@ -320,6 +325,35 @@ func (m *Manager) unreachable(ctx context.Context, id string, sp *space.Space) e
 // --- the request ----------------------------------------------------------------------
 
 func (m *Manager) acrossDir(id string) string { return m.assetsDir(id) + ".across" }
+
+// acrossKeep is how long the clone of the repository a move across was to go to
+// stays after the move ended without the change.
+const acrossKeep = 24 * time.Hour
+
+// sweepAcross deletes the clones that moves across left behind.
+func (m *Manager) sweepAcross(ctx context.Context) error {
+	dirs, err := filepath.Glob(filepath.Join(filepath.Dir(m.assetsDir("_")), "*.across"))
+	if err != nil || len(dirs) == 0 {
+		return err
+	}
+	jobs, err := store.JobsUnderWay(ctx, m.opt.Store.Q(), MoveKind)
+	if err != nil {
+		return err
+	}
+	under := map[string]bool{}
+	for _, j := range jobs {
+		under[m.acrossDir(j.Subject)] = true
+	}
+	for _, dir := range dirs {
+		if fi, err := os.Stat(dir); err != nil || under[dir] || m.opt.Now().Sub(fi.ModTime()) < acrossKeep {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // openAcross opens the repository a move across goes to, and reads it.
 func (m *Manager) openAcross(ctx context.Context, id string, row store.Remote) (*assetrepo.Repo, error) {
@@ -427,6 +461,9 @@ type across struct {
 	have      *copies
 	limit     int64
 	gone      bool
+	// listed is what the old repository is taken to have held where the server no
+	// longer knows (see namedFiles), else nil.
+	listed map[string]string
 	// lost are the files of an old repository that is gone that the server has no copy of.
 	lost map[string]store.MissingAttachment
 	prog *moveProgress
@@ -498,9 +535,6 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 	if err != nil || old == nil {
 		return oldAway(err)
 	}
-	if gone && !old.Known() {
-		m.log.Warn("what an attachment repository that is gone had is not known", "space", id)
-	}
 	dest, err := m.openAcross(ctx, id, to)
 	if err != nil {
 		return err
@@ -519,6 +553,16 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 	}()
 	if err := m.emptyForAcross(ctx, id, dest); err != nil {
 		return err
+	}
+	if gone && !old.Known() {
+		m.log.Warn("what an attachment repository that is gone had is not known: the space's pages say what is wanted", "space", id)
+		var none []string
+		if a.listed, none, err = have.namedFiles(ctx, dest.Files()); err != nil {
+			return err
+		}
+		for _, rel := range none {
+			a.lost[rel] = store.MissingAttachment{Path: rel, Bytes: -1}
+		}
 	}
 	// Without holding anything until nearly nothing is left to copy.
 	for pass := 0; pass < 3; pass++ {
@@ -565,7 +609,11 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 	if err != nil {
 		return err
 	}
-	missing = slices.DeleteFunc(missing, func(f store.MissingAttachment) bool { _, ok := want[f.Path]; return ok })
+	missing = slices.DeleteFunc(missing, func(f store.MissingAttachment) bool {
+		_, had := want[f.Path]
+		_, lost := a.lost[f.Path]
+		return had || lost
+	})
 	for _, f := range a.lost {
 		missing = append(missing, f)
 	}
@@ -618,6 +666,14 @@ func (m *Manager) reattach(id string, sp *space.Space) {
 	sp.SetAssets(backend{m, id, r})
 }
 
+// want is what the old repository has, by path below assets/, with the content ids.
+func (a *across) want() map[string]string {
+	if a.listed != nil {
+		return maps.Clone(a.listed)
+	}
+	return a.old.Files()
+}
+
 // copy brings the new repository up to the old one. It answers how many files it
 // found to copy.
 func (a *across) copy(ctx context.Context) (int, error) {
@@ -630,7 +686,7 @@ func (a *across) copy(ctx context.Context) (int, error) {
 	if _, _, err := a.dest.Refresh(ctx, true); err != nil {
 		return 0, err
 	}
-	want, there := a.old.Files(), a.dest.Files()
+	want, there := a.want(), a.dest.Files()
 	var todo, stale []string
 	var done, doneBytes, total int64
 	size := func(rel string) int64 {
@@ -822,7 +878,7 @@ func (a *across) carry(ctx context.Context) error {
 
 // check holds the new repository's remote to what the space is to have, and returns it.
 func (a *across) check(ctx context.Context) (map[string]string, error) {
-	want := a.old.Files()
+	want := a.want()
 	for rel := range a.lost {
 		delete(want, rel)
 	}

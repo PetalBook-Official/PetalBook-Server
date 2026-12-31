@@ -2,8 +2,10 @@ package spaces
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -494,4 +497,225 @@ func TestAMoveAcrossWhoseOldRepositoryStopsAnswering(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Where the server no longer knows what the repository that is gone held, the list is
+// what the pages name: what has a copy goes across, the rest is missing under the
+// path the pages write.
+func TestStartingAgainWhenWhatTheGoneRepositoryHeldIsNotKnown(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		noCooldown(t, st)
+		f := &fetchFails{}
+		failing := func(o *Options) {
+			f.Runner, o.RemoteRunner, o.ProbeAgain = o.RemoteRunner, f, 10*time.Millisecond
+		}
+		rm := remoteManager(t, st, failing)
+		remote := filterBare(t)
+		seedRemote(t, remote, 1)
+		in, h := rm.connected("Notes", remote)
+		a := &assetFixture{rm: rm, in: in, h: h, remote: remote, aRemote: filterBare(t)}
+		want := map[string]string{}
+		put := func(page, name, data string) string {
+			as, err := a.h.Space.PutAsset(space.Author{}, page, name, []byte(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want[as.Rel] = data
+			return as.Rel
+		}
+		// In the space's own history before it went to the repository.
+		was := put(pageA, "Was Here.txt", "WAS")
+		a.connectAssets()
+		if v, err := a.m.AssetsRemote(ctx, a.h); err != nil {
+			t.Fatal(err)
+		} else if v.Move != nil {
+			a.waitMove(MoveDone)
+		}
+		cached := put(pageA, "Cached.png", "CACHED")
+		linked := put(pageB, "Linked.pdf", "LINKED")
+		inHTML := put(pageB, "Shown.gif", "SHOWN")
+		named := put(pageB, "Named.txt", "NAMED")
+		unnamed := put(pageB, "Unnamed.txt", "UNNAMED")
+		drafted := put(pageB, "Drafted.txt", "DRAFTED")
+		body := "![c](" + cached + ")\n[w](<" + was + ">)\n[l](" + linked + ")\n<img src=\"" + inHTML + "\">\nSee " + named + " for more.\n\n```\n![x](assets/example/only-in-code.png)\n```\n"
+		if _, err := a.h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "Files"}}, Body: body}); err != nil {
+			t.Fatal(err)
+		}
+		a.m.AssetCache().DropSpace(a.in.ID)
+		for _, rel := range []string{cached, unnamed, drafted} {
+			if got, _, err := readAsset(t, a.h.Space, rel); err != nil || got != want[rel] {
+				t.Fatal(got, err)
+			}
+		}
+		// The server starts again without its clone, and the repository is gone.
+		a.h.Release()
+		a.m.Close()
+		if err := os.RemoveAll(a.m.assetsDir(a.in.ID)); err != nil {
+			t.Fatal(err)
+		}
+		f.set(a.m.assetsDir(a.in.ID), -1, saysGone)
+		m2 := a.open(serving, failing)
+		h2, err := m2.Open(ctx, a.user, a.in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h2.Release()
+		a.m, a.h = m2, h2
+		m2.SetDraftRefs(func(context.Context, string) ([]string, error) { return []string{drafted}, nil })
+		other := filterBare(t)
+		_, err = a.across(other, false)
+		var gone *AssetsUnreachableError
+		if !errors.As(err, &gone) || gone.Files != 3 || gone.Bytes != -1 {
+			t.Fatalf("%+v %v", gone, err)
+		}
+		if _, err := a.across(other, true); err != nil {
+			t.Fatal(err)
+		}
+		a.waitMove(MoveDone)
+		f.set("", 0, nil)
+		has := map[string]string{was: want[was], cached: want[cached], drafted: want[drafted]}
+		holds(t, other, has)
+		// A file that is only in the cache and that no page names is not known to be there.
+		if hasFile(t, other, strings.TrimPrefix(unnamed, "assets/")) {
+			t.Fatal("a file no page names went across")
+		}
+		items, next, err := a.m.MissingAssets(ctx, a.h, "", 10)
+		var missing []string
+		for _, it := range items {
+			missing = append(missing, "assets/"+it.Path)
+		}
+		wantMissing := []string{linked, inHTML, named}
+		slices.Sort(wantMissing)
+		if err != nil || next != "" || !slices.Equal(missing, wantMissing) {
+			t.Fatalf("missing %v, want %v (%v)", missing, wantMissing, err)
+		}
+		// The same file under its name puts it back.
+		put(pageB, "Linked.pdf", "LINKED")
+		holds(t, other, map[string]string{linked: "LINKED"})
+		if items, _, err := a.m.MissingAssets(ctx, a.h, "", 10); err != nil || len(items) != 2 {
+			t.Fatalf("%+v %v", items, err)
+		}
+	})
+}
+
+// Another space that takes the new repository before the move comes to it keeps it:
+// the move ends without a change.
+func TestARepositoryTakenBeforeTheAttachmentsMoveToIt(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var taken func()
+		a, want, _ := acrossFixture(t, st, func(o *Options) {
+			o.AssetsHook = func(step string) error {
+				if step == "started" && taken != nil {
+					taken()
+					taken = nil
+				}
+				return nil
+			}
+		})
+		defer a.h.Release()
+		theirRemote := filterBare(t)
+		seedRemote(t, theirRemote, 1)
+		_, theirs := a.connected("Theirs", theirRemote)
+		defer theirs.Release()
+		old, other := a.assetsURL(), filterBare(t)
+		taken = func() {
+			if _, err := a.m.ConnectAssets(ctx, theirs, fileTokenReq(other)); err != nil {
+				t.Error(err)
+			}
+		}
+		if _, err := a.across(other, false); err != nil {
+			t.Fatal(err)
+		}
+		a.waitMove(MoveFailed)
+		if a.assetsURL() != old {
+			t.Fatal("the space took a repository that is another's")
+		}
+		if files := remoteFiles(t, other); len(files) != 0 {
+			t.Fatalf("written into another space's repository: %v", files)
+		}
+		for rel, data := range want {
+			if got, _, err := readAsset(t, a.h.Space, rel); err != nil || got != data {
+				t.Fatalf("%s: %q %v", rel, got, err)
+			}
+		}
+	})
+}
+
+// The job asks again whether an organization's attachments go through its own
+// installation.
+func TestAMoveAcrossAsksAgainWhoseInstallationItIs(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		a, _, _ := acrossFixture(t, st)
+		defer a.h.Release()
+		tenant := addTenant(t, st, a.user.ID)
+		if _, err := st.Q().Exec(ctx, `UPDATE spaces SET tenant_id = ? WHERE id = ?`, tenant, a.in.ID); err != nil {
+			t.Fatal(err)
+		}
+		old := a.assetsURL()
+		row := store.Remote{URL: filterBare(t), Branch: "main", CredType: CredConnection, Provider: "github", Via: connections.ViaUser, CredUserID: a.user.ID}
+		params, err := json.Marshal(assetMoveParams{Direction: MoveAcross, From: old, To: toAcross(row)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = a.m.doAcross(ctx, a.in.ID, &store.Job{Subject: a.in.ID, Params: params}, &moveProgress{})
+		var re *RequiredError
+		if !errors.As(err, &re) || re.About != AboutAssets || re.Reason != ReasonNotAccepted {
+			t.Fatalf("%v", err)
+		}
+		if a.assetsURL() != old {
+			t.Fatal("the space changed its repository")
+		}
+	})
+}
+
+// What a move across that did not end left of the new repository on the server is
+// deleted a day later.
+func TestTheTrialCloneOfAFailedMoveAcrossIsSwept(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		a, _, f := acrossFixture(t, st, func(o *Options) {
+			o.AssetsHook = func(step string) error {
+				if step == "started" {
+					return errors.New("no")
+				}
+				return nil
+			}
+		})
+		defer a.h.Release()
+		f.set("", 0, nil)
+		dir := a.m.acrossDir(a.in.ID)
+		leave := func(age time.Duration) {
+			t.Helper()
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			at := a.m.opt.Now().Add(-age)
+			if err := os.Chtimes(dir, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sweep := func() bool {
+			t.Helper()
+			a.m.recycle.mu.Lock()
+			a.m.recycle.swept = time.Time{}
+			a.m.recycle.mu.Unlock()
+			a.m.sweepTombstonesDaily(ctx)
+			_, err := os.Stat(dir)
+			return err == nil
+		}
+		leave(23 * time.Hour)
+		if !sweep() {
+			t.Fatal("deleted before a day had passed")
+		}
+		leave(25 * time.Hour)
+		if sweep() {
+			t.Fatal("kept after a day")
+		}
+		if _, err := os.Stat(a.m.assetsDir(a.in.ID)); err != nil {
+			t.Fatalf("the space's own clone: %v", err)
+		}
+	})
 }
