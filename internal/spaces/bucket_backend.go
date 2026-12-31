@@ -89,6 +89,44 @@ func (b bucketBackend) unavailable(err error, what string) error {
 	return &space.UnavailableError{Msg: msg, Err: err}
 }
 
+// repository is where the attachments are once they have left the bucket for an
+// attachment repository, nil while they have not.
+func (b bucketBackend) repository(ctx context.Context) (*backend, error) {
+	if place, err := b.m.placeOf(ctx, b.id); err != nil || place != store.AttachmentsGit {
+		return nil, err
+	}
+	r, row, err := b.m.assetRepo(ctx, b.id)
+	if err != nil || r == nil || row.MovedBack() {
+		return nil, err
+	}
+	return &backend{b.m, b.id, r}, nil
+}
+
+// hold keeps the space in the bucket for one change, which done ends. While a move into
+// the attachment repository switches, the change waits; once the space has left, repo is
+// where it is to be made.
+func (b bucketBackend) hold(ctx context.Context) (done func(), repo *backend, err error) {
+	if !b.t.begin() {
+		row, err := store.GetRemote(ctx, b.m.opt.Store.Q(), b.id, store.RoleAssets)
+		if err == nil && row.URL != "" && !row.MovedBack() {
+			b.t.waitOpen(ctx, switchWait)
+		}
+		if repo, err = b.repository(ctx); err != nil || repo != nil {
+			return nil, repo, err
+		}
+		if !b.t.begin() {
+			return nil, nil, &space.UnavailableError{Msg: "The attachments of this space are being moved; try again in a moment."}
+		}
+	}
+	// The space may have left the bucket since this was handed out. Now it does not until
+	// the end.
+	if repo, err = b.repository(ctx); err != nil || repo != nil {
+		b.t.end()
+		return nil, repo, err
+	}
+	return b.t.end, nil, nil
+}
+
 // --- reading --------------------------------------------------------------------------
 
 // bucketFetchSlots is how many reads from the bucket run at once on the server.
@@ -100,6 +138,11 @@ var bucketFetchSlots = make(chan struct{}, 8)
 // the answer is a *space.UnavailableError (503 unavailable): the pages of the
 // space are not touched.
 func (b bucketBackend) Open(ctx context.Context, rel string) (*os.File, space.AssetInfo, error) {
+	if r, err := b.repository(ctx); err != nil {
+		return nil, space.AssetInfo{}, err
+	} else if r != nil {
+		return r.Open(ctx, rel)
+	}
 	o, ok := b.t.lookup(rel)
 	if !ok {
 		if err := b.fresh(ctx); err != nil {
@@ -252,10 +295,13 @@ const uploadTimeout = 30 * time.Minute
 // was begun is found by its rows and deleted when their day is over (not before: the
 // bucket may still finish a write nobody waits for).
 func (b bucketBackend) Put(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity) error {
-	if !b.t.begin() {
-		return &space.UnavailableError{Msg: "The attachments of this space are being moved; try again in a moment."}
+	done, repo, err := b.hold(ctx)
+	if err != nil {
+		return err
+	} else if repo != nil {
+		return repo.Put(ctx, files, author, committer)
 	}
-	defer b.t.end()
+	defer done()
 	client, err := b.m.bucketClient(ctx)
 	if err != nil {
 		return &space.UnavailableError{Msg: "The attachment bucket is not set up.", Err: err}
@@ -353,6 +399,13 @@ func (b bucketBackend) Remove(ctx context.Context, rels []string, message string
 	if err := b.copying(); err != nil {
 		return "", err
 	}
+	done, repo, err := b.hold(ctx)
+	if err != nil {
+		return "", err
+	} else if repo != nil {
+		return repo.Remove(ctx, rels, message, author, committer)
+	}
+	defer done()
 	return b.keptFiles.Remove(ctx, rels, message, author, committer)
 }
 
@@ -362,6 +415,13 @@ func (b bucketBackend) Restore(ctx context.Context, files []space.AssetRestore, 
 	if err := b.copying(); err != nil {
 		return "", err
 	}
+	done, repo, err := b.hold(ctx)
+	if err != nil {
+		return "", err
+	} else if repo != nil {
+		return repo.Restore(ctx, files, message, author, committer)
+	}
+	defer done()
 	return "", b.restore(ctx, store.AttachmentsBucket, undoOf(files))
 }
 

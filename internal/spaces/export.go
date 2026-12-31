@@ -493,11 +493,15 @@ func (m *Manager) exportSource(ctx context.Context, zw *zip.Writer, retry *space
 			}
 			missing = len(assets)
 		} else {
-			assets, missing = m.recycledAssets(ctx, spaceID, assetsURL, out)
+			from := assetsURL
+			if place == store.AttachmentsBucket {
+				from = "" // a repository they had not moved to yet
+			}
+			assets, missing = m.recycledAssets(ctx, spaceID, from, out)
 		}
 	} else {
 		bucket := false
-		if place, err = m.placeOf(ctx, spaceID); err == nil && place != store.AttachmentsDisk && assetsURL == "" {
+		if place, err = m.placeOf(ctx, spaceID); err == nil && place != store.AttachmentsDisk {
 			sb, berr := m.bucketActive(ctx, spaceID)
 			bucket, err = sb != nil, berr
 		}

@@ -843,6 +843,14 @@ type attachmentsStayBody struct {
 	Bytes int64 `json:"bytes"`
 }
 
+// attachmentsTooLargeBody is the answer when a platform would not take some attachments.
+type attachmentsTooLargeBody struct {
+	errorBody
+	Limit int64                 `json:"limit"`
+	Count int                   `json:"count"`
+	Files []spaces.TooLargeFile `json:"files"`
+}
+
 // failServer answers err when it is one of the server's own error types, and
 // reports whether it did. Its cases keep the order they had in the one switch
 // fail was before localapi.Fail took the engine's errors (see there).
@@ -876,7 +884,10 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var word *moderation.Refused
 	var stay *spaces.AttachmentsStayError
 	var notHere *spaces.AttachmentsNotAllowedError
+	var big *spaces.AttachmentsTooLargeError
 	switch {
+	case errors.As(err, &big):
+		writeJSON(w, http.StatusConflict, attachmentsTooLargeBody{errorBody{Error: "attachments_too_large", Message: big.Error()}, big.Limit, big.Count, big.Files})
 	case errors.As(err, &notHere):
 		body := map[string]any{"error": notHere.Code(), "message": notHere.Error(), "spaces": notHere.Spaces}
 		writeJSON(w, http.StatusConflict, attachmentsPlan(body, notHere.TenantAttachments))

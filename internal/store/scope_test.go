@@ -61,7 +61,7 @@ var scopeAllowlist = map[string]string{
 	"SetBucketMoveJob":   "one space by id, for its own move",
 	"LeaveBucket":        "one space by id, at the end of its own move back",
 	"SettleDiskBytes":    "one space by id, puts its own counts right from its own rows",
-	"LeaveDisk":          "one space by id, at the end of its own move into its repository",
+	"LeaveKept":          "one space by id, at the end of its own move into its repository",
 	"EnterDisk":          "one space by id, at the end of its own move back from its repository",
 	"PendingDiskMoves":   "ids for the server itself, which starts their moves when it starts",
 	"BucketHeld":         "whether the site's bucket is in use, for the site's administrators: one row, no content",

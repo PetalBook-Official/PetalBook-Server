@@ -72,7 +72,8 @@ const (
 type assetMoveParams struct {
 	Direction string `json:"direction"`
 	// Via is "bucket" for a move to or from the site's bucket (bucket_move.go),
-	// "disk" for one from the server's disk into an attachment repository, or back
+	// "disk" for one from the server's disk or the bucket into an attachment repository, or back
+	// to the disk
 	// (disk_move.go, disk_back.go); empty for one between the space and its attachment repository.
 	Via string `json:"via,omitempty"`
 	// Exempt and CooldownHours: see CooldownError.
@@ -155,6 +156,9 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	defer lk.Unlock()
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
+		if err := m.refuseInBucket(ctx, id); err != nil {
+			return nil, false, err
+		}
 		return nil, false, ErrNoAssets
 	}
 	if err != nil {
@@ -166,9 +170,15 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	if row.MovedBack() {
 		return nil, false, assetsConflict("The attachments were moved back; disconnect the attachment repository and connect it again to use it.")
 	}
-	if on, err := m.onDisk(ctx, id); err != nil {
+	if apart, err := m.keptApart(ctx, id); err != nil {
 		return nil, false, err
-	} else if on {
+	} else if apart {
+		if err := m.refuseHalfInBucket(ctx, h); err != nil {
+			return nil, false, err
+		}
+		if err := m.checkFileLimit(ctx, h, row.Provider, row.URL); err != nil {
+			return nil, false, err
+		}
 		if err := m.startDiskMove(ctx, row, byID, byName, opts...); err != nil {
 			return nil, false, err
 		}
@@ -356,8 +366,9 @@ func (m *Manager) settleMove(ctx context.Context, sp *space.Space, row *store.Re
 	if row.JobID == "" || row.Moved() || row.MovedBack() || m.moveRunning(row.SpaceID) {
 		return nil
 	}
-	// A move from the disk has landed when its transaction has, which row says itself.
-	if on, err := m.onDisk(ctx, row.SpaceID); err != nil || on {
+	// A move of files kept apart has landed when its transaction has, which row says itself.
+	// The bucket's own row is of a move into the bucket.
+	if apart, err := m.keptApart(ctx, row.SpaceID); err != nil || apart && row.Provider != ViaBucket {
 		return err
 	}
 	failed := func(err error) error {

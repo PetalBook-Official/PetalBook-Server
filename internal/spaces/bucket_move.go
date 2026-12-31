@@ -62,9 +62,6 @@ func (m *Manager) StartMove(ctx context.Context, h *Handle, byID, byName string)
 func (m *Manager) StartMoveTo(ctx context.Context, h *Handle, to, byID, byName string, opts ...MoveOption) (*AssetsView, bool, error) {
 	switch to {
 	case "", ToRepository:
-		if err := m.refuseInBucket(ctx, h.Info.ID); err != nil {
-			return nil, false, err
-		}
 		return m.startMoveRepository(ctx, h, byID, byName, opts...)
 	case ToBucket:
 		return m.startMoveBucket(ctx, h, byID, byName, opts...)
@@ -254,6 +251,12 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	}
 	if m.moveActive(ctx, bucketRow(sb)) {
 		return nil, false, assetsConflict("The attachments are being moved already.")
+	}
+	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err == nil && row.URL != "" && !row.MovedBack() {
+		// They are on their way there.
+		return nil, false, assetsConflict("The space has an attachment repository; disconnect it first.")
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, false, err
 	}
 	if err := m.settleBucketMove(ctx, h.Space, sb); err != nil {
 		return nil, false, err

@@ -704,7 +704,7 @@ func (b backend) Restore(ctx context.Context, files []space.AssetRestore, messag
 		}
 	}
 	if len(kept) > 0 {
-		if err := b.m.restoreFromDisk(ctx, b.id, r, kept, message, author, committer); err != nil {
+		if err := b.m.restoreKept(ctx, b.id, r, kept, message, author, committer); err != nil {
 			return "", err
 		}
 	}
@@ -931,7 +931,7 @@ func (m *Manager) ConnectAssets(ctx context.Context, h *Handle, req ConnectReque
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, err
 	}
-	if err := m.refuseInBucket(ctx, id); err != nil {
+	if err := m.refuseHalfInBucket(ctx, h); err != nil {
 		return nil, err
 	}
 	var remote gitstore.Remote
@@ -981,7 +981,7 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, err
 	}
-	if err := m.refuseInBucket(ctx, id); err != nil {
+	if err := m.refuseHalfInBucket(ctx, h); err != nil {
 		return nil, err
 	}
 	if req.CredType == CredConnection && ghCred != nil {
@@ -1022,15 +1022,25 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	if old != nil && m.moveActive(ctx, old) {
 		return nil, assetsConflict("The attachments are being moved.")
 	}
-	onDisk, err := m.onDisk(ctx, id)
+	{
+		prov := ""
+		if ghCred != nil {
+			prov = req.Provider
+		}
+		if err := m.checkFileLimit(ctx, h, prov, remote.URL); err != nil {
+			return nil, err
+		}
+	}
+	apart, err := m.keptApart(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	// While the attachments are on the server's disk, nothing the repository has is needed.
-	if old != nil && old.HasAssets() && old.URL != remote.URL && !onDisk {
+	// While the attachments are on the server's disk or in the bucket, nothing the
+	// repository has is needed.
+	if old != nil && old.HasAssets() && old.URL != remote.URL && !apart {
 		return nil, assetsConflict("Attachments are in the attachment repository already; it cannot be replaced by another one.")
 	}
-	if old != nil && old.URL != remote.URL && !onDisk {
+	if old != nil && old.URL != remote.URL && !apart {
 		// Files it had when it was connected (or that went to it without being
 		// recorded): the space may refer to them.
 		r, err := m.assetsToLetGo(ctx, id, old)
@@ -1115,21 +1125,21 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	if _, _, err := repo.Refresh(ctx, true); err != nil {
 		return nil, err
 	}
-	onDisk, err := m.onDisk(ctx, id)
+	apart, err := m.keptApart(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	own := false // the space has files in its own assets/
-	if _, follows := h.Space.Remote(); !follows && !onDisk && (old == nil || old.URL != row.URL) {
+	if _, follows := h.Space.Remote(); !follows && !apart && (old == nil || old.URL != row.URL) {
 		if own, err = hasOwnAssets(h.Space); err != nil {
 			return nil, err
 		}
 	}
 	// A new credential for the repository the attachments came back from: they stay.
-	cameBack := onDisk && old != nil && old.URL == row.URL && old.MovedBack()
+	cameBack := apart && old != nil && old.URL == row.URL && old.MovedBack()
 	if cameBack {
 		// What it has does not matter.
-	} else if onDisk {
+	} else if apart {
 		if err := m.fitsDisk(ctx, id, repo); err != nil {
 			return nil, err
 		}
@@ -1154,7 +1164,7 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	// repository until the row is the new one and it is open again.
 	r, arow, err := m.swapAssetRepo(ctx, id, trial, repo, row)
 	if err != nil || r == nil {
-		if old != nil && !onDisk {
+		if old != nil && !apart {
 			m.reattachAssets(h, id)
 		}
 		return nil, errors.Join(err, errors.New("the attachment repository could not be opened"))
@@ -1166,7 +1176,7 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	if cameBack {
 		return m.assetsView(ctx, h, arow), nil
 	}
-	if onDisk {
+	if apart {
 		if repo.Count() == 0 {
 			// ErrAttachmentState: it has some since a moment ago, whose move is a job.
 			if moved, err := m.leaveEmptyDisk(ctx, h, arow.URL); err != nil && !errors.Is(err, store.ErrAttachmentState) {
@@ -1175,7 +1185,8 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 				return m.assetsView(ctx, h, moved), nil
 			}
 		}
-		// The disk stays the space's place until the move that starts now has ended.
+		// The space keeps them where they are until the move that starts now has ended.
+		m.at("move-pending")
 		if err := m.startDiskMove(ctx, arow, userID, m.nameOf(ctx, userID), ExemptFromCooldown); err != nil {
 			m.log.Warn("the move of a space's attachments into the repository just connected could not be started", "space", id, "error", err)
 		}
@@ -1203,7 +1214,7 @@ func hasOwnAssets(sp *space.Space) (bool, error) {
 }
 
 // fitsDisk refuses an attachment repository that has other files than the space, whose
-// attachments are on the server's disk and are to go there: a space with none takes over
+// attachments are on the server's disk or in the bucket and are to go there: a space with none takes over
 // what the repository has.
 func (m *Manager) fitsDisk(ctx context.Context, id string, repo *assetrepo.Repo) error {
 	have := repo.Files()
@@ -1410,10 +1421,10 @@ func (m *Manager) disconnectAssetsOf(ctx context.Context, id string, sp *space.S
 	if m.moveActive(ctx, row) {
 		return assetsConflict("The attachments are being moved.")
 	}
-	if on, err := m.onDisk(ctx, id); err != nil {
+	if apart, err := m.keptApart(ctx, id); err != nil {
 		return err
-	} else if on {
-		return m.dropAssets(ctx, id) // the space has all of them on the disk
+	} else if apart {
+		return m.dropAssets(ctx, id) // the space has all of them where they were
 	}
 	if row.HasAssets() {
 		return assetsConflict("Attachments have gone to the attachment repository; move them back first (POST …/remote/assets/move-back), then disconnect it.")
@@ -1555,6 +1566,12 @@ func (m *Manager) verifyAssets(ctx context.Context, id string) error {
 		if m.moveActive(ctx, bucketRow(sb)) {
 			return busyf("Its attachments are being moved into the bucket.")
 		}
+		row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
+		if err == nil && row.URL != "" && m.moveActive(ctx, row) {
+			return busyf("Its attachments are being moved into the attachment repository.")
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
 		return nil
 	}
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
@@ -1603,7 +1620,7 @@ func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via 
 	if err := m.refuseWhileMoving(h.Info.ID); err != nil {
 		return nil, err
 	}
-	if err := m.refuseInBucket(ctx, h.Info.ID); err != nil {
+	if err := m.refuseHalfInBucket(ctx, h); err != nil {
 		return nil, err
 	}
 	spaceRow, err := m.spaceRemote(ctx, h.Info.ID)
@@ -1631,6 +1648,10 @@ func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via 
 		return nil, err
 	}
 	if err := m.ownInstallation(h, via); err != nil {
+		return nil, err
+	}
+	// Before a repository is made for them.
+	if err := m.checkFileLimit(ctx, h, gh.Descriptor().ID, ""); err != nil {
 		return nil, err
 	}
 	if via == connections.ViaUser {

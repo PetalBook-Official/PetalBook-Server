@@ -177,3 +177,31 @@ func TestAnOverdueSpaceStillGivesUpItsAttachmentsAndKeepsPreferences(t *testing.
 		}
 	})
 }
+
+// Who has a space only by its link is told nothing of what the storage policy asks of
+// it, for its pages or for its attachments.
+func TestALinkTellsNothingOfWhatIsAskedOfTheSpace(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		nina := f.editors(t)
+		stranger := a.addUser("stranger", pw, "member")
+		nina.do("POST", f.shared("/assets?name=kept.png"), string(pngBytes), "Content-Type", "application/octet-stream").want(t, 201, "")
+		if _, _, err := a.mgr.Resize(t.Context(), store.AllTenants(), f.sid); err != nil {
+			t.Fatal(err)
+		}
+		link, key := f.openByLink(t, "read")
+		stranger.openLink(link, key).want(t, 200, "")
+		a.level(t, "all")
+		overdueAttachments(t, a)
+		member := theSpace(t, f.mem.do("GET", "/api/spaces/"+f.sid, nil))["storage"].(map[string]any)
+		if member["remote"] == nil || member["assetsRemote"] == nil {
+			t.Fatalf("a member is told both: %v", member)
+		}
+		sp := theSpace(t, stranger.do("GET", "/api/spaces/"+f.sid, nil))
+		st, ok := sp["storage"].(map[string]any)
+		if !ok || st["remote"] != nil || st["assetsRemote"] != nil {
+			t.Fatalf("by the link: %v", sp["storage"])
+		}
+	})
+}

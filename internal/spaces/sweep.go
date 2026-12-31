@@ -335,6 +335,7 @@ func (m *Manager) sweepOne(ctx context.Context, client *assetbucket.Client, cerr
 		cancel()
 	}
 	if err == nil {
+		m.at("sweep-deleted")
 		return true, store.AttachmentGone(ctx, q, d.Object)
 	}
 	if ctx.Err() != nil {

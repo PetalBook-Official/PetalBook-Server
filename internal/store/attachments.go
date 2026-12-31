@@ -241,15 +241,20 @@ func LeaveBucket(ctx context.Context, q Q, spaceID string, had map[string]bool, 
 	})
 }
 
-// LeaveDisk records that the attachments of a space on the server's disk are in its
-// attachment repository at url, and gives their files up to be deleted at due, in one
-// transaction. had is every live file that was seen in the repository, by object: when
+// LeaveKept records that the attachments of a space that keeps them apart in place, the
+// server's disk or the bucket, are in its attachment repository at url, and gives their
+// files up to be deleted at due, in one transaction. had is every live file that was seen in the repository, by object: when
 // the space has another one, or one of them was removed meanwhile, nothing is done
-// (ErrAttachmentState). ErrPlaceLeft when the space is not on the disk or has another
+// (ErrAttachmentState). ErrPlaceLeft when the space is not in place or has another
 // repository. The removed files stay until their days are over: the undo is the server's.
 func LeaveDisk(ctx context.Context, q Q, spaceID, url string, had map[string]bool, due time.Time) error {
+	return LeaveKept(ctx, q, spaceID, AttachmentsDisk, url, had, due)
+}
+
+// LeaveKept is LeaveDisk for the place the space keeps them in.
+func LeaveKept(ctx context.Context, q Q, spaceID, place, url string, had map[string]bool, due time.Time) error {
 	return atomically(ctx, q, func(q Q) error {
-		if err := inPlace(ctx, q, spaceID, AttachmentsDisk); err != nil {
+		if err := inPlace(ctx, q, spaceID, place); err != nil {
 			return err
 		}
 		live, err := LiveAttachments(ctx, q, spaceID)
@@ -287,13 +292,13 @@ func LeaveDisk(ctx context.Context, q Q, spaceID, url string, had map[string]boo
 	})
 }
 
-// PendingDiskMoves are the spaces whose attachments are on the disk though they have an
-// attachment repository, and whose last move into it, if any, did not end: "" or a job
+// PendingDiskMoves are the spaces whose attachments are kept apart (in the bucket, once
+// some went there) though they have an attachment repository, and whose last move into it, if any, did not end: "" or a job
 // that is not there. Those whose move failed wait for a person, and those whose attachments
 // came back from it (AssetsBack) stay.
 func PendingDiskMoves(ctx context.Context, q Q) ([]string, error) {
 	rows, err := q.Query(ctx, `SELECT s.id FROM spaces s JOIN remotes r ON r.space_id = s.id AND r.role = 'assets' AND r.url <> '' AND r.used <> ?
-		WHERE s.attachments = 'disk' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = r.job_id) ORDER BY s.id`, AssetsBack)
+		WHERE (s.attachments = 'disk' OR s.attachments = 'bucket' AND s.attachments_used <> 0) AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = r.job_id) ORDER BY s.id`, AssetsBack)
 	if err != nil {
 		return nil, err
 	}
@@ -783,6 +788,7 @@ func stepped(res sql.Result, err error) error {
 // RemovedAttachment is a file a cleanup removed, which can still be brought back.
 type RemovedAttachment struct {
 	Attachment
+	Place     string // AttachmentsDisk or AttachmentsBucket: where its file is
 	RemovedAt time.Time
 	RemovedBy string
 	Removal   string
@@ -835,12 +841,12 @@ func RemoveAttachments(ctx context.Context, q Q, spaceID string, objects []strin
 	})
 }
 
-const removedCols = `object_id, path, bytes, blob_id, sha256, created, removed_at, removed_by, removal`
+const removedCols = `object_id, path, bytes, blob_id, sha256, created, removed_at, removed_by, removal, place`
 
 func scanRemoved(row interface{ Scan(...any) error }, spaceID string) (RemovedAttachment, error) {
 	r := RemovedAttachment{Attachment: Attachment{SpaceID: spaceID}}
 	var created, at int64
-	err := row.Scan(&r.Object, &r.Path, &r.Bytes, &r.BlobID, &r.SHA256, &created, &at, &r.RemovedBy, &r.Removal)
+	err := row.Scan(&r.Object, &r.Path, &r.Bytes, &r.BlobID, &r.SHA256, &created, &at, &r.RemovedBy, &r.Removal, &r.Place)
 	r.Created, r.RemovedAt = fromMS(created), fromMS(at)
 	return r, err
 }
