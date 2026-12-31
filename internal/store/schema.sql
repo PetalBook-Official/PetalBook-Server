@@ -1314,7 +1314,12 @@ CREATE TABLE oauth_grants (
   -- app is which app the grant is of, as worked out when it was approved: a
   -- host, or @local for one that runs on its person's own device; '' when that
   -- is not known. ai.apps is judged by it.
-  app          TEXT COLLATE "C" NOT NULL DEFAULT ''
+  app          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- pending_until is 0 for a grant that is in use. Approval stores the grant
+  -- with the time its authorization code expires here: it is in no list and no
+  -- count, every ending and narrowing acts on it, and only the redeeming of the
+  -- code, before that time, sets 0. One never redeemed is swept.
+  pending_until BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX oauth_grants_app ON oauth_grants(app, id);
 CREATE INDEX oauth_grants_user ON oauth_grants(user_id, created);

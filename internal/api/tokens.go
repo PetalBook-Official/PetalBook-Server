@@ -516,12 +516,12 @@ func (s *server) revokeMyToken(c *call) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such token.")
 		return
 	}
-	done, err := s.tokens.Revoke(c.r.Context(), id)
+	done, err := s.tokens.End(c.r.Context(), id)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	if done && rows[0].Revoked.IsZero() { // one row per revocation, not per request
+	if done { // one row per revocation, not per request
 		s.auditToken(c, rows[0], byUser)
 	}
 	c.w.WriteHeader(http.StatusNoContent)
@@ -607,12 +607,12 @@ func (s *server) adminRevokeToken(c *call) {
 	if s.refuseProtected(c, rows[0].UserID, rows[0].TenantID) {
 		return
 	}
-	done, err := s.tokens.Revoke(ctx, id)
+	done, err := s.tokens.End(ctx, id)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	if done && rows[0].Revoked.IsZero() { // one row per revocation, not per request
+	if done { // one row per revocation, not per request
 		s.auditToken(c, rows[0], byAdmin)
 		t := told{}
 		t.token(rows[0])

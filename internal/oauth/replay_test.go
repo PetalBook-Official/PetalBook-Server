@@ -28,10 +28,20 @@ func issueCode(t *testing.T, s *Service) (code, verifier string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	gid, err := randomToken(12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := s.now()
+	g := store.OAuthGrant{ID: gid, UserID: "u1", TenantID: store.DefaultTenantID, ClientID: "c1", ClientName: "c", Access: scopeRead, Resource: s.resource,
+		Created: now, LastUsed: now, PendingUntil: now.Add(codeTTL), Spaces: []store.TokenSpace{{ID: "S1"}}}
+	if err := s.st.Tx(context.Background(), func(q store.Q) error { return store.InsertOAuthGrant(context.Background(), q, g) }); err != nil {
+		t.Fatal(err)
+	}
 	s.mu.Lock()
-	s.codes[codeKey(code)] = &authCode{client: clientInfo{ID: "c1", Name: "c"}, redirectURI: testRedirect,
+	s.codes[codeKey(code)] = &authCode{gid: gid, client: clientInfo{ID: "c1", Name: "c"}, redirectURI: testRedirect,
 		challenge: base64.RawURLEncoding.EncodeToString(sum[:]), resource: s.resource, userID: "u1",
-		tenant: store.DefaultTenantID, access: scopeRead, expires: s.now().Add(codeTTL)}
+		tenant: store.DefaultTenantID, expires: s.now().Add(codeTTL)}
 	s.mu.Unlock()
 	return code, verifier
 }

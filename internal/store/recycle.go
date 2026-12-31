@@ -356,10 +356,20 @@ type recycledTable struct {
 	text bool
 	// where keeps only these rows ("" for all of the space).
 	where string
+	// key is the column that names the space ("" for space_id).
+	key string
+}
+
+func (t recycledTable) spaceColumn() string {
+	if t.key != "" {
+		return t.key
+	}
+	return "space_id"
 }
 
 // recycledTables is every table that holds rows of a space, in the order a
-// restore inserts them. A table added to the schema with a space_id is added
+// restore inserts them (with the space's own settings, which name it as their
+// layer's). A table added to the schema with a space_id is added
 // here, and the test of the recycle bin checks that none is forgotten.
 var recycledTables = []recycledTable{
 	{name: "space_members", user: "user_id"},
@@ -377,6 +387,7 @@ var recycledTables = []recycledTable{
 	{name: "drafts", user: "user_id", text: true},
 	{name: "todos", user: "user_id", own: true},
 	{name: "share_invites", where: `page_id <> ''`}, // a restored space invites again
+	{name: "layered_settings", key: "layer_id", where: `layer = 'space'`},
 }
 
 // RecycledTables names the tables a recycled space's rows are kept from (for
@@ -497,7 +508,7 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		return out, ErrNotFound
 	}
 	for _, t := range recycledTables {
-		where := "space_id = ?"
+		where := t.spaceColumn() + " = ?"
 		if t.where != "" {
 			where += " AND " + t.where
 		}
@@ -536,6 +547,10 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		return out, err
 	}
 	if err := keepReportOwners(ctx, q, in.SpaceID); err != nil {
+		return out, err
+	}
+	// The space's own settings go with it: whoever keeps them reads them again.
+	if _, err := BumpSettingsRev(ctx, q); err != nil {
 		return out, err
 	}
 	for _, stmt := range []string{
@@ -749,9 +764,12 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 	if err := addUsage(ctx, q, back.delta(UsageTenant, item.TenantID, 1)); err != nil {
 		return out, err
 	}
+	if _, err := BumpSettingsRev(ctx, q); err != nil {
+		return out, err
+	}
 	for _, t := range recycledTables {
 		tr := rec.Tables[t.name]
-		spaceCol := tr.col("space_id")
+		spaceCol := tr.col(t.spaceColumn())
 		userCol, groupCol := -1, -1
 		if t.user != "" {
 			userCol = tr.col(t.user)

@@ -220,8 +220,15 @@ func (s *server) writeAudit(ctx context.Context) {
 	}
 }
 
+// connected says a grant is one its person has in use: not an approval still
+// waiting to be redeemed, and not one left unused too long.
+func (s *server) connected(g store.OAuthGrantRow) bool {
+	return g.PendingUntil.IsZero() && !g.LastUsed.Before(s.liveSince())
+}
+
 // endGrants ends the grants of rows, writes one audit row for each that was
-// there, and returns those.
+// there, and returns those of them that were connections: the ones an answer
+// counts and a person is told of.
 func (s *server) endGrants(ctx context.Context, c *call, rows []store.OAuthGrantRow, by string) ([]store.OAuthGrantRow, error) {
 	ids := make([]string, len(rows))
 	for i, g := range rows {
@@ -236,7 +243,9 @@ func (s *server) endGrants(ctx context.Context, c *call, rows []store.OAuthGrant
 	for _, g := range rows {
 		if slices.Contains(gone, g.ID) {
 			s.auditGrant(c, auth.AuditEvent{Kind: "grant_revoked"}, g, by, nil)
-			out = append(out, g)
+			if s.connected(g) {
+				out = append(out, g)
+			}
 		}
 	}
 	s.writeAudit(ctx)
@@ -435,7 +444,7 @@ func (s *server) endMyGrants(c *call) {
 	if !s.oauthThere(c) {
 		return
 	}
-	f := store.GrantFilter{UserID: c.user().ID, CreatedUntil: s.tokens.Now()}
+	f := store.GrantFilter{UserID: c.user().ID, CreatedUntil: s.tokens.Now(), IncludePending: true}
 	if q := c.r.URL.Query(); q.Has("app") {
 		app, ok := appOfQuery(c, q.Get("app"))
 		if !ok {

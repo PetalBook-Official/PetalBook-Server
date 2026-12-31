@@ -151,6 +151,9 @@ type OAuthGrant struct {
 	Spaces      []TokenSpace
 	// App is which app the grant is of: a host, "@local", or "" when not known.
 	App string
+	// PendingUntil is when the authorization code of an approval not redeemed
+	// yet expires; zero for a grant in use.
+	PendingUntil time.Time
 }
 
 // OAuthGrantRow is a grant with its owner, as the listings give it.
@@ -166,8 +169,8 @@ func InsertOAuthGrant(ctx context.Context, q Q, g OAuthGrant) error {
 	if g.TenantID == "" {
 		return errors.New("store: a grant is bound to a tenant")
 	}
-	if _, err := q.Exec(ctx, `INSERT INTO oauth_grants(id, user_id, tenant_id, proof_method, proof_provider, proof_at, client_id, client_name, access, resource, created, last_used, refresh_hash, refresh_gen, app)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.UserID, g.TenantID, g.Proof.Method, g.Proof.ProviderID, g.Proof.At, g.ClientID, g.ClientName, g.Access, g.Resource, ms(g.Created), ms(g.LastUsed), g.RefreshHash, g.RefreshGen, g.App); err != nil {
+	if _, err := q.Exec(ctx, `INSERT INTO oauth_grants(id, user_id, tenant_id, proof_method, proof_provider, proof_at, client_id, client_name, access, resource, created, last_used, refresh_hash, refresh_gen, app, pending_until)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.UserID, g.TenantID, g.Proof.Method, g.Proof.ProviderID, g.Proof.At, g.ClientID, g.ClientName, g.Access, g.Resource, ms(g.Created), ms(g.LastUsed), g.RefreshHash, g.RefreshGen, g.App, pendingMS(g.PendingUntil)); err != nil {
 		return err
 	}
 	for _, s := range g.Spaces {
@@ -178,11 +181,39 @@ func InsertOAuthGrant(ctx context.Context, q Q, g OAuthGrant) error {
 	return nil
 }
 
-// GetOAuthGrant finds a grant with the ids of its spaces, in one query on the
+func pendingMS(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return ms(t)
+}
+
+// RedeemOAuthGrant makes the approval stored under id a grant in use, with the
+// hash of its first refresh token, and reports whether it did: not when it was
+// ended meanwhile, or its code has expired.
+func RedeemOAuthGrant(ctx context.Context, q Q, id, refreshHash string, at time.Time) (bool, error) {
+	res, err := q.Exec(ctx, `UPDATE oauth_grants SET pending_until = 0, refresh_hash = ?, last_used = ? WHERE id = ? AND pending_until > ?`, refreshHash, ms(at), id, ms(at))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// DeletePendingOAuthGrants removes the approvals whose codes expired unredeemed.
+func DeletePendingOAuthGrants(ctx context.Context, q Q, now time.Time) (int64, error) {
+	res, err := q.Exec(ctx, `DELETE FROM oauth_grants WHERE pending_until > 0 AND pending_until <= ?`, ms(now))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// GetOAuthGrant finds a grant in use with the ids of its spaces, in one query on the
 // primary key; ErrNotFound when there is none.
 func GetOAuthGrant(ctx context.Context, q Q, id string) (*OAuthGrant, error) {
 	rows, err := q.Query(ctx, `SELECT g.id, g.user_id, g.tenant_id, g.proof_method, g.proof_provider, g.proof_at, g.client_id, g.client_name, g.access, g.resource, g.created, g.last_used, g.refresh_hash, g.refresh_gen, g.app, gs.space_id
-		FROM oauth_grants g LEFT JOIN oauth_grant_spaces gs ON gs.grant_id = g.id WHERE g.id = ?`, id)
+		FROM oauth_grants g LEFT JOIN oauth_grant_spaces gs ON gs.grant_id = g.id WHERE g.id = ? AND g.pending_until = 0`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -214,11 +245,14 @@ func GetOAuthGrant(ctx context.Context, q Q, id string) (*OAuthGrant, error) {
 
 // GrantFilter selects grants for ListOAuthGrants, as TokenFilter does tokens.
 type GrantFilter struct {
-	UserID       string
-	ID           string
-	AfterCreated time.Time
-	AfterID      string
-	Limit        int
+	UserID string
+	ID     string
+	// IncludePending takes in the approvals nothing has redeemed yet, which
+	// only an ending does.
+	IncludePending bool
+	AfterCreated   time.Time
+	AfterID        string
+	Limit          int
 	// Tenant keeps the grants bound to one tenant.
 	Tenant string
 	// App keeps one app's ("" is the app that is not known); nil keeps every app.
@@ -243,6 +277,9 @@ func (f GrantFilter) where() (string, []any) {
 	var args []any
 	add := func(cond string, a ...any) {
 		where, args = append(where, cond), append(args, a...)
+	}
+	if !f.IncludePending {
+		add("pending_until = 0")
 	}
 	if f.UserID != "" {
 		add("user_id = ?", f.UserID)
@@ -292,14 +329,14 @@ func ListOAuthGrants(ctx context.Context, q Q, sc Scope, f GrantFilter) ([]OAuth
 		cond += " AND (created < ? OR (created = ? AND id < ?))"
 		args = append(args, ms(f.AfterCreated), ms(f.AfterCreated), f.AfterID)
 	}
-	inner := `SELECT id, user_id, tenant_id, proof_method, proof_provider, proof_at, client_id, client_name, access, created, last_used, app FROM oauth_grants`
+	inner := `SELECT id, user_id, tenant_id, proof_method, proof_provider, proof_at, client_id, client_name, access, created, last_used, app, pending_until FROM oauth_grants`
 	inner += ` WHERE ` + cond
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 50
 	}
 	inner += ` ORDER BY created DESC, id DESC LIMIT ` + strconv.Itoa(limit)
-	rows, err := q.Query(ctx, `SELECT g.id, g.user_id, g.tenant_id, g.proof_method, g.proof_provider, g.proof_at, u.username, u.name, g.client_id, g.client_name, g.access, g.created, g.last_used, g.app,
+	rows, err := q.Query(ctx, `SELECT g.id, g.user_id, g.tenant_id, g.proof_method, g.proof_provider, g.proof_at, u.username, u.name, g.client_id, g.client_name, g.access, g.created, g.last_used, g.app, g.pending_until,
 		gs.space_id, CASE WHEN m.user_id IS NULL THEN '' ELSE COALESCE(sp.name, '') END
 		FROM (`+inner+`) g JOIN users u ON u.id = g.user_id
 		LEFT JOIN oauth_grant_spaces gs ON gs.grant_id = g.id
@@ -313,13 +350,16 @@ func ListOAuthGrants(ctx context.Context, q Q, sc Scope, f GrantFilter) ([]OAuth
 	var out []OAuthGrantRow
 	for rows.Next() {
 		var cur OAuthGrantRow
-		var created, used int64
+		var created, used, pending int64
 		var space, spaceName sql.NullString
-		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.Username, &cur.OwnerName, &cur.ClientID, &cur.ClientName, &cur.Access, &created, &used, &cur.App, &space, &spaceName); err != nil {
+		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.Username, &cur.OwnerName, &cur.ClientID, &cur.ClientName, &cur.Access, &created, &used, &cur.App, &pending, &space, &spaceName); err != nil {
 			return nil, err
 		}
 		if n := len(out); n == 0 || out[n-1].ID != cur.ID {
 			cur.Created, cur.LastUsed = fromMS(created), fromMS(used)
+			if pending > 0 {
+				cur.PendingUntil = fromMS(pending)
+			}
 			out = append(out, cur)
 		}
 		if space.Valid {

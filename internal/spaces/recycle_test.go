@@ -202,6 +202,9 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if _, err := q.Exec(ctx, `INSERT INTO space_daily(space_id, inherit, apis) VALUES (?, 0, '["a"]')`, info.ID); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.PutLayered(ctx, q, store.LayeredRow{Layer: "space", LayerID: info.ID, Key: "ai.access", Value: `"off"`, Updated: f.clock()}); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.RecordFolderMove(ctx, q, info.ID, "Old", "New", f.clock()); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +250,11 @@ func (f *rbFix) rowsOf(table, col, id string) []string {
 func (f *rbFix) snapshot(id string) map[string][]string {
 	snap := map[string][]string{"spaces": f.rowsOf("spaces", "id", id)}
 	for _, t := range store.RecycledTables() {
-		snap[t] = f.rowsOf(t, "space_id", id)
+		col := "space_id"
+		if t == "layered_settings" {
+			col = "layer_id" // the space's own settings
+		}
+		snap[t] = f.rowsOf(t, col, id)
 	}
 	return snap
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"mime"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -121,11 +120,11 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	var replayOf string
 	switch {
 	case c != nil:
-		use = &usedCode{expires: now.Add(codeTTL)}
+		use = &usedCode{gid: c.gid, expires: now.Add(codeTTL)}
 		s.used[key] = use
 	case wasUsed:
 		use.replayed = true
-		replayOf = use.gid // "" while the first exchange has not made its grant yet: it ends it itself
+		replayOf = use.gid
 	}
 	s.mu.Unlock()
 	if c != nil && s.afterCodeTaken != nil {
@@ -175,32 +174,32 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_grant", proofRefusal)
 		return
 	}
-	gid, err := randomToken(12)
-	if err != nil {
-		s.fail(w, "grant id", err)
-		return
-	}
+	gid := c.gid
 	sec, err := randomToken(32)
 	if err != nil {
 		s.fail(w, "refresh token", err)
 		return
 	}
 	refresh := s.newRefreshToken(gid, 0, sec)
-	// A replay from now on ends this grant; one before it is stored is seen below.
-	s.mu.Lock()
-	use.gid = gid
-	s.mu.Unlock()
-	g := store.OAuthGrant{ID: gid, UserID: c.userID, TenantID: tenant, Proof: c.proof, ClientID: c.client.ID, ClientName: c.client.Name, Access: c.access, Resource: c.resource, App: AppOf(c.client.ID, c.redirectURI),
-		Created: now, LastUsed: now, RefreshHash: hashToken(sec)}
-	for _, id := range c.spaces {
-		g.Spaces = append(g.Spaces, store.TokenSpace{ID: id})
-	}
-	// The grant and the hash of its refresh token are stored before the token
-	// reaches the client.
+	// The approval becomes a grant in use, with what it holds now: it may have
+	// been ended or narrowed since. The hash of the refresh token is stored
+	// before the token reaches the client.
+	var g *store.OAuthGrant
 	err = s.st.Tx(r.Context(), func(q store.Q) error {
-		if err := store.InsertOAuthGrant(r.Context(), q, g); err != nil {
+		g = nil
+		ok, err := store.RedeemOAuthGrant(r.Context(), q, gid, hashToken(sec), now)
+		if err != nil || !ok {
 			return err
 		}
+		got, err := store.GetOAuthGrant(r.Context(), q, gid)
+		if err != nil {
+			return err
+		}
+		if len(got.Spaces) == 0 {
+			_, err = store.DeleteOAuthGrant(r.Context(), q, gid)
+			return err
+		}
+		g = got
 		if c.client.registered() {
 			return store.TouchOAuthClient(r.Context(), q, c.client.ID, now)
 		}
@@ -208,6 +207,10 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		s.fail(w, "saving the grant", err)
+		return
+	}
+	if g == nil {
+		oauthError(w, http.StatusBadRequest, "invalid_grant", "the authorization has ended; authorize again")
 		return
 	}
 	s.mu.Lock()
@@ -226,14 +229,22 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("oauth grant created", "grant", gid, "user", c.userID, "client", c.client.ID)
 	if f := s.onGrant.Load(); f != nil {
-		(*f)(GrantCreated{ID: gid, UserID: c.userID, Tenant: tenant, ClientName: c.client.Name, Scopes: scopesOf(g.Access), Spaces: slices.Clone(c.spaces)})
+		(*f)(GrantCreated{ID: gid, UserID: c.userID, Tenant: tenant, ClientName: c.client.Name, Scopes: scopesOf(g.Access), Spaces: spaceIDs(g.Spaces)})
 	}
-	body, err := s.tokenBody(&g, scopesOf(g.Access), refresh)
+	body, err := s.tokenBody(g, scopesOf(g.Access), refresh)
 	if err != nil {
 		s.fail(w, "signing", err)
 		return
 	}
 	writeBytes(w, body)
+}
+
+func spaceIDs(l []store.TokenSpace) []string {
+	out := make([]string, len(l))
+	for i, s := range l {
+		out[i] = s.ID
+	}
+	return out
 }
 
 func (c clientInfo) registered() bool { return !isCIMDClientID(c.ID) }

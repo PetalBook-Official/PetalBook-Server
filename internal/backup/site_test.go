@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"petalbook.app/server/internal/lowprio"
 	"petalbook.app/server/internal/secret"
@@ -57,6 +58,10 @@ func newSite(t *testing.T, backend string) *site {
 	exec(`INSERT INTO users(id, username, name, created) VALUES ('U1', 'ada', 'Ada', 1)`)
 	for _, sp := range [][3]string{{"S1", "Notes", ""}, {"S2", "Evicted", "evicted"}, {"S3", "Archived", "archived"}, {"S4", "Gone", ""}} {
 		exec(`INSERT INTO spaces(id, name, created, cache_state, attachments) VALUES (?, ?, 1, ?, 'git')`, sp[0], sp[1], sp[2])
+	}
+	// A space's own value of ai.access travels with the site.
+	if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: "space", LayerID: "S1", Key: "ai.access", Value: `"off"`, Updated: time.UnixMilli(1)}); err != nil {
+		t.Fatal(err)
 	}
 	exec(`INSERT INTO recycle_items(id, tenant_id, kind, deleted_at, space_id) VALUES ('R1', '0000000000', 'space', 1, 'S9')`)
 	exec(`INSERT INTO recycle_items(id, tenant_id, kind, deleted_at, space_id, dirs) VALUES ('R2', '0000000000', 'space', 1, 'S8', '["space","cache"]')`)

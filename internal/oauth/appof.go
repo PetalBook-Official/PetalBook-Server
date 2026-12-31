@@ -16,7 +16,7 @@ func AppOf(clientID, redirectURI string) string {
 	if err != nil {
 		return ""
 	}
-	if redirect.Scheme != "https" && redirect.Scheme != "http" && redirect.Scheme != "" || isLoopbackHost(redirect.Hostname()) {
+	if redirect.Scheme != "https" && redirect.Scheme != "http" && redirect.Scheme != "" || settings.LocalHost(redirect.Hostname()) {
 		return settings.AppLocal
 	}
 	host := redirect.Host

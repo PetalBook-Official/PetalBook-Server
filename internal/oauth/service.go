@@ -281,6 +281,10 @@ func (s *Service) Sweep(ctx context.Context) error {
 	} else if n > 0 {
 		s.log.Info("deleted idle oauth grants", "count", n)
 	}
+	if _, err := store.DeletePendingOAuthGrants(ctx, s.st.Q(), now); err != nil {
+		s.log.Warn("could not delete approvals that were never redeemed", "error", err)
+		errs = append(errs, err)
+	}
 	if _, err := store.PruneOAuthClients(ctx, s.st.Q(), now.Add(-unusedClientTTL), now.Add(-idleClientTTL)); err != nil {
 		s.log.Warn("could not delete unused oauth clients", "error", err)
 		errs = append(errs, err)

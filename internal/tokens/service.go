@@ -469,12 +469,27 @@ func (s *Service) List(ctx context.Context, sc store.Scope, f store.TokenFilter)
 	return store.ListAPITokens(ctx, s.st.Q(), sc, f)
 }
 
-// Revoke revokes a token and reports whether it exists. In this process it
-// takes effect at once; another process notices within the cache's time to live.
+// Revoke ends a token and reports whether it exists.
 func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
-	ok, err := store.RevokeAPIToken(ctx, s.st.Q(), id, s.now())
-	if err != nil || !ok {
-		return ok, err
+	found, _, err := s.revoke(ctx, id)
+	return found, err
+}
+
+// End ends a token and reports whether it was live until now: the one ending
+// that is counted, written down and told of.
+func (s *Service) End(ctx context.Context, id string) (bool, error) {
+	_, live, err := s.revoke(ctx, id)
+	return live, err
+}
+
+func (s *Service) revoke(ctx context.Context, id string) (found, live bool, err error) {
+	at := s.now()
+	err = s.st.Tx(ctx, func(q store.Q) (err error) {
+		found, live, err = store.EndLiveAPIToken(ctx, q, id, at)
+		return err
+	})
+	if err != nil || !found {
+		return false, false, err
 	}
 	s.mu.Lock()
 	s.gen++
@@ -482,7 +497,7 @@ func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
 		s.dropLocked(e) // read again, with what its end says
 	}
 	s.mu.Unlock()
-	return true, nil
+	return true, live, nil
 }
 
 // Sweep removes tokens that ended more than KeepAfterEnd ago.

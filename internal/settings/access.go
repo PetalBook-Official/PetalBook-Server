@@ -211,12 +211,75 @@ func NormalizeApp(entry string) (string, error) {
 		if err != nil || !hostName(ascii) {
 			return "", refuse
 		}
+		// A number a browser reads as an address is that address.
+		if a, ok := browserIPv4(ascii); ok {
+			ascii = a.String()
+		}
 		host = ascii
 	}
 	if port != "" {
 		host += ":" + port
 	}
 	return host, nil
+}
+
+// LocalHost reports whether a host (with no port and no brackets), however it
+// is spelled, is the device the browser itself runs on: localhost and the names
+// under it, a loopback address, or the unspecified address.
+func LocalHost(host string) bool {
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		name, err := idna.Lookup.ToASCII(strings.TrimSuffix(host, "."))
+		if err != nil {
+			return false
+		}
+		name = strings.TrimSuffix(name, ".")
+		if name == "localhost" || strings.HasSuffix(name, ".localhost") {
+			return true
+		}
+		var ok bool
+		if a, ok = browserIPv4(name); !ok {
+			return false
+		}
+	}
+	a = a.Unmap().WithZone("")
+	return a.IsLoopback() || a.IsUnspecified()
+}
+
+// browserIPv4 reads a host as a browser reads an IPv4 address (the URL
+// standard): one to four numbers, each decimal, octal with a leading 0 or
+// hexadecimal with 0x, the last one filling the bytes that are left.
+func browserIPv4(host string) (netip.Addr, bool) {
+	parts := strings.Split(host, ".")
+	if len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	var out uint64
+	for i, p := range parts {
+		base := 10
+		switch {
+		case strings.HasPrefix(p, "0x") || strings.HasPrefix(p, "0X"):
+			base, p = 16, p[2:]
+			if p == "" {
+				p = "0"
+			}
+		case len(p) > 1 && p[0] == '0':
+			base, p = 8, p[1:]
+		}
+		n, err := strconv.ParseUint(p, base, 64)
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		limit, shift := uint64(1)<<8, 8*(3-i)
+		if i == len(parts)-1 {
+			limit, shift = 1<<(8*(5-len(parts))), 0
+		}
+		if n >= limit {
+			return netip.Addr{}, false
+		}
+		out |= n << shift
+	}
+	return netip.AddrFrom4([4]byte{byte(out >> 24), byte(out >> 16), byte(out >> 8), byte(out)}), true
 }
 
 func hostName(h string) bool {
@@ -260,6 +323,46 @@ func (r AppRules) Allows(app string) (ok bool, blockedBy Layer) {
 		return false, ""
 	}
 	return true, ""
+}
+
+// appsTogether is the one document that two layers' come to: listed where
+// either is, the apps every listed one of them lists, and what either blocks.
+// Documents that cannot be read leave the second as it is.
+func appsTogether(site, org any) any {
+	a, errA := parseAIApps(site)
+	b, errB := parseAIApps(org)
+	if errA != nil || errB != nil {
+		return org
+	}
+	out := AIAppsDoc{Mode: AppsAny, Allow: union(a.Allow, b.Allow), Block: union(a.Block, b.Block)}
+	switch {
+	case a.Mode == AppsListed && b.Mode == AppsListed:
+		out.Allow = slices.DeleteFunc(slices.Clone(a.Allow), func(x string) bool { return !slices.Contains(b.Allow, x) })
+	case a.Mode == AppsListed:
+		out.Allow = a.Allow
+	case b.Mode == AppsListed:
+		out.Allow = b.Allow
+	}
+	if a.Mode == AppsListed || b.Mode == AppsListed {
+		out.Mode = AppsListed
+	}
+	return out.doc()
+}
+
+func union(a, b []string) []string {
+	out := slices.Clone(a)
+	for _, x := range b {
+		if !slices.Contains(out, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// Blocks says that a layer blocks the app by name.
+func (r AppRules) Blocks(app string) bool {
+	_, by := r.Allows(app)
+	return by != ""
 }
 
 // Listed says that only listed apps are allowed.
@@ -355,6 +458,32 @@ type SpaceAI struct {
 	Locked bool
 }
 
+// HoldSpace closes a space to AI apps until release is called: for one whose
+// value is being stored or taken away with the space itself. release reads the
+// spaces' values anew before it opens the space again.
+func (s *Service) HoldSpace(space string) (release func()) {
+	s.holdMu.Lock()
+	defer s.holdMu.Unlock()
+	if s.held == nil {
+		s.held = map[string]int{}
+	}
+	s.held[space]++
+	return func() {
+		s.spaceGen.Add(1)
+		s.holdMu.Lock()
+		defer s.holdMu.Unlock()
+		if s.held[space]--; s.held[space] <= 0 {
+			delete(s.held, space)
+		}
+	}
+}
+
+func (s *Service) heldSpace(space string) bool {
+	s.holdMu.RLock()
+	defer s.holdMu.RUnlock()
+	return s.held[space] > 0
+}
+
 func (s *Service) spaceValues(ctx context.Context) (map[string]string, error) {
 	s.checkRev(ctx, s.now())
 	gen := s.spaceGen.Load()
@@ -391,6 +520,9 @@ func (s *Service) spaceValues(ctx context.Context) (map[string]string, error) {
 // own only ever makes it stricter. Effective is off when it cannot be read.
 func (s *Service) SpaceAccess(ctx context.Context, tenant, space string) (SpaceAI, error) {
 	out := SpaceAI{Max: MachineOff, Effective: MachineOff, By: Site}
+	if s.heldSpace(space) {
+		return out, nil
+	}
 	e, err := s.Get(ctx, tenant, AIAccess)
 	if err != nil {
 		return out, err

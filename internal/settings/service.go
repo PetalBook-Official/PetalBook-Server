@@ -99,8 +99,11 @@ type Service struct {
 	spaceGen  atomic.Uint64
 	spaceMu   sync.Mutex
 	spaceSnap atomic.Pointer[spaceRows]
-	boot      string   // names this process, so that a Version of another one never matches
-	slots     sync.Map // tenant id ("" for the site alone) -> *slot
+	// The spaces closed while they travel (HoldSpace).
+	holdMu sync.RWMutex
+	held   map[string]int
+	boot   string   // names this process, so that a Version of another one never matches
+	slots  sync.Map // tenant id ("" for the site alone) -> *slot
 
 	// plans is every rule of every plan, read again when planGen moves.
 	planMu   sync.Mutex

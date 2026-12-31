@@ -328,7 +328,7 @@ func planUser(ctx context.Context, q Q, sc Scope, userID, heir string, transfers
 		}{
 			{&p.Groups, `SELECT COUNT(*) FROM group_members gm JOIN groups g ON g.id = gm.group_id WHERE gm.user_id = ? AND g.tenant_id = ?`},
 			{&p.Tokens, `SELECT COUNT(*) FROM api_tokens WHERE user_id = ? AND tenant_id = ? AND revoked = 0`},
-			{&p.Grants, `SELECT COUNT(*) FROM oauth_grants WHERE user_id = ? AND tenant_id = ?`},
+			{&p.Grants, `SELECT COUNT(*) FROM oauth_grants WHERE user_id = ? AND tenant_id = ? AND pending_until = 0`},
 		} {
 			if err := q.QueryRow(ctx, c.query, userID, tenant).Scan(c.to); err != nil {
 				return nil, err
@@ -342,7 +342,7 @@ func planUser(ctx context.Context, q Q, sc Scope, userID, heir string, transfers
 	}{
 		{&p.Groups, `SELECT COUNT(*) FROM group_members WHERE user_id = ?`},
 		{&p.Tokens, `SELECT COUNT(*) FROM api_tokens WHERE user_id = ? AND revoked = 0`},
-		{&p.Grants, `SELECT COUNT(*) FROM oauth_grants WHERE user_id = ?`},
+		{&p.Grants, `SELECT COUNT(*) FROM oauth_grants WHERE user_id = ? AND pending_until = 0`},
 		{&p.Passkeys, `SELECT COUNT(*) FROM passkeys WHERE user_id = ?`},
 		{&p.Identity, `SELECT COUNT(*) FROM linked_accounts WHERE user_id = ? AND signin = 1`},
 		{&p.Sessions, `SELECT COUNT(*) FROM sessions WHERE user_id = ?`},

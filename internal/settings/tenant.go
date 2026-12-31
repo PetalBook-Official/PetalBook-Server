@@ -301,6 +301,11 @@ func tenantEffective(d *Def, site SiteView, rules []*RuleView, tv *TenantView, n
 	// A restriction bounds the value in effect too: the site's value (or its
 	// value for the tenant) outside it gives way to the nearest it allows.
 	e.Value = e.Above.Nearest(d, e.Value)
+	// The two lists of apps are read together: what is in effect, and what a
+	// lock writes down, is what both leave.
+	if d.Key == AIApps && tv.Value != nil && tv.InEffect {
+		e.Value = appsTogether(e.Floor, e.Value)
+	}
 	e.Below = e.Above
 	if tv.Lower != nil && e.Above.Mode != Lock {
 		e.Below = e.Above.Combine(d, *tv.Lower)

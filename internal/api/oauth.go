@@ -454,7 +454,7 @@ func (s *server) oauthConsentDecide(c *call) {
 			return
 		}
 	}
-	dest, err := s.oauth.Decide(u.ID, d)
+	dest, err := s.oauth.Decide(c.r.Context(), u.ID, d)
 	var inv *oauth.Invalid
 	switch {
 	case errors.Is(err, oauth.ErrNotFound):

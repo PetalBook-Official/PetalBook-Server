@@ -203,8 +203,9 @@ type removedResp struct {
 }
 
 // takeSpace takes the request's space out of the grants f selects, ends those
-// left with no space, and tells each person once.
-func (s *server) takeSpace(c *call, f store.GrantFilter) (int, error) {
+// left with no space, and tells each person once. With counted, only those
+// grants are counted and their people told.
+func (s *server) takeSpace(c *call, f store.GrantFilter, counted map[string]bool) (int, error) {
 	in := c.sp.Info
 	ctx := context.WithoutCancel(c.r.Context())
 	n := 0
@@ -215,7 +216,7 @@ func (s *server) takeSpace(c *call, f store.GrantFilter) (int, error) {
 			if err != nil {
 				return err
 			}
-			if len(got.Spaces) > 0 {
+			if len(got.Spaces) > 0 && (counted == nil || counted[g.ID]) {
 				n++
 				t.grant(g)
 			}
@@ -255,7 +256,7 @@ func (s *server) removeSpaceFromGrant(c *call) {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such grant.")
 		return
 	}
-	n, err := s.takeSpace(c, f)
+	n, err := s.takeSpace(c, f, nil)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -264,7 +265,8 @@ func (s *server) removeSpaceFromGrant(c *call) {
 }
 
 // removeSpaceFromGrants is of one app's grants or of all, those of people who
-// reach the space no more included: nothing of it comes back with them.
+// reach the space no more and approvals not redeemed yet included: nothing of
+// it comes back with them. Those are not counted, listed or told.
 func (s *server) removeSpaceFromGrants(c *call) {
 	if !s.oauthThere(c) {
 		return
@@ -275,15 +277,32 @@ func (s *server) removeSpaceFromGrants(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", "Name one app with app, or say all=true.")
 		return
 	}
-	f := store.GrantFilter{Space: c.sp.Info.ID, CreatedUntil: s.tokens.Now()}
+	f := store.GrantFilter{Space: c.sp.Info.ID, CreatedUntil: s.tokens.Now(), IncludePending: true}
+	// The grants the space's people can see are chosen before any is changed.
+	shown, ok := s.spaceGrantsFilter(c)
+	if !ok {
+		return
+	}
+	shown.CreatedUntil = f.CreatedUntil
 	if !all {
 		app, ok := appOfQuery(c, q.Get("app"))
 		if !ok {
 			return
 		}
-		f.App = &app
+		f.App, shown.App = &app, &app
 	}
-	n, err := s.takeSpace(c, f)
+	counted := map[string]bool{}
+	err := s.eachGrant(c.r.Context(), shown, func(rows []store.OAuthGrantRow) error {
+		for _, g := range rows {
+			counted[g.ID] = true
+		}
+		return nil
+	})
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	n, err := s.takeSpace(c, f, counted)
 	if err != nil {
 		s.fail(c.w, err)
 		return

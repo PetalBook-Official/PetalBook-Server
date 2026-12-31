@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -59,7 +60,7 @@ func TestPendingRequestsAreCappedPerPerson(t *testing.T) {
 			t.Fatalf("another person was refused: %q %+v", dest, p)
 		}
 		// A request that is decided makes room again.
-		if _, err := s.Decide("U2", Decision{Req: "x"}); err != ErrNotFound {
+		if _, err := s.Decide(context.Background(), "U2", Decision{Req: "x"}); err != ErrNotFound {
 			t.Fatal(err)
 		}
 		var req string
@@ -69,7 +70,7 @@ func TestPendingRequestsAreCappedPerPerson(t *testing.T) {
 				break
 			}
 		}
-		if _, err := s.Decide("U1", Decision{Req: req}); err != nil {
+		if _, err := s.Decide(context.Background(), "U1", Decision{Req: req}); err != nil {
 			t.Fatal(err)
 		}
 		if dest, p := begin(s, "U1", q); p != nil || !strings.HasPrefix(dest, PathConsent) {

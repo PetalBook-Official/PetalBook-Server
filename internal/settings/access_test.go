@@ -2,9 +2,11 @@ package settings_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -191,6 +193,9 @@ func TestAppEntries(t *testing.T) {
 		"localhost:7777":       "localhost:7777",
 		"[2001:db8::1]:443":    "[2001:db8::1]",
 		"192.0.2.7":            "192.0.2.7",
+		// A number a browser reads as an address is that address.
+		"10.1:8443":  "10.0.0.1:8443",
+		"3232235521": "192.168.0.1",
 	} {
 		if got, err := settings.NormalizeApp(in); err != nil || got != want {
 			t.Errorf("%q: %q %v", in, got, err)
@@ -380,5 +385,65 @@ func TestASpaceHasNoMoreThanItsOrganization(t *testing.T) {
 		if n.Load() != 0 {
 			t.Fatal(n.Load(), "queries")
 		}
+	})
+}
+
+// The value in effect of ai.apps is what both layers leave together, and so is
+// what a lock of the site's writes down.
+func TestTheAppListInEffectIsBothLayersTogether(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		s := settings.New(st)
+		is := func(want map[string]any) {
+			t.Helper()
+			e, err := s.Get(ctx, ten, settings.AIApps)
+			if err != nil || fmt.Sprint(e.Value) != fmt.Sprint(want) {
+				t.Fatalf("%v %v, want %v", e.Value, err, want)
+			}
+		}
+		setSite(t, s, settings.AIApps, apps("listed", []string{"a.example", "b.example", "c.example"}, []string{"d.example"}), "")
+		if err := setOrg(t, s, settings.AIApps, apps("listed", []string{"b.example", "c.example", "e.example"}, []string{"c.example"})); err != nil {
+			t.Fatal(err)
+		}
+		both := apps("listed", []string{"b.example", "c.example"}, []string{"d.example", "c.example"})
+		is(both)
+		if err := s.SetTenant(ctx, ten, settings.AIApps, settings.Change{Site: true, HasSiteLock: true, SiteLock: true, By: "U1"}); err != nil {
+			t.Fatal(err)
+		}
+		is(both)
+		r, err := s.Apps(ctx, ten)
+		if ok, _ := r.Allows("b.example"); err != nil || !ok {
+			t.Fatal("b", err)
+		}
+		for _, app := range []string{"a.example", "c.example", "d.example", "e.example"} {
+			if ok, _ := r.Allows(app); ok {
+				t.Error(app, "allowed")
+			}
+		}
+	})
+}
+
+// A space that is held is closed until it is released, whatever is in memory.
+func TestASpaceHeldIsClosed(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		s := settings.New(st)
+		const space = "S000000001"
+		effective := func(want string) {
+			t.Helper()
+			a, err := s.SpaceAccess(ctx, ten, space)
+			if err != nil || a.Effective != want {
+				t.Fatalf("%+v %v, want %q", a, err, want)
+			}
+		}
+		effective("write")
+		release := s.HoldSpace(space)
+		effective("off")
+		// Stored behind this process's back, as a restore stores it.
+		if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: string(settings.Space), LayerID: space, Key: settings.AIAccess, Value: `"read"`, Updated: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		release()
+		effective("read")
 	})
 }

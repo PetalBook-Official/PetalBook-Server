@@ -27,12 +27,26 @@ type aiReach struct {
 	site bool
 }
 
+// noSuchOrganization answers an id that is no organization of the caller's to
+// see, whether or not it exists.
+func noSuchOrganization(c *call) {
+	writeError(c.w, http.StatusNotFound, "not_found", "That organization was not found.")
+}
+
 // aiReach is what the request of an administrator covers, or the refusal.
 func (s *server) aiReach(c *call, key authz.Key) (aiReach, bool) {
 	asked := c.r.URL.Query().Get("tenant")
 	if c.siteWide(key) {
-		if asked != "" && !s.tenantExists(c, asked) {
-			return aiReach{}, false
+		if asked != "" {
+			_, err := store.GetTenant(c.r.Context(), s.opt.Store.Q(), asked)
+			if errors.Is(err, store.ErrNotFound) {
+				noSuchOrganization(c)
+				return aiReach{}, false
+			}
+			if err != nil {
+				s.fail(c.w, err)
+				return aiReach{}, false
+			}
 		}
 		return aiReach{tenant: asked, site: true}, true
 	}
@@ -42,7 +56,7 @@ func (s *server) aiReach(c *call, key authz.Key) (aiReach, bool) {
 		return aiReach{}, false
 	}
 	if asked != "" && asked != c.tenant() {
-		writeError(c.w, http.StatusNotFound, "not_found", "No such tenant.")
+		noSuchOrganization(c)
 		return aiReach{}, false
 	}
 	return aiReach{tenant: c.tenant()}, true
@@ -262,7 +276,8 @@ func (s *server) adminListApps(c *call) {
 	for i, r := range rows {
 		it := appItem{App: r.App, Names: r.Names, People: r.People, Grants: r.Grants, LastUsed: timeOrNil(time.UnixMilli(r.LastUsed).UTC())}
 		var by settings.Layer
-		if it.Allowed, by = rules.Allows(r.App); !it.Allowed {
+		// An app that no layer blocks, only one that no list names, is blocked by nobody.
+		if it.Allowed, by = rules.Allows(r.App); !it.Allowed && by != "" {
 			layer := string(by)
 			it.BlockedBy = &layer
 		}
@@ -409,7 +424,7 @@ func (s *server) adminDisconnect(c *call) {
 		return
 	}
 	// Whatever is approved from here on is not this request's to end.
-	f := store.GrantFilter{Tenant: reach.tenant, UserID: req.User, CreatedUntil: s.tokens.Now()}
+	f := store.GrantFilter{Tenant: reach.tenant, UserID: req.User, CreatedUntil: s.tokens.Now(), IncludePending: true}
 	if req.App != nil {
 		app, ok := appOfQuery(c, *req.App)
 		if !ok {
@@ -432,7 +447,9 @@ func (s *server) adminDisconnect(c *call) {
 				return err
 			}
 			if no {
-				out.Kept++
+				if s.connected(g) {
+					out.Kept++
+				}
 				continue
 			}
 			end = append(end, g)
@@ -472,10 +489,30 @@ func (s *server) blockApp(ctx context.Context, c *call, reach aiReach, app strin
 			return false
 		}
 	}
+	// What another server changed counts: the lists are read from the database
+	// before the write, and judged from it after.
+	s.settings.Invalidate()
 	e, err := s.settings.Get(ctx, reach.tenant, settings.AIApps)
 	if err != nil {
 		s.failSetting(c, err)
 		return false
+	}
+	blocked := func() bool {
+		s.settings.Invalidate()
+		rules, err := s.settings.Apps(ctx, reach.tenant)
+		if err != nil {
+			s.failSetting(c, err)
+			return false
+		}
+		if !rules.Blocks(app) {
+			writeError(c.w, http.StatusConflict, settings.CodeLocked, "This list is locked, so the app could not be blocked. Nothing was disconnected.")
+			return false
+		}
+		return true
+	}
+	// A locked list is not written; only what it blocks already counts.
+	if reach.tenant != "" && e.Above.Mode == settings.Lock {
+		return blocked()
 	}
 	base := e.Site.Value
 	if reach.tenant != "" {
@@ -500,7 +537,7 @@ func (s *server) blockApp(ctx context.Context, c *call, reach aiReach, app strin
 			}
 		}
 		if slices.ContainsFunc(block, func(x any) bool { return x == app }) {
-			return true
+			return blocked()
 		}
 		doc["block"] = append(slices.Clone(block), app)
 		ch := settings.Change{HasValue: true, Value: doc, HasBase: true, Base: base, By: c.user().ID}
@@ -526,7 +563,7 @@ func (s *server) blockApp(ctx context.Context, c *call, reach aiReach, app strin
 			detail["tenant"] = reach.tenant
 		}
 		s.audit(c, auth.AuditEvent{Kind: "setting_changed", Actor: c.user().ID, Tenant: tenant, Detail: detail})
-		return true
+		return blocked()
 	}
 	writeError(c.w, http.StatusConflict, "conflict", "The list of apps kept changing. Try again.")
 	return false
@@ -578,7 +615,7 @@ func (s *server) adminRevokeTokens(c *call) {
 				out.Kept++
 				continue
 			}
-			if done, err = s.tokens.Revoke(ctx, x.ID); err != nil {
+			if done, err = s.tokens.End(ctx, x.ID); err != nil {
 				break
 			}
 			if done {

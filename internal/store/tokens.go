@@ -240,6 +240,24 @@ func ListAPITokens(ctx context.Context, q Q, sc Scope, f TokenFilter) ([]TokenRo
 	return out, rows.Err()
 }
 
+// EndLiveAPIToken is RevokeAPIToken that also reports whether the token was
+// live until now, neither revoked nor expired: of several endings at once one
+// is told so. Call it in a transaction.
+func EndLiveAPIToken(ctx context.Context, q Q, id string, at time.Time) (found, live bool, err error) {
+	if err := lockRow(ctx, q, "api_tokens", id); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	var n int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM api_tokens WHERE id = ? AND revoked = 0 AND (expires = 0 OR expires > ?)`, id, ms(at)).Scan(&n); err != nil {
+		return false, false, err
+	}
+	found, err = RevokeAPIToken(ctx, q, id, at)
+	return found, n > 0, err
+}
+
 // RevokeAPIToken revokes a token at the given time. It keeps the time of an
 // earlier revocation, and reports whether the token exists.
 func RevokeAPIToken(ctx context.Context, q Q, id string, at time.Time) (bool, error) {
