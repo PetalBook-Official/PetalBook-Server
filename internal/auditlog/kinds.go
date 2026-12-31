@@ -243,6 +243,7 @@ var registered = []Kind{
 	{Name: "offline_copy_allowed", Category: Admin},
 	{Name: "grant_created", Category: Admin},
 	{Name: "grant_revoked", Category: Admin},
+	{Name: "grant_reduced", Category: Admin},
 	{Name: "quota_exceeded", Category: Admin},
 	// A message a tenant's mail could not be sent by: it has no sender of its own
 	// and the site's is not for it (mail.useSite). At most once a day for a tenant.

@@ -60,6 +60,7 @@ import (
 
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/periodic"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
 
@@ -250,6 +251,9 @@ func (m *Manager) recycleLocked(ctx context.Context, sc store.Scope, tenant, id 
 		m.markDisabled(id, was)
 		return nil, err
 	}
+	// Closed to third-party apps while its settings travel to the bin with it.
+	release := settings.Of(m.opt.Store).HoldSpace(id)
+	defer release()
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
 		var err error
 		res, err = store.RecycleSpaceRows(ctx, q, sc, store.RecycleSpaceIn{ItemID: itemID, JobID: jobID, SpaceID: id, By: o.By, ByName: o.ByName,
@@ -565,6 +569,9 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 		}
 	}
 	var out store.RestoreOutcome
+	// Closed to third-party apps until the settings that come back with it are read.
+	release := settings.Of(m.opt.Store).HoldSpace(it.SpaceID)
+	defer release()
 	err = m.opt.Store.Tx(ctx, func(tq store.Q) error {
 		var err error
 		out, err = store.RestoreSpaceRows(ctx, tq, it, rp.Owner, rp.WithPerson, m.opt.Now())

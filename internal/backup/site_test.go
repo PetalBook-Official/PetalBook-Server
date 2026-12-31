@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"petalbook.app/server/internal/lowprio"
 	"petalbook.app/server/internal/secret"
@@ -57,6 +58,10 @@ func newSite(t *testing.T, backend string) *site {
 	exec(`INSERT INTO users(id, username, name, created) VALUES ('U1', 'ada', 'Ada', 1)`)
 	for _, sp := range [][3]string{{"S1", "Notes", ""}, {"S2", "Evicted", "evicted"}, {"S3", "Archived", "archived"}, {"S4", "Gone", ""}} {
 		exec(`INSERT INTO spaces(id, name, created, cache_state, attachments) VALUES (?, ?, 1, ?, 'git')`, sp[0], sp[1], sp[2])
+	}
+	// A space's own value of thirdParty.access travels with the site.
+	if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: "space", LayerID: "S1", Key: "thirdParty.access", Value: `"off"`, Updated: time.UnixMilli(1)}); err != nil {
+		t.Fatal(err)
 	}
 	// Attachments lacking, and a move of attachments under way.
 	exec(`INSERT INTO remotes(space_id, role, url, updated, seen_head) VALUES ('S1', 'assets', 'https://git.example/a.git', 1, 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391')`)

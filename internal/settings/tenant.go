@@ -301,6 +301,11 @@ func tenantEffective(d *Def, site SiteView, rules []*RuleView, tv *TenantView, n
 	// A restriction bounds the value in effect too: the site's value (or its
 	// value for the tenant) outside it gives way to the nearest it allows.
 	e.Value = e.Above.Nearest(d, e.Value)
+	// The two lists of apps are read together: what is in effect, and what a
+	// lock writes down, is what both leave.
+	if d.Key == ThirdPartyApps && tv.Value != nil && tv.InEffect {
+		e.Value = appsTogether(e.Floor, e.Value)
+	}
 	e.Below = e.Above
 	if tv.Lower != nil && e.Above.Mode != Lock {
 		e.Below = e.Above.Combine(d, *tv.Lower)
@@ -526,6 +531,17 @@ func (s *Service) setTenant(ctx context.Context, tenant, key string, ch Change, 
 		if !above.AllowsOver(d, val, aboveValue) {
 			return res, nil, &Error{Code: CodeRestricted, Msg: key + ": " + describe(d, above)}
 		}
+		if d.Key == ThirdPartyApps {
+			// New is what the document it was made from does not have; one that is not the
+			// organization's any more is refused as such in the write (checkBase).
+			own := ch.Base
+			if !ch.HasBase && eff.Tenant != nil {
+				own = eff.Tenant.Value
+			}
+			if err := addsNoRefusedApp(aboveValue, own, val); err != nil {
+				return res, nil, err
+			}
+		}
 		raw, err := json.Marshal(val)
 		if err != nil {
 			return res, nil, err
@@ -614,6 +630,11 @@ func (s *Service) setTenant(ctx context.Context, tenant, key string, ch Change, 
 				if err := b.InTenantWrite(ctx, q, tenant, v); err != nil {
 					return err
 				}
+			}
+		}
+		if ch.HasBase {
+			if err := s.checkBase(ctx, q, d, tenant, ch.Base); err != nil {
+				return err
 			}
 		}
 		if ch.HasValue || ch.HasLower {

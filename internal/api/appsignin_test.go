@@ -82,7 +82,7 @@ func TestAnAppSignsIn(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, oa(), func(t *testing.T, a *acc) {
 		root := a.setup("root", pw)
-		root.putSetting("features.mcp", false).want(t, 200, "") // the apps do not depend on it
+		root.putSetting("thirdParty.access", "off").want(t, 200, "") // the apps do not depend on it
 		tm := newTeam(t, a)
 		newPage(t, tm.owner, tm.sid, "One")
 		a.flush(tm.sid)
@@ -148,7 +148,7 @@ func TestAnAppSignsIn(t *testing.T) {
 		for _, path := range []string{"/api/spaces", "/api/account", "/api/users", "/api/spaces/" + tm.sid + "/tree", "/api/meta"} {
 			p.ask("GET", path, nil).want(t, 403, "token_scope")
 		}
-		root.putSetting("features.mcp", true).want(t, 200, "")
+		root.putSetting("thirdParty.access", "write").want(t, 200, "")
 		if r := p.ask("POST", "/mcp", obj{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}); r.code != 403 {
 			t.Fatalf("/mcp: %d %s", r.code, r.raw)
 		}

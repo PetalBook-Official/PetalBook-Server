@@ -425,7 +425,7 @@ func TestSwitchingDomainsOffWhileInUseShowsWhatStopsFirst(t *testing.T) {
 		if got := a.domains.OfTenant(context.Background(), f.tenB); len(got) != 1 {
 			t.Fatalf("on again: %v", got)
 		}
-		f.root.do("POST", "/api/admin/confirm", map[string]any{"action": "change_capabilities", "key": "features.tokens"}).want(t, 400, "invalid")
+		f.root.do("POST", "/api/admin/confirm", map[string]any{"action": "change_capabilities", "key": "tokens.access"}).want(t, 400, "invalid")
 		f.admB.do("POST", "/api/admin/confirm", map[string]any{"action": "change_capabilities", "key": "features.domains"}).want(t, 404, "not_found")
 	})
 }

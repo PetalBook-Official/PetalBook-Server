@@ -781,8 +781,11 @@ CREATE TABLE oauth_grants (
   created      BIGINT NOT NULL,
   last_used    BIGINT NOT NULL,
   refresh_hash TEXT COLLATE "C" NOT NULL,
-  refresh_gen  BIGINT NOT NULL DEFAULT 0
+  refresh_gen  BIGINT NOT NULL DEFAULT 0,
+  app          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  pending_until BIGINT NOT NULL DEFAULT 0
 );
+CREATE INDEX oauth_grants_app ON oauth_grants(app, id);
 CREATE INDEX oauth_grants_user ON oauth_grants(user_id, created);
 CREATE INDEX oauth_grants_created ON oauth_grants(created, id);
 CREATE INDEX oauth_grants_client ON oauth_grants(client_id);

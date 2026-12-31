@@ -30,6 +30,6 @@ PetalBook 用来写笔记。每个页面都是一个普通的 Markdown 文件，
 6. [空间与协作](空间与协作.md "6HFGWPYPZ6")：空间、成员、组织
 7. [历史版本与安全](历史版本与安全.md "6HFGWQY3FV")：版本、恢复、回收站
 8. [连接你自己的 Git 仓库](连接你自己的%20Git%20仓库.md "6HFGWR6BJK")：同步到 GitHub、GitLab 等
-9. [API 与 AI 助手](API%20与%20AI%20助手.md "6HFGWSCE6A")：令牌和 MCP
+9. [API 与第三方应用](API%20与第三方应用.md "6HFGWSCE6A")：令牌和 MCP
 
 下一页：[写作基础](写作基础.md "6HFGWHXYK6")

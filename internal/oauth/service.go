@@ -227,7 +227,7 @@ func (s *Service) Challenge() string {
 
 // On says whether the authorization server answers at all: whether MCP can be
 // on for anybody (tokens.MCPAnywhere). Whom it serves is each person's own
-// features.mcp, their tenant's (see OnFor), at the authorization, the
+// thirdParty.access, their tenant's (see OnFor), at the authorization, the
 // exchange of a code and each refresh, as at /mcp.
 func (s *Service) On(ctx context.Context) (bool, error) {
 	return s.cfg.Machine.MCPAnywhere(ctx)
@@ -236,28 +236,6 @@ func (s *Service) On(ctx context.Context) (bool, error) {
 // OnFor says whether MCP is on for a tenant.
 func (s *Service) OnFor(ctx context.Context, tenant string) (bool, error) {
 	return s.cfg.Machine.MCPOn(ctx, tenant)
-}
-
-// onForUser says whether MCP is on for a person: in some tenant a new grant of
-// theirs may be bound to (the person chooses it at consent).
-func (s *Service) onForUser(ctx context.Context, userID string) (bool, error) {
-	_, err := s.cfg.Users.CachedUser(ctx, userID)
-	if errors.Is(err, store.ErrNotFound) {
-		return true, nil // a person who is gone is refused at the exchange (ownerUsable)
-	}
-	if err != nil {
-		return false, err
-	}
-	ts, err := s.BindableTenants(ctx, userID)
-	if err != nil {
-		return false, err
-	}
-	for _, t := range ts {
-		if on, err := s.OnFor(ctx, t); err != nil || on {
-			return on, err
-		}
-	}
-	return false, nil
 }
 
 // BindableTenants are the tenants a grant of a person may be bound to: their
@@ -302,6 +280,10 @@ func (s *Service) Sweep(ctx context.Context) error {
 		errs = append(errs, err)
 	} else if n > 0 {
 		s.log.Info("deleted idle oauth grants", "count", n)
+	}
+	if _, err := store.DeletePendingOAuthGrants(ctx, s.st.Q(), now); err != nil {
+		s.log.Warn("could not delete approvals that were never redeemed", "error", err)
+		errs = append(errs, err)
 	}
 	if _, err := store.PruneOAuthClients(ctx, s.st.Q(), now.Add(-unusedClientTTL), now.Add(-idleClientTTL)); err != nil {
 		s.log.Warn("could not delete unused oauth clients", "error", err)

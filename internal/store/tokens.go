@@ -82,12 +82,26 @@ func InsertAPIToken(ctx context.Context, q Q, t APIToken) error {
 // LockedLiveAPITokenCount is CountLiveAPITokens under the owner's row lock
 // (lockRow), in the transaction that then adds one: two creations at once are
 // judged one after the other (PostgreSQL; SQLite has one writer), so the cap
-// holds. ErrNotFound when the owner is gone.
-func LockedLiveAPITokenCount(ctx context.Context, q Q, userID string, now time.Time) (n int, err error) {
+// holds. madeBefore is, for each tenant that limits the age of tokens, the
+// time a token of it must have been made after to be one still. ErrNotFound
+// when the owner is gone.
+func LockedLiveAPITokenCount(ctx context.Context, q Q, userID string, now time.Time, madeBefore map[string]time.Time) (n int, err error) {
 	if err := lockRow(ctx, q, "users", userID); err != nil {
 		return 0, err
 	}
-	return CountLiveAPITokens(ctx, q, userID, now)
+	query := `SELECT COUNT(*) FROM api_tokens WHERE user_id = ? AND revoked = 0 AND (expires = 0 OR expires > ?)`
+	args := []any{userID, ms(now)}
+	for tenant, cutoff := range madeBefore {
+		query += ` AND NOT (tenant_id = ? AND created <= ?)`
+		args = append(args, tenant, ms(cutoff))
+	}
+	err = q.QueryRow(ctx, query, args...).Scan(&n)
+	return
+}
+
+// LiveAPITokenTenants are the tenants a user's live tokens are bound to.
+func LiveAPITokenTenants(ctx context.Context, q Q, userID string, now time.Time) ([]string, error) {
+	return strCol(ctx, q, `SELECT DISTINCT tenant_id FROM api_tokens WHERE user_id = ? AND revoked = 0 AND (expires = 0 OR expires > ?)`, userID, ms(now))
 }
 
 // CountLiveAPITokens counts a user's tokens that are neither revoked nor expired at now.
@@ -144,6 +158,10 @@ type TokenFilter struct {
 	// Limit is how many tokens to return (at most; the caller asks for one more
 	// to know whether there is a next page).
 	Limit int
+	// Tenant keeps the tokens bound to one tenant; LiveAt those neither
+	// revoked nor expired then; CreatedUntil leaves out those made after it.
+	Tenant               string
+	LiveAt, CreatedUntil time.Time
 }
 
 // ListAPITokens returns tokens newest first with their owners and the spaces
@@ -161,6 +179,18 @@ func ListAPITokens(ctx context.Context, q Q, sc Scope, f TokenFilter) ([]TokenRo
 	if f.ID != "" {
 		where = append(where, "id = ?")
 		args = append(args, f.ID)
+	}
+	if f.Tenant != "" {
+		where = append(where, "tenant_id = ?")
+		args = append(args, f.Tenant)
+	}
+	if !f.LiveAt.IsZero() {
+		where = append(where, "revoked = 0 AND (expires = 0 OR expires > ?)")
+		args = append(args, ms(f.LiveAt))
+	}
+	if !f.CreatedUntil.IsZero() {
+		where = append(where, "created <= ?")
+		args = append(args, ms(f.CreatedUntil))
 	}
 	if f.Prefix != "" {
 		where = append(where, "prefix = ?")
@@ -208,6 +238,24 @@ func ListAPITokens(ctx context.Context, q Q, sc Scope, f TokenFilter) ([]TokenRo
 		}
 	}
 	return out, rows.Err()
+}
+
+// EndLiveAPIToken is RevokeAPIToken that also reports whether the token was
+// live until now, neither revoked nor expired: of several endings at once one
+// is told so. Call it in a transaction.
+func EndLiveAPIToken(ctx context.Context, q Q, id string, at time.Time) (found, live bool, err error) {
+	if err := lockRow(ctx, q, "api_tokens", id); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	var n int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM api_tokens WHERE id = ? AND revoked = 0 AND (expires = 0 OR expires > ?)`, id, ms(at)).Scan(&n); err != nil {
+		return false, false, err
+	}
+	found, err = RevokeAPIToken(ctx, q, id, at)
+	return found, n > 0, err
 }
 
 // RevokeAPIToken revokes a token at the given time. It keeps the time of an

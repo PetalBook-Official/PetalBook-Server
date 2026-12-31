@@ -452,7 +452,7 @@ func (s *server) revokeTokensAndGrants(ctx context.Context, id, why string) {
 			s.log.Warn("could not list a person's tokens", "user", id, "error", err)
 		}
 	}
-	if rows, err := store.ListOAuthGrants(ctx, s.opt.Store.Q(), store.AllTenants(), store.GrantFilter{UserID: id, Limit: 1000}); err == nil {
+	if rows, err := store.ListOAuthGrants(ctx, s.opt.Store.Q(), store.AllTenants(), store.GrantFilter{UserID: id, IncludePending: true, Limit: 1000}); err == nil {
 		for _, g := range rows {
 			if s.oauth != nil {
 				s.oauth.Revoke(ctx, g.ID, why)

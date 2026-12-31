@@ -75,23 +75,15 @@ func mcpIdentityFrom(ctx context.Context) *auth.Principal {
 
 // mcpOn says whether /mcp is served at all: the command line's switch in
 // single-user mode (Options.NoMCP). In accounts mode it is whether MCP can be
-// on for anybody (tokens.MCPAnywhere: the site's features.mcp is on, or off
+// on for anybody (tokens.MCPAnywhere: the site's thirdParty.access is not off, or off
 // but allowed to the organisations, or a rule for some organisation turns it
-// on), as for the authorization server; whom it serves is each tenant's
-// features.mcp, asked once the caller is known (mcpOnFor).
+// on), as for the authorization server; what a caller may do there is asked
+// once they are known (judgeGrant).
 func (s *server) mcpOn(ctx context.Context) (bool, error) {
 	if s.single {
 		return !s.opt.NoMCP, nil
 	}
 	return s.tokens.MCPAnywhere(ctx)
-}
-
-// mcpOnFor says whether MCP is on for the tenant of a caller.
-func (s *server) mcpOnFor(ctx context.Context, tenant string) (bool, error) {
-	if s.single {
-		return !s.opt.NoMCP, nil
-	}
-	return s.tokens.MCPOn(ctx, tenant)
 }
 
 // mcp is the state of the tools: the SDK's server, with its tools, and what
@@ -165,12 +157,8 @@ func (s *server) serveMCP(w http.ResponseWriter, r *http.Request, sdk http.Handl
 	if !s.termsGateMCP(w, r, p) {
 		return
 	}
-	if on, err := s.mcpOnFor(r.Context(), boundTenant(p)); err != nil {
+	if err := s.judgeGrant(r.Context(), p, true); err != nil {
 		s.fail(w, err)
-		return
-	} else if !on {
-		// The credential is bound to an organisation that switched MCP off.
-		s.refuseMCPOff(w)
 		return
 	}
 	if !s.meterCredential(w, p) || !s.meterRequest(w, boundTenant(p), true) {
@@ -189,6 +177,10 @@ func (s *server) serveMCP(w http.ResponseWriter, r *http.Request, sdk http.Handl
 	}
 	// The body may have been long on its way: what the credential reaches is asked again.
 	if err := s.narrowToExports(r.Context(), p); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if err := s.judgeGrant(r.Context(), p, true); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -253,7 +245,7 @@ func (t *mcpTools) canWriteAnywhere(ctx context.Context, p *auth.Principal) bool
 		return true
 	}
 	for _, in := range l {
-		if g.Names(in.ID) && g.InTenant(in.TenantID) && !in.Disabled && in.Perms.Has(perm.Write) {
+		if g.Names(in.ID) && g.WritesIn(in.ID) && g.InTenant(in.TenantID) && !in.Disabled && in.Perms.Has(perm.Write) {
 			return true
 		}
 	}
@@ -379,7 +371,7 @@ func (c *mcpCall) open(id string, write bool) (*spaces.Handle, error) {
 	need := perm.Read
 	if write {
 		need = perm.Write
-		if !g.Write {
+		if !g.WritesIn(id) {
 			return nil, mcpErr("token_scope", "this credential is read only")
 		}
 	}
@@ -392,7 +384,7 @@ func (c *mcpCall) open(id string, write bool) (*spaces.Handle, error) {
 		h.Release()
 		return nil, spaces.ErrNotFound
 	}
-	h.Info.Perms &= g.Perms()
+	h.Info.Perms &= g.PermsIn(id)
 	if !h.Info.Perms.Has(need) {
 		h.Release()
 		return nil, mcpErr("no_permission", "your role in this space does not allow that; it needs the "+need.String()+" permission")

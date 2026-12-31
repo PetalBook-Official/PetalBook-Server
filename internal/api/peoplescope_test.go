@@ -51,10 +51,6 @@ func TestAnOrganisationAdministratorNeverActsOnAMembersAccount(t *testing.T) {
 		for _, r := range accountRoutes(f.userA) {
 			f.admA.do(r.method, r.path, r.body).want(t, 403, "account_not_held")
 		}
-		// The people's tokens and grants too (the account's).
-		for _, p := range []string{"/api/admin/tokens", "/api/admin/grants"} {
-			f.admA.do("GET", p, nil).want(t, 403, "account_not_held")
-		}
 		// A person who is only in B is not there at all: the same answer as for one that does not exist.
 		for _, r := range accountRoutes(f.userB) {
 			if got, fake := f.admA.do(r.method, r.path, r.body), f.admA.do(r.method, strings.ReplaceAll(r.path, f.userB, fakeID), r.body); shape(got) != shape(fake) || got.code != 404 {

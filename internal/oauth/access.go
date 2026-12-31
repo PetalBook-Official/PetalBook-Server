@@ -12,7 +12,6 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 
 	"petalbook.app/server/internal/auth"
-	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tokens"
 )
@@ -86,16 +85,12 @@ func (s *Service) Authenticate(ctx context.Context, raw, ip string) (*auth.Princ
 	if u.Disabled || s.cfg.Store != nil && s.cfg.Store.TenantDisabled(e.tenant) { // a disabled tenant shuts what acts in it
 		return nil, refuse(http.StatusUnauthorized, "token_owner_disabled", "The account this authorization belongs to is disabled.")
 	}
-	if on, err := s.OnFor(ctx, e.tenant); err != nil {
+	g, err := s.cfg.Machine.Judge(ctx, e.grant, true)
+	if err != nil {
 		return nil, err
-	} else if !on {
-		e := refuse(http.StatusForbidden, "feature_off", "The MCP feature is turned off for this organization.")
-		e.Feature = settings.FeatureMCP
-		return nil, e
 	}
-	g := e.grant
-	if e.write && !v.write { // a refresh asked for less than the grant
-		g = auth.NewGrant(GrantKind, e.id, e.name, false, e.spaces).BoundTo(e.tenant).Proved(e.grant.Proof)
+	if !v.write { // a refresh asked for less than the grant
+		g = g.ReadOnly()
 	}
 	if s.st != nil {
 		if err := s.st.NoteActive(ctx, u.ID, e.tenant, now); err != nil {
@@ -217,7 +212,7 @@ func (s *Service) lookupGrant(ctx context.Context, gid string, now time.Time) (*
 		ids[i] = sp.ID
 	}
 	e := &grantEntry{id: g.ID, userID: g.UserID, tenant: g.TenantID, name: g.ClientName, write: g.Access == scopeWrite, spaces: ids, lastUsed: g.LastUsed, loaded: now,
-		grant: auth.NewGrant(GrantKind, g.ID, g.ClientName, g.Access == scopeWrite, ids).BoundTo(g.TenantID).Proved(g.Proof)}
+		grant: auth.NewGrant(GrantKind, g.ID, g.ClientName, g.Access == scopeWrite, ids).BoundTo(g.TenantID).Proved(g.Proof).Of(g.App, g.Created)}
 	s.gmu.Lock()
 	if s.gen == gen { // nothing was revoked while we read
 		if len(s.grants) >= maxCached {
@@ -297,6 +292,15 @@ func (s *Service) Ended(gids []string, why string) {
 		s.dropReplay(gid)
 		s.log.Info("oauth grant ended", "grant", gid, "why", why)
 	}
+}
+
+// Changed tells this process that a grant was made smaller: it is read again at
+// its next request.
+func (s *Service) Changed(gid string) {
+	s.gmu.Lock()
+	s.gen++
+	delete(s.grants, gid)
+	s.gmu.Unlock()
 }
 
 // refusedToken counts a token this server did not sign as a failure of the address

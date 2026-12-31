@@ -351,6 +351,9 @@ func (s *Service) Feature(ctx context.Context, tenant, feature string) (bool, er
 	if err != nil {
 		return true, err
 	}
+	if e.Def.isAccess() {
+		return e.Def.IsOn(e.Value), nil // an access setting is on while it is not "off"
+	}
 	on, ok := e.Value.(bool)
 	return on || !ok, nil
 }
