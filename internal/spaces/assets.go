@@ -364,43 +364,8 @@ func (m *Manager) openAssetRepo(ctx context.Context, id string, row *store.Remot
 		OnFailure:       func() { m.healAssets(id) },
 		Looks:           m.as.looks,
 		OnFiles:         func(files bool) error { return m.assetsRefreshed(id, files) },
-		OnListed:        func(lost []assetrepo.Lost, now map[string]string) error { return m.assetsListed(id, lost, now) },
+		Record:          assetsRecord{m, id},
 	})
-}
-
-// assetsListed records what a listing of the attachment repository says of what the
-// space lacks, before the listing is taken over: the files a replaced history took
-// with it are missing from now on, and those it has are not.
-func (m *Manager) assetsListed(id string, lost []assetrepo.Lost, now map[string]string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	rows, err := store.MissingAttachments(ctx, m.opt.Store.Q(), id, "", 0)
-	if err != nil {
-		return err
-	}
-	var back []string
-	for _, f := range rows {
-		if _, there := now[f.Path]; there {
-			back = append(back, f.Path)
-		}
-	}
-	if len(back) == 0 && len(lost) == 0 {
-		return nil
-	}
-	return m.opt.Store.Tx(ctx, func(q store.Q) error {
-		if err := store.DropMissingAttachments(ctx, q, id, back); err != nil {
-			return err
-		}
-		return store.AddMissingAttachments(ctx, q, id, lostRows(lost))
-	})
-}
-
-func lostRows(lost []assetrepo.Lost) []store.MissingAttachment {
-	out := make([]store.MissingAttachment, len(lost))
-	for i, f := range lost {
-		out[i] = store.MissingAttachment{Path: f.Rel, BlobID: f.ID, Bytes: f.Size, Untold: true}
-	}
-	return out
 }
 
 // noteAttachments records files that came into the attachment repository, or were
@@ -888,6 +853,9 @@ func (m *Manager) refreshAssets(id string, sp *space.Space) {
 	if err != nil || r == nil {
 		return
 	}
+	if err := m.nameBaseline(ctx, id, sp); err != nil {
+		m.log.Warn("could not list the attachments the pages of a space name", "space", id, "error", err)
+	}
 	added, _, err := r.Refresh(ctx, false)
 	if err != nil {
 		var ue *space.UnavailableError
@@ -1213,17 +1181,18 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	}
 	// The same repository connected again: its history is held to the one known.
 	again := !apart && old != nil && old.URL == row.URL && !old.MovedBack()
-	var before *assetrepo.Seen
-	var lost []assetrepo.Lost
+	trialOf := &trialRecord{assetsRecord: assetsRecord{m, id}}
+	var record assetrepo.Record
 	if again {
-		m.assetRepo(ctx, id) // one that says nothing yet is made to say it
-		before = assetrepo.ReadSeen(m.assetsDir(id))
+		if err := m.nameBaseline(ctx, id, h.Space); err != nil {
+			return nil, oldAway(err)
+		}
+		record = trialOf
 	}
 	repo, err := assetrepo.Open(ctx, assetrepo.Options{
 		Space: id, Dir: trial, URL: row.URL, Branch: row.Branch, Cred: m.credential(id, &row), Cache: cache,
 		Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe, NetTimeout: m.opt.NetTimeout,
-		FetchFresh: time.Nanosecond, Before: before,
-		OnListed: func(l []assetrepo.Lost, _ map[string]string) error { lost = append(lost, l...); return nil },
+		FetchFresh: time.Nanosecond, Record: record,
 	})
 	if err != nil {
 		return nil, err
@@ -1233,6 +1202,10 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 		return nil, err
 	}
 	if again && !startAgain {
+		lost, err := trialOf.lost(ctx)
+		if err != nil {
+			return nil, err
+		}
 		if err := m.refuseReplaced(ctx, h, lost, repo.Files()); err != nil {
 			return nil, err
 		}
@@ -1270,16 +1243,27 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	}
 	// Accepted: the trial directory becomes the repository's. Nothing opens the
 	// repository until the row is the new one and it is open again.
-	var told []func(store.Q) error
-	if again && startAgain {
-		told = append(told, func(q store.Q) error {
-			if err := store.AddMissingAttachments(ctx, q, id, lostRows(lost)); err != nil {
-				return err
+	// The listing of the repository accepted is recorded with its row.
+	head, files := repo.Recorded()
+	with := []func(store.Q) error{func(q store.Q) error {
+		if again {
+			// Unchanged since it was last looked at, when the trial had nothing to take.
+			t := trialOf.taken
+			if t == nil {
+				return nil
 			}
-			return store.TellMissingAttachments(ctx, q, id)
-		})
+			return store.TakeAssetsListing(ctx, q, id, t.from, t.head, t.files, t.replaced)
+		}
+		from, err := store.AssetsListingHead(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		return store.TakeAssetsListing(ctx, q, id, from, head, listedRows(files), false)
+	}}
+	if again && startAgain {
+		with = append(with, func(q store.Q) error { return store.TellMissingAttachments(ctx, q, id) })
 	}
-	r, arow, err := m.swapAssetRepo(ctx, id, trial, repo, row, told...)
+	r, arow, err := m.swapAssetRepo(ctx, id, trial, repo, row, with...)
 	if err != nil || r == nil {
 		if old != nil && !apart {
 			m.reattachAssets(h, id)
@@ -1317,13 +1301,13 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 // refuseReplaced refuses the attachment repository of the space, connected again,
 // when its history was replaced and files are lacking that nobody has gone on knowing
 // of: those the trial found lost, and those listed so, that have does not have.
-func (m *Manager) refuseReplaced(ctx context.Context, h *Handle, lost []assetrepo.Lost, have map[string]string) error {
+func (m *Manager) refuseReplaced(ctx context.Context, h *Handle, lost []store.MissingAttachment, have map[string]string) error {
 	rows, err := store.MissingAttachments(ctx, m.opt.Store.Q(), h.Info.ID, "", 0)
 	if err != nil {
 		return err
 	}
-	l := &oldLook{held: map[string]store.MissingAttachment{}, listed: true}
-	for _, f := range append(rows, lostRows(lost)...) {
+	l := &oldLook{held: map[string]store.MissingAttachment{}, listed: true, ask: true}
+	for _, f := range append(rows, lost...) {
 		if _, there := have[f.Path]; !there && f.Untold {
 			l.held[f.Path] = f
 		}

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -56,6 +57,29 @@ func TestAnotherAttachmentRepositoryThroughTheAPI(t *testing.T) {
 		list := admin.do("GET", base+"/assets/missing", nil).want(t, 200, "")
 		if items, ok := list.body["items"].([]any); !ok || len(items) != 0 || list.body["next"] != "" {
 			t.Fatal(list.raw)
+		}
+
+		// What is listed can be put aside: by paths, or all of it.
+		id := strings.TrimPrefix(base, "/api/spaces/")
+		for _, rel := range []string{"p/a.txt", "p/b.txt", "p/c.txt"} {
+			if _, err := a.st.Q().Exec(context.Background(), `INSERT INTO missing_attachments(space_id, path, bytes, blob_id, untold) VALUES (?, ?, 1, '', 0)`, id, rel); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, body := range []any{map[string]any{}, map[string]any{"all": true, "paths": []string{"assets/p/a.txt"}}, map[string]any{"paths": []string{"p/a.txt"}}} {
+			admin.do("DELETE", base+"/assets/missing", body).want(t, 400, "invalid")
+		}
+		for _, step := range []struct {
+			body    map[string]any
+			removed float64
+		}{{map[string]any{"paths": []string{"assets/p/a.txt", "assets/p/no.txt"}}, 1}, {map[string]any{"all": true}, 2}, {map[string]any{"all": true}, 0}} {
+			got := admin.do("DELETE", base+"/assets/missing", step.body).want(t, 200, "")
+			if got.body["removed"] != step.removed {
+				t.Fatal(got.raw)
+			}
+		}
+		if rows := auditOf(t, admin, "attachments_removed"); len(rows) != 2 {
+			t.Fatalf("%v", rows)
 		}
 	})
 }

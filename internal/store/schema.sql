@@ -550,6 +550,10 @@ CREATE TABLE remotes (
   used            BIGINT NOT NULL DEFAULT 0,
   job_id          TEXT COLLATE "C" NOT NULL DEFAULT '',
   found_empty     BIGINT NOT NULL DEFAULT 0,
+  -- Of an attachment repository: the head last taken over from it or pushed to it,
+  -- '-' when it had no branch, 'named' when assets_listing has only what the pages
+  -- named, '' before any of these.
+  seen_head       TEXT COLLATE "C" NOT NULL DEFAULT '',
   PRIMARY KEY (space_id, role)
 );
 -- "The spaces using a connection": one index scan for both roles.
@@ -2402,6 +2406,18 @@ CREATE TABLE missing_attachments (
   blob_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
   untold   BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (space_id, path)
+);
+
+-- The files the server knows an attachment repository to hold (those of seen_head),
+-- by path below assets/: what a replaced history is compared with.
+CREATE TABLE assets_listing (
+  space_id TEXT COLLATE "C" NOT NULL,
+  role     TEXT COLLATE "C" NOT NULL DEFAULT 'assets' CHECK (role = 'assets'),
+  path     TEXT COLLATE "C" NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  PRIMARY KEY (space_id, path),
+  FOREIGN KEY (space_id, role) REFERENCES remotes(space_id, role) ON DELETE CASCADE
 );
 
 -- A move of a space's attachments from one attachment repository to another while it

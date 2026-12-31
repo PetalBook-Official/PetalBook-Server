@@ -719,6 +719,7 @@ var routeTable = []route{
 	{"PUT", "/api/spaces/{space}/remote/assets", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).putAssetsRemote},
 	{"DELETE", "/api/spaces/{space}/remote/assets", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).deleteAssetsRemote},
 	{"GET", "/api/spaces/{space}/assets/missing", inSpace(perm.Manage).always(), true, false, false, (*server).getMissingAssets},
+	{"DELETE", "/api/spaces/{space}/assets/missing", inSpace(perm.Manage).always(), true, false, false, (*server).dismissMissingAssets},
 	{"POST", "/api/spaces/{space}/remote/assets/move", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).moveAssets},
 	{"POST", "/api/spaces/{space}/remote/assets/move-back", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).moveAssetsBack},
 }

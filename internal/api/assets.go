@@ -4,9 +4,11 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/jobs"
@@ -257,4 +259,39 @@ func (s *server) getMissingAssets(c *call) {
 		}
 	}
 	writeJSON(c.w, http.StatusOK, map[string]any{"items": out, "next": next})
+}
+
+// dismissMissingAssets takes entries off the list of missing attachments, and does
+// nothing else (docs/api.md "Another attachment repository").
+func (s *server) dismissMissingAssets(c *call) {
+	var req struct {
+		Paths []string `json:"paths"`
+		All   bool     `json:"all"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if req.All == (len(req.Paths) > 0) {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Name the files in paths, or send all.")
+		return
+	}
+	paths := make([]string, len(req.Paths))
+	for i, p := range req.Paths {
+		rel, ok := strings.CutPrefix(p, space.AssetsDir+"/")
+		if !ok {
+			writeError(c.w, http.StatusBadRequest, "invalid", "A path starts with assets/.")
+			return
+		}
+		paths[i] = rel
+	}
+	files, bytes, err := s.spaces.DismissMissing(c.r.Context(), c.sp, paths, req.All)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if files > 0 {
+		s.audit(c, auth.AuditEvent{Kind: "attachments_removed", Actor: c.user().ID, Tenant: c.sp.Info.TenantID,
+			Detail: map[string]any{"space": c.sp.Info.ID, "count": files, "bytes": bytes, "missing": true}})
+	}
+	writeJSON(c.w, http.StatusOK, map[string]any{"removed": files})
 }

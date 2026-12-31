@@ -1141,6 +1141,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	} else if n > 0 {
 		m.log.Info("deleted the jobs that ended long ago", "count", n)
 	}
+	if err := store.PruneAssetsMoves(ctx, m.opt.Store.Q()); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not forget what ended moves of attachments kept", "error", err)
+	}
 	if _, err := store.PruneRemoteAttempts(ctx, m.opt.Store.Q(), m.opt.Now().Add(-store.RemoteAttemptKeep)); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the credentials of connections that failed long ago", "error", err)
 	}

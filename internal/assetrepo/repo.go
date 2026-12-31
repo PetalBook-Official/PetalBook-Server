@@ -90,12 +90,8 @@ type Options struct {
 	// OnFiles, if set, is told whether the repository has files, after each
 	// refresh that worked and before a push; an error fails that operation.
 	OnFiles func(files bool) error
-	// Before is what an earlier clone knew, for a directory that does not say.
-	Before *Seen
-	// OnListed, if set, is told of a listing before it is taken over: the files of
-	// the history known before that a replaced one lacks, and what there is now,
-	// content ids by path. An error keeps the old listing.
-	OnListed func(lost []Lost, now map[string]string) error
+	// Record, if set, is where what the remote holds is kept, past this clone.
+	Record Record
 	// Looks, if set, holds a place for each look for damage under way.
 	Looks chan struct{}
 	// Runner and AllowUnsafe are for tests.
@@ -118,7 +114,6 @@ type entry struct {
 
 // Repo is safe for concurrent use.
 type Repo struct {
-	seen *Seen // what the clone knows the remote holds (under opMu)
 	o    Options
 	meta *gitstore.Repo
 	// slow is meta for the fetches of a Patient caller: they end when the
@@ -236,23 +231,25 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 	}
 	r.ctx, r.stop = context.WithCancel(context.Background())
 	r.removeScratch()
-	if r.seen = ReadSeen(o.Dir); r.seen == nil && o.Before != nil {
-		r.seen = o.Before
-		r.saveSeen()
+	of := ""
+	if o.Record != nil {
+		var err error
+		if of, err = o.Record.Head(ctx); err != nil {
+			return nil, err
+		}
 	}
 	switch tip := meta.RemoteTip(ctx, o.Branch); {
-	case r.seen != nil && r.seen.Head == "":
+	case of == NoBranch:
 		r.known.Store(true) // the branch was gone when last looked at
 	case tip != "":
 		table, err := r.listTable(ctx, tip)
 		if err != nil {
 			return nil, err
 		}
-		r.table, r.tip = table, tip
-		if r.seen == nil {
-			r.seen = r.seenOf(tip, table)
-			r.saveSeen()
+		if err := r.reopened(ctx, tip, table); err != nil {
+			return nil, err
 		}
+		r.table, r.tip = table, tip
 		r.known.Store(true)
 	}
 	return r, nil
@@ -554,10 +551,8 @@ func (r *Repo) refreshLocked(ctx context.Context, force bool) (added, removed []
 			removed = append(removed, p)
 		}
 		sort.Strings(removed)
-		if r.seen == nil || r.seen.Head != "" || r.Tip() != "" {
-			if err := r.take(ctx, "", map[string]entry{}); err != nil {
-				return nil, nil, err
-			}
+		if err := r.take(ctx, "", map[string]entry{}); err != nil {
+			return nil, nil, err
 		}
 		r.lastFresh = time.Now()
 		if err := r.refreshed(); err != nil {
@@ -574,7 +569,11 @@ func (r *Repo) refreshLocked(ctx context.Context, force bool) (added, removed []
 		return nil, nil, nil // the caller's context ended
 	}
 	r.markOK()
-	if tip == old && r.seen != nil && r.seen.Head == tip {
+	same, err := r.recorded(ctx, tip)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tip == old && same {
 		r.lastFresh = time.Now()
 		return nil, nil, r.refreshed()
 	}
@@ -1178,7 +1177,7 @@ func (r *Repo) putOnce(ctx context.Context, files []File, author, committer gits
 			}
 		}
 	}
-	r.pushed(commit, put, nil)
+	r.pushed(ctx, commit, put, nil)
 	return true, nil
 }
 

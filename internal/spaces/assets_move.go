@@ -90,8 +90,10 @@ type assetMoveParams struct {
 	From string `json:"from,omitempty"`
 	// Of a move across: the old repository's id, and whether the new one is at its
 	// address.
-	FromRepoID int64     `json:"fromRepoId,omitempty"`
-	Replaced   bool      `json:"replaced,omitempty"`
+	FromRepoID int64 `json:"fromRepoId,omitempty"`
+	Replaced   bool  `json:"replaced,omitempty"`
+	// Of a move across with startAgain: the files earlier ones gave up on (gaveUpOn).
+	Unreadable []string  `json:"unreadable,omitempty"`
 	To         *acrossTo `json:"to,omitempty"`
 	StartAgain bool      `json:"startAgain,omitempty"`
 }
@@ -649,7 +651,11 @@ func (k moveKind) run(ctx context.Context, j *store.Job, p moveSink) error {
 		later, ok := tryAgain(p.Now(), j, prog.advanced, err, err)
 		if !ok {
 			m.log.Warn("moving the attachments of a space was given up", "space", id, "attempt", j.Attempt, "error", gitstore.Scrub(err.Error()))
-			return moveFailed(p, id, said(codeStalled, err, movedNowhere+" %s", MoveFailure(err).Message))
+			stalled := said(codeStalled, err, movedNowhere+" %s", MoveFailure(err).Message)
+			if away := (*copyAway)(nil); errors.As(err, &away) && away.rel != "" {
+				stalled = saidOf(away.rel, 0, codeStalled, err, movedNowhere+" %s", MoveFailure(err).Message)
+			}
+			return moveFailed(p, id, stalled)
 		}
 		m.log.Warn("moving the attachments of a space is tried again", "space", id, "attempt", j.Attempt, "at", later.At, "error", gitstore.Scrub(err.Error()))
 		waits = true

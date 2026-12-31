@@ -365,6 +365,7 @@ var recycledTables = []recycledTable{
 	{name: "space_members", user: "user_id"},
 	{name: "space_groups", grp: "group_id"},
 	{name: "remotes"},
+	{name: "assets_listing"},
 	{name: "space_daily"},
 	{name: "space_autoclean"},
 	{name: "folder_moves"},

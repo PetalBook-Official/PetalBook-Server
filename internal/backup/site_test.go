@@ -59,6 +59,8 @@ func newSite(t *testing.T, backend string) *site {
 		exec(`INSERT INTO spaces(id, name, created, cache_state, attachments) VALUES (?, ?, 1, ?, 'git')`, sp[0], sp[1], sp[2])
 	}
 	// Attachments lacking, and a move of attachments under way.
+	exec(`INSERT INTO remotes(space_id, role, url, updated, seen_head) VALUES ('S1', 'assets', 'https://git.example/a.git', 1, 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391')`)
+	exec(`INSERT INTO assets_listing(space_id, path, blob_id, bytes) VALUES ('S1', 'p/c.png', 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391', 3)`)
 	exec(`INSERT INTO missing_attachments(space_id, path, bytes, blob_id, untold) VALUES ('S1', 'assets/p/a.png', 3, 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391', 1)`)
 	exec(`INSERT INTO assets_moves(space_id, job_id, secret, created) VALUES ('S1', 'J9', 'sealed', 1)`)
 	exec(`INSERT INTO assets_move_files(space_id, path, blob_id, bytes) VALUES ('S1', 'assets/p/b.png', 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391', -1)`)

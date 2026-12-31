@@ -422,18 +422,7 @@ func (m *Manager) healAssetsNow(id string, forMove bool, gen int) (outcome healO
 // fetchAssetsAgain makes a clone beside the space's and puts it on the disk. No
 // lock is held: requests are answered from the damaged one as far as it goes.
 func (m *Manager) fetchAssetsAgain(ctx context.Context, id, trial string, row *store.Remote) error {
-	cache := m.AssetCache()
-	if cache == nil {
-		return errors.New("the attachment cache is not available")
-	}
-	// What the damaged one knew goes on into the new one.
-	repo, err := assetrepo.Open(ctx, assetrepo.Options{
-		Space: id, Dir: trial, URL: row.URL, Branch: row.Branch, Cred: m.credential(id, row), Cache: cache,
-		Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe, NetTimeout: m.opt.NetTimeout,
-		FetchFresh: time.Nanosecond, Logger: m.log.With("space", id, "repository", "assets"),
-		Before:   assetrepo.ReadSeen(m.assetsDir(id)),
-		OnListed: func(lost []assetrepo.Lost, now map[string]string) error { return m.assetsListed(id, lost, now) },
-	})
+	repo, err := m.openTrialAssets(ctx, id, trial, row)
 	if err != nil {
 		return err
 	}

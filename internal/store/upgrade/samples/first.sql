@@ -291,6 +291,7 @@ CREATE TABLE remotes (
   used            BIGINT NOT NULL DEFAULT 0,
   job_id          TEXT COLLATE "C" NOT NULL DEFAULT '',
   found_empty     BIGINT NOT NULL DEFAULT 0,
+  seen_head       TEXT COLLATE "C" NOT NULL DEFAULT '',
   PRIMARY KEY (space_id, role)
 );
 CREATE INDEX remotes_installation ON remotes(installation_id) WHERE installation_id <> 0;
@@ -1449,6 +1450,15 @@ CREATE TABLE missing_attachments (
   blob_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
   untold   BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (space_id, path)
+);
+CREATE TABLE assets_listing (
+  space_id TEXT COLLATE "C" NOT NULL,
+  role     TEXT COLLATE "C" NOT NULL DEFAULT 'assets' CHECK (role = 'assets'),
+  path     TEXT COLLATE "C" NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  PRIMARY KEY (space_id, path),
+  FOREIGN KEY (space_id, role) REFERENCES remotes(space_id, role) ON DELETE CASCADE
 );
 CREATE TABLE assets_moves (
   space_id TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,

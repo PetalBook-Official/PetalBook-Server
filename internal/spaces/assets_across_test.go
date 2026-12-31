@@ -551,6 +551,13 @@ func TestStartingAgainWhenWhatTheGoneRepositoryHeldIsNotKnown(t *testing.T) {
 		// The server starts again without its clone, and the repository is gone.
 		a.h.Release()
 		a.m.Close()
+		// No listing of the repository was ever recorded: a space from before there
+		// was one.
+		for _, forget := range []string{`DELETE FROM assets_listing`, `UPDATE remotes SET seen_head = '' WHERE role = 'assets'`} {
+			if _, err := st.Q().Exec(ctx, forget); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := os.RemoveAll(a.m.assetsDir(a.in.ID)); err != nil {
 			t.Fatal(err)
 		}

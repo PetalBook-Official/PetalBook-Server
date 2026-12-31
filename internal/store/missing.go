@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -29,16 +31,66 @@ func SetMissingAttachments(ctx context.Context, q Q, spaceID string, files []Mis
 
 // AddMissingAttachments puts the files on the space's list, over what it says of them.
 func AddMissingAttachments(ctx context.Context, q Q, spaceID string, files []MissingAttachment) error {
+	rows := make([][]any, 0, len(files))
+	for _, f := range onePerPath(files) {
+		rows = append(rows, []any{spaceID, f.Path, f.Bytes, f.BlobID, b2i(f.Untold)})
+	}
+	return insertRows(ctx, q, `INSERT INTO missing_attachments(space_id, path, bytes, blob_id, untold)`,
+		`ON CONFLICT(space_id, path) DO UPDATE SET bytes = excluded.bytes, blob_id = excluded.blob_id, untold = excluded.untold`, rows)
+}
+
+// onePerPath is files with the last of each path: one statement takes a row once.
+func onePerPath(files []MissingAttachment) []MissingAttachment {
+	at := make(map[string]int, len(files))
+	out := make([]MissingAttachment, 0, len(files))
+	for _, f := range files {
+		if i, ok := at[f.Path]; ok {
+			out[i] = f
+			continue
+		}
+		at[f.Path] = len(out)
+		out = append(out, f)
+	}
+	return out
+}
+
+// rowsAtOnce is how many rows one statement writes or deletes.
+const rowsAtOnce = 400
+
+// insertRows runs insert with the rows, and tail after them, a batch a statement,
+// all in one transaction.
+func insertRows(ctx context.Context, q Q, insert, tail string, rows [][]any) error {
+	if len(rows) == 0 {
+		return nil
+	}
 	return atomically(ctx, q, func(q Q) error {
-		for _, f := range files {
-			if _, err := q.Exec(ctx, `INSERT INTO missing_attachments(space_id, path, bytes, blob_id, untold) VALUES (?, ?, ?, ?, ?)
-				ON CONFLICT(space_id, path) DO UPDATE SET bytes = excluded.bytes, blob_id = excluded.blob_id, untold = excluded.untold`,
-				spaceID, f.Path, f.Bytes, f.BlobID, b2i(f.Untold)); err != nil {
+		for part := range slices.Chunk(rows, rowsAtOnce) {
+			one := "(" + strings.TrimSuffix(strings.Repeat("?,", len(part[0])), ",") + ")"
+			args := make([]any, 0, len(part)*len(part[0]))
+			for _, r := range part {
+				args = append(args, r...)
+			}
+			if _, err := q.Exec(ctx, insert+" VALUES "+strings.TrimSuffix(strings.Repeat(one+",", len(part)), ",")+" "+tail, args...); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+// deletePaths deletes the space's rows of table that have one of the paths, a batch a
+// statement.
+func deletePaths(ctx context.Context, q Q, table, spaceID string, paths []string) error {
+	for part := range slices.Chunk(paths, rowsAtOnce) {
+		args := []any{spaceID}
+		for _, p := range part {
+			args = append(args, p)
+		}
+		if _, err := q.Exec(ctx, `DELETE FROM `+table+` WHERE space_id = ? AND path IN (`+strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // TellMissingAttachments records that somebody has gone on knowing of the space's list.
@@ -74,12 +126,7 @@ func MissingAttachments(ctx context.Context, q Q, spaceID, after string, limit i
 
 // DropMissingAttachments takes the paths off the space's list: their files are there again.
 func DropMissingAttachments(ctx context.Context, q Q, spaceID string, paths []string) error {
-	for _, p := range paths {
-		if _, err := q.Exec(ctx, `DELETE FROM missing_attachments WHERE space_id = ? AND path = ?`, spaceID, p); err != nil {
-			return err
-		}
-	}
-	return nil
+	return deletePaths(ctx, q, "missing_attachments", spaceID, paths)
 }
 
 // NoteAttachments records a change of the space's attachments: the files added are
@@ -117,14 +164,19 @@ func PutAssetsMove(ctx context.Context, q Q, spaceID, jobID, secret string, at t
 
 // addAssetsMoveFiles adds the files to the space's move, when there is one.
 func addAssetsMoveFiles(ctx context.Context, q Q, spaceID string, files []MissingAttachment) error {
-	for _, f := range files {
-		if _, err := q.Exec(ctx, `INSERT INTO assets_move_files(space_id, path, blob_id, bytes)
-			SELECT space_id, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS BIGINT) FROM assets_moves WHERE space_id = ?
-			ON CONFLICT(space_id, path) DO UPDATE SET blob_id = excluded.blob_id, bytes = excluded.bytes`, f.Path, f.BlobID, f.Bytes, spaceID); err != nil {
-			return err
-		}
+	if len(files) == 0 {
+		return nil
 	}
-	return nil
+	var moving int
+	if err := q.QueryRow(ctx, `SELECT COUNT(*) FROM assets_moves WHERE space_id = ?`, spaceID).Scan(&moving); err != nil || moving == 0 {
+		return err
+	}
+	rows := make([][]any, 0, len(files))
+	for _, f := range onePerPath(files) {
+		rows = append(rows, []any{spaceID, f.Path, f.BlobID, f.Bytes})
+	}
+	return insertRows(ctx, q, `INSERT INTO assets_move_files(space_id, path, blob_id, bytes)`,
+		`ON CONFLICT(space_id, path) DO UPDATE SET blob_id = excluded.blob_id, bytes = excluded.bytes`, rows)
 }
 
 // AssetsMove is what is kept of the space's move by the job jobID: its sealed secret
@@ -153,12 +205,14 @@ func AssetsMove(ctx context.Context, q Q, spaceID, jobID string) (secret string,
 
 // DropAssetsMoveFiles takes the paths off what the space's move has to account for.
 func DropAssetsMoveFiles(ctx context.Context, q Q, spaceID string, paths []string) error {
-	for _, p := range paths {
-		if _, err := q.Exec(ctx, `DELETE FROM assets_move_files WHERE space_id = ? AND path = ?`, spaceID, p); err != nil {
-			return err
-		}
-	}
-	return nil
+	return deletePaths(ctx, q, "assets_move_files", spaceID, paths)
+}
+
+// PruneAssetsMoves deletes what is kept of moves whose job has ended or is gone.
+func PruneAssetsMoves(ctx context.Context, q Q) error {
+	_, err := q.Exec(ctx, `DELETE FROM assets_moves WHERE NOT EXISTS
+		(SELECT 1 FROM jobs j WHERE j.id = assets_moves.job_id AND j.state IN ('queued', 'running'))`)
+	return err
 }
 
 // DeleteAssetsMove forgets the space's move by the job jobID.

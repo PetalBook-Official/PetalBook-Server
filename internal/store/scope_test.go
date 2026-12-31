@@ -306,6 +306,7 @@ var scopeAllowlist = map[string]string{
 	"MarkAssetsUsed":          "the attachment repository of an open space, by its id",
 	"MarkAssetsMoved":         "the attachment repository of a space whose move the server runs, by its id",
 	"SetAssetsMoveJob":        "the attachment repository of a space already opened by the caller",
+	"AssetsListingHead":       "the attachment repository of a space the server syncs or has opened, by its id",
 	"AssetRepositories":       "the server's map of spaces with an attachment repository, read by space id",
 	// --- 3.1: server storage. The disk, its policy and the cache of clones are the
 	// server's own (site administrators only, docs/design/milestones/phase-3-tenants.md, the 3.3 table); a space's

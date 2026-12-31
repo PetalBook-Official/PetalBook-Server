@@ -420,26 +420,15 @@ func (c *copies) write(ctx context.Context, rel, blob, path, dir string) (bool, 
 type oldLook struct {
 	row *store.Remote
 	// gone: it cannot be read and never will be. short: it can, and files are on the
-	// space's list of missing ones. replaced: another repository is at its address.
-	gone, short, replaced bool
+	// space's list of missing ones. ask: a move from it wants startAgain, for it is
+	// gone or nobody has gone on knowing of one of those. replaced: another
+	// repository is at its address.
+	gone, short, ask, replaced bool
 	// held is what a move would have to account for, and cur what the repository has
 	// now, both by path. listed is false where the server never knew what it held.
 	held   map[string]store.MissingAttachment
 	cur    map[string]string
 	listed bool
-}
-
-// removedFrom is the files a cleanup removed from the repository, by path.
-func removedFrom(ctx context.Context, r *assetrepo.Repo) (map[string]bool, error) {
-	rs, err := r.Removals(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]bool{}
-	for _, x := range rs {
-		out[x.Rel] = true
-	}
-	return out, nil
 }
 
 // asListed adds the file at rel as the repository's table has it.
@@ -460,7 +449,9 @@ func (m *Manager) lookAcross(ctx context.Context, h *Handle, replaced bool) (*ol
 	if r == nil {
 		return nil, ErrNoAssets
 	}
-	known := r.Known() // before anything is asked of the remote
+	if err := m.nameBaseline(ctx, id, h.Space); err != nil {
+		return nil, oldAway(err)
+	}
 	l := &oldLook{replaced: replaced, held: map[string]store.MissingAttachment{}, cur: map[string]string{}, listed: true}
 	if replaced {
 		// Asking at the address would ask the other one.
@@ -482,57 +473,37 @@ func (m *Manager) lookAcross(ctx context.Context, h *Handle, replaced bool) (*ol
 	if r, l.row, err = m.assetRepo(ctx, id); err != nil || r == nil {
 		return nil, oldAway(err)
 	}
-	removed := map[string]bool{}
-	if !l.gone {
+	q := m.opt.Store.Q()
+	head, err := store.AssetsListingHead(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	l.listed, l.ask = head != store.ListingNamed, l.gone
+	if l.gone {
+		// What it was last known to hold, with or without a clone.
+		if l.held, err = store.AssetsListing(ctx, q, id); err != nil {
+			return nil, err
+		}
+		for rel, blob := range r.Files() {
+			asListed(l.held, r, rel, blob)
+		}
+	} else {
 		l.cur = r.Files()
-		if removed, err = removedFrom(ctx, r); err != nil {
-			return nil, oldAway(err)
+		for rel, blob := range l.cur {
+			asListed(l.held, r, rel, blob)
 		}
 	}
-	// Of one that is gone, what it was last seen to have.
-	for rel, blob := range r.Files() {
-		asListed(l.held, r, rel, blob)
-	}
-	rows, err := store.MissingAttachments(ctx, m.opt.Store.Q(), id, "", 0)
+	rows, err := store.MissingAttachments(ctx, q, id, "", 0)
 	if err != nil {
 		return nil, err
 	}
 	for _, f := range rows {
-		if _, there := l.cur[f.Path]; there || removed[f.Path] {
+		if _, there := l.cur[f.Path]; there {
 			continue
 		}
-		l.held[f.Path], l.short = f, !l.gone
-	}
-	// The server never saw what it had and lists none: the pages say what is wanted.
-	if !known && len(rows) == 0 && (l.gone || l.row.HasAssets() && len(l.cur) == 0 && len(removed) == 0) {
-		c, err := m.copiesOf(ctx, id, h.Space)
-		if err != nil {
-			return nil, err
-		}
-		found, none, err := c.namedFiles(ctx, nil)
-		if err != nil {
-			var away *copyAway
-			if errors.As(err, &away) {
-				return nil, oldAway(err)
-			}
-			return nil, err
-		}
-		var named []store.MissingAttachment
-		for rel, blob := range found {
-			named = append(named, store.MissingAttachment{Path: rel, BlobID: blob, Bytes: -1, Untold: true})
-		}
-		for _, rel := range none {
-			named = append(named, store.MissingAttachment{Path: rel, Bytes: -1, Untold: true})
-		}
-		for _, f := range named {
-			l.held[f.Path] = f
-		}
-		l.listed, l.short = false, !l.gone && len(named) > 0
-		if l.short {
-			// Listed, so that the next look says the same: this one has fetched.
-			if err := store.AddMissingAttachments(ctx, m.opt.Store.Q(), id, named); err != nil {
-				return nil, err
-			}
+		l.held[f.Path] = f
+		if !l.gone {
+			l.short, l.ask = true, l.ask || f.Untold
 		}
 	}
 	return l, nil
@@ -541,11 +512,10 @@ func (m *Manager) lookAcross(ctx context.Context, h *Handle, replaced bool) (*ol
 // refuseAcross is the answer to a move that may not start from the old repository as
 // it is. An old one that is not all there is left only with startAgain.
 func (m *Manager) refuseAcross(ctx context.Context, h *Handle, l *oldLook, startAgain bool) error {
-	bad := l.gone || l.short
 	switch {
-	case !bad && startAgain:
+	case !l.gone && !l.short && startAgain:
 		return assetsConflict("The attachment repository the space has can be read; move to the new one without startAgain.")
-	case !bad:
+	case !l.ask && !startAgain:
 		return nil
 	}
 	e, err := m.lostOf(ctx, h, l)
@@ -713,8 +683,14 @@ func (m *Manager) startAcross(ctx context.Context, h *Handle, old *store.Remote,
 	for _, f := range l.held {
 		held, files, bytes = append(held, f), files+1, bytes+max(f.Bytes, 0)
 	}
+	var unreadable []string
+	if startAgain {
+		if unreadable, err = m.gaveUpOn(ctx, id); err != nil {
+			return nil, err
+		}
+	}
 	params, err := json.Marshal(assetMoveParams{Direction: MoveAcross, Exempt: startAgain, CooldownHours: hours, From: old.URL, FromRepoID: old.RepoID,
-		To: to, StartAgain: startAgain, Replaced: l.replaced})
+		To: to, StartAgain: startAgain, Replaced: l.replaced, Unreadable: unreadable})
 	if err != nil {
 		return nil, err
 	}
@@ -740,6 +716,26 @@ func (m *Manager) startAcross(ctx context.Context, h *Handle, old *store.Remote,
 	return m.assetsView(ctx, h, old), nil
 }
 
+// gaveUpOn are the files the space's moves across gave up on one after another, each
+// for a copy that could not be read, by path below assets/.
+func (m *Manager) gaveUpOn(ctx context.Context, id string) ([]string, error) {
+	j, err := store.LastJobOf(ctx, m.opt.Store.Q(), MoveKind, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	p := paramsOf(j)
+	if p.Direction != MoveAcross || j.State != store.JobFailed {
+		return nil, nil
+	}
+	out := p.Unreadable
+	if n := len(j.Failed); n > 0 && j.Failed[n-1].Code == codeStalled && j.Failed[n-1].Path != "" {
+		out = append(out, strings.TrimPrefix(j.Failed[n-1].Path, space.AssetsDir+"/"))
+	}
+	return out, nil
+}
+
 // --- the job --------------------------------------------------------------------------
 
 // across is a run of a move across.
@@ -754,7 +750,10 @@ type across struct {
 	startAgain bool
 	// held is what the move has to account for, by path (store.AssetsMove).
 	held map[string]store.MissingAttachment
-	sp   *space.Space
+	// unreadable are the files an earlier move gave up on, its copy unreadable: one
+	// that still cannot be read is taken for lacking.
+	unreadable map[string]bool
+	sp         *space.Space
 	// lost are the files lacking that the server has no copy of.
 	lost map[string]store.MissingAttachment
 	prog *moveProgress
@@ -828,6 +827,9 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 		return err
 	}
 	defer m.releaseRepo(id, to.URL)
+	if err := m.nameBaseline(ctx, id, sp); err != nil {
+		return oldAway(err)
+	}
 	gone := p.Replaced
 	if !gone {
 		was := row.URL
@@ -857,7 +859,10 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 		return err
 	}
 	a := &across{m: m, id: id, sp: sp, old: old, dest: dest, have: have, limit: m.fileLimit(to.Provider, to.URL), gone: gone, startAgain: p.StartAgain,
-		held: map[string]store.MissingAttachment{}, lost: map[string]store.MissingAttachment{}, prog: prog}
+		held: map[string]store.MissingAttachment{}, lost: map[string]store.MissingAttachment{}, unreadable: map[string]bool{}, prog: prog}
+	for _, rel := range p.Unreadable {
+		a.unreadable[rel] = true
+	}
 	for _, f := range held {
 		a.held[f.Path] = f
 	}
@@ -912,15 +917,27 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 		return err
 	}
 	to.Used, to.JobID = max(row.Used, store.AssetsUsed), j.ID
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assetsRecordTime)
 	defer cancel()
 	swapped = true
 	r, _, err := m.swapAssetRepo(wctx, id, m.acrossDir(id), dest, to, func(q store.Q) error {
+		// The new repository's listing is the record from now on.
+		from, err := store.AssetsListingHead(wctx, q, id)
+		if err != nil {
+			return err
+		}
+		head, files := dest.Recorded()
+		if err := store.TakeAssetsListing(wctx, q, id, from, head, listedRows(files), false); err != nil {
+			return err
+		}
 		if err := store.DropMissingAttachments(wctx, q, id, slices.Collect(maps.Keys(want))); err != nil {
 			return err
 		}
 		if err := store.AddMissingAttachments(wctx, q, id, slices.Collect(maps.Values(a.lost))); err != nil {
 			return err
+		}
+		if !p.StartAgain {
+			return nil
 		}
 		return store.TellMissingAttachments(wctx, q, id)
 	})
@@ -1013,51 +1030,62 @@ func (a *across) refresh(ctx context.Context) error {
 // by a commit is neither. Files lacking end a move without startAgain.
 func (a *across) want(ctx context.Context) (map[string]string, error) {
 	want := map[string]string{}
-	removed := map[string]bool{}
+	q := a.m.opt.Store.Q()
+	// checked: the listing read was held to the one recorded before it, so that a
+	// file it lacks and the list of missing ones does not have left it by a commit.
+	checked := false
 	if !a.gone {
-		var err error
-		if removed, err = removedFrom(ctx, a.old); err != nil {
-			return nil, err
-		}
 		for rel, blob := range a.old.Files() {
 			want[rel] = blob
 			asListed(a.held, a.old, rel, blob)
 		}
+		head, err := store.AssetsListingHead(ctx, q, a.id)
+		if err != nil {
+			return nil, err
+		}
+		tip := a.old.Tip()
+		if tip == "" {
+			tip = assetrepo.NoBranch
+		}
+		checked = head == tip
 	}
-	q := a.m.opt.Store.Q()
 	rows, err := store.MissingAttachments(ctx, q, a.id, "", 0)
 	if err != nil {
 		return nil, err
 	}
-	listed := map[string]bool{}
+	listed := map[string]store.MissingAttachment{}
 	for _, f := range rows {
-		listed[f.Path] = true
-		if _, there := want[f.Path]; !there && !removed[f.Path] {
+		listed[f.Path] = f
+		if _, there := want[f.Path]; !there {
 			if f.BlobID == "" {
 				f.BlobID = a.held[f.Path].BlobID
 			}
 			a.held[f.Path] = f
 		}
 	}
-	var lacking, deleted []string
+	var lacking, untold, deleted []string
 	for rel, f := range a.held {
 		if _, there := want[rel]; there {
 			continue
 		}
-		if removed[rel] || !a.gone && !listed[rel] {
+		row, is := listed[rel]
+		if !is && checked {
 			deleted = append(deleted, rel)
 			delete(a.held, rel)
 			delete(a.lost, rel)
 			continue
 		}
 		lacking = append(lacking, rel)
+		if !is || row.Untold {
+			untold = append(untold, rel)
+		}
 		want[rel] = f.BlobID
 	}
 	if err := store.DropAssetsMoveFiles(ctx, q, a.id, deleted); err != nil {
 		return nil, err
 	}
-	if len(lacking) > 0 && !a.startAgain {
-		return nil, said(codeAttachmentsUnreachable, nil, "The attachment repository the space has no longer has %d of the attachments it had (the first is %s). Nothing was changed, and nothing was taken out of the new repository.", len(lacking), slices.Min(lacking))
+	if len(untold) > 0 && !a.startAgain {
+		return nil, said(codeAttachmentsUnreachable, nil, "The attachment repository the space has no longer has %d of the attachments it had (the first is %s). Nothing was changed, and nothing was taken out of the new repository.", len(untold), slices.Min(untold))
 	}
 	// Of those, what an earlier run put there is what there is of a file.
 	there := a.dest.Files()
@@ -1207,7 +1235,7 @@ func (a *across) send(ctx context.Context, todo []string, want map[string]string
 				}
 			case readable:
 				fetch = append(fetch, rel)
-			case err != nil:
+			case err != nil && !a.unreadable[rel]:
 				return 0, err
 			default:
 				lost := store.MissingAttachment{Path: rel, Bytes: -1, BlobID: want[rel]}
@@ -1385,7 +1413,7 @@ func (a *across) check(ctx context.Context) (map[string]string, error) {
 
 // MissingAssets lists at most limit of the attachments of the space that are missing,
 // by path after cursor. next is the cursor of the rest, "" at the end. One whose file
-// is there again leaves the list.
+// is there again is not listed; the list itself is changed by what changes the files.
 func (m *Manager) MissingAssets(ctx context.Context, h *Handle, cursor string, limit int) (items []store.MissingAttachment, next string, err error) {
 	id, q := h.Info.ID, m.opt.Store.Q()
 	there := func(rel string) bool {
@@ -1394,8 +1422,13 @@ func (m *Manager) MissingAssets(ctx context.Context, h *Handle, cursor string, l
 				return true
 			}
 		}
-		_, err := os.Lstat(m.ownPath(id, rel))
-		return err == nil
+		// One that cannot be read is not there.
+		f, err := os.Open(m.ownPath(id, rel))
+		if err != nil {
+			return false
+		}
+		f.Close()
+		return true
 	}
 	for len(items) <= limit {
 		page, err := store.MissingAttachments(ctx, q, id, cursor, limit+1)
@@ -1405,17 +1438,11 @@ func (m *Manager) MissingAssets(ctx context.Context, h *Handle, cursor string, l
 		if len(page) == 0 {
 			break
 		}
-		var back []string
 		for _, f := range page {
 			cursor = f.Path
-			if there(f.Path) {
-				back = append(back, f.Path)
-				continue
+			if !there(f.Path) {
+				items = append(items, f)
 			}
-			items = append(items, f)
-		}
-		if err := store.DropMissingAttachments(ctx, q, id, back); err != nil {
-			return nil, "", err
 		}
 	}
 	if len(items) > limit {
@@ -1423,4 +1450,30 @@ func (m *Manager) MissingAssets(ctx context.Context, h *Handle, cursor string, l
 		next = items[limit-1].Path
 	}
 	return items, next, nil
+}
+
+// DismissMissing takes the paths below assets/, or with all every one, off the space's
+// list of missing attachments, and nothing else. It answers what it took off.
+func (m *Manager) DismissMissing(ctx context.Context, h *Handle, paths []string, all bool) (files, bytes int64, err error) {
+	id := h.Info.ID
+	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
+		files, bytes = 0, 0
+		rows, err := store.MissingAttachments(ctx, q, id, "", 0)
+		if err != nil {
+			return err
+		}
+		asked := map[string]bool{}
+		for _, p := range paths {
+			asked[p] = true
+		}
+		var drop []string
+		for _, f := range rows {
+			if all || asked[f.Path] {
+				drop = append(drop, f.Path)
+				files, bytes = files+1, bytes+max(f.Bytes, 0)
+			}
+		}
+		return store.DropMissingAttachments(ctx, q, id, drop)
+	})
+	return files, bytes, err
 }

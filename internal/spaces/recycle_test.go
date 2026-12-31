@@ -199,6 +199,10 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 		Username: "x", TokenEnc: "sealed-assets-token", State: "ok", Updated: f.clock()}); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.TakeAssetsListing(ctx, q, info.ID, "", "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+		[]store.MissingAttachment{{Path: "p/a.png", BlobID: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", Bytes: 3}}, false); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.PlaceSpaceBucket(ctx, q, info.ID); err != nil {
 		t.Fatal(err)
 	}
