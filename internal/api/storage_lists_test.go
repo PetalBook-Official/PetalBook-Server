@@ -261,7 +261,7 @@ func TestStoragePeopleListAndItem(t *testing.T) {
 			if m["tenant"] != f.tenB {
 				t.Fatalf("a tenant administrator is shown %v", m)
 			}
-			for _, k := range []string{"user", "tenant", "created", "dormant", "connected", "spaces", "remoteSpaces", "evictedSpaces", "pinnedSpaces", "graceSpaces", "overdueSpaces", "usageBytes", "heldBytes", "measuredAt"} {
+			for _, k := range []string{"user", "tenant", "created", "dormant", "connected", "spaces", "remoteSpaces", "evictedSpaces", "pinnedSpaces", "graceSpaces", "overdueSpaces", "usageBytes", "heldBytes"} {
 				if _, ok := m[k]; !ok {
 					t.Fatalf("%s is missing: %v", k, m)
 				}
@@ -475,6 +475,46 @@ func TestStoragePeopleTellActivityAcrossTheSiteOnly(t *testing.T) {
 		}
 		for _, q := range telling {
 			f.root.do("GET", base+"?"+q, nil).want(t, 200, "")
+		}
+	})
+}
+
+// When a person's usage was measured follows what they wrote: it is told across the
+// site only. The totals of an organization keep theirs.
+func TestWhenAPersonWasMeasuredIsToldAcrossTheSiteOnly(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newTenFx(t, a)
+		lists := []string{"/api/admin/usage", "/api/admin/storage/people"}
+		told := func(c *client, path string) (rows, with int) {
+			for _, it := range c.do("GET", path, nil).want(t, 200, "").body["items"].([]any) {
+				rows++
+				if _, ok := it.(map[string]any)["measuredAt"]; ok {
+					with++
+				}
+			}
+			return rows, with
+		}
+		for _, p := range lists {
+			if rows, with := told(f.admB, p); rows == 0 || with != 0 {
+				t.Errorf("%s tells an organization's administrator of %d of %d people", p, with, rows)
+			}
+			for _, q := range []string{"", "?tenant=" + f.tenB} {
+				if rows, with := told(f.root, p+q); rows == 0 || with != rows {
+					t.Errorf("%s%s tells a site administrator of %d of %d people", p, q, with, rows)
+				}
+			}
+		}
+		item := "/api/admin/storage/people/" + f.userB
+		if _, ok := f.admB.do("GET", item, nil).want(t, 200, "").body["measuredAt"]; ok {
+			t.Error("a person's item tells an organization's administrator")
+		}
+		if _, ok := f.root.do("GET", item, nil).want(t, 200, "").body["measuredAt"]; !ok {
+			t.Error("a person's item does not tell a site administrator")
+		}
+		sum := f.admB.do("GET", "/api/admin/storage", nil).want(t, 200, "").body["summary"].(map[string]any)
+		if _, ok := sum["measuredAt"]; !ok {
+			t.Errorf("the organization's summary has lost it: %v", sum)
 		}
 	})
 }

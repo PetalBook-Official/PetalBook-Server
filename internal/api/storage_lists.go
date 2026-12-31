@@ -159,20 +159,21 @@ type personResp struct {
 	Tenant  string         `json:"tenant"`
 	Created string         `json:"created"`
 	// When the person was here is for a site administrator across the whole site
-	// (nil: left out). A nil *string in it is null: never.
-	LastActive    any     `json:"lastActive,omitempty"`
-	FirstWrite    any     `json:"firstWrite,omitempty"`
-	Dormant       bool    `json:"dormant"`
-	Connected     bool    `json:"connected"`
-	Spaces        int64   `json:"spaces"`
-	RemoteSpaces  int64   `json:"remoteSpaces"`
-	EvictedSpaces int64   `json:"evictedSpaces"`
-	PinnedSpaces  int64   `json:"pinnedSpaces"`
-	GraceSpaces   int64   `json:"graceSpaces"`
-	OverdueSpaces int64   `json:"overdueSpaces"`
-	UsageBytes    int64   `json:"usageBytes"`
-	HeldBytes     int64   `json:"heldBytes"`
-	MeasuredAt    *string `json:"measuredAt"`
+	// (nil: left out), and so is MeasuredAt, which follows what they write. A nil
+	// *string in it is null: never.
+	LastActive    any   `json:"lastActive,omitempty"`
+	FirstWrite    any   `json:"firstWrite,omitempty"`
+	Dormant       bool  `json:"dormant"`
+	Connected     bool  `json:"connected"`
+	Spaces        int64 `json:"spaces"`
+	RemoteSpaces  int64 `json:"remoteSpaces"`
+	EvictedSpaces int64 `json:"evictedSpaces"`
+	PinnedSpaces  int64 `json:"pinnedSpaces"`
+	GraceSpaces   int64 `json:"graceSpaces"`
+	OverdueSpaces int64 `json:"overdueSpaces"`
+	UsageBytes    int64 `json:"usageBytes"`
+	HeldBytes     int64 `json:"heldBytes"`
+	MeasuredAt    any   `json:"measuredAt,omitempty"`
 }
 
 func optTime(t time.Time) *string {
@@ -188,9 +189,9 @@ func personOf(e store.PersonUsage, wide bool) personResp {
 	out := personResp{User: personUserResp{e.ID, e.Username, e.Name, e.Disabled}, Tenant: e.TenantID, Created: rfc3339(e.Created),
 		Dormant: e.Dormant, Connected: e.Connected,
 		Spaces: e.Spaces, RemoteSpaces: e.RemoteSpaces, EvictedSpaces: e.EvictedSpaces, PinnedSpaces: e.PinnedSpaces,
-		GraceSpaces: e.GraceSpaces, OverdueSpaces: e.OverdueSpaces, UsageBytes: e.UsageBytes, HeldBytes: e.HeldBytes, MeasuredAt: optTime(e.Measured)}
+		GraceSpaces: e.GraceSpaces, OverdueSpaces: e.OverdueSpaces, UsageBytes: e.UsageBytes, HeldBytes: e.HeldBytes}
 	if wide {
-		out.LastActive, out.FirstWrite = optTime(e.LastActive), optTime(e.FirstWrite)
+		out.LastActive, out.FirstWrite, out.MeasuredAt = optTime(e.LastActive), optTime(e.FirstWrite), optTime(e.Measured)
 	}
 	return out
 }
