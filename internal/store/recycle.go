@@ -557,6 +557,7 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		`DELETE FROM folder_moves WHERE space_id = ?`,
 		`DELETE FROM space_members WHERE space_id = ?`,
 		`DELETE FROM space_groups WHERE space_id = ?`,
+		`DELETE FROM layered_settings WHERE layer = 'space' AND layer_id = ?`,
 	} {
 		if _, err := q.Exec(ctx, stmt, in.SpaceID); err != nil {
 			return out, err

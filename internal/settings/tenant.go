@@ -616,6 +616,11 @@ func (s *Service) setTenant(ctx context.Context, tenant, key string, ch Change, 
 				}
 			}
 		}
+		if ch.HasBase {
+			if err := s.checkBase(ctx, q, d, tenant, ch.Base); err != nil {
+				return err
+			}
+		}
 		if ch.HasValue || ch.HasLower {
 			// The tenant's row and the site's rule are separate rows: a write of
 			// one never changes the other, whatever the cache said.

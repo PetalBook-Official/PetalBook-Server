@@ -330,7 +330,7 @@ var routeTable = []route{
 	{"DELETE", "/api/account/sessions", signedIn.always(), true, false, false, (*server).endMyOtherSessions},
 	{"DELETE", "/api/account/sessions/{id}", signedIn.always(), true, false, false, (*server).endMySession},
 	{"GET", "/api/account/tokens", signedIn.always(), true, false, false, (*server).listMyTokens},
-	{"POST", "/api/account/tokens", signedIn.on(settings.FeatureTokens), true, false, false, (*server).createToken},
+	{"POST", "/api/account/tokens", signedIn.on(settings.TokensAccess), true, false, false, (*server).createToken},
 	{"DELETE", "/api/account/tokens/{id}", signedIn.always(), true, false, false, (*server).revokeMyToken},
 	{"GET", "/api/account/grants", signedIn.always(), true, false, false, (*server).listMyGrants},
 	{"DELETE", "/api/account/grants/{id}", signedIn.always(), true, false, false, (*server).revokeMyGrant},

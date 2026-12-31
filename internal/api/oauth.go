@@ -192,7 +192,7 @@ type consentSpace struct {
 }
 
 // consentTenant is one place a grant may be bound to: the personal home or an organisation the person is an
-// active member of. Enabled: its features.mcp is on.
+// active member of. Enabled: its ai.access is not off.
 type consentTenant struct {
 	ID      string `json:"id"`
 	Slug    string `json:"slug"`

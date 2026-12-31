@@ -95,8 +95,12 @@ type Service struct {
 	ruleGen atomic.Uint64
 	anyOn   sync.Map      // key -> *atomic.Pointer[anyOn], see MayBeOn
 	serials atomic.Uint64 // numbers the snapshots (see Site, Version)
-	boot    string        // names this process, so that a Version of another one never matches
-	slots   sync.Map      // tenant id ("" for the site alone) -> *slot
+	// The spaces' own values of ai.access, read again when spaceGen moves.
+	spaceGen  atomic.Uint64
+	spaceMu   sync.Mutex
+	spaceSnap atomic.Pointer[spaceRows]
+	boot      string   // names this process, so that a Version of another one never matches
+	slots     sync.Map // tenant id ("" for the site alone) -> *slot
 
 	// plans is every rule of every plan, read again when planGen moves.
 	planMu   sync.Mutex
@@ -517,6 +521,7 @@ func (s *Service) checkRev(ctx context.Context, now time.Time) {
 			s.seenRev.CompareAndSwap(rev, old) // seen at the next check instead
 		}
 		s.planGen.Add(1)
+		s.spaceGen.Add(1)
 		s.siteGen.Add(1)
 		s.told("")
 	}
@@ -690,6 +695,11 @@ type Change struct {
 	SiteRule    *Rule
 	// By is who makes the change (a user id), kept with the rows it writes.
 	By string
+	// HasBase says the value was made from the layer's document Base (nil: a
+	// layer that had none): the write is refused when that is not the document
+	// any more.
+	HasBase bool
+	Base    any
 }
 
 func (s *Service) check(ctx context.Context, d *Def, tenant string, v any) (any, error) {
@@ -706,7 +716,7 @@ func (s *Service) checkShape(_ context.Context, d *Def, _ string, v any) (any, e
 	if v == nil && d.Kind != Limit && d.Kind != Doc {
 		return nil, bad("%s needs a value", d.Key)
 	}
-	if v != nil && d.Kind != Doc {
+	if v != nil && (d.Kind != Doc || d.Check != nil) {
 		return d.Value(v)
 	}
 	return v, nil
@@ -764,6 +774,11 @@ func (s *Service) SetSite(ctx context.Context, key string, ch Change) (affected 
 		}
 	}
 	err = s.write(ctx, func(q store.Q) error {
+		if ch.HasBase {
+			if err := s.checkBase(ctx, q, d, "", ch.Base); err != nil {
+				return err
+			}
+		}
 		_, err := s.putSite(ctx, q, d, ch, val, lower, false)
 		if err == nil && ch.HasLower {
 			affected, err = s.affected(ctx, q, d, lower)
@@ -859,6 +874,9 @@ func (s *Service) putSite(ctx context.Context, q store.Q, d *Def, ch Change, val
 type KeyValue struct {
 	Key   string
 	Value any
+	// Lower, when set, is the site's rule for the layers below, written with
+	// the value.
+	Lower *Lower
 }
 
 // Changed is a site value ForceSite changed: what it was and what it is.
@@ -876,8 +894,9 @@ type Changed struct {
 // and their locks are held. It answers the values that changed.
 func (s *Service) ForceSite(ctx context.Context, by string, vals []KeyValue) ([]Changed, error) {
 	type item struct {
-		d   *Def
-		val any
+		d     *Def
+		val   any
+		lower *Lower
 	}
 	items := make([]item, 0, len(vals))
 	var locks []*sync.Mutex
@@ -897,7 +916,7 @@ func (s *Service) ForceSite(ctx context.Context, by string, vals []KeyValue) ([]
 				return nil, err
 			}
 		}
-		items = append(items, item{d, val})
+		items = append(items, item{d, val, kv.Lower})
 		if b.Lock != nil && !slices.Contains(locks, b.Lock) {
 			locks = append(locks, b.Lock)
 		}
@@ -914,7 +933,7 @@ func (s *Service) ForceSite(ctx context.Context, by string, vals []KeyValue) ([]
 	err := s.write(ctx, func(q store.Q) error {
 		changed = changed[:0]
 		for _, it := range items {
-			before, err := s.putSite(ctx, q, it.d, Change{HasValue: true, Value: it.val, By: by}, it.val, nil, true)
+			before, err := s.putSite(ctx, q, it.d, Change{HasValue: true, Value: it.val, By: by, HasLower: it.lower != nil, Lower: it.lower}, it.val, it.lower, true)
 			if err != nil {
 				return err
 			}

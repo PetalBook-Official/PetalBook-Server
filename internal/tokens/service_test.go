@@ -405,7 +405,7 @@ func TestOnlyFailedTokensCount(t *testing.T) {
 	})
 }
 
-// Machine access is two settings, features.tokens and features.mcp: switched off
+// Machine access is two settings, tokens.access and ai.access: switched off
 // for everyone by the site's, for one tenant by a rule for it, and only that
 // tenant's people are refused.
 func TestSwitchedOff(t *testing.T) {
@@ -416,22 +416,22 @@ func TestSwitchedOff(t *testing.T) {
 		if on, err := f.svc.TokensOn(ctx, ""); err != nil || !on {
 			t.Fatalf("on by default: %v %v", on, err)
 		}
-		off := settings.Change{HasValue: true, Value: false}
-		if _, err := set.SetSite(ctx, settings.FeatureTokens, off); err != nil {
+		off := settings.Change{HasValue: true, Value: settings.MachineOff}
+		if _, err := set.SetSite(ctx, settings.TokensAccess, off); err != nil {
 			t.Fatal(err)
 		}
 		if got := code(f.auth(secret)); got != "feature_off" {
 			t.Fatal(got)
 		}
 		// Nothing was deleted; on again, it works.
-		if _, err := set.SetSite(ctx, settings.FeatureTokens, settings.Change{HasValue: true, Value: true}); err != nil {
+		if _, err := set.SetSite(ctx, settings.TokensAccess, settings.Change{HasValue: true, Value: "write"}); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.auth(secret); err != nil {
 			t.Fatal(err)
 		}
 		// MCP alone is the other switch.
-		if _, err := set.SetSite(ctx, settings.FeatureMCP, off); err != nil {
+		if _, err := set.SetSite(ctx, settings.AIAccess, off); err != nil {
 			t.Fatal(err)
 		}
 		if tok, _ := f.svc.TokensOn(ctx, ""); !tok {
@@ -455,8 +455,8 @@ func TestSwitchedOffForOneTenant(t *testing.T) {
 		_, b := f.create("B", "read", 90, "S1")
 		set := settings.Of(f.st)
 		set.SetClock(f.clk.Now)
-		rule := settings.Change{Site: true, HasSiteRule: true, SiteRule: &settings.Rule{Value: false, Lower: &settings.Lower{Mode: settings.Lock}}}
-		if err := set.SetTenant(ctx, other, settings.FeatureTokens, rule); err != nil {
+		rule := settings.Change{Site: true, HasSiteRule: true, SiteRule: &settings.Rule{Value: "off", Lower: &settings.Lower{Mode: settings.Lock}}}
+		if err := set.SetTenant(ctx, other, settings.TokensAccess, rule); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.auth(a); err != nil {
@@ -469,7 +469,7 @@ func TestSwitchedOffForOneTenant(t *testing.T) {
 		if on, _ := f.svc.MCPOn(ctx, other); !on {
 			t.Fatal("MCP went off with tokens")
 		}
-		if err := set.SetTenant(ctx, other, settings.FeatureTokens, settings.Change{Site: true, HasSiteRule: true}); err != nil {
+		if err := set.SetTenant(ctx, other, settings.TokensAccess, settings.Change{Site: true, HasSiteRule: true}); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.auth(b); err != nil {

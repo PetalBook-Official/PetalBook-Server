@@ -32,7 +32,7 @@ func TestProfilesNameRegistryKeysAndCNClosesEveryOutwardOne(t *testing.T) {
 		}
 	}
 	for _, d := range s.Defs() {
-		if d.Outward && in[d.Key] != false {
+		if d.Outward && in[d.Key] != false && in[d.Key] != settings.MachineOff {
 			t.Errorf("%s lets content leave the organisation and cn does not switch it off", d.Key)
 		}
 	}
@@ -51,15 +51,15 @@ func TestProfileSeedsAnEmptyDatabaseOnceAndOnlyOnce(t *testing.T) {
 			t.Fatal(seeded, err)
 		}
 		m, _, _ := s.Site(ctx)
-		if m[settings.FeatureMCP].Value != false || m[settings.FeatureTokens].Value != false {
-			t.Fatalf("not seeded: %v %v", m[settings.FeatureMCP].Value, m[settings.FeatureTokens].Value)
+		if m[settings.AIAccess].Value != settings.MachineOff || m[settings.TokensAccess].Value != settings.MachineOff {
+			t.Fatalf("not seeded: %v %v", m[settings.AIAccess].Value, m[settings.TokensAccess].Value)
 		}
 		rows, err := store.ListLayered(ctx, st.Q(), store.LayeredSite, "")
 		if err != nil || len(rows) == 0 {
 			t.Fatal(len(rows), err)
 		}
 		for _, r := range rows {
-			if r.SetBy != "profile:cn" || r.Lower != "" {
+			if r.SetBy != "profile:cn" || r.Lower != `{"mode":"allow"}` {
 				t.Errorf("%s: set_by %q lower %q", r.Key, r.SetBy, r.Lower)
 			}
 		}
@@ -74,7 +74,7 @@ func TestProfileSeedsAnEmptyDatabaseOnceAndOnlyOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		// An administrator can change a seeded value: it is a default, not a lock.
-		if _, err := s.SetSite(ctx, settings.FeatureMCP, settings.Change{HasValue: true, Value: true}); err != nil {
+		if _, err := s.SetSite(ctx, settings.AIAccess, settings.Change{HasValue: true, Value: settings.MachineWrite}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -90,7 +90,7 @@ func TestProfileIsRefusedOnADatabaseThatHasBeenUsed(t *testing.T) {
 		if seeded, err := s.SeedProfile(ctx, settings.ProfileCN); err == nil || seeded || !strings.Contains(err.Error(), "default") {
 			t.Fatal(seeded, err)
 		}
-		if m, _, _ := s.Site(ctx); m[settings.FeatureMCP].Value != true {
+		if m, _, _ := s.Site(ctx); m[settings.AIAccess].Value != settings.MachineWrite {
 			t.Fatal("a refused profile changed a value")
 		}
 		if seeded, err := s.SeedProfile(ctx, settings.ProfileDefault); err != nil || seeded {

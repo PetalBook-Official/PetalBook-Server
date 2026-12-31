@@ -15,8 +15,8 @@ import (
 )
 
 // Every route says which feature it belongs to, or that it belongs to none, so
-// a new route cannot forget to choose; a feature it names is a boolean setting
-// that is a feature; a public route belongs to none (nobody is known to ask
+// a new route cannot forget to choose; a feature it names is a setting
+// that is a feature (ai.access and tokens.access are two); a public route belongs to none (nobody is known to ask
 // which tenant's feature); and what a feature gates is checked once, in handle.
 func TestEveryRouteDeclaresItsFeatureOrIsAlwaysOn(t *testing.T) {
 	t.Parallel()
@@ -34,7 +34,7 @@ func TestEveryRouteDeclaresItsFeatureOrIsAlwaysOn(t *testing.T) {
 		case r.Feature != "" && r.AlwaysOn:
 			t.Errorf("%s is both in a feature and always on", name)
 		case r.Feature != "" && !isFeature[r.Feature]:
-			t.Errorf("%s names %s, which is not a feature (a boolean setting named features.*)", name, r.Feature)
+			t.Errorf("%s names %s, which is not a feature (a setting IsFeature names)", name, r.Feature)
 		case r.Feature != "" && r.Public:
 			t.Errorf("%s is public and names a feature: no tenant is known to check it for", name)
 		case r.AlsoFeature != "" && (!isFeature[r.AlsoFeature] || r.AlsoFeature == r.Feature):

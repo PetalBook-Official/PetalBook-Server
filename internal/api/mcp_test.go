@@ -622,13 +622,13 @@ func TestMCPServedUnlessOffAndLockedEverywhere(t *testing.T) {
 			}
 		}
 		served("on")
-		admin.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": false, "lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
+		admin.do("PUT", "/api/admin/settings/ai.access", map[string]any{"value": "off", "lower": map[string]any{"mode": "allow"}}).want(t, 200, "")
 		served("off, allowed")
-		admin.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": false, "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
+		admin.do("PUT", "/api/admin/settings/ai.access", map[string]any{"value": "off", "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
 		anon.do("GET", "/mcp", nil).want(t, 404, "not_found")
 		anon.do("POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`).want(t, 404, "not_found")
 		anon.do("GET", disco, nil).want(t, 404, "not_found")
-		admin.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": true, "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
+		admin.do("PUT", "/api/admin/settings/ai.access", map[string]any{"value": "write", "lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
 		served("on, locked")
 	})
 }
@@ -649,7 +649,7 @@ func newMCPOrg(t *testing.T, a *acc, root *client, slug string) mcpOrg {
 	return o
 }
 
-// With the site's features.mcp off and restricted to off, /mcp and the authorization server are there while a rule
+// With the site's ai.access off and restricted to off, /mcp and the authorization server are there while a rule
 // (the site's for one organisation, or a plan's) turns MCP on for some organisation: the organisation's grants work,
 // the others' are refused with feature_off. With no such rule left they are not there (404), also when another
 // process removed it, once the settings' revision is looked at.
@@ -684,17 +684,17 @@ func TestMCPServedWhileARuleTurnsItOnForAnOrganisation(t *testing.T) {
 					}
 					gc.tool("spaces_list", nil).http(t, 404, "not_found")
 				}
-				root.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"value": false, "lower": map[string]any{"mode": "restrict", "options": []any{false}}}).want(t, 200, "")
+				root.do("PUT", "/api/admin/settings/ai.access", map[string]any{"value": "off", "lower": map[string]any{"mode": "restrict", "options": []any{"off"}}}).want(t, 200, "")
 				gone("off everywhere")
 
-				ruleOn := map[string]any{"value": true, "lower": map[string]any{"mode": "lock"}}
-				rulePath := "/api/admin/tenants/" + b.id + "/settings/features.mcp"
+				ruleOn := map[string]any{"value": "write", "lower": map[string]any{"mode": "lock"}}
+				rulePath := "/api/admin/tenants/" + b.id + "/settings/ai.access"
 				switch via {
 				case "site rule":
 					root.do("PUT", rulePath, map[string]any{"siteRule": ruleOn}).want(t, 200, "")
 				case "plan":
 					root.do("POST", "/api/admin/plans", map[string]any{"slug": "mcp", "name": "MCP"}).want(t, 201, "")
-					root.do("PATCH", "/api/admin/plans/mcp", map[string]any{"rules": map[string]any{"features.mcp": ruleOn}}).want(t, 200, "")
+					root.do("PATCH", "/api/admin/plans/mcp", map[string]any{"rules": map[string]any{"ai.access": ruleOn}}).want(t, 200, "")
 					gone("a plan nobody has")
 					root.do("PUT", "/api/admin/tenants/"+b.id+"/plan", map[string]any{"plan": "mcp"}).want(t, 200, "")
 				}
@@ -725,11 +725,11 @@ func TestMCPServedWhileARuleTurnsItOnForAnOrganisation(t *testing.T) {
 				other := settings.New(a.st)
 				switch via {
 				case "site rule":
-					if err := other.SetTenant(context.Background(), b.id, settings.FeatureMCP, settings.Change{Site: true, HasSiteRule: true, By: "cli"}); err != nil {
+					if err := other.SetTenant(context.Background(), b.id, settings.AIAccess, settings.Change{Site: true, HasSiteRule: true, By: "cli"}); err != nil {
 						t.Fatal(err)
 					}
 				case "plan":
-					if err := other.SetPlanRules(context.Background(), mustPlanID(t, a, "mcp"), "cli", map[string]*settings.Rule{settings.FeatureMCP: nil}); err != nil {
+					if err := other.SetPlanRules(context.Background(), mustPlanID(t, a, "mcp"), "cli", map[string]*settings.Rule{settings.AIAccess: nil}); err != nil {
 						t.Fatal(err)
 					}
 				}

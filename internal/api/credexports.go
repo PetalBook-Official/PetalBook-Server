@@ -60,6 +60,15 @@ func (s *server) askAgainAfterBody(c *call, rt route) bool {
 		s.fail(c.w, err)
 		return false
 	}
+	// So is what the settings leave of it.
+	if err := s.judgeGrant(r.Context(), c.p, false); err != nil {
+		s.fail(c.w, err)
+		return false
+	}
+	if !c.p.Grant.Write {
+		writeError(c.w, http.StatusForbidden, "token_scope", "This token is read only.")
+		return false
+	}
 	// A route that names no space in its address asks the grant in its handler.
 	if c.sp != nil && !c.p.Grant.Names(c.sp.Info.ID) {
 		writeError(c.w, http.StatusForbidden, "token_scope", "This token does not name this space.")

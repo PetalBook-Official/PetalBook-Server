@@ -286,9 +286,10 @@ func (d *Def) Has(l Layer) bool { return slices.Contains(d.Layers, l) }
 // IsFeature reports whether the setting is a feature: a whole thing a tenant may
 // or may not have, a boolean named features.* (and mail.ownSender and
 // accounts.multipleEmails). A route that belongs to one is refused while it is
-// off (the route table's access.on).
+// off (the route table's access.on). ai.access and tokens.access are two too,
+// on while they are not "off" (see IsOn).
 func (d *Def) IsFeature() bool {
-	return d.Kind == Bool && (strings.HasPrefix(d.Key, "features.") || d.Key == MailOwnSender || d.Key == AccountsMultipleEmails)
+	return d.isAccess() || d.Kind == Bool && (strings.HasPrefix(d.Key, "features.") || d.Key == MailOwnSender || d.Key == AccountsMultipleEmails)
 }
 
 // PerTenant reports whether the setting can differ between tenants: it has a
@@ -299,6 +300,10 @@ func (d *Def) PerTenant() bool { return d.Has(Tenant) || d.ForTenant }
 type Error struct {
 	Code string
 	Msg  string
+	// Entry is the entry of a list that was refused.
+	Entry string
+	// Current is the document as it is, when a write was made from another.
+	Current any
 }
 
 func (e *Error) Error() string { return e.Msg }

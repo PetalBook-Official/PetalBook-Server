@@ -1310,8 +1310,13 @@ CREATE TABLE oauth_grants (
   refresh_hash TEXT COLLATE "C" NOT NULL,
   -- refresh_gen counts the refreshes: the live token is of this generation, and
   -- a token of an earlier one (its generation is signed) is a replaced token.
-  refresh_gen  BIGINT NOT NULL DEFAULT 0
+  refresh_gen  BIGINT NOT NULL DEFAULT 0,
+  -- app is which app the grant is of, as worked out when it was approved: a
+  -- host, or @local for one that runs on its person's own device; '' when that
+  -- is not known. ai.apps is judged by it.
+  app          TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
+CREATE INDEX oauth_grants_app ON oauth_grants(app, id);
 CREATE INDEX oauth_grants_user ON oauth_grants(user_id, created);
 CREATE INDEX oauth_grants_created ON oauth_grants(created, id);
 CREATE INDEX oauth_grants_client ON oauth_grants(client_id);

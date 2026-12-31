@@ -190,7 +190,7 @@ func (s *Service) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	use.gid = gid
 	s.mu.Unlock()
-	g := store.OAuthGrant{ID: gid, UserID: c.userID, TenantID: tenant, Proof: c.proof, ClientID: c.client.ID, ClientName: c.client.Name, Access: c.access, Resource: c.resource,
+	g := store.OAuthGrant{ID: gid, UserID: c.userID, TenantID: tenant, Proof: c.proof, ClientID: c.client.ID, ClientName: c.client.Name, Access: c.access, Resource: c.resource, App: AppOf(c.client.ID, c.redirectURI),
 		Created: now, LastUsed: now, RefreshHash: hashToken(sec)}
 	for _, id := range c.spaces {
 		g.Spaces = append(g.Spaces, store.TokenSpace{ID: id})
@@ -328,6 +328,14 @@ func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	case now.Sub(g.LastUsed) > IdleExpiry:
 		end("idle")
+		return
+	}
+	// A grant older than ai.maxDays is not refreshed; it is kept, and works again when the setting allows it.
+	if outlived, err := s.cfg.Machine.GrantOutlived(ctx, g.TenantID, g.Created); err != nil {
+		s.fail(w, "reading ai.maxDays", err)
+		return
+	} else if outlived {
+		oauthError(w, http.StatusBadRequest, "invalid_grant", "the authorization is too old; authorize again")
 		return
 	}
 	usable, err := s.ownerUsable(ctx, g.UserID, g.TenantID)

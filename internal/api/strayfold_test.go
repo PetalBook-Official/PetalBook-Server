@@ -64,7 +64,7 @@ func TestTenancyIsASettingAndTheCountIsOnTheTenantList(t *testing.T) {
 	})
 }
 
-// features.tokens is the tenant's: a rule for one tenant refuses its tokens
+// tokens.access is the tenant's: a rule for one tenant refuses its tokens
 // and the others' still work.
 func TestTokensOffForOneTenantRefuseThereOnly(t *testing.T) {
 	t.Parallel()
@@ -74,16 +74,16 @@ func TestTokensOffForOneTenantRefuseThereOnly(t *testing.T) {
 		_, secB := mkToken(t, f.admB, "read", nil, f.spaceB)
 		a.bearer(secA, "").do("GET", spacePath(f.spaceA)+"/tree", nil).want(t, 200, "")
 		a.bearer(secB, "").do("GET", spacePath(f.spaceB)+"/tree", nil).want(t, 200, "")
-		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/features.tokens",
-			map[string]any{"siteRule": map[string]any{"value": false, "lower": map[string]any{"mode": "lock"}}}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/tokens.access",
+			map[string]any{"siteRule": map[string]any{"value": "off", "lower": map[string]any{"mode": "lock"}}}).want(t, 200, "")
 		a.bearer(secB, "").do("GET", spacePath(f.spaceB)+"/tree", nil).want(t, 403, "feature_off")
 		a.bearer(secA, "").do("GET", spacePath(f.spaceA)+"/tree", nil).want(t, 200, "")
 		// Its administrators cannot turn it back on: the site's lock is over theirs.
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/features.tokens", map[string]any{"value": true}).want(t, 409, "setting_locked")
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/tokens.access", map[string]any{"value": "write"}).want(t, 409, "setting_locked")
 		// A tenant may switch its own off, the site's default being on.
-		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/features.tokens", map[string]any{"siteRule": nil}).want(t, 200, "")
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/tokens.access", map[string]any{"siteRule": nil}).want(t, 200, "")
 		a.bearer(secB, "").do("GET", spacePath(f.spaceB)+"/tree", nil).want(t, 200, "")
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/features.tokens", map[string]any{"value": false}).want(t, 200, "")
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/tokens.access", map[string]any{"value": "off"}).want(t, 200, "")
 		a.bearer(secB, "").do("GET", spacePath(f.spaceB)+"/tree", nil).want(t, 403, "feature_off")
 	})
 }

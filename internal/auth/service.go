@@ -397,7 +397,14 @@ type Grant struct {
 	// Proof is how the session that made the credential had proved itself to
 	// Tenant (see store.APIToken.Proof): what GrantGate judges at a request.
 	Proof store.Proof
-	set   map[string]struct{}
+	// App and Made are of an authorization of an AI app and of an API token:
+	// which app it is ("" for a token and an app that is not known), and when it
+	// was approved or made. The settings judge both at each request.
+	App  string
+	Made time.Time
+	set  map[string]struct{}
+	// reads are the named spaces the grant only reads in, though it writes in others.
+	reads map[string]struct{}
 	// Platform is the platform of an app (GrantApp), and all says that the grant names
 	// every space its person reaches. floor is that of the app's access token.
 	Platform string
@@ -453,6 +460,52 @@ func (g *Grant) Without(ids []string) *Grant {
 	}
 	out.Spaces = slices.DeleteFunc(slices.Clone(g.Spaces), func(id string) bool { _, ok := out.set[id]; return !ok })
 	return &out
+}
+
+// Of sets which app a grant just made is, and when it was approved or made
+// (before it is shared), and returns it.
+func (g *Grant) Of(app string, made time.Time) *Grant {
+	g.App, g.Made = app, made
+	return g
+}
+
+// ReadOnly is the grant without write. The grant itself is shared and is not
+// changed.
+func (g *Grant) ReadOnly() *Grant {
+	if !g.Write {
+		return g
+	}
+	out := *g
+	out.Write = false
+	return &out
+}
+
+// ReadIn is the grant only reading in ids besides. The grant itself is shared
+// and is not changed.
+func (g *Grant) ReadIn(ids []string) *Grant {
+	out := *g
+	out.reads = maps.Clone(g.reads)
+	if out.reads == nil {
+		out.reads = map[string]struct{}{}
+	}
+	for _, id := range ids {
+		out.reads[id] = struct{}{}
+	}
+	return &out
+}
+
+// WritesIn reports whether the grant writes in a space it names.
+func (g *Grant) WritesIn(spaceID string) bool {
+	_, read := g.reads[spaceID]
+	return g.Write && !read
+}
+
+// PermsIn is the most the grant gives in a space it names.
+func (g *Grant) PermsIn(spaceID string) perm.Set {
+	if g.WritesIn(spaceID) {
+		return perm.Of(perm.Read, perm.Write)
+	}
+	return perm.Of(perm.Read)
 }
 
 // Access is "read" or "write".

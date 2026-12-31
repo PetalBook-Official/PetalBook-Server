@@ -13,6 +13,7 @@ const (
 	LayeredSite   = "site"
 	LayeredTenant = "tenant"
 	LayeredPlan   = "plan"
+	LayeredSpace  = "space" // layer_id is the space's
 )
 
 // The sources of a rule: a site administrator's, the billing module's, the

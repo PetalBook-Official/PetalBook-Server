@@ -260,10 +260,10 @@ func TestATokenOfATenantWithTokensOffAnswersFeatureOff(t *testing.T) {
 		_, secA := mkToken(t, f.dual, "read", nil, inA)
 		r := f.dual.do("POST", "/api/account/tokens", map[string]any{"name": "b", "access": "read", "spaces": []string{inB}, "tenant": f.tenB}).want(t, 201, "")
 		secB := r.body["secret"].(string)
-		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/features.tokens", map[string]any{"value": false}).want(t, 200, "")
+		f.admB.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/tokens.access", map[string]any{"value": "off"}).want(t, 200, "")
 		// B's token is refused for B's switch; A's is not, and the person's current tenant does not matter.
 		off := a.bearer(secB, "").do("GET", spacePath(inB)+"/tree", nil)
-		if off.code != 403 || off.body["error"] != "feature_off" || off.body["feature"] != "features.tokens" {
+		if off.code != 403 || off.body["error"] != "feature_off" || off.body["feature"] != "tokens.access" {
 			t.Fatalf("%d %s", off.code, off.raw)
 		}
 		a.bearer(secA, "").do("GET", spacePath(inA)+"/tree", nil).want(t, 200, "")
@@ -299,9 +299,9 @@ func TestMCPFollowsTheTenantOfTheToken(t *testing.T) {
 		}
 		cB.tool("folders_list", map[string]any{"space": inB}).refused(t, "not_found")
 		// A tenant with MCP off: its tokens are refused with feature_off.
-		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/features.mcp", map[string]any{"value": false}).want(t, 200, "")
+		f.admA.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/ai.access", map[string]any{"value": "off"}).want(t, 200, "")
 		off := a.bearer(secA, "").tool("spaces_list", nil)
-		if off.r.code != 403 || off.r.body["error"] != "feature_off" || off.r.body["feature"] != "features.mcp" {
+		if off.r.code != 403 || off.r.body["error"] != "feature_off" || off.r.body["feature"] != "ai.access" {
 			t.Fatalf("%d %s", off.r.code, off.r.raw)
 		}
 	})

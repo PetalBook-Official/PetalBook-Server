@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"petalbook.app/core/engine/sentence"
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/settings"
@@ -31,6 +32,13 @@ func (s *server) failSetting(c *call, err error) {
 		status = http.StatusNotFound
 	case settings.CodeConflict, settings.CodeLocked, settings.CodeRestricted, settings.CodeDefaultFollowsSite, "mail_not_configured", "sso_only_with_registration", "needs_tenancy", "needs_mail", "welcome_too_large":
 		status = http.StatusConflict
+	}
+	if se.Entry != "" || se.Current != nil {
+		writeJSON(c.w, status, struct {
+			errorBody
+			Entry string `json:"entry,omitempty"`
+		}{errorBody{Error: se.Code, Message: sentence.End(se.Msg), Current: se.Current}, se.Entry})
+		return
 	}
 	writeError(c.w, status, se.Code, se.Msg)
 }
@@ -146,7 +154,7 @@ func (s *server) readChange(c *call, tenantLayer bool) (settings.Change, string,
 	}
 	var ch settings.Change
 	for k := range req {
-		if k != "value" && k != "lower" && k != "confirm" && k != "notify" && !(tenantLayer && (k == "siteLock" || k == "siteRule")) {
+		if k != "value" && k != "lower" && k != "confirm" && k != "notify" && k != "base" && !(tenantLayer && (k == "siteLock" || k == "siteRule")) {
 			writeError(c.w, http.StatusBadRequest, "invalid", "Unknown field "+k+".")
 			return ch, "", false
 		}
@@ -168,6 +176,18 @@ func (s *server) readChange(c *call, tenantLayer bool) (settings.Change, string,
 		ch.HasValue = true
 		if err := json.Unmarshal(raw, &ch.Value); err != nil {
 			writeError(c.w, http.StatusBadRequest, "invalid", "Value is not JSON.")
+			return ch, "", false
+		}
+	}
+	// base is the document a value of ai.apps was made from.
+	if raw, ok := req["base"]; ok {
+		if c.r.PathValue("key") != settings.AIApps {
+			writeError(c.w, http.StatusBadRequest, "invalid", "Unknown field base.")
+			return ch, "", false
+		}
+		ch.HasBase = true
+		if err := json.Unmarshal(raw, &ch.Base); err != nil {
+			writeError(c.w, http.StatusBadRequest, "invalid", "Base is not JSON.")
 			return ch, "", false
 		}
 	}
@@ -278,10 +298,31 @@ func (s *server) beforeStorageRule(ctx context.Context, tenant, key string, ch s
 	return s.levelMu.Unlock, nil
 }
 
+// appsBase holds a write of ai.apps to say which document it was made from
+// (base), so that one administrator's write does not undo another's unseen. A
+// rule for one tenant is the site's own and has none.
+func appsBase(c *call, key string, ch *settings.Change) bool {
+	if key != settings.AIApps {
+		return true
+	}
+	if ch.HasSiteLock || ch.HasSiteRule && !ch.HasValue {
+		ch.HasBase = false
+		return true
+	}
+	if ch.HasValue && !ch.HasBase {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Send base with the list: the one it was made from.")
+		return false
+	}
+	return true
+}
+
 func (s *server) adminPutSetting(c *call) {
 	key := c.r.PathValue("key")
 	ch, tok, ok := s.readChange(c, false)
 	if !ok {
+		return
+	}
+	if !appsBase(c, key, &ch) {
 		return
 	}
 	ctx := c.r.Context()
@@ -416,6 +457,9 @@ func (s *server) adminPutTenantSetting(c *call) {
 	if !ok {
 		return
 	}
+	if !appsBase(c, key, &ch) {
+		return
+	}
 	ctx := c.r.Context()
 	if r, gone := settings.RemovedKey(key); gone {
 		s.failSetting(c, &settings.Error{Code: settings.CodeInvalid, Msg: key + " no longer exists; use " + r + "."})
@@ -472,7 +516,7 @@ func (s *server) adminPutTenantSetting(c *call) {
 		return
 	}
 	s.termsChanged(c, t.ID, termsVersionOf(before, true), termsVersionOf(after, true))
-	detail := map[string]any{"key": key, "layer": "tenant", "from": before.Tenant, "to": after.Tenant}
+	detail := map[string]any{"key": key, "layer": "tenant", "tenant": t.ID, "from": before.Tenant, "to": after.Tenant}
 	if ch.HasSiteRule {
 		// A rule for the tenant: its source and window.
 		detail["source"] = "manual"
@@ -591,7 +635,7 @@ func (s *server) mySettings(c *call) {
 	features := map[string]bool{}
 	for _, d := range s.settings.Defs() {
 		if d.IsFeature() {
-			on, _ := eff[d.Key].Value.(bool)
+			on := d.IsOn(eff[d.Key].Value)
 			if on && d.Key == settings.AccountsMultipleEmails {
 				var err error
 				if on, err = s.featureOn(ctx, c.tenant(), d.Key); err != nil {

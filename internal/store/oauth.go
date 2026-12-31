@@ -149,6 +149,8 @@ type OAuthGrant struct {
 	RefreshHash string
 	RefreshGen  int64
 	Spaces      []TokenSpace
+	// App is which app the grant is of: a host, "@local", or "" when not known.
+	App string
 }
 
 // OAuthGrantRow is a grant with its owner, as the listings give it.
@@ -164,8 +166,8 @@ func InsertOAuthGrant(ctx context.Context, q Q, g OAuthGrant) error {
 	if g.TenantID == "" {
 		return errors.New("store: a grant is bound to a tenant")
 	}
-	if _, err := q.Exec(ctx, `INSERT INTO oauth_grants(id, user_id, tenant_id, proof_method, proof_provider, proof_at, client_id, client_name, access, resource, created, last_used, refresh_hash, refresh_gen)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.UserID, g.TenantID, g.Proof.Method, g.Proof.ProviderID, g.Proof.At, g.ClientID, g.ClientName, g.Access, g.Resource, ms(g.Created), ms(g.LastUsed), g.RefreshHash, g.RefreshGen); err != nil {
+	if _, err := q.Exec(ctx, `INSERT INTO oauth_grants(id, user_id, tenant_id, proof_method, proof_provider, proof_at, client_id, client_name, access, resource, created, last_used, refresh_hash, refresh_gen, app)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, g.ID, g.UserID, g.TenantID, g.Proof.Method, g.Proof.ProviderID, g.Proof.At, g.ClientID, g.ClientName, g.Access, g.Resource, ms(g.Created), ms(g.LastUsed), g.RefreshHash, g.RefreshGen, g.App); err != nil {
 		return err
 	}
 	for _, s := range g.Spaces {
@@ -179,7 +181,7 @@ func InsertOAuthGrant(ctx context.Context, q Q, g OAuthGrant) error {
 // GetOAuthGrant finds a grant with the ids of its spaces, in one query on the
 // primary key; ErrNotFound when there is none.
 func GetOAuthGrant(ctx context.Context, q Q, id string) (*OAuthGrant, error) {
-	rows, err := q.Query(ctx, `SELECT g.id, g.user_id, g.tenant_id, g.proof_method, g.proof_provider, g.proof_at, g.client_id, g.client_name, g.access, g.resource, g.created, g.last_used, g.refresh_hash, g.refresh_gen, gs.space_id
+	rows, err := q.Query(ctx, `SELECT g.id, g.user_id, g.tenant_id, g.proof_method, g.proof_provider, g.proof_at, g.client_id, g.client_name, g.access, g.resource, g.created, g.last_used, g.refresh_hash, g.refresh_gen, g.app, gs.space_id
 		FROM oauth_grants g LEFT JOIN oauth_grant_spaces gs ON gs.grant_id = g.id WHERE g.id = ?`, id)
 	if err != nil {
 		return nil, err
@@ -190,7 +192,7 @@ func GetOAuthGrant(ctx context.Context, q Q, id string) (*OAuthGrant, error) {
 		var cur OAuthGrant
 		var created, used int64
 		var space sql.NullString
-		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.ClientID, &cur.ClientName, &cur.Access, &cur.Resource, &created, &used, &cur.RefreshHash, &cur.RefreshGen, &space); err != nil {
+		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.ClientID, &cur.ClientName, &cur.Access, &cur.Resource, &created, &used, &cur.RefreshHash, &cur.RefreshGen, &cur.App, &space); err != nil {
 			return nil, err
 		}
 		if g == nil {
@@ -239,7 +241,7 @@ func ListOAuthGrants(ctx context.Context, q Q, sc Scope, f GrantFilter) ([]OAuth
 		where = append(where, "(created < ? OR (created = ? AND id < ?))")
 		args = append(args, ms(f.AfterCreated), ms(f.AfterCreated), f.AfterID)
 	}
-	inner := `SELECT id, user_id, tenant_id, proof_method, proof_provider, proof_at, client_id, client_name, access, created, last_used FROM oauth_grants`
+	inner := `SELECT id, user_id, tenant_id, proof_method, proof_provider, proof_at, client_id, client_name, access, created, last_used, app FROM oauth_grants`
 	if len(where) > 0 {
 		inner += ` WHERE ` + strings.Join(where, " AND ")
 	}
@@ -248,7 +250,7 @@ func ListOAuthGrants(ctx context.Context, q Q, sc Scope, f GrantFilter) ([]OAuth
 		limit = 50
 	}
 	inner += ` ORDER BY created DESC, id DESC LIMIT ` + strconv.Itoa(limit)
-	rows, err := q.Query(ctx, `SELECT g.id, g.user_id, g.tenant_id, g.proof_method, g.proof_provider, g.proof_at, u.username, u.name, g.client_id, g.client_name, g.access, g.created, g.last_used,
+	rows, err := q.Query(ctx, `SELECT g.id, g.user_id, g.tenant_id, g.proof_method, g.proof_provider, g.proof_at, u.username, u.name, g.client_id, g.client_name, g.access, g.created, g.last_used, g.app,
 		gs.space_id, CASE WHEN m.user_id IS NULL THEN '' ELSE COALESCE(sp.name, '') END
 		FROM (`+inner+`) g JOIN users u ON u.id = g.user_id
 		LEFT JOIN oauth_grant_spaces gs ON gs.grant_id = g.id
@@ -264,7 +266,7 @@ func ListOAuthGrants(ctx context.Context, q Q, sc Scope, f GrantFilter) ([]OAuth
 		var cur OAuthGrantRow
 		var created, used int64
 		var space, spaceName sql.NullString
-		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.Username, &cur.OwnerName, &cur.ClientID, &cur.ClientName, &cur.Access, &created, &used, &space, &spaceName); err != nil {
+		if err := rows.Scan(&cur.ID, &cur.UserID, &cur.TenantID, &cur.Proof.Method, &cur.Proof.ProviderID, &cur.Proof.At, &cur.Username, &cur.OwnerName, &cur.ClientID, &cur.ClientName, &cur.Access, &created, &used, &cur.App, &space, &spaceName); err != nil {
 			return nil, err
 		}
 		if n := len(out); n == 0 || out[n-1].ID != cur.ID {

@@ -77,14 +77,14 @@ func TestTenantSettingsHonourTheSitesLocksAndRestrictions(t *testing.T) {
 			s["tenant"].(map[string]any)["value"] != nil || s["tenant"].(map[string]any)["inEffect"] != true {
 			t.Fatal(s)
 		}
-		if len(r.body["settings"].([]any)) != 104 {
+		if len(r.body["settings"].([]any)) != 107 {
 			t.Fatalf("every setting that has a tenant layer, and the six the site may force for one tenant: %s", r.raw)
 		}
 		f.admB.do("GET", "/api/admin/tenants/"+store.DefaultTenantID+"/settings", nil).want(t, 404, "not_found")
 		// Locked: refused for the tenant's administrator and for the site's.
-		f.root.do("PUT", "/api/admin/settings/features.mcp", map[string]any{"lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
-		f.admB.do("PUT", path("features.mcp"), map[string]any{"value": false}).want(t, 409, "setting_locked")
-		f.root.do("PUT", path("features.mcp"), map[string]any{"value": false}).want(t, 409, "setting_locked")
+		f.root.do("PUT", "/api/admin/settings/ai.access", map[string]any{"lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
+		f.admB.do("PUT", path("ai.access"), map[string]any{"value": "off"}).want(t, 409, "setting_locked")
+		f.root.do("PUT", path("ai.access"), map[string]any{"value": "off"}).want(t, 409, "setting_locked")
 		// Restricted: perHour may not go above the site's 50.
 		f.admB.do("PUT", path("registration.perHour"), map[string]any{"value": 80}).want(t, 409, "setting_restricted")
 		r = f.admB.do("PUT", path("registration.perHour"), map[string]any{"value": 30}).want(t, 200, "")

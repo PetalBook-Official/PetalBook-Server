@@ -642,7 +642,7 @@ func TestAccessSwitchesAndTheTokenList(t *testing.T) {
 		admin := a.setup("kazuha", pw)
 		tm := newTeam(t, a)
 		// Both on by default; oauth is only read.
-		if admin.siteValue("features.tokens") != true || admin.siteValue("features.mcp") != true {
+		if admin.siteValue("tokens.access") != "write" || admin.siteValue("ai.access") != "write" {
 			t.Fatal("tokens and mcp are on by default")
 		}
 		if admin.do("GET", "/.well-known/oauth-authorization-server", nil).code == 200 {
@@ -652,8 +652,8 @@ func TestAccessSwitchesAndTheTokenList(t *testing.T) {
 		b := a.bearer(secret, "")
 		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 200, "")
 		// Off: every token says so, nothing is deleted, the app still works.
-		admin.switchFeature("features.tokens", false).want(t, 200, "")
-		if admin.siteValue("features.tokens") != false || admin.siteValue("features.mcp") != true {
+		admin.switchFeature("tokens.access", false).want(t, 200, "")
+		if admin.siteValue("tokens.access") != "off" || admin.siteValue("ai.access") != "write" {
 			t.Fatal("only tokens are off")
 		}
 		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 403, "feature_off")
@@ -663,17 +663,17 @@ func TestAccessSwitchesAndTheTokenList(t *testing.T) {
 		if got := tm.owner.do("GET", "/api/account/tokens", nil).want(t, 200, "").body["tokens"].([]any); len(got) != 1 {
 			t.Fatal(got)
 		}
-		admin.switchFeature("features.tokens", true).want(t, 200, "")
-		admin.switchFeature("features.mcp", false).want(t, 200, "")
+		admin.switchFeature("tokens.access", true).want(t, 200, "")
+		admin.switchFeature("ai.access", false).want(t, 200, "")
 		b.do("GET", spacePath(tm.sid)+"/tree", nil).want(t, 200, "")
-		if admin.siteValue("features.mcp") != false || admin.siteValue("features.tokens") != true {
+		if admin.siteValue("ai.access") != "off" || admin.siteValue("tokens.access") != "write" {
 			t.Fatal("only mcp is off")
 		}
 		// Only administrators.
 		tm.owner.do("GET", "/api/admin/settings", nil).want(t, 403, "forbidden")
-		tm.owner.switchFeature("features.tokens", false).want(t, 403, "forbidden")
+		tm.owner.switchFeature("tokens.access", false).want(t, 403, "forbidden")
 		tm.owner.do("GET", "/api/admin/tokens", nil).want(t, 403, "forbidden")
-		admin.do("PUT", "/api/admin/settings/features.tokens", "{").want(t, 400, "invalid")
+		admin.do("PUT", "/api/admin/settings/tokens.access", "{").want(t, 400, "invalid")
 	})
 }
 

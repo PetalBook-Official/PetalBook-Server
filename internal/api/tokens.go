@@ -17,6 +17,7 @@ import (
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/perm"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tokens"
@@ -143,11 +144,22 @@ func (s *server) failToken(w http.ResponseWriter, e *tokens.Error) {
 		secs := int((e.RetryAfter + time.Second - 1) / time.Second)
 		w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
 	}
+	if e.App != nil {
+		writeJSON(w, e.Status, appErrorBody{tokenErrorBody(e), *e.App})
+		return
+	}
 	writeJSON(w, e.Status, tokenErrorBody(e))
 }
 
 func tokenErrorBody(e *tokens.Error) errorBody {
 	return errorBody{Error: e.Code, Message: sentence.End(e.Msg), Feature: e.Feature, Tenant: e.Tenant, Start: e.Start}
+}
+
+// appErrorBody is the refusal of an app that may not be connected: app is "" for
+// one that is not known and for an API token.
+type appErrorBody struct {
+	errorBody
+	App string `json:"app"`
 }
 
 // visibleSpaces are the spaces the caller sees: their own list, or for a token
@@ -252,7 +264,9 @@ func (s *server) toToken(ctx context.Context, t store.APIToken, now time.Time) t
 	switch {
 	case !t.Revoked.IsZero():
 		state = "revoked"
-	case !t.Expires.IsZero() && !now.Before(t.Expires):
+	}
+	expires := s.tokenEnds(ctx, t)
+	if state == "active" && !expires.IsZero() && !now.Before(expires) {
 		state = "expired"
 	}
 	sp := make([]tokenSpaceResp, len(t.Spaces))
@@ -260,8 +274,23 @@ func (s *server) toToken(ctx context.Context, t store.APIToken, now time.Time) t
 		sp[i] = tokenSpaceResp{x.ID, x.Name}
 	}
 	return tokenResp{ID: t.ID, Name: t.Name, Prefix: t.Prefix, Access: t.Access, Spaces: sp, Tenant: t.TenantID, Created: rfc3339(t.Created),
-		Expires: timeOrNil(t.Expires), LastUsed: timeOrNil(t.LastUsed), Revoked: timeOrNil(t.Revoked), State: state,
+		Expires: timeOrNil(expires), LastUsed: timeOrNil(t.LastUsed), Revoked: timeOrNil(t.Revoked), State: state,
 		NeedsRemake: state == "active" && s.needsRemake(ctx, t.UserID, t.TenantID, t.Proof)}
+}
+
+// tokenEnds is the day a token stops counting now: its own, or sooner when
+// tokens.maxDays says so; zero for never.
+func (s *server) tokenEnds(ctx context.Context, t store.APIToken) time.Time {
+	ends := t.Expires
+	if s.settings == nil {
+		return ends
+	}
+	if n, err := s.settings.MaxDays(ctx, t.TenantID, settings.TokensMaxDays); err == nil && n > 0 {
+		if m := t.Created.AddDate(0, 0, int(n)); ends.IsZero() || m.Before(ends) {
+			ends = m
+		}
+	}
+	return ends
 }
 
 // gateGrant refuses a token or an OAuth grant that the organisation it is bound to no longer lets act (3.7,
@@ -363,6 +392,35 @@ func (s *server) createToken(c *call) {
 	// own, until its owner leaves or is suspended.
 	if !s.enter(c, tenant) {
 		return
+	}
+	// What tokens may do in that tenant, and how long they last there.
+	most, err := s.settings.Access(c.r.Context(), tenant, settings.TokensAccess)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if req.Access == tokens.Write && most != settings.MachineWrite {
+		writeJSON(c.w, http.StatusBadRequest, struct {
+			errorBody
+			Max string `json:"max"`
+		}{errorBody{Error: "invalid", Message: "API tokens may only read here."}, most})
+		return
+	}
+	maxDays, err := s.settings.MaxDays(c.r.Context(), tenant, settings.TokensMaxDays)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if maxDays > 0 {
+		if req.ExpiresInDays == nil {
+			days = min(days, int(maxDays))
+		} else if days == 0 || days > int(maxDays) {
+			writeJSON(c.w, http.StatusBadRequest, struct {
+				errorBody
+				MaxDays int64 `json:"maxDays"`
+			}{errorBody{Error: "invalid", Message: "A token here lasts at most " + strconv.FormatInt(maxDays, 10) + " days."}, maxDays})
+			return
+		}
 	}
 	// Every space must be one the caller belongs to now, in that tenant.
 	l, err := s.spaces.List(c.r.Context(), c.user().ID)

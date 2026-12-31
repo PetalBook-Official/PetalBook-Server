@@ -32,8 +32,8 @@ func TestServeProfileSeedsOnTheFirstStartOnly(t *testing.T) {
 	}
 	m, _, err := settings.New(st).Site(ctx)
 	st.Close()
-	if err != nil || m[settings.FeatureMCP].Value != false {
-		t.Fatal(err, m[settings.FeatureMCP].Value)
+	if err != nil || m[settings.AIAccess].Value != settings.MachineOff {
+		t.Fatal(err, m[settings.AIAccess].Value)
 	}
 	if !ratelimit.Forgetting() {
 		t.Error("the server keeps the keys of its rate limits")

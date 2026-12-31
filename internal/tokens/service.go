@@ -39,8 +39,11 @@ type Error struct {
 	Code       string
 	Msg        string
 	RetryAfter time.Duration // Status 429 only
-	// Feature is the setting a feature_off refusal is about (features.tokens or features.mcp).
+	// Feature is the setting a feature_off refusal is about (tokens.access or ai.access).
 	Feature string
+	// App is the app an app_not_allowed refusal is about: "" for one that is not
+	// known and for an API token, nil for every other refusal.
+	App *string
 	// Tenant and Start say, for a refusal of the organisation's sign-in rule (tenant_sso_required), which
 	// organisation and where its single sign-on starts.
 	Tenant, Start string
@@ -203,12 +206,13 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 		}
 		return nil, no
 	}
-	if on, err := s.TokensOn(ctx, e.tenant); err != nil {
+	g, err := s.Judge(ctx, e.grant, false)
+	if err != nil {
+		var no *Error
+		if errors.As(err, &no) {
+			return nil, e.known(no, store.CopiesKeep) // the token holds again when the setting allows it
+		}
 		return nil, err
-	} else if !on {
-		off := e.known(refuse(http.StatusForbidden, "feature_off", "The API tokens feature is turned off for this organization."), store.CopiesKeep)
-		off.Feature = settings.FeatureTokens
-		return nil, off
 	}
 	s.touch(ctx, e.key, now)
 	if s.st != nil {
@@ -217,7 +221,7 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 		}
 	}
 	// No Access: no route outside spaces takes a token, so none is built.
-	return &auth.Principal{User: *u, Grant: e.grant}, nil
+	return &auth.Principal{User: *u, Grant: g}, nil
 }
 
 // remembers says whether the token of a hash is in memory, also one that is due to be read again.
@@ -282,7 +286,7 @@ func (s *Service) lookup(ctx context.Context, key [32]byte, now time.Time) (*ent
 	for i, sp := range row.Spaces {
 		ids[i] = sp.ID
 	}
-	e := &entry{key: key, id: row.ID, userID: row.UserID, tenant: row.TenantID, grant: auth.NewGrant("token", row.ID, row.Name, row.Access == Write, ids).BoundTo(row.TenantID).Proved(row.Proof),
+	e := &entry{key: key, id: row.ID, userID: row.UserID, tenant: row.TenantID, grant: auth.NewGrant("token", row.ID, row.Name, row.Access == Write, ids).BoundTo(row.TenantID).Proved(row.Proof).Of("", row.Created),
 		expires: row.Expires, revoked: !row.Revoked.IsZero(), reason: row.EndReason, copies: row.EndCopies, loaded: now, persisted: row.LastUsed}
 	s.mu.Lock()
 	if s.gen == gen { // nothing was revoked while we read
@@ -488,22 +492,22 @@ func (s *Service) Run(ctx context.Context) {
 
 // --- what an administrator switched on --------------------------------------
 
-// TokensOn says whether people of a tenant may use API tokens: the setting
-// features.tokens in effect for the tenant ("Machine access" in docs/api.md).
-// It is one read of the settings' cache, so a request costs no query. Tenant ""
-// is the site's own value.
+// TokensOn says whether people of a tenant may use API tokens at all:
+// tokens.access in effect for the tenant is not "off". It is one read of the
+// settings' cache, so a request costs no query. Tenant "" is the site's own
+// value.
 func (s *Service) TokensOn(ctx context.Context, tenant string) (bool, error) {
-	return s.featureOn(ctx, tenant, settings.FeatureTokens)
+	return s.featureOn(ctx, tenant, settings.TokensAccess)
 }
 
 // MCPOn says whether MCP, and with it the authorization server, is on for a
-// tenant (features.mcp).
+// tenant: ai.access is not "off".
 func (s *Service) MCPOn(ctx context.Context, tenant string) (bool, error) {
-	return s.featureOn(ctx, tenant, settings.FeatureMCP)
+	return s.featureOn(ctx, tenant, settings.AIAccess)
 }
 
-// MCPAnywhere says whether MCP can be on for anybody: the site's features.mcp
-// is on; or off without being forced, so that a tenant may switch it on for
+// MCPAnywhere says whether MCP can be on for anybody: the site's ai.access is
+// not off; or off without being forced, so that a tenant may switch it on for
 // itself; or a rule for some tenant (the site's, billing's, its plan's) turns
 // it on or lets the tenant do so (settings.MayBeOn). While it is false the
 // authorization server and /mcp are not there at all. Warm, it is one read of
@@ -512,19 +516,18 @@ func (s *Service) MCPAnywhere(ctx context.Context) (bool, error) {
 	if s.set == nil {
 		return true, nil
 	}
-	return s.set.MayBeOn(ctx, settings.FeatureMCP)
+	return s.set.MayBeOn(ctx, settings.AIAccess)
 }
 
 func (s *Service) featureOn(ctx context.Context, tenant, key string) (bool, error) {
 	if s.set == nil {
 		return true, nil
 	}
-	e, err := s.set.Get(ctx, tenant, key)
+	v, err := s.set.Access(ctx, tenant, key)
 	if err != nil {
 		return false, err
 	}
-	on, _ := e.Value.(bool)
-	return on, nil
+	return v != settings.MachineOff, nil
 }
 
 // Ended tells this process that tokens were revoked in the database by a
