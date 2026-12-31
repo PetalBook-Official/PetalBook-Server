@@ -235,7 +235,7 @@ func TestSaveLeavesTheCallersDraftUnlessItSaysTheSame(t *testing.T) {
 	})
 }
 
-func TestDeletingAPageDeletesItsDrafts(t *testing.T) {
+func TestDeletingAPageDeletesOnesOwnDraftOfIt(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		c := a.setup("kazuha", pw)
@@ -251,9 +251,9 @@ func TestDeletingAPageDeletesItsDrafts(t *testing.T) {
 		}
 		c.do("DELETE", url, nil).want(t, 204, "")
 		var n int
-		a.st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM drafts`).Scan(&n)
-		if n != 0 {
-			t.Fatalf("%d drafts left for a deleted page", n)
+		var left string
+		if err := a.st.Q().QueryRow(ctx, `SELECT COUNT(*), MAX(user_id) FROM drafts`).Scan(&n, &left); err != nil || n != 1 || left != mustUserID(t, a, "tang") {
+			t.Fatalf("%d drafts left for a deleted page, of %s: %v", n, left, err)
 		}
 	})
 }

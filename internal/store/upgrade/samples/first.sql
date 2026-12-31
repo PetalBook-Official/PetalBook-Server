@@ -178,14 +178,16 @@ CREATE TABLE spaces (
   storage_target TEXT COLLATE "C" NOT NULL DEFAULT '',
   icon           TEXT COLLATE "C" NOT NULL DEFAULT '',
   icon_small     TEXT COLLATE "C" NOT NULL DEFAULT '',
-  org_role       TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (org_role IN ('', 'viewer', 'editor')),
+  open_role      TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_role IN ('', 'viewer', 'editor')),
   attachments      TEXT COLLATE "C" NOT NULL CHECK (attachments IN ('git', 'disk', 'bucket')),
   attachments_used BIGINT NOT NULL DEFAULT 0,
   attachments_job  TEXT COLLATE "C" NOT NULL DEFAULT '',
-  disk_bytes       BIGINT NOT NULL DEFAULT 0
+  disk_bytes       BIGINT NOT NULL DEFAULT 0,
+  open_to          TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_to IN ('', 'organization', 'signedIn')),
+  CHECK ((open_to = '') = (open_role = ''))
 );
 CREATE INDEX spaces_bucket ON spaces(id) WHERE attachments = 'bucket';
-CREATE INDEX spaces_open ON spaces(tenant_id, name_key, id) WHERE org_role <> '';
+CREATE INDEX spaces_open ON spaces(tenant_id, name_key, id) WHERE open_to <> '';
 CREATE INDEX spaces_created_t ON spaces(tenant_id, created, id);
 CREATE INDEX spaces_created ON spaces(created, id);
 CREATE INDEX spaces_name_t ON spaces(tenant_id, name_key, id);
@@ -252,6 +254,7 @@ CREATE TABLE drafts (
   held     BIGINT NOT NULL DEFAULT 0,
   due      BIGINT NOT NULL,
   applying BIGINT NOT NULL DEFAULT 0,
+  shared   BIGINT NOT NULL DEFAULT 0,
   meta     TEXT COLLATE "C" NOT NULL,
   body     TEXT COLLATE "C" NOT NULL,
   PRIMARY KEY (space_id, page_id, user_id)

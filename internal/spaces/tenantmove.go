@@ -414,7 +414,7 @@ func (m *Manager) PlanTenantMove(ctx context.Context, id, to, owner string) (*Te
 	if err != nil {
 		return nil, err
 	}
-	pl := &TenantMovePlan{SpaceID: id, Name: row.Name, From: row.TenantID, To: to, Preview: pv, Access: accessOfRole(row.OrgRole)}
+	pl := &TenantMovePlan{SpaceID: id, Name: row.Name, From: row.TenantID, To: to, Preview: pv, Access: accessOf(row.Open)}
 	if err := q.QueryRow(ctx, `SELECT usage_bytes, page_count FROM spaces WHERE id = ?`, id).Scan(&pl.Bytes, &pl.Pages); err != nil {
 		return nil, err
 	}

@@ -85,9 +85,15 @@ func (e *RequiredError) Error() string { return e.Msg }
 
 // SpaceFullError is the refusal of an upload or import over the limit on
 // local spaces (507 space_full).
-type SpaceFullError struct{ Limit, Size int64 }
+type SpaceFullError struct {
+	Limit, Size int64
+	Quiet       bool // whoever is refused has the space by its link: no number is told
+}
 
 func (e *SpaceFullError) Error() string {
+	if e.Quiet {
+		return "this space has no more room for files"
+	}
 	return fmt.Sprintf("this space would be over the limit of %d bytes the administrator has set for spaces that are not on a remote repository", e.Limit)
 }
 
@@ -685,7 +691,7 @@ func (m *Manager) CheckRoom(ctx context.Context, h *Handle, extra int64) error {
 		return nil
 	}
 	id := h.Info.ID
-	full := func(size int64) error { return &SpaceFullError{Limit: *limit, Size: size} }
+	full := func(size int64) error { return &SpaceFullError{Limit: *limit, Size: size, Quiet: h.Info.LinkOnly} }
 	switch v, size := m.room.try(id, m.opt.Now(), extra, *limit); v {
 	case roomFits:
 		return nil

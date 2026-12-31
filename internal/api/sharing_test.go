@@ -54,8 +54,12 @@ func listLen(t *testing.T, c *client, path, key string) int {
 	return len(l)
 }
 
-// general is a general access as a request gives it: "none", "read" or "edit".
+// general is a general access as a request gives it: "none", "read" or "edit", and
+// "linkRead" or "linkEdit" for who opened the space's link too.
 func general(word string) map[string]any {
+	if a, ok := strings.CutPrefix(word, "link"); ok {
+		return byLinkPair(strings.ToLower(a))
+	}
 	if word == "none" {
 		return map[string]any{"who": "members", "access": ""}
 	}
@@ -63,9 +67,9 @@ func general(word string) map[string]any {
 }
 
 // generalWord is the word of a general access in an answer; anything that is
-// not one of the three pairs comes back as it is.
+// not one of the five pairs comes back as it is.
 func generalWord(v any) string {
-	for _, w := range []string{"none", "read", "edit"} {
+	for _, w := range []string{"none", "read", "edit", "linkRead", "linkEdit"} {
 		if fmt.Sprint(v) == fmt.Sprint(general(w)) {
 			return w
 		}
@@ -96,7 +100,7 @@ func TestSharingASpaceOverTheAPI(t *testing.T) {
 		f := newShareOrg(t, a)
 		f.mate.do("GET", f.path(""), nil).want(t, 404, "not_found")
 		f.mate.do("GET", f.path("/sharing"), nil).want(t, 404, "not_found")
-		if got := sharingWords(f.mem.do("GET", f.path("/sharing"), nil).want(t, 200, "")); got != "none none [none read edit] true false" {
+		if got := sharingWords(f.mem.do("GET", f.path("/sharing"), nil).want(t, 200, "")); got != "none none [none read edit linkRead linkEdit] true false" {
 			t.Fatal(got)
 		}
 		f.mem.do("PUT", f.path("/sharing"), general("all")).want(t, 400, "invalid")
@@ -104,7 +108,7 @@ func TestSharingASpaceOverTheAPI(t *testing.T) {
 		for _, bad := range []map[string]any{{"who": "organization"}, {"who": "members"}, {"who": "members", "access": nil}, {"who": "members", "access": "read"}, {"who": "anyone", "access": "read"}, {"access": "read"}} {
 			f.mem.do("PUT", f.path("/sharing"), bad).want(t, 400, "invalid")
 		}
-		if got := fmt.Sprint(f.mem.do("GET", f.path("/sharing"), nil).want(t, 200, "").body["choices"]); got != "[map[access:[] who:members] map[access:[read edit] who:organization]]" {
+		if got := fmt.Sprint(f.mem.do("GET", f.path("/sharing"), nil).want(t, 200, "").body["choices"]); got != "[map[access:[] who:members] map[access:[read edit] who:organization] map[access:[read edit] who:signedIn]]" {
 			t.Fatal(got)
 		}
 		f.open(t, "read")
@@ -277,7 +281,7 @@ func TestSharingLimitsOverTheAPI(t *testing.T) {
 		}
 		f.tenantSetting(t, "sharing.maxEdit", map[string]any{"value": "members"})
 		sh := f.mem.do("GET", f.path("/sharing"), nil).want(t, 200, "")
-		if got := sharingWords(sh); got != "edit read [none read] true false" {
+		if got := sharingWords(sh); got != "edit read [none read linkRead] true false" {
 			t.Fatal(got)
 		}
 		if r, _ := sh.body["reason"].(map[string]any); r["key"] != "sharing.maxEdit" || r["by"] != "tenant" || r["mode"] != "tighten" {
@@ -323,7 +327,7 @@ func TestAnAdministratorWhoIsNotAMemberOnAnOpenSpace(t *testing.T) {
 		page := f.mem.do("POST", f.path("/pages"), map[string]any{"title": "Notes"}).want(t, 201, "").body["id"].(string)
 		f.adm.do("GET", f.path(""), nil).want(t, 403, "no_permission")
 		f.adm.do("PUT", f.path("/added"), nil).want(t, 403, "no_permission")
-		if got := sharingWords(f.adm.do("GET", f.path("/sharing"), nil).want(t, 200, "")); got != "none none [none read edit] true true" {
+		if got := sharingWords(f.adm.do("GET", f.path("/sharing"), nil).want(t, 200, "")); got != "none none [none read edit linkRead linkEdit] true true" {
 			t.Fatal(got)
 		}
 		f.adm.do("PUT", f.path("/sharing"), general("read")).want(t, 403, "takeover_required")
@@ -553,7 +557,7 @@ func TestASharingChangeIsAuditedWhateverBecomesOfItsAnswer(t *testing.T) {
 	needGit(t)
 	a := newAcc(t, storetest.Open(t, "sqlite"), accOpts{})
 	f := newShareOrg(t, a)
-	a.exec(t, `CREATE TRIGGER gone_once_open AFTER UPDATE OF org_role ON spaces BEGIN DELETE FROM spaces WHERE id = NEW.id; END`)
+	a.exec(t, `CREATE TRIGGER gone_once_open AFTER UPDATE OF open_role ON spaces BEGIN DELETE FROM spaces WHERE id = NEW.id; END`)
 	f.mem.do("PUT", f.path("/sharing"), general("read")).want(t, 404, "not_found")
 	a.auth.FlushAudit(ctxBG)
 	if n := rowCount(t, a, `SELECT COUNT(*) FROM audit_log WHERE kind = 'space_sharing_changed'`); n != 1 {

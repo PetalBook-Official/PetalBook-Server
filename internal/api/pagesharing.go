@@ -150,11 +150,8 @@ func (s *server) pageSharingOf(c *call, id string) (pageSharingResp, error) {
 	if sh.OrgID != "" {
 		out.Organization = &sharingOrgResp{sh.OrgID, sh.OrgName}
 	}
-	if l := sh.Link; l != nil {
-		out.Link = &pageLinkResp{Ends: linkEnds(l.Ends), Opened: sh.Opened}
-		if sh.LinkKey != "" {
-			out.Link.URL = s.scimOrigin(c.r) + "/l/" + l.ID + "#" + sh.LinkKey
-		}
+	if sh.Link != nil {
+		out.Link = s.linkResp(c, *sh.Link, sh.LinkKey, sh.Opened)
 	}
 	if out.Space.Members, err = store.CountSpaceMembers(ctx, s.opt.Store.Q(), in.ID); err != nil {
 		return pageSharingResp{}, err
@@ -165,6 +162,14 @@ func (s *server) pageSharingOf(c *call, id string) (pageSharingResp, error) {
 	}
 	out.Space.General = generalOf(whole.InEffect)
 	return out, nil
+}
+
+func (s *server) linkResp(c *call, l store.ShareLink, key string, opened int) *pageLinkResp {
+	out := &pageLinkResp{Ends: linkEnds(l.Ends), Opened: opened}
+	if key != "" {
+		out.URL = s.scimOrigin(c.r) + "/l/" + l.ID + "#" + key
+	}
+	return out
 }
 
 func linkEnds(ms int64) *string {
@@ -178,6 +183,9 @@ func linkEnds(ms int64) *string {
 // sharedPageID is the {id} of a route about a page's sharing: a page of the last
 // commit, which the index knows also for a space that is not on the server.
 func (s *server) sharedPageID(c *call) (string, bool) {
+	if strings.HasPrefix(c.r.URL.Path, "/api/spaces/"+c.sp.Info.ID+"/sharing/") {
+		return "", true // a route of the whole space's link
+	}
 	id, ok := s.pageID(c)
 	if !ok {
 		return "", false
@@ -190,6 +198,10 @@ func (s *server) sharedPageID(c *call) (string, bool) {
 }
 
 func (s *server) answerPageSharing(c *call, id string) {
+	if id == "" {
+		s.answerSharing(c)
+		return
+	}
 	out, err := s.pageSharingOf(c, id)
 	if err != nil {
 		s.fail(c.w, err)
@@ -395,6 +407,8 @@ func (w *withCurrent) Write(b []byte) (int, error) {
 
 // --- the link --------------------------------------------------------------------
 
+// These routes are of a page and, without {id}, of the whole space: id is "" then.
+
 func viaOf(in spaces.Info) string {
 	if in.ViaAdmin {
 		return viaAdmin
@@ -403,7 +417,10 @@ func viaOf(in spaces.Info) string {
 }
 
 func (s *server) auditPage(c *call, id, kind string, detail map[string]any) {
-	detail["space"], detail["page"], detail["via"] = c.sp.Info.ID, id, viaOf(c.sp.Info)
+	detail["space"], detail["via"] = c.sp.Info.ID, viaOf(c.sp.Info)
+	if id != "" {
+		detail["page"] = id
+	}
 	s.audit(c, auth.AuditEvent{Kind: kind, Actor: c.user().ID, Tenant: c.sp.Info.TenantID, Detail: detail})
 }
 
@@ -431,11 +448,11 @@ func (s *server) auditPageSharing(c *call, id string, ch spaces.PageChanged, sit
 func (s *server) failPageLink(c *call, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		writeError(c.w, http.StatusNotFound, "not_found", "This page has no link.")
+		writeError(c.w, http.StatusNotFound, "not_found", "There is no link.")
 	case errors.Is(err, spaces.ErrTakeover):
 		writeError(c.w, http.StatusForbidden, "takeover_required", "Only a member of the space may do that; an administrator takes the space over first.")
 	case errors.Is(err, spaces.ErrUserNotFound):
-		writeError(c.w, http.StatusNotFound, "user_not_found", "That person did not open this page by its link.")
+		writeError(c.w, http.StatusNotFound, "user_not_found", "That person did not open the link.")
 	default:
 		s.fail(c.w, err)
 	}

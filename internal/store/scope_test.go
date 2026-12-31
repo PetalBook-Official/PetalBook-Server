@@ -27,7 +27,7 @@ var scopeAllowlist = map[string]string{
 	"AddSpaceToList":   "one person's own list, under a lock on their row; the manager has checked that the space is open to them",
 	"ListOpenSpaces":   "the open spaces of every organisation, kept by the manager, which answers each person only for the organisations they stand in",
 	"ListOrgSpaces":    "the open spaces of the one organisation named in its filter, which the caller stands in",
-	"SetSpaceOrgRole":  "a space already opened by the caller, by id",
+	"SetSpaceOpen":     "a space already opened by the caller, by id",
 	"GetPageStanding":  "one page of one space by id; the answer carries the space's tenant, which the manager compares with the person's",
 	"ListOpeners":      "the people who opened one page by its link, for those who manage the page's space, which the caller has opened",
 	"ListPageShares":   "the people one page is shared with by name, for those who manage the page's space, which the caller has opened",
@@ -43,7 +43,7 @@ var scopeAllowlist = map[string]string{
 	"InviteToSpace":    "INSERT ... SELECT joining the space and the person of the personal home",
 	"EmailHolder":      "who holds an invited address, only to notify them after the answer: nobody is told whether there is one",
 	"InviteMailHelps":  "whether the mail of an invitation would help, asked after the answer and after everything was counted: nobody is told",
-	"SpaceOrgRole":     "one space by id; the answer carries its tenant, which the manager compares with the person's",
+	"GetOpenSpace":     "one space by id; the answer carries its tenant, which the manager compares with the person's",
 	// --- reports: the handler's scope is ReportViewer (who handles, and which organisation) ---
 	"AnyPublicSpace": "whether any space of the server is served publicly, for the site's administrators: one row, no content",
 	"ReportPeople":   "the names of the people a report the caller may read already names, by their ids",

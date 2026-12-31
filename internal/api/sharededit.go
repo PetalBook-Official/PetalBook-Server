@@ -75,7 +75,8 @@ type linkLimitError struct{ wait time.Duration }
 
 func (*linkLimitError) Error() string { return "the budget of an editor by a link is used up" }
 
-// spend takes a change (0 or 1) and bytes from all the budgets, or from none.
+// spend takes changes and bytes from all the budgets, or from none. id is "" for
+// who writes in the whole space by its link: the space takes the place of the page.
 func (b *linkBudget) spend(user, spaceID, id string, drafts, changes, size int) error {
 	type cost struct {
 		b   *ratelimit.Bucket
@@ -115,7 +116,7 @@ func (s *server) spendEdit(ctx context.Context, g spaces.PageGrounds, user, spac
 			return err
 		}
 	} else if ro := s.spaces.ReadOnlyOf(spaceID, g.Tenant); ro != nil && changes > 0 {
-		return spaces.ReadOnlyError(ro)
+		return spaces.ReadOnlyErrorTo(ro, !g.Space)
 	}
 	if !g.Budget {
 		return nil
@@ -174,14 +175,16 @@ func (s *server) guardDraft(ctx context.Context, sp *space.Space, d drafts.Apply
 		return err
 	}
 	g, err := s.spaces.PageAccess(ctx, spaces.AsUser(d.UserID), "", d.SpaceID, d.PageID)
-	if errors.Is(err, spaces.ErrNotFound) || err == nil && !g.Edit {
+	if errors.Is(err, spaces.ErrNotFound) || err == nil && !g.Edit && !g.LinkWrite {
 		return spaces.ErrForbidden
 	}
 	if err != nil {
 		return err
 	}
-	if err := checkHeader(sp, g, d.PageID, d.BaseRev, d.Meta); err != nil {
-		return err
+	if !g.LinkWrite {
+		if err := checkHeader(sp, g, d.PageID, d.BaseRev, d.Meta); err != nil {
+			return err
+		}
 	}
 	if g.Outside {
 		// The sweeper judges by the person's own organisation alone.
@@ -193,7 +196,11 @@ func (s *server) guardDraft(ctx context.Context, sp *space.Space, d drafts.Apply
 			return err
 		}
 	}
-	err = s.spendEdit(ctx, g, d.UserID, d.SpaceID, d.PageID, 0, 1, 0, false)
+	if g.LinkWrite {
+		err = s.spendByLink(ctx, d.UserID, d.SpaceID, g.Tenant, 0, 1, 0, false)
+	} else {
+		err = s.spendEdit(ctx, g, d.UserID, d.SpaceID, d.PageID, 0, 1, 0, false)
+	}
 	var lle *linkLimitError
 	var qe *spaces.QuotaError
 	switch {
@@ -562,6 +569,9 @@ func (s *server) putSharedDraft(c *call) {
 }
 
 func (s *server) deleteSharedDraft(c *call) {
+	if s.endKeptDraft(c) {
+		return
+	}
 	e := s.editShared(c)
 	if e == nil {
 		return

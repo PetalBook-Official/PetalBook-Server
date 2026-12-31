@@ -15,6 +15,7 @@ import (
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/perm"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/todos"
 )
@@ -48,9 +49,9 @@ var todoRoutes = []route{
 	{"POST", "/api/todos/email", signedIn.always(), true, false, false, (*server).todosEmail},
 	{"PATCH", "/api/todos/{id}", signedIn.always(), true, false, false, (*server).patchTodo},
 	{"DELETE", "/api/todos/{id}", signedIn.always(), true, false, false, (*server).deleteTodo},
-	{"GET", "/api/spaces/{space}/pages/{id}/todo", inSpaceMembers(perm.Read).always(), true, false, false, (*server).getPageTodo},
-	{"PUT", "/api/spaces/{space}/pages/{id}/todo", inSpaceMembers(perm.Read).always(), true, false, false, (*server).putPageTodo},
-	{"DELETE", "/api/spaces/{space}/pages/{id}/todo", inSpaceMembers(perm.Read).always(), true, false, false, (*server).deletePageTodo},
+	{"GET", "/api/spaces/{space}/pages/{id}/todo", inSpaceMembers(perm.Read).byLink().always(), true, false, false, (*server).getPageTodo},
+	{"PUT", "/api/spaces/{space}/pages/{id}/todo", inSpaceMembers(perm.Read).byLink().always(), true, false, false, (*server).putPageTodo},
+	{"DELETE", "/api/spaces/{space}/pages/{id}/todo", inSpaceMembers(perm.Read).byLink().always(), true, false, false, (*server).deletePageTodo},
 }
 
 const (
@@ -113,20 +114,24 @@ func (s *server) todoViews(c *call, rows []store.Todo) []todoJSON {
 		unknown bool
 	}
 	reached := map[string]reach{}
+	reads := ctx
+	if s.countsLink(c) {
+		reads = spaces.WithLink(ctx)
+	}
 	pages := map[string][]string{}
 	for _, r := range rows {
 		if !r.HasPage() {
 			continue
 		}
 		if _, seen := reached[r.SpaceID]; !seen {
-			in, ok, err := s.spaces.ReadableSpace(ctx, user, r.SpaceID)
+			in, ok, err := s.spaces.ReadableSpace(reads, user, r.SpaceID)
 			re := reach{name: in.Name, tenant: in.TenantID, ok: ok}
 			if err != nil {
 				// Not known: not shown as readable (a row must not tell what the person may not read), and not marked.
 				s.log.Warn("could not read a person's spaces for their to-dos", "error", err)
 				re = reach{unknown: true}
 			}
-			if re.ok && s.closed(c, in.TenantID) {
+			if re.ok && !in.LinkOnly && s.closed(c, in.TenantID) {
 				re.closed = true
 			}
 			reached[r.SpaceID] = re

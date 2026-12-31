@@ -11,6 +11,7 @@ import (
 
 	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
+	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
@@ -204,7 +205,9 @@ func (s *Service) mayRead(ctx context.Context, p *auth.Principal, a *about) (boo
 		if t.SpaceID == "" {
 			return true, nil
 		}
-		return reads(t.SpaceID)
+		// Their own to-do, also in a space they have by its link.
+		_, ok, err := s.cfg.Spaces.ReadableSpace(spaces.WithLink(ctx), user, t.SpaceID)
+		return ok, err
 	case n.Kind == store.NotifyExportReady || n.Kind == store.NotifyExportFailed:
 		if space, _ := payload["space"].(string); space != "" && payload["admin"] != true {
 			return reads(space)
