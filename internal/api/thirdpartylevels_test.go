@@ -99,6 +99,9 @@ func TestWhatStandsAboveAnOrganizationsThirdPartyApps(t *testing.T) {
 		both := list("listed", "good.example", "other.example")
 		f.admA.do("PUT", org, map[string]any{"value": both, "base": mine}).want(t, 200, "")
 		f.admA.do("PUT", org, map[string]any{"value": list("listed", "good.example", "third.example"), "base": both}).want(t, 409, "app_not_allowed")
+		// A list made from one that is no longer there is told that, not that an app it did not add is refused.
+		f.admA.do("PUT", org, map[string]any{"value": list("listed", "other.example"), "base": both}).want(t, 200, "")
+		f.admA.do("PUT", org, map[string]any{"value": list("listed", "good.example"), "base": both}).want(t, 409, "conflict")
 
 		// Off for everybody, by the site.
 		for _, key := range []string{"thirdParty.access", "tokens.access"} {

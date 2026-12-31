@@ -532,8 +532,10 @@ func (s *Service) setTenant(ctx context.Context, tenant, key string, ch Change, 
 			return res, nil, &Error{Code: CodeRestricted, Msg: key + ": " + describe(d, above)}
 		}
 		if d.Key == ThirdPartyApps {
-			var own any
-			if eff.Tenant != nil {
+			// New is what the document it was made from does not have; one that is not the
+			// organization's any more is refused as such in the write (checkBase).
+			own := ch.Base
+			if !ch.HasBase && eff.Tenant != nil {
 				own = eff.Tenant.Value
 			}
 			if err := addsNoRefusedApp(aboveValue, own, val); err != nil {
