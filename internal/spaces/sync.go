@@ -110,6 +110,9 @@ type SyncCreate struct {
 	Bucket bool
 	// Mode is the storage mode asked for; "" for none.
 	Mode string
+	// StartAgain takes another attachment repository although the one the space has
+	// is gone (ConnectAssetsSync).
+	StartAgain bool
 }
 
 // SyncAssets is the attachment repository of a new space on a provider. Default

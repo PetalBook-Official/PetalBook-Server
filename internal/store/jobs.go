@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -194,6 +195,16 @@ func JobsUnderWay(ctx context.Context, q Q, kinds ...string) ([]*Job, error) {
 	return scanJobs(rows)
 }
 
+// JobsActiveWith returns the queued and running jobs of a kind whose params match
+// the LIKE pattern, whether they have recorded anything or not.
+func JobsActiveWith(ctx context.Context, q Q, kind, pattern string) ([]*Job, error) {
+	rows, err := q.Query(ctx, `SELECT `+jobCols+` FROM jobs WHERE state IN ('queued', 'running') AND kind = ? AND params LIKE ?`, kind, pattern)
+	if err != nil {
+		return nil, err
+	}
+	return scanJobs(rows)
+}
+
 // JobsBy returns every job of a kind the person made, the newest first.
 func JobsBy(ctx context.Context, q Q, kind, person string) ([]*Job, error) {
 	rows, err := q.Query(ctx, `SELECT `+jobCols+` FROM jobs WHERE made_by = ? AND kind = ? ORDER BY created DESC, id DESC`, person, kind)
@@ -275,6 +286,31 @@ func JobCheckpoint(ctx context.Context, q Q, id string, result []byte) error {
 // when there is none). It reads jobs_subject.
 func LastJobOf(ctx context.Context, q Q, kind, subject string) (*Job, error) {
 	return scanJob(q.QueryRow(ctx, `SELECT `+jobCols+` FROM jobs WHERE subject = ? AND subject <> '' AND kind = ? ORDER BY created DESC, id DESC LIMIT 1`, subject, kind))
+}
+
+// LastJobsOf is LastJobOf of many subjects at once, by subject; one without a job
+// is not in the answer.
+func LastJobsOf(ctx context.Context, q Q, kind string, subjects []string) (map[string]*Job, error) {
+	out := map[string]*Job{}
+	for part := range slices.Chunk(subjects, 200) {
+		args := []any{kind}
+		for _, s := range part {
+			args = append(args, s)
+		}
+		rows, err := q.Query(ctx, `SELECT `+jobCols+` FROM jobs WHERE kind = ? AND subject <> '' AND subject IN (`+strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`)
+			ORDER BY created, id`, args...)
+		if err != nil {
+			return nil, err
+		}
+		jobs, err := scanJobs(rows)
+		if err != nil {
+			return nil, err
+		}
+		for _, j := range jobs {
+			out[j.Subject] = j
+		}
+	}
+	return out, nil
 }
 
 // EndJob records how a job ended, from the state it was in (from): a job that

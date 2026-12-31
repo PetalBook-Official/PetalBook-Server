@@ -87,9 +87,14 @@ type assetMoveParams struct {
 	Follows bool `json:"follows,omitempty"`
 	// Of a move across (assets_across.go): the address the space leaves, the repository
 	// it goes to, and whether it may be without what the old one alone has.
-	From       string    `json:"from,omitempty"`
-	To         *acrossTo `json:"to,omitempty"`
-	StartAgain bool      `json:"startAgain,omitempty"`
+	From string `json:"from,omitempty"`
+	// Of a move across: the old repository's id, whether the new one is at its
+	// address, and what the old one is taken to hold.
+	FromRepoID int64      `json:"fromRepoId,omitempty"`
+	Replaced   bool       `json:"replaced,omitempty"`
+	Held       []heldFile `json:"held,omitempty"`
+	To         *acrossTo  `json:"to,omitempty"`
+	StartAgain bool       `json:"startAgain,omitempty"`
 }
 
 // assetMoveParamsOf are the params of a new move; via is ViaBucket or "".
@@ -473,7 +478,11 @@ func holdsNoUploads(j *store.Job) bool { return viaDisk(j) || directionOf(j) == 
 // Recover takes a move up again: it goes on from what the attachment
 // repository has. Until it runs, the space's uploads go into assets/.
 // EndedInQueue: a move cancelled or broken before it ran holds no uploads.
-func (k moveKind) EndedInQueue(_ context.Context, j *store.Job) {
+func (k moveKind) EndedInQueue(ctx context.Context, j *store.Job) {
+	if directionOf(j) == MoveAcross {
+		k.m.forgetAcrossSecret(ctx, j)
+		return
+	}
 	if directionOf(j) == MoveBack {
 		k.m.clearBacking(j.Subject)
 		return
@@ -513,7 +522,11 @@ func (m *Manager) letGoUploads(ctx context.Context, j *store.Job, kind string) {
 // Ended: a move cancelled while its wait was being written ran and ended in the
 // queue, and holds no uploads either. Another may have been asked for since.
 func (k moveKind) Ended(ctx context.Context, j *store.Job) {
-	if j.State != store.JobCancelled || directionOf(j) == MoveBack || directionOf(j) == MoveAcross {
+	if directionOf(j) == MoveAcross {
+		k.m.forgetAcrossSecret(ctx, j)
+		return
+	}
+	if j.State != store.JobCancelled || directionOf(j) == MoveBack {
 		return
 	}
 	k.m.letGoUploads(ctx, j, MoveKind)

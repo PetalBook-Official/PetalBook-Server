@@ -300,6 +300,31 @@ func (m *Manager) persistAssetStatus(id string) func(space.RemoteStatus) {
 	}
 }
 
+// restoreOldAssets puts the clone a swap set aside back in its place when the row
+// still names its repository: a stop came before the row was written. It alone says
+// what that repository held. The new one's clone goes where a move across keeps it.
+func (m *Manager) restoreOldAssets(ctx context.Context, id, url string) error {
+	dir := m.assetsDir(id)
+	remoteOf := func(d string) string {
+		if _, err := os.Stat(filepath.Join(d, ".git")); err != nil {
+			return ""
+		}
+		return gitstore.New(gitstore.Options{Dir: d, Runner: m.gitRunner()}).RemoteURL(ctx)
+	}
+	if remoteOf(dir+".old") != url || remoteOf(dir) == url {
+		return nil
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		if err := os.RemoveAll(m.acrossDir(id)); err != nil {
+			return err
+		}
+		if err := os.Rename(dir, m.acrossDir(id)); err != nil {
+			return err
+		}
+	}
+	return os.Rename(dir+".old", dir)
+}
+
 func (m *Manager) openAssetRepo(ctx context.Context, id string, row *store.Remote) (*assetrepo.Repo, error) {
 	cache := m.AssetCache()
 	if cache == nil {
@@ -307,6 +332,9 @@ func (m *Manager) openAssetRepo(ctx context.Context, id string, row *store.Remot
 	}
 	// What a swap cut short by a crash left aside (the caller holds the
 	// space's open lock, as a swap does).
+	if err := m.restoreOldAssets(ctx, id, row.URL); err != nil {
+		return nil, err
+	}
 	m.dropOldAssets(id)
 	return assetrepo.Open(ctx, assetrepo.Options{
 		Space: id, Dir: m.assetsDir(id), URL: row.URL, Branch: row.Branch,
@@ -1044,7 +1072,12 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	// repository has is needed. A repository the space uses, or may refer to files
 	// of, is left only by moving them to the new one.
 	across := false
-	if old != nil && old.URL != remote.URL && !apart && !old.MovedBack() {
+	var repoID int64
+	if req.CredType == CredConnection {
+		repoID = ghCred.RepoID
+	}
+	other := old != nil && (old.URL != remote.URL || replacedBy(old, store.Remote{URL: remote.URL, RepoID: repoID}))
+	if other && !apart && !old.MovedBack() {
 		if across = old.HasAssets(); !across {
 			// Files it had when it was connected (or that went to it without being
 			// recorded): the space may refer to them.
@@ -1672,7 +1705,13 @@ func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via 
 	if err := m.ownInstallation(h, via); err != nil {
 		return nil, err
 	}
-	// Before a repository is made for them.
+	// Before a repository is made for them: the old one is looked at, so that a
+	// refusal leaves none behind.
+	if g.Create {
+		if err := m.beforeAnotherAssets(ctx, h, g.StartAgain); err != nil {
+			return nil, err
+		}
+	}
 	if err := m.checkFileLimit(ctx, h, gh.Descriptor().ID, ""); err != nil {
 		return nil, err
 	}
@@ -1707,11 +1746,36 @@ func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via 
 		scheme = "http"
 	}
 	remote := gitstore.Remote{URL: u, Scheme: scheme, Host: strings.ToLower(gh.Descriptor().Host)}
-	v, err := m.connectAssetsWith(ctx, h, ConnectRequest{URL: u, CredType: CredConnection, Provider: g.Provider, UserID: userID, Via: cred.Via}, remote, cred, true)
+	v, err := m.connectAssetsWith(ctx, h, ConnectRequest{URL: u, CredType: CredConnection, Provider: g.Provider, UserID: userID, Via: cred.Via, StartAgain: g.StartAgain}, remote, cred, true)
 	if err != nil {
 		return nil, m.markRepo(ctx, gh, userID, h.Info.Name, err, repo, created)
 	}
 	return v, nil
+}
+
+// beforeAnotherAssets refuses, as startAcross would, a move away from the attachment
+// repository the space has.
+func (m *Manager) beforeAnotherAssets(ctx context.Context, h *Handle, startAgain bool) error {
+	lk := m.remoteLock(h.Info.ID)
+	if err := lk.LockContext(ctx); err != nil {
+		return err
+	}
+	defer lk.Unlock()
+	old, err := store.GetRemote(ctx, m.opt.Store.Q(), h.Info.ID, store.RoleAssets)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (old.URL == "" || old.MovedBack() || !old.HasAssets()) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if apart, err := m.keptApart(ctx, h.Info.ID); err != nil || apart {
+		return err
+	}
+	l, err := m.lookAcross(ctx, h, false)
+	if err != nil {
+		return err
+	}
+	return m.refuseAcross(ctx, h, l, startAgain)
 }
 
 // markRepo names a repository that was made on the provider in the error of a

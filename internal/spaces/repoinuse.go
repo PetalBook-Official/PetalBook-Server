@@ -95,6 +95,17 @@ func (m *Manager) claimedByConnection(ctx context.Context, spaceID, provider str
 	if err != nil {
 		return false, err
 	}
+	// A move across has its new repository from the moment it is asked for.
+	across, err := m.movesAcross(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, j := range across {
+		if t := paramsOf(j).To; j.Subject != spaceID && t != nil &&
+			(store.NormRepoURL(t.URL) == store.NormRepoURL(url) || repoID != 0 && t.RepoID == repoID && roleProvider(t.row(j.Subject)) == provider) {
+			return true, nil
+		}
+	}
 	for _, j := range active {
 		if j.Subject == spaceID {
 			continue

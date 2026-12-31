@@ -14,6 +14,7 @@ import (
 
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/store"
 )
 
 // namedFiles are the files the space's pages name, by path below assets/: found has
@@ -28,12 +29,7 @@ func (c *copies) namedFiles(ctx context.Context, there map[string]string) (found
 	if err != nil {
 		return nil, nil, err
 	}
-	kept := map[string]string{}
-	for blob, rows := range c.rows {
-		for _, r := range rows {
-			kept[r.Path] = blob
-		}
-	}
+	kept := newestByPath(c.rows)
 	cached := c.cachedByName()
 	found = map[string]string{}
 	for _, full := range named {
@@ -44,7 +40,11 @@ func (c *copies) namedFiles(ctx context.Context, there map[string]string) (found
 			continue
 		}
 		for _, blob := range ids {
-			if blob != "" && c.has(ctx, rel, blob) {
+			ok, err := c.has(ctx, rel, blob)
+			if err != nil {
+				return nil, nil, err
+			}
+			if ok {
 				found[rel] = blob
 				break
 			}
@@ -54,6 +54,19 @@ func (c *copies) namedFiles(ctx context.Context, there map[string]string) (found
 		}
 	}
 	return found, none, nil
+}
+
+// newestByPath is the content id the newest row of each path has.
+func newestByPath(rows map[string][]store.AttachmentCopy) map[string]string {
+	out, at := map[string]string{}, map[string]store.AttachmentCopy{}
+	for blob, rs := range rows {
+		for _, r := range rs {
+			if was, ok := at[r.Path]; !ok || r.Created.After(was.Created) || r.Created.Equal(was.Created) && r.Object > was.Object {
+				at[r.Path], out[r.Path] = r, blob
+			}
+		}
+	}
+	return out
 }
 
 // ownBlob is the content id of the file at p, "" when there is none.

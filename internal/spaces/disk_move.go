@@ -106,6 +106,12 @@ func (m *Manager) startDiskMove(ctx context.Context, row *store.Remote, byID, by
 // names, which holds no uploads. The row names the job before it exists, so that the job is
 // never without it.
 func (m *Manager) enqueueMove(ctx context.Context, tenant string, row *store.Remote, params json.RawMessage, files, bytes int64, byID, byName string) error {
+	return m.enqueueMoveWith(ctx, tenant, row, params, files, bytes, byID, byName, nil)
+}
+
+// enqueueMoveWith is enqueueMove with what with returns for the job's id written in
+// the same transaction as the job.
+func (m *Manager) enqueueMoveWith(ctx context.Context, tenant string, row *store.Remote, params json.RawMessage, files, bytes int64, byID, byName string, with func(jobID string) func(store.Q) error) error {
 	r := m.runner()
 	if r == nil {
 		return errors.New("the server runs no jobs")
@@ -115,8 +121,14 @@ func (m *Manager) enqueueMove(ctx context.Context, tenant string, row *store.Rem
 	if err := store.SetAssetsMoveJob(ctx, q, id, jobID); err != nil {
 		return err
 	}
-	_, err := r.Enqueue(ctx, store.Job{ID: jobID, TenantID: tenant, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: params,
-		MadeBy: byID, MadeByName: byName, Total: files, BytesTotal: bytes})
+	job := store.Job{ID: jobID, TenantID: tenant, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: params,
+		MadeBy: byID, MadeByName: byName, Total: files, BytesTotal: bytes}
+	var err error
+	if with == nil {
+		_, err = r.Enqueue(ctx, job)
+	} else {
+		_, _, err = r.EnqueueWait(ctx, job, with(jobID))
+	}
 	if err != nil {
 		if rerr := store.SetAssetsMoveJob(context.WithoutCancel(ctx), q, id, row.JobID); rerr != nil {
 			m.log.Warn("could not put back the last move of attachments of a space", "space", id, "error", rerr)

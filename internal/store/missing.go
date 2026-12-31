@@ -1,6 +1,9 @@
 package store
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // MissingAttachment is an attachment a space refers to whose file the server does
 // not have. Path is below assets/; Bytes is -1 when it is not known.
@@ -60,7 +63,7 @@ func DropMissingAttachments(ctx context.Context, q Q, spaceID string, paths []st
 // AttachmentCopies are the rows of the space's attachments the server may still
 // keep a file of, in any state but being written, by content id.
 func AttachmentCopies(ctx context.Context, q Q, spaceID string) (map[string][]AttachmentCopy, error) {
-	rows, err := q.Query(ctx, `SELECT object_id, path, bytes, blob_id, sha256, place FROM attachments WHERE space_id = ? AND state <> 'writing' ORDER BY object_id`, spaceID)
+	rows, err := q.Query(ctx, `SELECT object_id, path, bytes, blob_id, sha256, created, place FROM attachments WHERE space_id = ? AND state <> 'writing' ORDER BY object_id`, spaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -68,9 +71,11 @@ func AttachmentCopies(ctx context.Context, q Q, spaceID string) (map[string][]At
 	out := map[string][]AttachmentCopy{}
 	for rows.Next() {
 		c := AttachmentCopy{Attachment: Attachment{SpaceID: spaceID}}
-		if err := rows.Scan(&c.Object, &c.Path, &c.Bytes, &c.BlobID, &c.SHA256, &c.Place); err != nil {
+		var created int64
+		if err := rows.Scan(&c.Object, &c.Path, &c.Bytes, &c.BlobID, &c.SHA256, &created, &c.Place); err != nil {
 			return nil, err
 		}
+		c.Created = time.UnixMilli(created)
 		out[c.BlobID] = append(out[c.BlobID], c)
 	}
 	return out, rows.Err()

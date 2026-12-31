@@ -297,6 +297,7 @@ var scopeAllowlist = map[string]string{
 	"RolesHeldBy":             "the roles of one organisation held by a subject, read by the tenant the caller was found in; the join on the roles' tenant is what keeps another organisation's subject out",
 	"MemberStanding":          "one person's roles on a space already found: memberships are same-tenant by construction",
 	"GetRemote":               "the remote of a space already opened by the caller",
+	"AssetRemotesOf":          "the attachment repositories of the spaces the caller names, its own",
 	"PutRemote":               "the remote of a space already opened, or one being made in the caller's tenant",
 	"UpdateRemoteStatus":      "the remote of an open space, by its id",
 	"DeleteRemote":            "the remote of a space already opened by the caller",

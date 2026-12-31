@@ -242,6 +242,18 @@ func (m *Manager) OwnSpaces(ctx context.Context, userID string) ([]OwnSpace, err
 	if err != nil {
 		return nil, err
 	}
+	// Read once for all of them, not once for each space.
+	assetRemotes, err := store.AssetRemotesOf(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	lastMoves, err := store.LastJobsOf(ctx, q, store.JobStorageOwn, ids)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.readPlaces(ctx, ids); err != nil {
+		return nil, err
+	}
 	own := store.RemotePolicy{Require: "any"}
 	ownAssets := store.RemotePolicy{Require: "any", Assets: true}
 	var out []OwnSpace
@@ -261,7 +273,7 @@ func (m *Manager) OwnSpaces(ctx context.Context, userID string) ([]OwnSpace, err
 			ownAssets: f.Assets.Repo && !f.Assets.Site}
 		if s.ownAssets {
 			// Given its own repository, and not all of its attachments are in it.
-			pending, err := m.ownAssetsPending(ctx, id, userID)
+			pending, err := m.ownAssetsPending(ctx, id, userID, assetRemotes[id], lastMoves[id])
 			if err != nil {
 				return nil, err
 			}
@@ -292,24 +304,15 @@ func (m *Manager) OwnSpaces(ctx context.Context, userID string) ([]OwnSpace, err
 // ownAssetsPending reports that the space has an attachment repository which its
 // attachments have yet to go to: they are kept elsewhere, though they did not come back
 // from it, or the person's last move of the space did not get them there.
-func (m *Manager) ownAssetsPending(ctx context.Context, id, userID string) (bool, error) {
-	q := m.opt.Store.Q()
-	row, err := store.GetRemote(ctx, q, id, store.RoleAssets)
-	if errors.Is(err, store.ErrNotFound) || err == nil && (row.URL == "" || row.MovedBack()) {
+func (m *Manager) ownAssetsPending(ctx context.Context, id, userID string, row *store.Remote, j *store.Job) (bool, error) {
+	if row == nil || row.URL == "" || row.MovedBack() {
 		return false, nil
-	}
-	if err != nil {
-		return false, err
 	}
 	if apart, err := m.keptApart(ctx, id); err != nil || apart {
 		return apart, err
 	}
-	j, err := store.LastJobOf(ctx, q, store.JobStorageOwn, id)
-	if errors.Is(err, store.ErrNotFound) {
+	if j == nil {
 		return false, nil
-	}
-	if err != nil {
-		return false, err
 	}
 	p, r := ownOf(j)
 	return j.MadeBy == userID && j.State != store.JobDone && store.JobEnded(j.State) && p.Assets && !r.AssetsDone, nil

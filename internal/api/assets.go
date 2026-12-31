@@ -108,7 +108,7 @@ func (s *server) putAssetsRemote(c *call) {
 			return
 		}
 		v, err = s.spaces.ConnectAssetsSync(c.r.Context(), c.sp, c.user().ID, g.Via, spaces.SyncCreate{Provider: g.Provider,
-			Owner: g.Owner, Name: g.Name, Private: g.Private == nil || *g.Private, Description: g.Description, Create: g.Create == nil || *g.Create})
+			Owner: g.Owner, Name: g.Name, Private: g.Private == nil || *g.Private, Description: g.Description, Create: g.Create == nil || *g.Create, StartAgain: req.StartAgain})
 	} else {
 		v, err = s.spaces.ConnectAssets(c.r.Context(), c.sp, spaces.ConnectRequest{URL: req.URL, Branch: req.Branch,
 			CredType: req.Credential.Type, Username: req.Credential.Username, Token: req.Credential.Token,

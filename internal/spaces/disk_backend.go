@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"petalbook.app/core/engine/gitstore"
@@ -194,12 +195,23 @@ func (b diskBackend) Lost(rel string) bool {
 // they take room once. What a failure leaves is deleted by the sweeper. While the space is
 // leaving the disk it waits a while, and then goes where the attachments are.
 func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity) error {
+	return b.putAnd(ctx, files, author, committer, nil)
+}
+
+// putAnd is Put with removed files of the disk put back in the same change.
+func (b diskBackend) putAnd(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity, back []store.AttachmentUndo) error {
+	moved := func(r space.AssetBackend) error {
+		if len(back) > 0 {
+			return &space.UnavailableError{Msg: "The attachments of this space were moved meanwhile; try again."}
+		}
+		return r.Put(ctx, files, author, committer)
+	}
 	if !b.t.begin() {
 		b.t.waitOpen(ctx, switchWait)
 		if r, err := b.repository(ctx); err != nil {
 			return err
 		} else if r != nil {
-			return r.Put(ctx, files, author, committer)
+			return moved(r)
 		}
 		if !b.t.begin() {
 			return &space.UnavailableError{Msg: "The attachments of this space are being moved; try again in a moment."}
@@ -210,15 +222,15 @@ func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, c
 	if r, err := b.repository(ctx); err != nil {
 		return err
 	} else if r != nil {
-		return r.Put(ctx, files, author, committer)
+		return moved(r)
 	}
-	return b.put(ctx, files)
+	return b.put(ctx, files, back)
 }
 
 // switchWait is how long an upload waits for the end of a move's switch.
 const switchWait = 30 * time.Second
 
-func (b diskBackend) put(ctx context.Context, files []space.AssetFile) (err error) {
+func (b diskBackend) put(ctx context.Context, files []space.AssetFile, back []store.AttachmentUndo) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
 	if err := b.fresh(ctx); err != nil {
@@ -284,7 +296,10 @@ func (b diskBackend) put(ctx context.Context, files []space.AssetFile) (err erro
 		rows, from = append(rows, row), append(from, file)
 	}
 	if len(rows) == 0 {
-		return nil
+		if len(back) == 0 {
+			return nil
+		}
+		return b.restore(ctx, store.AttachmentsDisk, back)
 	}
 	same, err := b.sameAs(ctx, rows, instead)
 	if err != nil {
@@ -342,14 +357,24 @@ func (b diskBackend) put(ctx context.Context, files []space.AssetFile) (err erro
 		rows[i].SHA256 = made[i].SHA256
 	}
 	b.m.at("disk-files")
-	var live []store.Attachment
-	if err := b.changing(ctx, func() (err error) {
-		live, err = store.FinishAttachments(ctx, b.m.opt.Store.Q(), b.id, store.AttachmentsDisk, rows, instead, now)
+	var live, returned []store.Attachment
+	var refused error // of what is put back
+	if err := b.changing(ctx, func() error {
+		err := b.m.opt.Store.Tx(ctx, func(q store.Q) (err error) {
+			if live, err = store.FinishAttachments(ctx, q, b.id, store.AttachmentsDisk, rows, instead, now); err != nil || len(back) == 0 {
+				return err
+			}
+			returned, refused = store.RestoreAttachments(ctx, q, b.id, store.AttachmentsDisk, back)
+			return refused
+		})
 		if err == nil {
 			b.m.at("disk-live")
 		}
 		return err
-	}, func() { b.t.set(live) }); err != nil {
+	}, func() { b.t.set(append(slices.Clone(live), returned...)) }); err != nil {
+		if refused != nil {
+			return restoreFailed(err)
+		}
 		return putFailed(err)
 	}
 	for _, r := range live {
@@ -460,14 +485,16 @@ func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, me
 	}
 	defer over()
 	if len(away) > 0 {
-		// As an upload, which writes and checks them; their old objects then go.
-		if err := b.Put(ctx, away, author, committer); err != nil {
+		// As an upload, which writes and checks them; their old objects then go. Those
+		// on the disk come back in the same change.
+		if err := b.putAnd(ctx, away, author, committer, here); err != nil {
 			return "", err
 		}
 		if err := store.GiveUpRemoved(context.WithoutCancel(ctx), b.m.opt.Store.Q(), left, b.m.opt.Now()); err != nil {
 			b.m.log.Warn("the old files of attachments that were put back are deleted when their days are over", "space", b.id, "files", len(left), "error", err)
 		}
 		b.m.kickSweeper()
+		return "", nil
 	}
 	if len(here) == 0 {
 		return "", nil

@@ -77,6 +77,11 @@ func netKind(err error) gitstore.Kind {
 // nor is a push the host finds too large, though Git tells of both as of a
 // connection that broke.
 func attachmentsAway(err error) bool {
+	// A copy on the server that cannot be read now, or put anywhere, is waited for.
+	var away *copyAway
+	if errors.As(err, &away) {
+		return true
+	}
 	if noRoom(err) || tooLarge(err) {
 		return false
 	}

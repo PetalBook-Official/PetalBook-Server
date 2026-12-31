@@ -68,6 +68,19 @@ func (m *Manager) checkFileLimit(ctx context.Context, h *Handle, provider, addre
 	if err != nil {
 		return err
 	}
+	// Those in the attachment repository the space has go along to another one.
+	r, row, err := m.assetRepo(ctx, h.Info.ID)
+	if err != nil {
+		return err
+	}
+	if r != nil && row.URL != address && !row.MovedBack() {
+		for rel := range r.Files() {
+			path := space.AssetsDir + "/" + rel
+			if info, ok := r.Lookup(rel); ok && info.Size > limit && !slices.ContainsFunc(big, func(b TooLargeFile) bool { return b.Path == path }) {
+				big = append(big, TooLargeFile{Path: path, Bytes: info.Size})
+			}
+		}
+	}
 	return refuseTooLarge(limit, big)
 }
 

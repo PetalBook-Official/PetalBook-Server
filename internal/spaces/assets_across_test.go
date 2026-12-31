@@ -621,7 +621,18 @@ func TestARepositoryTakenBeforeTheAttachmentsMoveToIt(t *testing.T) {
 		defer theirs.Release()
 		old, other := a.assetsURL(), filterBare(t)
 		taken = func() {
-			if _, err := a.m.ConnectAssets(ctx, theirs, fileTokenReq(other)); err != nil {
+			// A waiting move has the repository, so asking for it is refused
+			// (TestAMoveAcrossUnderWayHasItsNewRepository); a row that names it all
+			// the same is still seen by the move.
+			row, err := store.GetRemote(ctx, st.Q(), theirs.Info.ID, store.RoleAssets)
+			if errors.Is(err, store.ErrNotFound) {
+				row, err = &store.Remote{SpaceID: theirs.Info.ID, Role: store.RoleAssets, Branch: "main", CredType: CredToken, State: store.RemoteOK}, nil
+			}
+			if err == nil {
+				row.URL = other
+				err = store.PutRemote(ctx, st.Q(), *row)
+			}
+			if err != nil {
 				t.Error(err)
 			}
 		}

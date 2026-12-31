@@ -324,6 +324,32 @@ func (r *Repo) loadTable(ctx context.Context, tip string) error {
 	return nil
 }
 
+// LastListing is what the clone knows of the remote's files: what the last fetch
+// that found the branch saw, whatever a later one found. Content ids by path,
+// and the sizes that are known, else -1. Nil when no fetch ever saw it.
+func (r *Repo) LastListing(ctx context.Context) (map[string]space.AssetInfo, error) {
+	r.opMu.Lock()
+	defer r.opMu.Unlock()
+	if r.ctx.Err() != nil {
+		return nil, errClosed()
+	}
+	tip := r.meta.RemoteTip(ctx, r.o.Branch)
+	if tip == "" {
+		return nil, ctx.Err()
+	}
+	es, err := r.meta.ListTree(ctx, tip)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]space.AssetInfo, len(es))
+	for _, e := range es {
+		if e.Type == "blob" {
+			out[e.Path] = space.AssetInfo{ID: e.ID, Size: r.sizeOf(entry{e.ID, -1})}
+		}
+	}
+	return out, nil
+}
+
 // Info is what the table says of a file.
 func (r *Repo) lookup(rel string) (entry, bool) {
 	r.mu.RLock()
