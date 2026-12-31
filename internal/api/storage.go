@@ -166,11 +166,19 @@ func (s *server) previewStorageRule(c *call) {
 		}
 		ch.Separate = v == "true"
 	}
+	// Turning `separate` on takes the notes' values for what is not given.
+	turnedOn := ch.Separate && !s.spaces.CurrentRule().Separate
 	if q.Has("assetsLevel") && !level(settings.StorageAssetsScope, "assetsLevel", &ch.AssetsLevel) {
 		return
 	}
 	if !days(settings.StorageRemotesGraceDays, "graceDays", &ch.Days) || !days(settings.StorageAssetsGraceDays, "assetsGraceDays", &ch.AssetsDays) {
 		return
+	}
+	if turnedOn && !q.Has("assetsLevel") {
+		ch.AssetsLevel = ch.Level
+	}
+	if turnedOn && !q.Has("assetsGraceDays") {
+		ch.AssetsDays = ch.Days
 	}
 	v, err := s.spaces.PreviewRule(ctx, ch)
 	if err != nil {

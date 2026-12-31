@@ -707,5 +707,22 @@ func TestTheDailyPassWaitsWhileTheAttachmentsAreOverdue(t *testing.T) {
 		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Files == 0 || has(root, "assets/a/old.png") {
 			t.Fatalf("afterwards: %+v %v", res, err)
 		}
+		// By hand they are brought back and taken out while overdue too.
+		attachmentsAt(t, f.m, true, LevelAll)
+		h, err := f.m.Open(ctx, f.owner, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		if err := f.m.CheckAttachmentsWritable(ctx, id); err == nil {
+			t.Fatal("not overdue")
+		}
+		if _, err := h.Space.RestoreAttachments(ctx, space.Author{}, []string{"assets/a/old.png"}); err != nil {
+			t.Fatalf("bringing back: %v", err)
+		}
+		gone, err := h.Space.RemoveUnreferencedAttachments(ctx, space.Author{}, space.CleanupInput{All: true})
+		if err != nil || len(gone.Removed) == 0 {
+			t.Fatalf("removing by hand: %+v %v", gone, err)
+		}
 	})
 }

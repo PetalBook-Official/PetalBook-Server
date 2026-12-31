@@ -82,6 +82,8 @@ func TestOverdueAttachmentsAreRefusedInEveryWayIn(t *testing.T) {
 		root.do("POST", base+"/attachments/restore", map[string]any{"paths": []string{old}}).want(t, 409, "exists") // there is one already
 		a.flush(sid)
 		d.apply(sid, "change-2", obj{"path": old, "deleted": true, "base": obj{"commit": a.tip(sid), "path": old, "blob": gitstore.BlobID(pngBytes)}}).want(t, 200, "")
+		// Bringing one back is not refused for the last day either.
+		root.do("POST", base+"/attachments/restore", map[string]any{"paths": []string{"assets/" + pid + "/never.png"}}).want(t, 404, "not_found")
 
 		// The list of spaces says what is not done, and filters by it.
 		list := func(query string) map[string]map[string]any {

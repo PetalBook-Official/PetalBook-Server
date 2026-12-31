@@ -192,3 +192,47 @@ func TestAttachmentsDoNotLeaveTheirRepository(t *testing.T) {
 		}
 	})
 }
+
+// Overdue for its attachments alone, a space on the server still connects a
+// repository for them, and takes attachments again once they are there. They do
+// not come back.
+func TestConnectingAnAttachmentRepositoryEndsTheOverdue(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := remoteManager(t, st, func(o *Options) { o.ownFiles = false })
+		f.m.SetDraftRefs(noDrafts)
+		in, h := f.space("Notes")
+		defer h.Release()
+		p, err := h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "A"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Space.PutAsset(space.Author{}, p.ID, "a.txt", []byte("A")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := f.m.Resize(ctx, store.AllTenants(), in.ID); err != nil {
+			t.Fatal(err)
+		}
+		attachmentsAt(t, f.m, true, LevelAll)
+		f.clk.Advance(31 * 24 * time.Hour)
+		var re *RequiredError
+		if err := f.m.CheckAttachmentsWritable(ctx, in.ID); !errors.As(err, &re) || re.Reason != ReasonOverdue {
+			t.Fatalf("not overdue: %v", err)
+		}
+		bare := filterBare(t)
+		if _, err := f.m.ConnectAssets(ctx, h, fileTokenReq(bare)); err != nil {
+			t.Fatalf("connecting while overdue: %v", err)
+		}
+		waitForDisk(t, f.m, h)
+		if err := f.m.CheckAttachmentsWritable(ctx, in.ID); err != nil {
+			t.Fatalf("with its repository: %v", err)
+		}
+		if _, err := h.Space.PutAsset(space.Author{}, p.ID, "b.txt", []byte("B")); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = f.m.StartMoveBack(ctx, h, f.user.ID, "")
+		if !errors.As(err, &re) || re.Reason != ReasonOneWay || re.About != AboutAssets {
+			t.Fatalf("moving back: %v", err)
+		}
+	})
+}

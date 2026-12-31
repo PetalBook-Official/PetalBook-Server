@@ -8,6 +8,7 @@ import (
 
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
@@ -238,4 +239,22 @@ func TestAttachmentsInOwnFilesDoNotGoToTheServer(t *testing.T) {
 			t.Fatalf("move: %v", err)
 		}
 	})
+}
+
+// An organization's attachments go to a repository through its own installation,
+// never through a member's connection.
+func TestAnOrganizationsAttachmentsTakeNoMembersConnection(t *testing.T) {
+	t.Parallel()
+	m := &Manager{}
+	org := &Handle{Info: Info{TenantID: "T1"}}
+	var re *RequiredError
+	if err := m.ownInstallation(org, connections.ViaUser); !errors.As(err, &re) || re.Reason != ReasonNotAccepted || re.About != AboutAssets {
+		t.Fatalf("%v", err)
+	}
+	if err := m.ownInstallation(org, "app"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ownInstallation(&Handle{Info: Info{TenantID: store.DefaultTenantID}}, connections.ViaUser); err != nil {
+		t.Fatal(err)
+	}
 }
