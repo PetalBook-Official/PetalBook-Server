@@ -147,7 +147,11 @@ func (s *server) visibleSpaces(c *call) ([]spaces.Info, error) {
 	if c.viewAs != nil {
 		list = s.spaces.List // the person's pins and visits are theirs, not shown in a view
 	}
-	l, err := list(c.r.Context(), c.user().ID)
+	ctx := c.r.Context()
+	if s.countsLink(c) {
+		ctx = spaces.WithLink(ctx)
+	}
+	l, err := list(ctx, c.user().ID)
 	if err != nil {
 		return nil, err
 	}
@@ -161,13 +165,20 @@ func (s *server) visibleSpaces(c *call) ([]spaces.Info, error) {
 		if s.closed(c, c.tenant()) {
 			return nil, nil
 		}
-		l = slices.DeleteFunc(l, func(in spaces.Info) bool { return in.TenantID != c.tenant() })
+		// So are those they added that they have by a link: they are not of the space's organisation.
+		l = slices.DeleteFunc(l, func(in spaces.Info) bool {
+			if in.LinkOnly {
+				return c.tenant() != store.DefaultTenantID
+			}
+			return in.TenantID != c.tenant()
+		})
 	}
 	g := c.p.Grant
 	if g == nil {
 		// An administrator who added a space they are not a member of has there what they manage it with too.
 		for i := range l {
-			if l[i].Added && c.p.Access.Can(authz.TenantSpacesManage, l[i].TenantID) {
+			if l[i].Added && c.p.Access.Can(authz.TenantSpacesManage, l[i].TenantID) && !(l[i].LinkOnly && s.closed(c, l[i].TenantID)) {
+				l[i].LinkOnly = false
 				l[i].Perms |= spaces.AdminPerms
 				l[i].Role, l[i].ViaAdmin = "", true
 			}

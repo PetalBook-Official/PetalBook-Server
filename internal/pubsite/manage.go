@@ -427,7 +427,7 @@ func (s *Service) Takedown(ctx context.Context, spaceID, by, reason, layer strin
 	if err != nil || !ok {
 		return ok, err
 	}
-	s.opt.Spaces.PageSharingChanged(spaceID) // its links stop too
+	s.opt.Spaces.SharingChanged(ctx, spaceID) // its links stop too
 	s.forgetSites()
 	s.removeStore(spaceID) // unreachable now, and nothing stays to be served
 	s.Request(spaceID)
@@ -441,7 +441,7 @@ func (s *Service) Lift(ctx context.Context, spaceID, layer string) (bool, error)
 	if err != nil || !ok {
 		return ok, err
 	}
-	s.opt.Spaces.PageSharingChanged(spaceID)
+	s.opt.Spaces.SharingChanged(ctx, spaceID)
 	s.forgetSites()
 	s.Request(spaceID)
 	s.PagesTouch(ctx, spaceID)

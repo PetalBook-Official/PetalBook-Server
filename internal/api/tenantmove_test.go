@@ -599,13 +599,13 @@ func TestAMergeSaysHowManyOpenSpacesItClosesAndClosesThem(t *testing.T) {
 			if got := tenantOfSpace(t, a, sp); got != f.tenB {
 				t.Fatalf("%s is in %s", sp, got)
 			}
-			if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE id = ? AND org_role = ''`, sp); n != 1 {
+			if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE id = ? AND open_to = ''`, sp); n != 1 {
 				t.Errorf("%s is still open", sp)
 			}
 			f.memB.do("GET", "/api/spaces/"+sp, nil).want(t, 404, "not_found")
 		}
 		// The target's own choice stays.
-		if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE id = ? AND org_role = 'viewer'`, f.spaceB); n != 1 {
+		if n := rowCount(t, a, `SELECT COUNT(*) FROM spaces WHERE id = ? AND open_role = 'viewer'`, f.spaceB); n != 1 {
 			t.Error("the target's own space was closed")
 		}
 	})

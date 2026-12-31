@@ -26,9 +26,9 @@ const (
 
 func inviteRole(edit bool) string {
 	if edit {
-		return store.OrgRoleEditor
+		return store.OpenRoleEditor
 	}
-	return store.OrgRoleViewer
+	return store.OpenRoleViewer
 }
 
 // inviteAddress is POST /api/spaces/{space}/members with an email.

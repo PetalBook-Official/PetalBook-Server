@@ -389,3 +389,98 @@ func TestThePageCacheIsBounded(t *testing.T) {
 		t.Fatal(c.openings)
 	}
 }
+
+// The text people had not saved of a page that is gone: for whom the page let in to its end, while nothing has shut them out of
+// the organisation since, with its proof where they had the page through it alone, and as long as the space is where it was.
+func TestWhoHasTheDraftOfAPageThatIsGone(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := shareFixture(t, st)
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, err := st.Q().Exec(ctx, q, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		otto := personIn(t, st, "U-otto", "otto", store.DefaultTenantID, "member")
+		id := f.newPage("Plan")
+		link, key := f.openPage(id, settings.StepSignedIn)
+		if _, err := f.m.OpenLink(ctx, reads(otto), link, key); err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range []store.User{otto, f.mate, f.owner} {
+			exec(`INSERT INTO drafts (space_id, page_id, user_id, base_rev, created, updated, due, meta, body) VALUES (?, ?, ?, '', 1, 1, 1, '{}', 'x')`, f.space, id, u.ID)
+		}
+		ask := func(who Reader) string {
+			t.Helper()
+			k, err := f.m.DraftOfGonePage(ctx, who, f.space, id)
+			switch {
+			case errors.Is(err, ErrNotFound):
+				return "no"
+			case err != nil:
+				t.Fatal(err)
+			case k.Tenant != orgA || k.Title:
+				t.Fatalf("%+v", k)
+			case k.NeedsProof:
+				return "with proof"
+			}
+			return "yes"
+		}
+		unproved := func(u store.User) Reader { return func(string) (string, bool) { return u.ID, false } }
+		want := func(what, outsider, mate string) {
+			t.Helper()
+			if o, m, own := ask(reads(otto)), ask(unproved(f.mate)), ask(reads(f.owner)); o != outsider || m != mate || own != "no" {
+				t.Errorf("%s: %s and %s, want %s and %s; who has the space: %s", what, o, m, outsider, mate, own)
+			}
+			if got := ask(func(string) (string, bool) { return "", false }); got != "no" {
+				t.Errorf("%s: nobody signed in: %s", what, got)
+			}
+		}
+		want("the page is there", "no", "no")
+		f.hide(id)
+		want("missing, its sharing kept", "yes", "with proof")
+		sp, release, err := f.m.Acquire(ctx, f.space)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = f.m.PagesGone(ctx, f.space, sp, []string{id})
+		release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want("deleted", "yes", "with proof")
+
+		if err := store.SetMembershipState(ctx, st.Q(), orgA, f.mate.ID, store.MemberSuspended); err != nil {
+			t.Fatal(err)
+		}
+		f.m.MembershipChanged(f.mate.ID)
+		want("suspended", "yes", "no")
+		if err := store.SetMembershipState(ctx, st.Q(), orgA, f.mate.ID, store.MemberActive); err != nil {
+			t.Fatal(err)
+		}
+		f.m.MembershipChanged(f.mate.ID)
+
+		item, err := f.m.RecycleSpace(ctx, store.AllTenants(), f.space, RecycleOptions{By: f.owner.ID, ByName: "own"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want("the space in the recycle bin", "no", "no")
+		if _, err := f.m.RestoreSpace(ctx, store.AllTenants(), item.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		want("restored", "yes", "with proof")
+
+		if _, err := store.AddMembership(ctx, st.Q(), store.NewMembership{Tenant: orgB, User: f.owner.ID, Role: "member", Via: "admin", Now: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Tx(ctx, func(q store.Q) error {
+			_, err := store.MoveSpaceTenant(ctx, q, store.SpaceMove{Space: f.space, From: orgA, To: orgB, Owner: f.owner.ID, Now: time.Now()})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f.m.PageSharingChanged(f.space)
+		if _, err := f.m.DraftOfGonePage(ctx, reads(otto), f.space, id); !errors.Is(err, ErrNotFound) {
+			t.Error("moved to another organisation, the link gives its text still")
+		}
+	})
+}

@@ -73,7 +73,7 @@ func (m *Manager) SweepTodos(ctx context.Context) error {
 				break
 			}
 			for _, p := range pairs {
-				_, ok, err := m.ReadableSpace(ctx, p.User, p.Space)
+				_, ok, err := m.ReadableSpace(WithLink(ctx), p.User, p.Space)
 				switch {
 				case err != nil:
 					return err

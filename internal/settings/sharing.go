@@ -1,27 +1,69 @@
 package settings
 
-import "context"
+import (
+	"context"
 
-// Access is what everyone in a space's organisation may do in it: nothing, read,
-// or read and edit. The values are ordered: a larger one is wider.
+	"petalbook.app/server/internal/store"
+)
+
+// Access is a space's general access: what everyone in its organisation may do in
+// it (nothing, read, or read and edit), or, with the two of the link, they and
+// everyone with an account who opened the space's link. See Wider.
 type Access int8
 
 const (
 	AccessNone Access = iota
 	AccessRead
 	AccessEdit
+	AccessLinkRead
+	AccessLinkEdit
 )
 
-// String is the word the API says.
+// Accesses are all of them, narrowest step first.
+func Accesses() []Access {
+	return []Access{AccessNone, AccessRead, AccessEdit, AccessLinkRead, AccessLinkEdit}
+}
+
+// String is the word the API says for what is given.
 func (a Access) String() string {
-	switch a {
-	case AccessRead:
-		return "read"
-	case AccessEdit:
+	switch {
+	case a == AccessNone:
+		return "none"
+	case a.Edits():
 		return "edit"
 	}
-	return "none"
+	return "read"
 }
+
+// ByLink says whether a is given to who opened the link too, and Edits whether
+// more than reading is.
+func (a Access) ByLink() bool { return a == AccessLinkRead || a == AccessLinkEdit }
+func (a Access) Edits() bool  { return a == AccessEdit || a == AccessLinkEdit }
+
+// Step is who has it.
+func (a Access) Step() Step {
+	switch {
+	case a.ByLink():
+		return StepSignedIn
+	case a == AccessNone:
+		return StepMembers
+	}
+	return StepOrganization
+}
+
+// WithoutLink is what the organisation has of a.
+func (a Access) WithoutLink() Access {
+	switch a {
+	case AccessLinkRead:
+		return AccessRead
+	case AccessLinkEdit:
+		return AccessEdit
+	}
+	return a
+}
+
+// Wider says whether a gives anybody something that b does not.
+func (a Access) Wider(b Access) bool { return a.Step() > b.Step() || a.Edits() && !b.Edits() }
 
 // accessOfSetting is the access a value of SharingSpaceDefault names; a value
 // that is none of them (a definition of a newer version) names none.
@@ -53,14 +95,19 @@ type SharingReason struct {
 	Note string
 }
 
-// SharingRule is what the settings make of a shared space of one organisation.
-// The personal home is no organisation: nothing asks for its rule.
+// SharingRule is what the settings make of a shared space of one organisation, or
+// of the personal home, which has no organisation: only the link can open a space
+// there, by the site's values.
 type SharingRule struct {
+	home bool
 	// Forced: SharingSpaceDefault is locked; forced is the value locked.
 	Forced bool
 	forced Access
 	// open and edit are the two limits.
-	open, edit bool
+	open, edit Step
+	// link: SharingSpaceDefault has no rule for the layers below. It has no value
+	// for the link, so any rule leaves the link out.
+	link bool
 	// may says which choices the space's own layer may make (tighten, restrict);
 	// none is always allowed.
 	may [3]bool
@@ -69,25 +116,54 @@ type SharingRule struct {
 	reason *SharingReason
 }
 
-// InEffect is what everyone in the organisation has in a space whose own choice
-// is stored.
+// InEffect is the general access of a space whose own choice is stored. With the
+// link and "edit", those who came by the link may still only read: see ByLink.
 func (r SharingRule) InEffect(stored Access) Access {
 	a := stored
 	if r.Forced {
 		a = r.forced
-	} else {
+	}
+	if a.ByLink() && (!r.link || r.open < StepSignedIn) {
+		a = r.Closed(a)
+	}
+	if !a.ByLink() && !r.Forced {
 		// The loosest allowed value that is not looser than the space's own.
 		for a > AccessNone && !r.may[a] {
 			a--
 		}
 	}
 	switch {
-	case !r.open:
+	case r.open < StepOrganization, r.home && !a.ByLink():
 		return AccessNone
-	case !r.edit && a > AccessRead:
-		return AccessRead
+	case !a.Edits():
+		return a
+	case r.edit >= StepSignedIn || r.edit >= StepOrganization && !r.home:
+		return a
+	case a.ByLink():
+		return AccessLinkRead
 	}
-	return a
+	return AccessRead
+}
+
+// Closed is what is left of an access in effect while the link opens nothing: a
+// takedown closes it.
+func (r SharingRule) Closed(a Access) Access {
+	if r.home {
+		return AccessNone
+	}
+	return a.WithoutLink()
+}
+
+// ByLink is what who opened the link has while a is in effect, and nothing else
+// lets them in: AccessNone, AccessRead or AccessEdit.
+func (r SharingRule) ByLink(a Access) Access {
+	switch {
+	case !a.ByLink():
+		return AccessNone
+	case a.Edits() && r.edit >= StepSignedIn:
+		return AccessEdit
+	}
+	return AccessRead
 }
 
 // New is the choice stored in a space made without one: the organisation's
@@ -100,16 +176,28 @@ func (r SharingRule) Allowed() []Access {
 	if r.Forced {
 		return []Access{r.InEffect(AccessNone)}
 	}
-	out := []Access{AccessNone}
-	for _, a := range []Access{AccessRead, AccessEdit} {
-		if r.InEffect(a) == a {
+	var out []Access
+	for _, a := range Accesses() {
+		if r.InEffect(a) == a && (a != AccessLinkEdit || r.edit >= StepSignedIn) {
 			out = append(out, a)
 		}
 	}
 	return out
 }
 
-// Reason is the setting that limits the choices, nil when all three are allowed.
+// AllowedNew are the choices a new space may be made with: the link is chosen once
+// the space is there.
+func (r SharingRule) AllowedNew() []Access {
+	var out []Access
+	for _, a := range r.Allowed() {
+		if !a.ByLink() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// Reason is the setting that limits the choices, nil when all are allowed.
 func (r SharingRule) Reason() *SharingReason { return r.reason }
 
 // SharingRule reads the tenant's cached settings: no query.
@@ -122,7 +210,8 @@ func (s *Service) SharingRule(ctx context.Context, tenant string) (SharingRule, 
 	if def == nil || open == nil || edit == nil {
 		return SharingRule{}, &Error{Code: CodeNotFound, Msg: "no such setting"}
 	}
-	r := SharingRule{open: StepOf(open.Value) >= StepOrganization, edit: StepOf(edit.Value) >= StepOrganization, value: accessOfSetting(def.Value)}
+	r := SharingRule{home: tenant == "" || tenant == store.DefaultTenantID, open: StepOf(open.Value), edit: StepOf(edit.Value),
+		link: def.Below.Mode == Allow || def.Below.Mode == "", value: accessOfSetting(def.Value)}
 	r.may[AccessNone] = true
 	if def.Below.Mode == Lock {
 		r.Forced, r.forced = true, r.value
@@ -134,11 +223,11 @@ func (s *Service) SharingRule(ctx context.Context, tenant string) (SharingRule, 
 		r.may[a] = def.Below.AllowsOver(def.Def, settingOfAccess(a), def.Value)
 	}
 	switch {
-	case !r.open:
+	case r.open < StepSignedIn:
 		r.reason = limitReason(open)
-	case !r.edit:
+	case r.edit < StepSignedIn:
 		r.reason = limitReason(edit)
-	case !r.may[AccessRead] || !r.may[AccessEdit]:
+	case !r.link:
 		by := Site
 		if def.Tenant != nil && def.Tenant.Lower != nil && (def.Above.Mode == Allow || def.Above.Mode == "") {
 			by = Tenant

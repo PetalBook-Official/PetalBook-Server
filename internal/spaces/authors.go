@@ -96,7 +96,8 @@ func AsUser(userID string) Reader {
 	return func(string) (string, bool) { return userID, true }
 }
 
-// WritesSpace says whether a person may write in a space by what they are there.
+// WritesSpace says whether a person may write in a space by what they are there
+// (its link is not counted).
 func (m *Manager) WritesSpace(ctx context.Context, userID, spaceID string) (bool, error) {
 	if m.single != nil {
 		return true, nil
@@ -107,7 +108,7 @@ func (m *Manager) WritesSpace(ctx context.Context, userID, spaceID string) (bool
 
 // MayWrite reports whether the user may still write in the space: an enabled
 // person who holds the write permission there, as a member or by what the space
-// gives its organisation, or one whom the page itself lets edit it
+// gives its organisation or by its link, or one whom the page itself lets edit it
 // (PageAccess). An administrator is no exception: who is not a member
 // manages a space and does not write in it. The drafts sweeper asks it before
 // it commits a draft for a person who may have been removed or made a viewer,
@@ -131,7 +132,7 @@ func (m *Manager) MayWrite(ctx context.Context, userID, spaceID, pageID string) 
 	}
 	if !ok || !ps.Has(perm.Write) {
 		g, err := m.PageAccess(ctx, AsUser(userID), "", spaceID, pageID)
-		if errors.Is(err, ErrNotFound) || err == nil && !g.Edit {
+		if errors.Is(err, ErrNotFound) || err == nil && !g.Edit && !g.Write {
 			return false, nil
 		}
 		if err != nil {
