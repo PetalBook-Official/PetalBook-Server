@@ -302,8 +302,11 @@ type Error struct {
 	Msg  string
 	// Entry is the entry of a list that was refused.
 	Entry string
-	// Current is the document as it is, when a write was made from another.
+	// Current is what stands in the way, for an answer that names it, or the document as
+	// it is, when a write was made from another; nil for most.
 	Current any
+	// Key names the setting, where a write of several refuses the whole.
+	Key string
 }
 
 func (e *Error) Error() string { return e.Msg }

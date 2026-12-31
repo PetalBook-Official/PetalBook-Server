@@ -485,10 +485,6 @@ func TestMovingAttachmentsIntoTheBucketAndBackLosesNothing(t *testing.T) {
 		if f.assetsMode() != "bucket" {
 			t.Fatal("the space's attachments are not in the bucket")
 		}
-		// Not a repository too, and not another place without going back.
-		if _, err := f.m.ConnectAssets(ctx, f.h, fileTokenReq(f.aRemote)); !errors.Is(err, ErrAssetsConflict) {
-			t.Fatalf("%v", err)
-		}
 		late, err := f.h.Space.PutAsset(space.Author{}, pageB, "late.txt", []byte("LATE"))
 		if err != nil {
 			t.Fatal(err)

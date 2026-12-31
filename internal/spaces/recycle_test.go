@@ -160,6 +160,12 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if _, err := store.AddFavorite(ctx, q, editor, info.ID, store.Favorite{Kind: store.FavPage, Target: pg.ID}, f.clock()); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.PutTold(ctx, q, store.Told{UserID: editor, SpaceID: info.ID, About: "notes", Day: f.clock(), Stage: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetMissingAttachments(ctx, q, info.ID, []store.MissingAttachment{{Path: "p/lost.png", Bytes: -1}}); err != nil {
+		f.t.Fatal(err)
+	}
 	if _, err := q.Exec(ctx, `INSERT INTO space_prefs(user_id, space_id, pinned_at, visited_at) VALUES (?, ?, ?, NULL)`, editor, info.ID, f.clock().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +197,10 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	}
 	if err := store.PutRemote(ctx, q, store.Remote{SpaceID: info.ID, Role: store.RoleAssets, URL: "https://git.example.test/team-assets.git", Branch: "main", CredType: "token", Provider: "git",
 		Username: "x", TokenEnc: "sealed-assets-token", State: "ok", Updated: f.clock()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TakeAssetsListing(ctx, q, info.ID, "", "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+		[]store.MissingAttachment{{Path: "p/a.png", BlobID: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", Bytes: 3}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PlaceSpaceBucket(ctx, q, info.ID); err != nil {
@@ -465,6 +475,7 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 		// bin's own row.
 		not := map[string]string{"api_token_spaces": "names spaces a token reaches; no foreign key", "oauth_grant_spaces": "the same for a grant", "recycle_items": "the bin's own",
 			"attachments":          "the attachment files kept outside the space's repository, no foreign key: their rows stay while the space is in the bin and go with the files at the purge",
+			"missing_attachments":  "the files the space lacks, no foreign key: their rows stay while the space is in the bin, so that no copy of them is deleted, and go at the purge",
 			"space_measure":        "the measurement's queue: a restored space is queued again (RestoreSpaceRows)",
 			"storage_target_repos": "the record of a repository made at a target, no foreign key: it stays while the space is in the bin and goes to released at the purge",
 			"remote_pushes":        "a space's push webhook is deleted at the forge when the space is recycled, and made again when the restored space is next pulled",
@@ -477,6 +488,8 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 			"reports":              "a report outlives the space it is about, its copy kept (no foreign key); it goes with its days",
 			"publish_takedowns":    "an administrator's takedown, kept on purpose with no foreign key and apart from space_publish: it survives the bin and a restore, and only the administrator lifts it",
 			"role_grants":          "a custom role held in a space names it with no foreign key, and is kept while the space is in the bin",
+			"assets_moves":         "what a running move of the attachments keeps, its sealed credential: it goes with the space's row, and a restored space is moved anew",
+			"assets_move_files":    "the files of such a move: they go with it",
 			"remote_attempts":      "the sealed token of a connection under way or just failed: it goes with the space's row, and a restored space is connected again by hand",
 			"space_invites":        "an invitation waits for an answer about a space that is there: a restored space invites again",
 			"offline_copies":       "which device keeps a copy, no foreign key: it stays while the space is in the bin, so that the device is told that the space is gone, and holds again after a restore",

@@ -912,9 +912,6 @@ func TestWhatASpaceOnTheDiskCannotDoYet(t *testing.T) {
 		if _, _, err := f.m.StartConnect(ctx, f.h, fileTokenReq(remote)); !errors.As(err, &stay) || stay.Files != 1 || stay.Bytes != 3 {
 			t.Errorf("connect: %v", err)
 		}
-		if _, err := f.m.ConnectAssets(ctx, f.h, fileTokenReq(remote)); err == nil {
-			t.Error("an attachment repository beside no repository")
-		}
 		for _, to := range []string{ToRepository, ToBucket} {
 			if _, _, err := f.m.StartMoveTo(ctx, f.h, to, "", ""); err == nil {
 				t.Errorf("a move to the %s: %v", to, err)

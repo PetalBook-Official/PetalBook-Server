@@ -325,7 +325,7 @@ func (m *Manager) RemoveBucket(ctx context.Context) (*store.SiteBucket, error) {
 	if err != nil {
 		return nil, err
 	}
-	if held {
+	if held || m.attachmentsBelongInBucket() {
 		return nil, ErrBucketInUse
 	}
 	if err := store.DeleteSiteBucket(ctx, m.opt.Store.Q()); err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -445,6 +445,27 @@ func (m *Manager) refuseInBucket(ctx context.Context, id string) error {
 		return err
 	} else if sb != nil {
 		return assetsConflict("The attachments are in the bucket; move them back into the space first (POST …/remote/assets/move-back).")
+	}
+	return nil
+}
+
+// refuseHalfInBucket refuses an attachment repository to a space whose attachments are
+// not all in one place yet: a move into the bucket or out of it is under way or did not
+// end. One that has them all in the bucket takes it, and they go there.
+func (m *Manager) refuseHalfInBucket(ctx context.Context, h *Handle) error {
+	sb, err := m.bucketActive(ctx, h.Info.ID)
+	if err != nil || sb == nil {
+		return err
+	}
+	if m.moveActive(ctx, bucketRow(sb)) {
+		return assetsConflict("The attachments are being moved.")
+	}
+	files, err := h.Space.AssetsAtHead(ctx)
+	if err != nil {
+		return err
+	}
+	if len(files) > 0 {
+		return assetsConflict("Not all attachments are in the bucket yet; finish that move, or move them back into the space.")
 	}
 	return nil
 }

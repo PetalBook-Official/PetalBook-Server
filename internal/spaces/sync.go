@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -109,6 +110,9 @@ type SyncCreate struct {
 	Bucket bool
 	// Mode is the storage mode asked for; "" for none.
 	Mode string
+	// StartAgain takes another attachment repository although the one the space has
+	// is gone (ConnectAssetsSync).
+	StartAgain bool
 }
 
 // SyncAssets is the attachment repository of a new space on a provider. Default
@@ -252,7 +256,14 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	// Whether the space gets an attachment repository: the request if it said,
 	// else the settings' default for the tenant, inside what the settings leave
 	// the owner. One more settings lookup (a map read) per creation.
-	pol, err := m.assetsPolicyOf(ctx, tenantID)
+	// A space in the site's organization keeps the settings' choice: nothing made
+	// there takes its attachments out of the site's place.
+	var pol AssetsPolicy
+	if g.Mode == ModeSite {
+		pol, err = m.assetsPolicyOf(ctx, tenantID)
+	} else {
+		pol, err = m.assetsPolicyForNew(ctx, userID, tenantID, true)
+	}
 	if err != nil {
 		return Info{}, err
 	}
@@ -263,6 +274,13 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 	switch a := g.Assets; {
 	case a == nil && g.Bucket:
 		// The caller has checked the bucket, and places the space in it.
+		if base, err := m.assetsPolicyOf(ctx, tenantID); err != nil {
+			return Info{}, err
+		} else if slices.Contains(base.Allowed, "bucket") {
+			if err := pol.check("bucket"); err != nil {
+				return Info{}, err
+			}
+		}
 	case a == nil:
 		if err := pol.check("space"); err != nil {
 			return Info{}, err
@@ -366,7 +384,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		madeRepos++
 		m.hook("repo-created")
 	} else if g.Create {
-		if repo, err = createNumbered(ctx, gh, plan, connections.NewRepoSpec{Name: g.Name, Private: g.Private, Description: g.Description}, numbered); err != nil {
+		if repo, err = createNumbered(ctx, gh, plan, connections.NewRepoSpec{Name: g.Name, Private: g.Private, Description: g.Description}, numbered, stg.ID(), nil); err != nil {
 			return Info{}, err
 		}
 		g.Name = repo.Name
@@ -441,7 +459,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 				madeRepos++
 			}
 		} else {
-			arepo, err = createNumbered(ctx, gh, plan, connections.NewRepoSpec{Name: assetsName, Private: g.Private, Description: "Attachments of " + g.Name}, assetsNumbered)
+			arepo, err = createNumbered(ctx, gh, plan, connections.NewRepoSpec{Name: assetsName, Private: g.Private, Description: "Attachments of " + g.Name}, assetsNumbered, stg.ID(), nil)
 		}
 		if err != nil {
 			if !assetsOptional || !withoutSecondRepo(err) {
@@ -701,10 +719,6 @@ func (m *Manager) ConnectionFixed(userID string) {
 	if m.single != nil {
 		return
 	}
-	// A GitHub installation connected again restores the spaces that lost it: what
-	// the storage requirement knows of them is read again (one cache, rebuilt
-	// lazily).
-	m.dropFacts("")
 	var due []*opening
 	m.mu.Lock()
 	if m.closed {
@@ -948,9 +962,6 @@ func resolveExisting(ctx context.Context, p connections.Provider, sc connections
 func (m *Manager) AccessLost(ids []string) {
 	if m.single != nil {
 		return
-	}
-	for _, id := range ids {
-		m.dropFacts(id)
 	}
 	want := make(map[string]bool, len(ids))
 	for _, id := range ids {

@@ -58,6 +58,7 @@ type Repo struct {
 	Owner         Account `json:"owner"`
 	Description   string  `json:"description"`
 	Fork          bool    `json:"fork"`
+	CreatedAt     string  `json:"created_at"`
 	// Size is what GitHub reports for the repository, in kilobytes.
 	Size        int64 `json:"size"`
 	Permissions struct {

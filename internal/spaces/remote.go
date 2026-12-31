@@ -119,6 +119,11 @@ type ConnectRequest struct {
 	assets *connectAssets
 	// repoID is the provider's id the repository has to have still; 0 for any.
 	repoID int64
+	// attachmentsLater: whoever asks sees to the attachments itself, after the
+	// connection (ownmoves.go).
+	attachmentsLater bool
+	// made is the repository Create made.
+	made *connections.Repo
 }
 
 func (m *Manager) knownHosts(id string) string {
@@ -410,15 +415,15 @@ func (m *Manager) withSync(ctx context.Context, in []Info) ([]Info, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A failed lookup leaves the notices out.
+	notes, assets, _ := m.noticesOf(ctx, ids)
 	for i := range out {
 		out[i].Cache = m.cacheOf(out[i].ID, out[i].Sync != "local")
 		if out[i].Cache == "archived" || out[i].Cache == "restoring" {
 			out[i].ArchivedAt, out[i].Restore = m.archiveNotes(ctx, out[i].ID)
 		}
 		out[i].Assets = modes[out[i].ID]
-		if n, err := m.Notice(ctx, out[i].ID); err == nil {
-			out[i].RemoteNotice = n
-		}
+		out[i].RemoteNotice, out[i].AssetsRemoteNotice = notes[out[i].ID], assets[out[i].ID]
 	}
 	return out, nil
 }
@@ -1136,7 +1141,6 @@ func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttemp
 	g.release()
 	dropOldHosts()
 	m.setSync(id, row.State)
-	m.dropFacts(id) // it follows a remote now: the requirement may be met
 	if a.leavesSite {
 		m.removeAssetsDir(id)
 	}
@@ -1198,22 +1202,20 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	if err := m.refuseWhileMoving(id); err != nil {
 		return err // a connection was asked for while the lock was waited for
 	}
-	// Attachments in their own repository are read through the space's remote;
-	// without one the space could not serve them.
+	// An attachment repository that has the attachments stays connected.
 	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return errPlaceUnknown(err)
 	} else if err == nil && row.URL != "" {
-		if on, perr := m.onDisk(ctx, id); perr != nil {
-			return perr
-		} else if !on {
-			return assetsConflict("The space has an attachment repository; disconnect that first.")
-		}
-		// They were to move there and are all on the server's disk: it goes too.
 		if m.moveActive(ctx, row) {
 			return assetsConflict("The attachments are being moved.")
 		}
-		if err := m.dropAssets(ctx, id); err != nil {
-			return err
+		if on, perr := m.onDisk(ctx, id); perr != nil {
+			return perr
+		} else if on {
+			// They were to move there and are all on the server's disk: it goes too.
+			if err := m.dropAssets(ctx, id); err != nil {
+				return err
+			}
 		}
 	}
 	if sb, err := m.bucketActive(ctx, id); err != nil {
@@ -1243,7 +1245,6 @@ func (m *Manager) Disconnect(ctx context.Context, h *Handle) error {
 	}
 	os.Remove(m.knownHosts(id))
 	m.setSync(id, "")
-	m.dropFacts(id)
 	return nil
 }
 

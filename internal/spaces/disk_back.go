@@ -817,39 +817,38 @@ func (b diskBackend) whichRemovals(ctx context.Context, files []space.AssetResto
 	return disk, repo, nil
 }
 
-// restoreRemoved puts files that were removed in the repository back, on the disk: their
-// contents are in its history.
-func (b diskBackend) restoreRemoved(ctx context.Context, files []space.AssetRestore) error {
+// fetchRemoved fetches the files that were removed in the repository: their contents
+// are in its history. done removes what it fetched; the caller writes them to the disk.
+func (b diskBackend) fetchRemoved(ctx context.Context, files []space.AssetRestore) (put []space.AssetFile, done func(), err error) {
 	r, err := b.leftRepository(ctx)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if r == nil {
-		return space.ErrNotFound
+		return nil, nil, space.ErrNotFound
 	}
 	if err := b.fresh(ctx); err != nil {
-		return err
+		return nil, nil, err
 	}
 	for _, f := range files {
 		if _, ok := b.t.lookup(f.Rel); ok {
-			return space.ErrExists
+			return nil, nil, space.ErrExists
 		}
 	}
 	if !b.m.attachmentsRoom(0) {
-		return ErrAttachmentsFull
+		return nil, nil, ErrAttachmentsFull
 	}
 	dir, err := r.TempDir()
 	if err != nil {
-		return diskUnavailable(err)
+		return nil, nil, diskUnavailable(err)
 	}
-	defer os.RemoveAll(dir)
 	got, err := r.FetchRemoved(ctx, files, dir)
 	if err != nil {
-		return err
+		os.RemoveAll(dir)
+		return nil, nil, err
 	}
-	put := make([]space.AssetFile, len(got))
-	for i, f := range got {
-		put[i] = space.AssetFile{Rel: f.Rel, Path: f.Path, ID: f.ID, Size: f.Size}
+	for _, f := range got {
+		put = append(put, space.AssetFile{Rel: f.Rel, Path: f.Path, ID: f.ID, Size: f.Size})
 	}
-	return b.Put(ctx, put, gitstore.Identity{}, gitstore.Identity{})
+	return put, func() { os.RemoveAll(dir) }, nil
 }

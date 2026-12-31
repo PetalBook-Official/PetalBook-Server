@@ -400,6 +400,12 @@ func markAccessLost(ctx context.Context, q Q, provider string, id int64, o Insta
 					AND (spaces.remote_lost_at = 0 OR r.last_sync > spaces.remote_lost_at))`, append(largs, id, provider)...); err != nil {
 				return nil, err
 			}
+			// The same for the attachments, by their repository.
+			if _, err := q.Exec(ctx, `UPDATE spaces SET assets_lost_at = ? WHERE id IN (?`+marks+`)
+				AND EXISTS (SELECT 1 FROM remotes r WHERE r.space_id = spaces.id AND r.role = 'assets' AND `+onInstallation+`
+					AND (spaces.assets_lost_at = 0 OR r.last_sync > spaces.assets_lost_at))`, append(largs, id, provider)...); err != nil {
+				return nil, err
+			}
 		}
 		rest = rest[n:]
 	}
@@ -489,6 +495,13 @@ func LoseUserRemotes(ctx context.Context, q Q, providerID, userID, require strin
 			append([]any{ms(now)}, args...)...); err != nil {
 			return nil, err
 		}
+		// The same for the attachments, by their repository.
+		if _, err := q.Exec(ctx, `UPDATE spaces SET assets_lost_at = ? WHERE id IN
+			(SELECT r.space_id FROM remotes r WHERE r.role = 'assets' AND `+mine+`)
+			AND (assets_lost_at = 0 OR EXISTS (SELECT 1 FROM remotes c WHERE c.space_id = spaces.id AND c.role = 'assets' AND c.last_sync > spaces.assets_lost_at))`,
+			append([]any{ms(now)}, args...)...); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := q.Exec(ctx, `UPDATE spaces SET remote_state = ? WHERE remote_state <> ? AND id IN
 		(SELECT r.space_id FROM remotes r WHERE r.role = 'content' AND `+mine+`)`,
@@ -508,9 +521,14 @@ const MaxGitHubLeftovers = 20
 // space, or the server's administration (a takeover made them a member without
 // one). A suspended or removed person reaches nothing of the organisation, and
 // no credential of theirs is used for it.
-var standingInSpaceSQL = `(EXISTS (SELECT 1 FROM spaces ss WHERE ss.id = ? AND (ss.tenant_id = '` + DefaultTenantID + `' OR ss.personal_of = u.id
+var standingInSpaceSQL = standingSQL("?")
+
+// standingSQL is standingInSpaceSQL with the space's id given by an expression.
+func standingSQL(space string) string {
+	return `(EXISTS (SELECT 1 FROM spaces ss WHERE ss.id = ` + space + ` AND (ss.tenant_id = '` + DefaultTenantID + `' OR ss.personal_of = u.id
 		OR EXISTS (SELECT 1 FROM tenant_members sm WHERE sm.tenant_id = ss.tenant_id AND sm.user_id = u.id AND sm.state = 'active')))
 	OR ` + siteAdminSQL("u") + `)`
+}
 
 // MemberStanding is what a user may do in a space, when they reach it, and
 // whether they are disabled; ErrNotFound when they reach it by neither a

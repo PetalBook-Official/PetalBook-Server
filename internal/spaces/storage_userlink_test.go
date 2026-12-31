@@ -105,7 +105,6 @@ func TestASpaceThatLostItsPersonsTokensHasItsGraceAgain(t *testing.T) {
 				ulLink(t, st, other, false, now)
 				ulRemote(t, st, in.ID, f.user, now)
 				ulRemote(t, st, otherIn.ID, other, now)
-				f.m.PolicyChanged()
 				f.clk.Advance(90 * 24 * time.Hour) // far past what the requirement gave it
 				for _, id := range []string{in.ID, otherIn.ID} {
 					if n, err := f.m.Notice(ctx, id); err != nil || n != nil {
@@ -188,7 +187,6 @@ func TestAPersonConnectingAgainRestoresTheirSpaces(t *testing.T) {
 		ulProviderRow(t, st, now)
 		ulLink(t, st, f.user, false, now)
 		ulRemote(t, st, in.ID, f.user, now)
-		f.m.PolicyChanged()
 		f.clk.Advance(90 * 24 * time.Hour)
 		lostAt := f.clk.Now()
 		ids, err := store.DeleteRepoLink(ctx, st.Q(), ulProvider, f.user.ID, "any", lostAt)
@@ -258,7 +256,6 @@ func TestARemoteThroughAnInstallationIsNotAffectedByTheTokensGoing(t *testing.T)
 		// The person's link at the other provider, and a space that syncs with it.
 		ulLink(t, st, f.user, false, now)
 		ulRemote(t, st, tok.ID, f.user, now)
-		f.m.PolicyChanged()
 		f.clk.Advance(90 * 24 * time.Hour)
 		// Their link at GitHub goes: the installation's space does not care.
 		if _, err := store.PutRepoLink(ctx, st.Q(), store.RepoLink{ID: "LG", ProviderID: store.ProviderGitHub, UserID: f.user.ID, Subject: "g1", Login: "me", AccessEnc: "a", State: store.LinkOK, Connected: now, Updated: now}); err != nil {

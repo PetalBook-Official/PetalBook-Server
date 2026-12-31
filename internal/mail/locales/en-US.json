@@ -598,5 +598,40 @@
     "title": "Your account was deleted",
     "paragraph": "Your account {account} on {site} was deleted at your request. Your personal space, your drafts and the data held about your account were removed, and this address is no longer linked to an account on {site}.",
     "footer": "This is the last message about this account."
+  },
+  "storage_due": {
+    "why": "You receive this email because spaces you are responsible for in PetalBook have to be moved to repositories.",
+    "button": "See the spaces",
+    "notes": "Move the notes by",
+    "assets": "Move the attachments by",
+    "title": {
+      "start": "Move your spaces to your own repositories",
+      "week": "7 days left to move your spaces",
+      "day": "1 day left to move your spaces",
+      "overdue": "The day to move your spaces has passed",
+      "extended": "You have longer to move your spaces"
+    },
+    "titleOrg": {
+      "start": "{org}: move its spaces to repositories",
+      "week": "{org}: 7 days left to move its spaces",
+      "day": "{org}: 1 day left to move its spaces",
+      "overdue": "{org}: the day to move its spaces has passed",
+      "extended": "{org}: longer to move its spaces"
+    },
+    "paragraph": {
+      "plural": "count",
+      "one": "This is about {count} space of yours, which has to be moved to a repository of your own.",
+      "other": "This is about {count} spaces of yours, which have to be moved to repositories of your own."
+    },
+    "paragraphOrg": {
+      "plural": "count",
+      "one": "This is about {count} space of the organization \"{org}\", which has to be moved to a repository of the organization.",
+      "other": "This is about {count} spaces of the organization \"{org}\", which have to be moved to repositories of the organization."
+    },
+    "after": {
+      "notes": "A space that is not moved in time becomes read only until it is moved. Nothing is deleted.",
+      "assets": "Once the day has passed, attachments cannot be added or replaced until they are moved; they can be removed. Nothing is deleted.",
+      "both": "A space is read only once its notes are late. Once its attachments are late, none can be added or replaced; they can be removed. Nothing is deleted."
+    }
   }
 }

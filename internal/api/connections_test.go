@@ -117,7 +117,14 @@ func TestTheAdministratorsSaveTheApp(t *testing.T) {
 		}
 		// Nothing secret is ever returned.
 		got := admin.do("GET", "/api/admin/providers/github", nil)
-		for _, secret := range []string{a.fake.ClientSecret, "PRIVATE KEY", "MII"} {
+		// The key is looked for by its own text: every line of it between the markers.
+		secrets := []string{a.fake.ClientSecret, "PRIVATE KEY"}
+		for _, line := range strings.Split(strings.TrimSpace(a.fake.KeyPEM()), "\n") {
+			if !strings.HasPrefix(line, "-----") {
+				secrets = append(secrets, line)
+			}
+		}
+		for _, secret := range secrets {
 			if strings.Contains(r.raw, secret) || strings.Contains(got.raw, secret) {
 				t.Fatalf("the response holds %q", secret)
 			}

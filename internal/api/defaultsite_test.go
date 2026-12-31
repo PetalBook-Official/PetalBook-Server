@@ -70,7 +70,7 @@ func TestNoRouteWritesTheDefaultOrganisationsSettings(t *testing.T) {
 				want = general("none")
 			}
 			// Nothing is suggested while no platform is set up.
-			if key == "storage.remotes.scope" {
+			if key == "storage.remotes.scope" || key == "storage.assets.scope" {
 				want = "off"
 			}
 			if ok && !reflect.DeepEqual(m["effective"], want) {

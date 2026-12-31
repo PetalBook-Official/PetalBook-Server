@@ -596,7 +596,7 @@ func (s *server) deviceApply(c *call) {
 	defer cancel()
 	a := &applying{s: s, c: c, ctx: ctx, in: c.sent, by: s.author(c), staged: map[string]*stagedBytes{}, moves: map[int]string{}}
 	defer a.close()
-	if a.prepare() && a.hasRoom() && a.store() {
+	if a.mayAttach() && a.prepare() && a.hasRoom() && a.store() {
 		a.apply()
 	}
 }
@@ -654,6 +654,24 @@ func (a *applying) invalid(path, msg string) bool {
 func (a *applying) taken(path string) bool {
 	refuseFile(a.c.w, http.StatusConflict, "conflict", path, "Another attachment is at that path.")
 	return false
+}
+
+// mayAttach refuses a change that adds or replaces an attachment where the space
+// takes none now. A change that was made already is answered as made.
+func (a *applying) mayAttach() bool {
+	for i := range a.in.Files {
+		f := &a.in.Files[i]
+		if f.Deleted || !strings.HasPrefix(f.place(), space.AssetsDir+"/") || a.s.single {
+			continue
+		}
+		err := a.s.spaces.AdmitAttachments(a.ctx, a.c.sp.Info.ID)
+		if err != nil && !a.wasMade() {
+			a.s.fail(a.c.w, err)
+			return false
+		}
+		break
+	}
+	return true
 }
 
 // prepare makes of the request what the engine takes, and looks at every attachment

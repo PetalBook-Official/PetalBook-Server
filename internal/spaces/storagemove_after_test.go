@@ -468,3 +468,38 @@ func TestAForeignAttachmentInTheNewRepositoryStopsTheMove(t *testing.T) {
 		}
 	})
 }
+
+// A move between storage places records the new attachment repository's listing with
+// its row.
+func TestAStorageMoveRecordsTheNewListing(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newResumeEnv(t, st, true, func(context.Context, string, string) error { return nil })
+		e.runOn()
+		before, err := store.GetRemote(ctx, st.Q(), e.in.ID, store.RoleAssets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := e.start(ModeTenant)
+		if got := jobEnded(t, e.m, j.ID); got.State != store.JobDone {
+			t.Fatalf("%s %q", got.State, got.Error)
+		}
+		row, err := store.GetRemote(ctx, st.Q(), e.in.ID, store.RoleAssets)
+		if err != nil || row.URL == before.URL {
+			t.Fatal(row, err)
+		}
+		head, err := store.AssetsListingHead(ctx, st.Q(), e.in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := strings.Split(strings.TrimSuffix(row.URL, ".git"), "/")
+		u := strings.Join(parts[len(parts)-2:], "/")
+		if tip := gitCmd(t, e.f.BareDir(u), "rev-parse", "main"); head != tip {
+			t.Fatalf("recorded %q, %s has %q", head, u, tip)
+		}
+		files, err := store.AssetsListing(ctx, st.Q(), e.in.ID)
+		if err != nil || len(files) != 1 {
+			t.Fatal(files, err)
+		}
+	})
+}

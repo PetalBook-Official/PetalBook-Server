@@ -72,7 +72,8 @@ const (
 type assetMoveParams struct {
 	Direction string `json:"direction"`
 	// Via is "bucket" for a move to or from the site's bucket (bucket_move.go),
-	// "disk" for one from the server's disk into an attachment repository, or back
+	// "disk" for one from the server's disk or the bucket into an attachment repository, or back
+	// to the disk
 	// (disk_move.go, disk_back.go); empty for one between the space and its attachment repository.
 	Via string `json:"via,omitempty"`
 	// Exempt and CooldownHours: see CooldownError.
@@ -84,6 +85,17 @@ type assetMoveParams struct {
 	// Follows: the attachments of a space that was given a repository go after it. It is
 	// the rest of that, so who could do that may see it to its end.
 	Follows bool `json:"follows,omitempty"`
+	// Of a move across (assets_across.go): the address the space leaves, the repository
+	// it goes to, and whether it may be without what the old one alone has.
+	From string `json:"from,omitempty"`
+	// Of a move across: the old repository's id, and whether the new one is at its
+	// address.
+	FromRepoID int64 `json:"fromRepoId,omitempty"`
+	Replaced   bool  `json:"replaced,omitempty"`
+	// Of a move across with startAgain: the files earlier ones gave up on (gaveUpOn).
+	Unreadable []string  `json:"unreadable,omitempty"`
+	To         *acrossTo `json:"to,omitempty"`
+	StartAgain bool      `json:"startAgain,omitempty"`
 }
 
 // assetMoveParamsOf are the params of a new move; via is ViaBucket or "".
@@ -106,8 +118,8 @@ func paramsOf(j *store.Job) (p assetMoveParams) {
 // directionOf is the direction of a move's job.
 func directionOf(j *store.Job) string {
 	var p assetMoveParams
-	if len(j.Params) > 0 && json.Unmarshal(j.Params, &p) == nil && p.Direction == MoveBack {
-		return MoveBack
+	if len(j.Params) > 0 && json.Unmarshal(j.Params, &p) == nil && (p.Direction == MoveBack || p.Direction == MoveAcross) {
+		return p.Direction
 	}
 	return MoveIn
 }
@@ -155,6 +167,9 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	defer lk.Unlock()
 	row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && row.URL == "") {
+		if err := m.refuseInBucket(ctx, id); err != nil {
+			return nil, false, err
+		}
 		return nil, false, ErrNoAssets
 	}
 	if err != nil {
@@ -166,9 +181,15 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	if row.MovedBack() {
 		return nil, false, assetsConflict("The attachments were moved back; disconnect the attachment repository and connect it again to use it.")
 	}
-	if on, err := m.onDisk(ctx, id); err != nil {
+	if apart, err := m.keptApart(ctx, id); err != nil {
 		return nil, false, err
-	} else if on {
+	} else if apart {
+		if err := m.refuseHalfInBucket(ctx, h); err != nil {
+			return nil, false, err
+		}
+		if err := m.checkFileLimit(ctx, h, row.Provider, row.URL); err != nil {
+			return nil, false, err
+		}
 		if err := m.startDiskMove(ctx, row, byID, byName, opts...); err != nil {
 			return nil, false, err
 		}
@@ -181,6 +202,10 @@ func (m *Manager) startMoveRepository(ctx context.Context, h *Handle, byID, byNa
 	}
 	if len(files) == 0 {
 		return m.assetsView(ctx, h, row), false, nil
+	}
+	// Before anything is sent.
+	if err := m.checkFileLimit(ctx, h, row.Provider, row.URL); err != nil {
+		return nil, false, err
 	}
 	var bytes int64
 	for _, f := range files {
@@ -315,8 +340,12 @@ func (m *Manager) moveView(ctx context.Context, row *store.Remote) *MoveView {
 	}
 	v := &MoveView{Direction: directionOf(j), Files: j.Total, FilesDone: j.Done, Bytes: j.BytesTotal, BytesDone: j.BytesDone}
 	landed := row.Moved()
-	if v.Direction == MoveBack {
+	switch v.Direction {
+	case MoveBack:
 		landed = row.MovedBack()
+	case MoveAcross:
+		to := paramsOf(j).To
+		landed = to != nil && to.URL == row.URL
 	}
 	switch {
 	case !store.JobEnded(j.State):
@@ -356,8 +385,9 @@ func (m *Manager) settleMove(ctx context.Context, sp *space.Space, row *store.Re
 	if row.JobID == "" || row.Moved() || row.MovedBack() || m.moveRunning(row.SpaceID) {
 		return nil
 	}
-	// A move from the disk has landed when its transaction has, which row says itself.
-	if on, err := m.onDisk(ctx, row.SpaceID); err != nil || on {
+	// A move of files kept apart has landed when its transaction has, which row says itself.
+	// The bucket's own row is of a move into the bucket.
+	if apart, err := m.keptApart(ctx, row.SpaceID); err != nil || apart && row.Provider != ViaBucket {
 		return err
 	}
 	failed := func(err error) error {
@@ -443,10 +473,17 @@ func (moveKind) Class() jobs.Class { return jobs.IO }
 // share their places.
 func (moveKind) Turn(j *store.Job) string { return j.MadeBy }
 
+// holdsNoUploads: of a move from the disk or across, uploads go where they went before.
+func holdsNoUploads(j *store.Job) bool { return viaDisk(j) || directionOf(j) == MoveAcross }
+
 // Recover takes a move up again: it goes on from what the attachment
 // repository has. Until it runs, the space's uploads go into assets/.
 // EndedInQueue: a move cancelled or broken before it ran holds no uploads.
-func (k moveKind) EndedInQueue(_ context.Context, j *store.Job) {
+func (k moveKind) EndedInQueue(ctx context.Context, j *store.Job) {
+	if directionOf(j) == MoveAcross {
+		k.m.forgetAcross(ctx, j)
+		return
+	}
 	if directionOf(j) == MoveBack {
 		k.m.clearBacking(j.Subject)
 		return
@@ -454,32 +491,50 @@ func (k moveKind) EndedInQueue(_ context.Context, j *store.Job) {
 	k.m.clearMoving(j.Subject)
 }
 
-// Ended: a move cancelled while its wait was being written ran and ended in the
-// queue, and holds no uploads either. Another may have been asked for since.
-func (k moveKind) Ended(ctx context.Context, j *store.Job) {
-	if j.State != store.JobCancelled || directionOf(j) == MoveBack {
-		return
-	}
+// letGoUploads lets go of the uploads a cancelled job of the kind held, unless the space
+// has had another of the kind since, or a move of attachments goes on.
+func (m *Manager) letGoUploads(ctx context.Context, j *store.Job, kind string) {
 	// A start holds the uploads before its job can be seen.
-	lk := k.m.remoteLock(j.Subject)
+	lk := m.remoteLock(j.Subject)
 	if err := lk.LockContext(ctx); err == nil {
 		defer lk.Unlock()
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	last, err := store.LastJobOf(rctx, k.m.opt.Store.Q(), MoveKind, j.Subject)
+	if kind != MoveKind {
+		mv, err := store.LastJobOf(rctx, m.opt.Store.Q(), MoveKind, j.Subject)
+		if err == nil && !store.JobEnded(mv.State) {
+			return
+		}
+	}
+	last, err := store.LastJobOf(rctx, m.opt.Store.Q(), kind, j.Subject)
 	switch {
+	case errors.Is(err, store.ErrNotFound):
+		m.clearMoving(j.Subject)
 	case err != nil:
 		// Held for nothing they still go into the space; let go under another
 		// move they would be out of its sight.
-		k.m.log.Warn("could not see whether a cancelled move of attachments was followed by another; the uploads stay in the space", "space", j.Subject, "error", err)
+		m.log.Warn("could not see whether a cancelled move of attachments was followed by another; the uploads stay in the space", "space", j.Subject, "error", err)
 	case last.ID == j.ID:
-		k.m.clearMoving(j.Subject)
+		m.clearMoving(j.Subject)
 	}
 }
 
+// Ended: a move cancelled while its wait was being written ran and ended in the
+// queue, and holds no uploads either. Another may have been asked for since.
+func (k moveKind) Ended(ctx context.Context, j *store.Job) {
+	if directionOf(j) == MoveAcross {
+		k.m.forgetAcross(ctx, j)
+		return
+	}
+	if j.State != store.JobCancelled || directionOf(j) == MoveBack {
+		return
+	}
+	k.m.letGoUploads(ctx, j, MoveKind)
+}
+
 func (k moveKind) Recover(_ context.Context, j *store.Job) jobs.Outcome {
-	if !k.m.isClosed() && !viaDisk(j) { // one from the disk holds no uploads
+	if !k.m.isClosed() && !holdsNoUploads(j) {
 		if directionOf(j) == MoveBack {
 			k.m.setBacking(j.Subject, MoveCopying)
 		} else {
@@ -499,6 +554,21 @@ func (m *Manager) isClosed() bool {
 type errCrash struct{ error }
 
 func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error {
+	return k.run(ctx, j, p)
+}
+
+// moveSink is what a move reports to: the job's progress, or that of a job the
+// move is a part of (ownmoves.go).
+type moveSink interface {
+	SetTotal(items, bytes int64)
+	Step(n, bytes int64)
+	Advanced()
+	Checkpoint(v any) error
+	Fail(f store.JobFailure)
+	Now() time.Time
+}
+
+func (k moveKind) run(ctx context.Context, j *store.Job, p moveSink) error {
 	m, id := k.m, j.Subject
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -531,6 +601,8 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 	switch {
 	case err != nil:
 		err = errCrash{err}
+	case directionOf(j) == MoveAcross:
+		err = m.doAcross(ctx, id, j, prog)
 	case refused != nil:
 		err = refused
 	case back && viaBucket(j):
@@ -557,7 +629,7 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 		return nil
 	case err == nil:
 		m.log.Info("moved the attachments of a space into its attachment repository", "space", id)
-		if viaDisk(j) {
+		if holdsNoUploads(j) {
 			return nil // they were never in its clone
 		}
 		// Step 3: the clone is replaced by a partial one. When the space is
@@ -579,11 +651,22 @@ func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error
 		later, ok := tryAgain(p.Now(), j, prog.advanced, err, err)
 		if !ok {
 			m.log.Warn("moving the attachments of a space was given up", "space", id, "attempt", j.Attempt, "error", gitstore.Scrub(err.Error()))
-			return moveFailed(p, id, said(codeStalled, err, movedNowhere+" %s", MoveFailure(err).Message))
+			stalled := said(codeStalled, err, movedNowhere+" %s", MoveFailure(err).Message)
+			if one := (*copyUnread)(nil); errors.As(err, &one) {
+				stalled = saidOf(one.rel, 0, codeStalled, err, movedNowhere+" %s", MoveFailure(err).Message)
+			}
+			// Each of the others is on the job too: the next move takes them all
+			// (gaveUpOn).
+			if many := (manyUnread)(nil); errors.As(err, &many) {
+				for _, a := range many[1:] {
+					p.Fail(store.JobFailure{ID: id, Error: MoveFailure(stalled).Message, Code: codeStalled, Path: space.AssetsDir + "/" + a.rel})
+				}
+			}
+			return moveFailed(p, id, stalled)
 		}
 		m.log.Warn("moving the attachments of a space is tried again", "space", id, "attempt", j.Attempt, "at", later.At, "error", gitstore.Scrub(err.Error()))
 		waits = true
-		if !viaDisk(j) {
+		if !holdsNoUploads(j) {
 			m.awaitRetry(id, prog)
 		}
 		return later
@@ -648,7 +731,7 @@ func (m *Manager) closedCtx() context.Context {
 // moveProgress turns the counts of a run, which starts again from what the
 // repository has, into the steps of the job.
 type moveProgress struct {
-	p                 *jobs.Progress
+	p                 moveSink
 	files, filesDone  int64
 	bytes, bytesDone  int64
 	stepped, stepByte int64 // what the job has been told is done
@@ -742,7 +825,7 @@ func (m *Manager) sinceLastRun(ctx context.Context, id string, sp *space.Space, 
 	} else if recovered {
 		m.log.Info("finished a switch of attachments a stop of the server cut short", "space", id)
 	}
-	if prog.landing {
+	if _, follows := sp.Remote(); prog.landing && follows {
 		// Whether an earlier run's switch reached the remote is the remote's to say.
 		if err := sp.Pull(ctx, true); err != nil {
 			return false, err

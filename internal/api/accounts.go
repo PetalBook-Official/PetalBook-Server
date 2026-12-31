@@ -96,14 +96,14 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 		}
 		if s.LinkOnly {
 			// Where the space is kept is its own affair: they are told only that it is away, or being brought back.
-			out[i].Sync, s.RemoteNotice, s.Assets, s.ArchivedAt = "local", nil, "", time.Time{}
+			out[i].Sync, s.RemoteNotice, s.AssetsRemoteNotice, s.Assets, s.ArchivedAt = "local", nil, nil, "", time.Time{}
 		}
 		if s.Cache != "" {
 			assets := s.Assets
 			if assets == "" {
 				assets = "space"
 			}
-			st := &spaceStorageResp{Cache: s.Cache, Assets: assets, Remote: toNote(s.RemoteNotice)}
+			st := &spaceStorageResp{Cache: s.Cache, Assets: assets, Remote: toNote(s.RemoteNotice), AssetsRemote: toNote(s.AssetsRemoteNotice)}
 			if s.SizeBytes != nil && s.Perms.Has(perm.Manage) {
 				st.Bytes = s.SizeBytes
 			}
@@ -1220,6 +1220,14 @@ func (s *server) bucketForNewSpace(c *call, sync bool, assets func() json.RawMes
 	rule, err := s.assetsRule(ctx, c.tenant())
 	if err != nil {
 		return out, err
+	}
+	// Attachments set apart at off under asked notes go to the bucket.
+	if !given && rule.LockedBy == "" {
+		if to, err := s.spaces.AttachmentsGoToBucket(ctx, c.user().ID); err != nil {
+			return out, err
+		} else if to {
+			rule.Default, rule.Allowed = "bucket", append(slices.Clone(rule.Allowed), "bucket")
+		}
 	}
 	if !out.asked && rule.Default != "bucket" {
 		return out, nil

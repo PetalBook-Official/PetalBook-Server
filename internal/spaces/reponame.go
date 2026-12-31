@@ -21,10 +21,7 @@ const ownRepoPrefix = "petalbook-"
 func ownRepoName(name, spaceID string) string {
 	slug, ok := asciiSlug(name)
 	if !ok || slug == "" {
-		slug = slugOf(spaceID)
-		if len(slug) > 4 {
-			slug = slug[len(slug)-4:] // the start is the time it was made, much the same for all
-		}
+		slug = idEnd(spaceID)
 	}
 	n := ownRepoPrefix + slug
 	if len(n) > maxTargetName {
@@ -33,22 +30,76 @@ func ownRepoName(name, spaceID string) string {
 	return n
 }
 
-// repoNumbers is how many names are tried: name, name-2, name-3 and so on.
-const repoNumbers = 20
+// repoNumbers is the last number put after a taken name: name-2 to name-9.
+const repoNumbers = 9
 
-// createNumbered makes the repository; numbered adds a number to a name that is
-// taken. One this server made before and nobody used is taken again by the
-// provider itself.
-func createNumbered(ctx context.Context, p connections.Provider, plan *connections.Plan, spec connections.NewRepoSpec, numbered bool) (*connections.Repo, error) {
+// asking is the record of the repositories a job asks a platform to make, so that one
+// whose answer is lost is not made twice.
+type asking struct {
+	// asked writes down that the name is to be asked for, before it is. earlier says it
+	// was written down already, then at since.
+	asked func(name string) (since time.Time, earlier bool, err error)
+	// free reports that no space has the repository.
+	free func(repo *connections.Repo) (bool, error)
+	// made is called between the platform's making of the repository and the record of
+	// it (tests of a stop there).
+	made func() error
+}
+
+// madeSkew is by how much a platform's clock may be behind the server's.
+const madeSkew = 10 * time.Second
+
+// createNumbered makes the repository. numbered tries another name for one that
+// is taken: with a number, then with the last four characters of the space's id.
+// One this server made before and nobody used is taken again by the provider
+// itself.
+func createNumbered(ctx context.Context, p connections.Provider, plan *connections.Plan, spec connections.NewRepoSpec, numbered bool, spaceID string, rec *asking) (*connections.Repo, error) {
 	base := spec.Name
 	for i := 1; ; i++ {
+		var since time.Time
+		earlier := false
+		if rec != nil {
+			var err error
+			if since, earlier, err = rec.asked(spec.Name); err != nil {
+				return nil, err
+			}
+		}
 		repo, err := p.CreateRepo(ctx, plan, spec)
+		if err == nil && rec != nil {
+			err = rec.made()
+		}
 		var ce *connections.Error
-		if err == nil || !numbered || i == repoNumbers || !errors.As(err, &ce) || ce.Code != connections.CodeNameTaken {
+		// The name was asked for before: what has it may be what was made then.
+		if a, can := p.(connections.RepoAdopter); can && earlier && errors.As(err, &ce) && ce.Code == connections.CodeNameTaken {
+			got, aerr := a.MadeSince(ctx, plan, spec.Name, spec.Private, since.Add(-madeSkew))
+			if aerr != nil {
+				return nil, aerr
+			}
+			if got != nil {
+				if free, ferr := rec.free(got); ferr != nil || free {
+					return got, ferr
+				}
+			}
+		}
+		if err == nil || !numbered || i > repoNumbers || !errors.As(err, &ce) || ce.Code != connections.CodeNameTaken {
 			return repo, err
 		}
-		spec.Name = base + "-" + strconv.Itoa(i+1)
+		suffix := "-" + strconv.Itoa(i+1)
+		if i == repoNumbers {
+			suffix = "-" + idEnd(spaceID)
+		}
+		spec.Name = strings.TrimRight(base[:min(len(base), maxTargetName-len(suffix))], "-") + suffix
 	}
+}
+
+// idEnd is the last four characters of a space's id, in the letters of a name.
+// The start is the time it was made, much the same for all.
+func idEnd(spaceID string) string {
+	slug := slugOf(spaceID)
+	if len(slug) > 4 {
+		slug = slug[len(slug)-4:]
+	}
+	return slug
 }
 
 // ConnectCreate is the repository a connection makes for the space.
@@ -57,6 +108,10 @@ type ConnectCreate struct {
 	Name  string // "" for petalbook-<the space's name>, numbered when taken
 	// Public makes it readable by everyone.
 	Public bool
+	// Numbered gives a Name that is taken a number, as one the server chose.
+	Numbered bool
+	// asking records what a job asks for, nil for a request a person waits for.
+	asking *asking
 }
 
 // makeOwnRepo makes the repository the request asks for and puts its address and
@@ -111,7 +166,7 @@ func (m *Manager) makeOwnRepo(ctx context.Context, sp *store.SpaceInfo, req *Con
 		}
 		name = ownRepoName(of, sp.ID)
 	}
-	repo, err := createNumbered(ctx, p, plan, connections.NewRepoSpec{Name: name, Private: !c.Public}, c.Name == "")
+	repo, err := createNumbered(ctx, p, plan, connections.NewRepoSpec{Name: name, Private: !c.Public}, c.Name == "" || c.Numbered, sp.ID, c.asking)
 	if err != nil {
 		return err
 	}
@@ -123,6 +178,6 @@ func (m *Manager) makeOwnRepo(ctx context.Context, sp *store.SpaceInfo, req *Con
 	if err != nil {
 		return m.markRepo(ctx, p, req.UserID, sp.Name, err, repo, true)
 	}
-	req.URL, req.Via = p.RepoURL(repo.Owner, repo.Name), cred.Via
+	req.URL, req.Via, req.made = p.RepoURL(repo.Owner, repo.Name), cred.Via, repo
 	return nil
 }

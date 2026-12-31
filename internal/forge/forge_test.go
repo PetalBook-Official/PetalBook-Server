@@ -943,6 +943,21 @@ func TestARepositoryIsMadeInTheRightPlaceWithTheRightName(t *testing.T) {
 		// Taken.
 		_, err = p.CreateRepo(ctx, plan, connections.NewRepoSpec{Name: "notes", Private: true})
 		wantCode(t, err, 409, "name_taken")
+		// One made at or after a time, still empty, is found again; another is not.
+		var adopt connections.RepoAdopter = p
+		made := h.f.RepoByName("tang-h/notes").Created
+		if got, err := adopt.MadeSince(ctx, plan, "notes", true, made); err != nil || got == nil || got.ID != repo.ID {
+			t.Fatalf("%+v %v", got, err)
+		}
+		for name, args := range map[string]struct {
+			repo    string
+			private bool
+			since   time.Time
+		}{"made before": {"notes", true, made.Add(time.Minute)}, "another visibility": {"notes", false, made}, "not there": {"none", true, made}} {
+			if got, err := adopt.MadeSince(ctx, plan, args.repo, args.private, args.since); err != nil || got != nil {
+				t.Fatalf("%s: %+v %v", name, got, err)
+			}
+		}
 
 		// A group, and on GitLab a subgroup.
 		places := []string{"acme"}

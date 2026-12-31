@@ -62,6 +62,8 @@ const (
 	NotifyOfflineCopyRemoval     = userstate.NotifyOfflineCopyRemoval
 	NotifyDeletionCanceled       = "account_deletion_canceled" // Core's userstate has it from the version this one is merged with
 	NotifyAppDisconnected        = "app_disconnected"          // as above
+	NotifyStorageMoved           = userstate.NotifyStorageMoved
+	NotifyStorageDue             = userstate.NotifyStorageDue
 )
 
 // NotifyKind is one entry of the registry.
@@ -115,6 +117,8 @@ var NotifyKinds = []NotifyKind{
 	{NotifyOfflineCopyRemoval, false, "an organisation's administrator asking for the removal of a device's copy of a space"},
 	{NotifyDeletionCanceled, false, "a sign-in canceling the deletion that Apple's notice caused"},
 	{NotifyAppDisconnected, false, "an administrator, or a manager of a space, disconnecting a person's apps or tokens"},
+	{NotifyStorageDue, false, "a last day for moving spaces to repositories coming near"},
+	{NotifyStorageMoved, false, "the moves of several spaces to one's own repositories ending"},
 }
 
 // KnownNotifyKind says whether the registry has the kind.

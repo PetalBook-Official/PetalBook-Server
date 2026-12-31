@@ -39,6 +39,7 @@ import (
 	"petalbook.app/server/internal/secrets"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
+	"petalbook.app/server/internal/storagedue"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tenanthosts"
 	"petalbook.app/server/internal/todos"
@@ -348,6 +349,8 @@ type server struct {
 	tlsGate, tlsNameGate *ratelimit.Bucket
 	// now is the clock of what has an end (confirmations, views).
 	now func() time.Time
+	// due tells of the last days for repositories.
+	due *storagedue.Teller
 	// originHosts are the hosts of the allowed origins: a request addressed to
 	// one of them (through a reverse proxy, say) passes the Host restriction.
 	originHosts map[string]bool
@@ -481,7 +484,7 @@ func New(opt Options) *Handler {
 		}
 		opt.Connections.OnAccessLost(opt.Spaces.AccessLost)
 		opt.Connections.SetRequire(func() string {
-			return opt.Spaces.Storage().Required()
+			return opt.Spaces.Storage().LostRequire()
 		})
 	}
 	wireLoss()
@@ -531,6 +534,10 @@ func New(opt Options) *Handler {
 	}
 	s.searches.now, s.searches.budget, s.searches.parallel = opt.SearchNow, opt.SearchBudget, opt.SearchParallel
 	now := func() time.Time { return s.now() }
+	s.due = &storagedue.Teller{Store: opt.Store, Spaces: opt.Spaces, Auth: opt.Auth, Log: opt.Logger, Now: now}
+	if s.due.Log == nil {
+		s.due.Log = slog.Default()
+	}
 	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger, LongWrite: pubsite.Paced})
 	s.initAnnouncements()
 	if opt.Spaces != nil {
@@ -843,6 +850,14 @@ type attachmentsStayBody struct {
 	Bytes int64 `json:"bytes"`
 }
 
+// attachmentsTooLargeBody is the answer when a platform would not take some attachments.
+type attachmentsTooLargeBody struct {
+	errorBody
+	Limit int64                 `json:"limit"`
+	Count int                   `json:"count"`
+	Files []spaces.TooLargeFile `json:"files"`
+}
+
 // failServer answers err when it is one of the server's own error types, and
 // reports whether it did. Its cases keep the order they had in the one switch
 // fail was before localapi.Fail took the engine's errors (see there).
@@ -876,7 +891,20 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var word *moderation.Refused
 	var stay *spaces.AttachmentsStayError
 	var notHere *spaces.AttachmentsNotAllowedError
+	var gone *spaces.AssetsUnreachableError
+	var big *spaces.AttachmentsTooLargeError
 	switch {
+	case errors.As(err, &big):
+		writeJSON(w, http.StatusConflict, attachmentsTooLargeBody{errorBody{Error: "attachments_too_large", Message: big.Error()}, big.Limit, big.Count, big.Files})
+	case errors.As(err, &gone):
+		body := map[string]any{"error": gone.Code(), "message": gone.Error(), "files": nil, "bytes": nil}
+		if gone.Files >= 0 {
+			body["files"] = gone.Files
+		}
+		if gone.Bytes >= 0 {
+			body["bytes"] = gone.Bytes
+		}
+		writeJSON(w, http.StatusConflict, body)
 	case errors.As(err, &notHere):
 		body := map[string]any{"error": notHere.Code(), "message": notHere.Error(), "spaces": notHere.Spaces}
 		writeJSON(w, http.StatusConflict, attachmentsPlan(body, notHere.TenantAttachments))
@@ -977,12 +1005,18 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", rle.Msg)
 	case errors.As(err, &ghe):
 		s.failConnection(w, ghe)
+	case errors.As(err, &req) && forOutsider(w):
+		refusedOutsider(w)
 	case errors.As(err, &req):
 		body := errorBody{Error: "remote_required", Message: req.Msg, Require: req.Require, Reason: req.Reason}
 		if !req.Deadline.IsZero() {
 			body.Deadline = rfc3339(req.Deadline)
 		}
-		writeJSON(w, http.StatusConflict, body)
+		writeJSON(w, http.StatusConflict, struct {
+			errorBody
+			// About is "assets" when the refusal is about the attachments alone.
+			About string `json:"about,omitempty"`
+		}{body, req.About})
 	case errors.As(err, &pue):
 		writeJSON(w, http.StatusConflict, errorBody{Error: "partial_unsupported", Message: pue.Error(), Provider: pue.Provider, Host: pue.Host})
 	case errors.Is(err, spaces.ErrNoSiteStorage):

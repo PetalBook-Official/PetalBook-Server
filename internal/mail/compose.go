@@ -118,6 +118,8 @@ func compose(c *catalogue, kind string, v Vars) body {
 		return m.invitation(kind)
 	case KindTodoReminder:
 		return m.todo()
+	case KindStorageDue:
+		return m.storageDue()
 	case KindReportReceived, KindModerationNotice:
 		return m.report(kind)
 	case KindAccountDeletionScheduled, KindAccountDeletionCanceled, KindAccountDeleted:

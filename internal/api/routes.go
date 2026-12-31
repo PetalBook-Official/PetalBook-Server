@@ -324,6 +324,10 @@ var routeTable = []route{
 	{"GET", "/api/avatars/tenants/{id}", signedIn.always(), true, false, false, (*server).getTenantLogo},
 	{"GET", "/api/avatars/spaces/{id}", signedIn.always(), false, false, false, (*server).getSpaceAvatar},
 	{"GET", "/api/account/usage", signedIn.always(), true, false, false, (*server).accountUsage},
+	{"GET", "/api/account/storage/spaces", signedIn.always(), true, false, false, (*server).accountOwnSpaces},
+	{"POST", "/api/account/storage/moves", signedIn.always(), true, false, false, (*server).startOwnMoves},
+	{"GET", "/api/account/storage/moves", signedIn.always(), true, false, false, (*server).ownMoves},
+	{"DELETE", "/api/account/storage/moves/{space}", signedIn.always(), true, false, false, (*server).cancelOwnMove},
 	{"GET", "/api/account/usage/spaces", signedIn.always(), true, false, false, (*server).accountUsageSpaces},
 	// The person's own sign-ins (their devices).
 	{"GET", "/api/account/sessions", signedIn.always(), true, false, false, (*server).mySessions},
@@ -403,6 +407,9 @@ var routeTable = []route{
 	// The server's own pressure (budget, used, band, the disk): site administrators only.
 	{"GET", "/api/admin/storage/pressure", needs(authz.SiteStorageManage).always(), true, false, false, (*server).adminStoragePressure},
 	{"GET", "/api/admin/storage", needs(authz.TenantStorageRead).always(), true, false, false, (*server).adminGetStorage},
+	{"PUT", "/api/admin/storage/rules", needs(authz.SiteStorageManage).always(), true, false, false, (*server).adminPutStorageRules},
+	{"PUT", "/api/admin/storage/extension", needs(authz.SiteStorageManage).always(), true, false, false, (*server).adminPutStorageExtension},
+	{"GET", "/api/admin/storage/organizations", needs(authz.SiteStorageManage).always(), true, false, false, (*server).adminListStorageOrganizations},
 	{"GET", "/api/admin/storage/people", needs(authz.TenantStorageRead).always(), true, false, false, (*server).adminListPeople},
 	{"GET", "/api/admin/storage/people/{user}", needs(authz.TenantStorageRead).always(), true, false, false, (*server).adminGetPerson},
 	{"POST", "/api/admin/spaces/{space}/transfer", needs(authz.TenantSpacesTakeover).always(), true, false, false, (*server).adminTransferSpace},
@@ -663,7 +670,7 @@ var routeTable = []route{
 	// Attachments no page refers to: those who manage the space remove them after looking, and put them back.
 	{"POST", "/api/spaces/{space}/attachments/cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).CleanupAttachments)},
 	{"GET", "/api/spaces/{space}/attachments/removed", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).GetRemovedAttachments)},
-	{"POST", "/api/spaces/{space}/attachments/restore", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).RestoreAttachments)},
+	{"POST", "/api/spaces/{space}/attachments/restore", inSpace(perm.Manage).always(), false, false, false, restoresAttachments(shared((*localapi.Handlers).RestoreAttachments))},
 	// The space's own values of the automatic cleanup of those files: anyone who reads the space sees them, those who manage it change them.
 	{"GET", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Read).always(), false, false, false, shared((*localapi.Handlers).GetAutoCleanup)},
 	// Public pages (5.11): making a page public is its own call, by those who manage the space (publish.page);
@@ -676,7 +683,7 @@ var routeTable = []route{
 	{"POST", "/api/spaces/{space}/publishing/github-pages/publish", inSpace(perm.Manage).always(), true, false, false, (*server).postGithubPagesPublish},
 	{"PUT", "/api/spaces/{space}/attachments/auto-cleanup", inSpace(perm.Manage).always(), false, false, false, shared((*localapi.Handlers).PutAutoCleanup)},
 
-	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).byLink().always(), false, false, true, ofType(unlessCritical("upload_attachment", withinQuota(shared((*localapi.Handlers).PutAsset))))},
+	{"POST", "/api/spaces/{space}/pages/{id}/assets", inSpace(perm.Write).byLink().always(), false, false, true, ofType(unlessCritical("upload_attachment", withinQuota(addsAttachments(shared((*localapi.Handlers).PutAsset)))))},
 	{"GET", "/api/spaces/{space}/files/{path...}", inSpace(perm.Read).byLink().always(), false, false, false, (*server).getFile},
 	// Exports (Core's docs/api.md, "Exports and downloads"): whoever reads the space, unless exports.members says otherwise
 	// (the host decides). Not viewable: a view as a person never takes a file out.
@@ -693,7 +700,7 @@ var routeTable = []route{
 	{"GET", "/api/exports/{id}", signedIn.always(), true, false, false, (*server).getMyExport},
 	{"GET", "/api/exports/{id}/download", signedIn.always(), true, false, false, (*server).downloadMyExport},
 	{"DELETE", "/api/exports/{id}", signedIn.always(), true, false, false, (*server).deleteMyExport},
-	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, unlessCriticalZip(withinQuota(shared((*localapi.Handlers).ImportMarkdown)))},
+	{"POST", "/api/spaces/{space}/import", inSpace(perm.Write).always(), false, false, true, unlessCriticalZip(withinQuota(importsAttachments(shared((*localapi.Handlers).ImportMarkdown))))},
 
 	{"GET", "/api/spaces/{space}/pages/{id}/history", inSpace(perm.Read).byLinkTo(perm.Write).always(), false, false, false, shared((*localapi.Handlers).GetHistory)},
 	{"GET", "/api/spaces/{space}/pages/{id}/versions/{commit}", inSpace(perm.Read).byLinkTo(perm.Write).always(), false, false, false, shared((*localapi.Handlers).GetVersion)},
@@ -723,6 +730,8 @@ var routeTable = []route{
 	{"GET", "/api/spaces/{space}/remote/assets", inSpace(perm.Manage).always(), true, false, false, (*server).getAssetsRemote},
 	{"PUT", "/api/spaces/{space}/remote/assets", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).putAssetsRemote},
 	{"DELETE", "/api/spaces/{space}/remote/assets", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).deleteAssetsRemote},
+	{"GET", "/api/spaces/{space}/assets/missing", inSpace(perm.Manage).always(), true, false, false, (*server).getMissingAssets},
+	{"DELETE", "/api/spaces/{space}/assets/missing", inSpace(perm.Manage).always(), true, false, false, (*server).dismissMissingAssets},
 	{"POST", "/api/spaces/{space}/remote/assets/move", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).moveAssets},
 	{"POST", "/api/spaces/{space}/remote/assets/move-back", inSpaceMembers(perm.Manage).always(), true, false, false, (*server).moveAssetsBack},
 }
@@ -1285,6 +1294,9 @@ func (s *server) openSpace(c *call, rt route) bool {
 	// a batch. Not a visit: an administrator's way in, a view as another person, a route about the membership.
 	if !self && !adminOnly && c.viewAs == nil && !infoOnly {
 		s.spaces.NoteVisit(c.p.User.ID, spaceID)
+	}
+	if h.Info.LinkOnly {
+		asOutsider(c)
 	}
 	return true
 }

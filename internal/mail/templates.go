@@ -128,6 +128,7 @@ type Vars struct {
 	Days     int       // account_deletion_scheduled: the days between the request and the deletion
 	Cause    string    // account_deletion_canceled: "" when the person had asked for the deletion, or "apple"
 	Todo     *TodoMail // todo_reminder: the reminders
+	Storage  *StorageDueMail
 	Report   *ReportMail
 	Device   *Device // new_device
 }

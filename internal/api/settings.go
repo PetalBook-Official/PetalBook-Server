@@ -33,14 +33,15 @@ func (s *server) failSetting(c *call, err error) {
 	case settings.CodeConflict, settings.CodeLocked, settings.CodeRestricted, settings.CodeDefaultFollowsSite, "mail_not_configured", "sso_only_with_registration", "needs_tenancy", "needs_mail", "welcome_too_large":
 		status = http.StatusConflict
 	}
-	if se.Entry != "" || se.Current != nil {
-		writeJSON(c.w, status, struct {
-			errorBody
-			Entry string `json:"entry,omitempty"`
-		}{errorBody{Error: se.Code, Message: sentence.End(se.Msg), Current: se.Current}, se.Entry})
+	if se.Entry == "" && se.Key == "" && se.Current == nil {
+		writeError(c.w, status, se.Code, se.Msg)
 		return
 	}
-	writeError(c.w, status, se.Code, se.Msg)
+	writeJSON(c.w, status, struct {
+		errorBody
+		Entry string `json:"entry,omitempty"`
+		Key   string `json:"key,omitempty"`
+	}{errorBody{Error: se.Code, Message: sentence.End(se.Msg), Current: se.Current}, se.Entry, se.Key})
 }
 
 type siteSettingResp struct {
@@ -279,21 +280,29 @@ func (s *server) closedRegistration(ctx context.Context, key string) {
 	}
 }
 
-// beforeStorageRule is asked before a write of the level that asks for
-// repositories of people's own, or of the modes a space may be in: neither may
-// leave the other without a way (the level's own look is its binding's). They are
-// written one at a time, until done is called; it is never nil.
+// beforeStorageRule is asked before a write of a level that asks for repositories
+// of people's own, of the modes a space may be in, or of where attachments go: none
+// may leave another without a way (a level's own look at the platform is its
+// binding's). They are written one at a time, until done is called; it is never nil.
 func (s *server) beforeStorageRule(ctx context.Context, tenant, key string, ch settings.Change) (done func(), err error) {
 	none := func() {}
-	if s.spaces == nil || key != settings.StorageRemotesScope && key != settings.StorageMode {
+	switch key {
+	case settings.StorageRemotesScope, settings.StorageMode, settings.StorageAssets, settings.StorageAssetsSeparate, settings.StorageAssetsScope:
+	default:
+		return none, nil
+	}
+	if s.spaces == nil {
 		return none, nil
 	}
 	s.levelMu.Lock()
 	if key == settings.StorageMode {
-		if err := s.spaces.CheckModes(ctx, tenant, ch); err != nil {
-			s.levelMu.Unlock()
-			return none, err
-		}
+		err = s.spaces.CheckModes(ctx, tenant, ch)
+	} else {
+		err = s.spaces.CheckStorageWrite(ctx, tenant, key, ch)
+	}
+	if err != nil {
+		s.levelMu.Unlock()
+		return none, err
 	}
 	return s.levelMu.Unlock, nil
 }
@@ -314,6 +323,11 @@ func appsBase(c *call, key string, ch *settings.Change) bool {
 		return false
 	}
 	return true
+}
+
+// storageRuleKey reports whether a write of the key changes what is asked of spaces.
+func storageRuleKey(key string) bool {
+	return strings.HasPrefix(key, "storage.remotes.") || key == settings.StorageAssetsSeparate || key == settings.StorageAssetsScope || key == settings.StorageAssetsGraceDays
 }
 
 func (s *server) adminPutSetting(c *call) {
@@ -382,7 +396,7 @@ func (s *server) adminPutSetting(c *call) {
 	detail := map[string]any{"key": key, "layer": "site", "source": "manual", "from": before.Site, "to": after.Site}
 	var remotes *spaces.Affected
 	var ruleErr error
-	if ch.HasValue && strings.HasPrefix(key, "storage.remotes.") && s.spaces != nil {
+	if ch.HasValue && storageRuleKey(key) && s.spaces != nil {
 		// The requirement changed: what is cached of it goes, the people's counts
 		// follow it. The change is written, so it is in the audit log even when this fails.
 		var aff spaces.Affected
@@ -689,6 +703,16 @@ func (s *server) mySettings(c *call) {
 		if d.Key == settings.StorageRemotesScope && s.spaces != nil {
 			// Whether a repository of one's own is suggested or asked for here.
 			level, err := s.spaces.LevelFor(ctx, c.tenant())
+			if err != nil {
+				s.fail(c.w, err)
+				return
+			}
+			out = append(out, item{Key: d.Key, Effective: level})
+			continue
+		}
+		if d.Key == settings.StorageAssetsScope && s.spaces != nil {
+			// The level of the attachments, which is the notes' unless they are separate.
+			level, err := s.spaces.AssetsLevelFor(ctx, c.tenant())
 			if err != nil {
 				s.fail(c.w, err)
 				return

@@ -1,36 +1,42 @@
 package spaces
 
-// Moving the attachments of a space from the server's disk into its attachment repository
-// (Core's docs/api.md, "Attachments on the server's disk"). A space that keeps them on the
-// disk and has an attachment repository is one to be moved: the move is a job of the kind
-// assets.move like the others (assets_move.go), with via "disk", and is started by the
-// server as soon as the space has the repository. A person starts it again when it failed.
+// Moving the attachments of a space that are kept apart, on the server's disk or in the
+// site's bucket, into its attachment repository (Core's docs/api.md, "Attachments on the
+// server's disk" and "From the bucket to a repository"). A space that keeps them there and
+// has an attachment repository is one to be moved: the move is a job of the kind
+// assets.move like the others (assets_move.go), with via "disk" for both places, and is
+// started by the server as soon as the space has the repository. A person starts it again
+// when it failed.
 //
-// The space keeps reading, writing and removing on the disk the whole time. The steps, and
+// The space keeps reading, writing and removing where it is the whole time. The steps, and
 // what a stop at each leaves:
 //
-//  1. copying: the live files are pushed from the disk, in commits of at most
-//     assetrepo.MaxCommitBytes; Git reads each from the disk, and compares its contents
-//     with the row's id before anything is sent. A stop leaves some files in the
-//     repository, and the next run goes on from what the repository has.
-//  2. switching: uploads wait (a removal does not), what came meanwhile is pushed, what the
-//     server had pushed and is no attachment any more is taken out again, and the tree of
-//     the remote's branch, fetched now, is compared with the rows. One transaction then
-//     checks that the rows are still those, and says that the space is in its repository
-//     and its files on the disk are to be deleted. A stop before it leaves the space on the
-//     disk, one after it leaves the space in its repository.
+//  1. copying: the live files are pushed, in commits of at most
+//     assetrepo.MaxCommitBytes; each is compared with the row's size and content id before
+//     anything is sent. An object of the bucket is fetched for its commit and removed
+//     after it. A stop leaves some files in the repository, and the next run goes on from
+//     what the repository has.
+//  2. switching: uploads wait (in the bucket, removals too), what came meanwhile is pushed,
+//     what the server had pushed and is no attachment any more is taken out again, and the
+//     tree of the remote's branch, fetched now, is compared with the rows. One transaction
+//     then checks that the rows are still those, and says that the space is in its
+//     repository and its files are to be deleted. A stop before it leaves the space where
+//     it was, one after it leaves the space in its repository.
 //  3. The files are deleted by the sweeper, diskGrace after that transaction: a request
 //     that began before it may still open one.
 //
-// Nothing on the disk is deleted before that transaction, and nothing it does not name:
-// the files in their 30 days of undo stay where they are until those are over, or they are
-// put back, which puts them into the repository (restoreFromDisk).
+// Nothing is deleted before that transaction, and nothing it does not name: the files in
+// their 30 days of undo stay where they are until those are over, or they are put back,
+// which puts them into the repository (restoreKept).
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -41,12 +47,14 @@ import (
 
 	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/assetbucket"
 	"petalbook.app/server/internal/assetrepo"
 	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/store"
 )
 
-// ViaDisk is the "via" of the params of a move that starts from the server's disk.
+// ViaDisk is the "via" of the params of a move that starts from files kept apart: on the
+// server's disk or in the bucket.
 const ViaDisk = "disk"
 
 func viaDisk(j *store.Job) bool { return paramsOf(j).Via == ViaDisk }
@@ -98,6 +106,12 @@ func (m *Manager) startDiskMove(ctx context.Context, row *store.Remote, byID, by
 // names, which holds no uploads. The row names the job before it exists, so that the job is
 // never without it.
 func (m *Manager) enqueueMove(ctx context.Context, tenant string, row *store.Remote, params json.RawMessage, files, bytes int64, byID, byName string) error {
+	return m.enqueueMoveWith(ctx, tenant, row, params, files, bytes, byID, byName, nil)
+}
+
+// enqueueMoveWith is enqueueMove with what with returns for the job's id written in
+// the same transaction as the job.
+func (m *Manager) enqueueMoveWith(ctx context.Context, tenant string, row *store.Remote, params json.RawMessage, files, bytes int64, byID, byName string, with func(jobID string) func(store.Q) error) error {
 	r := m.runner()
 	if r == nil {
 		return errors.New("the server runs no jobs")
@@ -107,8 +121,14 @@ func (m *Manager) enqueueMove(ctx context.Context, tenant string, row *store.Rem
 	if err := store.SetAssetsMoveJob(ctx, q, id, jobID); err != nil {
 		return err
 	}
-	_, err := r.Enqueue(ctx, store.Job{ID: jobID, TenantID: tenant, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: params,
-		MadeBy: byID, MadeByName: byName, Total: files, BytesTotal: bytes})
+	job := store.Job{ID: jobID, TenantID: tenant, Kind: MoveKind, Subject: id, LockKey: spaceLock(id), Params: params,
+		MadeBy: byID, MadeByName: byName, Total: files, BytesTotal: bytes}
+	var err error
+	if with == nil {
+		_, err = r.Enqueue(ctx, job)
+	} else {
+		_, _, err = r.EnqueueWait(ctx, job, with(jobID))
+	}
 	if err != nil {
 		if rerr := store.SetAssetsMoveJob(context.WithoutCancel(ctx), q, id, row.JobID); rerr != nil {
 			m.log.Warn("could not put back the last move of attachments of a space", "space", id, "error", rerr)
@@ -122,7 +142,7 @@ func (m *Manager) enqueueMove(ctx context.Context, tenant string, row *store.Rem
 	return nil
 }
 
-// diskWeight is how many attachments the space has on the disk, and their bytes.
+// diskWeight is how many attachments the space has kept apart, and their bytes.
 func (m *Manager) diskWeight(ctx context.Context, id string) (files, bytes int64, err error) {
 	err = store.EachLiveAttachment(ctx, m.opt.Store.Q(), id, func(a store.Attachment) {
 		files++
@@ -163,7 +183,11 @@ func (m *Manager) leaveEmptyDisk(ctx context.Context, h *Handle, url string) (*s
 	defer letGo()
 	m.at("disk-empty")
 	q, dctx := m.opt.Store.Q(), context.WithoutCancel(ctx)
-	if err := store.LeaveDisk(dctx, q, id, url, nil, m.opt.Now()); err != nil {
+	place, err := m.placeOf(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.LeaveKept(dctx, q, id, place, url, nil, m.opt.Now()); err != nil {
 		return nil, err
 	}
 	m.leftDisk(ctx, id, h.Space)
@@ -171,7 +195,7 @@ func (m *Manager) leaveEmptyDisk(ctx context.Context, h *Handle, url string) (*s
 	return store.GetRemote(dctx, q, id, store.RoleAssets)
 }
 
-// startPendingMove starts the move of a space that is on the disk and has an attachment
+// startPendingMove starts the move of a space that keeps them apart and has an attachment
 // repository, unless one was started for it already. byID is who gave it the repository.
 func (m *Manager) startPendingMove(ctx context.Context, id, byID, byName string) {
 	m.startPendingIn(ctx, id, byID, byName, diskStartAgain)
@@ -190,7 +214,11 @@ func (m *Manager) startPendingIn(ctx context.Context, id, byID, byName string, a
 			return err
 		}
 		defer lk.Unlock()
-		if on, err := m.onDisk(ctx, id); err != nil || !on {
+		if apart, err := m.keptApart(ctx, id); err != nil || !apart {
+			return err
+		}
+		// Nothing to move from a bucket nothing went to.
+		if sb, err := m.bucketActive(ctx, id); err != nil || sb != nil && sb.Used == store.AssetsUnused {
 			return err
 		}
 		row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
@@ -247,7 +275,7 @@ func (m *Manager) startPendingMoves(ctx context.Context, r *jobs.Runner) {
 // lastConnector is who last gave the space a repository, by a connection or a move.
 func (m *Manager) lastConnector(ctx context.Context, id string) (person, name string) {
 	var last *store.Job
-	for _, kind := range []string{store.JobRemoteConnect, StorageMoveKind} {
+	for _, kind := range []string{store.JobRemoteConnect, store.JobStorageOwn, StorageMoveKind} {
 		if j, err := store.LastJobOf(ctx, m.opt.Store.Q(), kind, id); err == nil && (last == nil || j.Created.After(last.Created)) {
 			last = j
 		}
@@ -294,8 +322,8 @@ func (m *Manager) doMoveDisk(ctx context.Context, id string, j *store.Job, prog 
 		m.leftDisk(ctx, id, sp)
 		m.ignoreAssets(ctx, id, sp)
 		return nil
-	case place != store.AttachmentsDisk:
-		return said(codeSpaceChanged, nil, "The attachments of the space are not on the server's disk any more.")
+	case place == store.AttachmentsGit:
+		return said(codeSpaceChanged, nil, "The attachments of the space are not where they were any more.")
 	}
 	// Runs that ended without saying why, as a server that stops does.
 	if j.Stalled > maxFruitless {
@@ -312,7 +340,7 @@ func (m *Manager) doMoveDisk(ctx context.Context, id string, j *store.Job, prog 
 		return said(codeSpaceChanged, nil, "The space has no attachment repository any more.")
 	}
 	m.ignoreAssets(ctx, id, sp)
-	mv := &diskMove{m: m, id: id, url: row.URL, repo: repo, prog: prog}
+	mv := &diskMove{m: m, id: id, place: place, url: row.URL, limit: platformFileLimit(row.Provider, row.URL), repo: repo, prog: prog}
 	for try := 1; ; try++ {
 		if err = mv.run(ctx, j, sp); err == nil {
 			break
@@ -377,13 +405,15 @@ func (m *Manager) ignoreAssets(ctx context.Context, id string, sp *space.Space) 
 
 // diskMove is a run of a move from the disk.
 type diskMove struct {
-	m    *Manager
-	id   string
-	url  string
-	repo *assetrepo.Repo
-	prog *moveProgress
-	mine map[madeFile]bool // see byServer
-	tip  string            // the commit mine is of
+	m     *Manager
+	id    string
+	place string // where the files are: store.AttachmentsDisk or AttachmentsBucket
+	limit int64  // the largest file the platform takes, 0 for no known limit
+	url   string
+	repo  *assetrepo.Repo
+	prog  *moveProgress
+	mine  map[madeFile]bool // see byServer
+	tip   string            // the commit mine is of
 }
 
 // copy pushes the live files the repository does not have, and says how many those were.
@@ -415,6 +445,9 @@ func (d *diskMove) push(ctx context.Context, files []store.Attachment) (int, err
 		case ok:
 			stale = append(stale, f.Path)
 		}
+		if d.limit > 0 && f.Bytes > d.limit {
+			return 0, saidOf(f.Path, f.Bytes, codeAttachmentTooLarge, nil, "The attachment %s (%s) is larger than the repository's platform takes. All attachments stay where they are. Remove it, or put a smaller file in its place, and start the move again.", f.Path, sizeText(f.Bytes))
+		}
 		todo = append(todo, f)
 	}
 	prog.set(total, totalBytes, done, doneBytes)
@@ -428,32 +461,11 @@ func (d *diskMove) push(ctx context.Context, files []store.Attachment) (int, err
 	// are sent by halves until it is alone.
 	suspects := 0
 	for len(todo) > 0 {
-		var chunk []assetrepo.File
-		var n int64
-		most := diskCommitFiles
-		if suspects > 0 {
-			most = (suspects + 1) / 2
+		n, chunk, err := d.sendChunk(ctx, todo, suspects, svc)
+		if chunk == nil {
+			return 0, err
 		}
-		i := 0
-		for ; i < len(todo) && len(chunk) < most; i++ {
-			a := todo[i]
-			if len(chunk) > 0 && n+a.Bytes > assetrepo.MaxCommitBytes {
-				break
-			}
-			// Looked at now, read by Git later: whatever becomes of it in between, the
-			// contents have to be those of the row.
-			f, err := m.openKept(ctx, a)
-			if errors.Is(err, ErrAttachmentLost) {
-				m.noteLost(a, errors.Unwrap(err))
-				return 0, saidOf(a.Path, a.Bytes, codeAttachmentMissing, err, "The file of the attachment %s is missing on the server. Upload it again under its name, or remove the attachment, and start the move again.", a.Path)
-			} else if err != nil {
-				return 0, said(codeInternalFailure, err, "The attachments on the server's disk could not be read.")
-			}
-			chunk = append(chunk, assetrepo.File{Rel: a.Path, Path: f.Name(), ID: a.BlobID, Size: a.Bytes})
-			f.Close()
-			n += a.Bytes
-		}
-		err := repo.Put(ctx, chunk, svc, svc, fmt.Sprintf("Add %d attachments moved from the server\n\n%s: %s", len(chunk), moveTrailer, d.id))
+		i := len(chunk)
 		var damaged *assetrepo.ContentError
 		switch {
 		case errors.As(err, &damaged):
@@ -461,7 +473,7 @@ func (d *diskMove) push(ctx context.Context, files []store.Attachment) (int, err
 			if i := slices.IndexFunc(chunk, func(f assetrepo.File) bool { return f.Rel == damaged.Rel }); i >= 0 {
 				size = chunk[i].Size
 			}
-			return 0, saidOf(damaged.Rel, size, codeAttachmentMissing, err, "The file of the attachment %s on the server is damaged. Upload it again under its name, or remove the attachment, and start the move again.", damaged.Rel)
+			return 0, saidOf(damaged.Rel, size, codeAttachmentMissing, err, "The file of the attachment %s on the server is damaged. Add the same file to its page again, under the same name, which puts it back; or remove the attachment. Then start the move again.", damaged.Rel)
 		case errors.Is(err, assetrepo.ErrNameTaken):
 			return 0, errDiskChanged // somebody pushed: looked at again
 		case tooLarge(err) || refusedLarge(err):
@@ -470,7 +482,7 @@ func (d *diskMove) push(ctx context.Context, files []store.Attachment) (int, err
 				suspects = len(chunk)
 				continue
 			}
-			return 0, saidOf(f.Rel, f.Size, codeAttachmentTooLarge, err, "The attachment repository refused %s (%s) for its size. All attachments stay on the server. Remove that attachment, or put a smaller file in its place, and start the move again.", f.Rel, sizeText(f.Size))
+			return 0, saidOf(f.Rel, f.Size, codeAttachmentTooLarge, err, "The attachment repository refused %s (%s) for its size. All attachments stay where they are. Remove that attachment, or put a smaller file in its place, and start the move again.", f.Rel, sizeText(f.Size))
 		case err != nil:
 			return 0, err
 		}
@@ -483,6 +495,96 @@ func (d *diskMove) push(ctx context.Context, files []store.Attachment) (int, err
 		}
 	}
 	return pushed, nil
+}
+
+// sendChunk pushes the first files of todo that fit in one commit and says which and how
+// many bytes they are; chunk is nil when nothing was tried, with why in err.
+func (d *diskMove) sendChunk(ctx context.Context, todo []store.Attachment, suspects int, svc gitstore.Identity) (n int64, chunk []assetrepo.File, err error) {
+	m := d.m
+	most := diskCommitFiles
+	if suspects > 0 {
+		most = (suspects + 1) / 2
+	}
+	// Objects of the bucket are here only for their commit.
+	scratch := ""
+	if d.place == store.AttachmentsBucket {
+		if scratch, err = d.repo.TempDir(); err != nil {
+			return 0, nil, err
+		}
+		defer os.RemoveAll(scratch)
+	}
+	var taken []assetrepo.File
+	for i := 0; i < len(todo) && len(taken) < most; i++ {
+		a := todo[i]
+		if len(taken) > 0 && n+a.Bytes > assetrepo.MaxCommitBytes {
+			break
+		}
+		// Looked at now, read by Git later: whatever becomes of it in between, the
+		// contents have to be those of the row.
+		path, err := m.keptPath(ctx, d.place, a, scratch)
+		if errors.Is(err, ErrAttachmentLost) {
+			if d.place == store.AttachmentsBucket {
+				return 0, nil, saidOf(a.Path, a.Bytes, codeAttachmentMissing, err, "The object of the attachment %s is missing in the bucket or is not what was written. It is kept as it is. Add the same file to its page again, under the same name, which puts it back; or remove the attachment. Then start the move again.", space.AssetsDir+"/"+a.Path)
+			}
+			m.noteLost(a, errors.Unwrap(err))
+			return 0, nil, saidOf(a.Path, a.Bytes, codeAttachmentMissing, err, "The file of the attachment %s is missing on the server. Add the same file to its page again, under the same name, which puts it back; or remove the attachment. Then start the move again.", a.Path)
+		} else if err != nil && d.place == store.AttachmentsBucket {
+			return 0, nil, err // the bucket cannot be had: tried again
+		} else if err != nil {
+			return 0, nil, said(codeInternalFailure, err, "The attachments on the server's disk could not be read.")
+		}
+		taken = append(taken, assetrepo.File{Rel: a.Path, Path: path, ID: a.BlobID, Size: a.Bytes})
+		n += a.Bytes
+	}
+	msg := "Add %d attachments moved from the server\n\n%s: %s"
+	if d.place == store.AttachmentsBucket {
+		msg = "Add %d attachments moved from the bucket\n\n%s: %s"
+	}
+	return n, taken, d.repo.Put(ctx, taken, svc, svc, fmt.Sprintf(msg, len(taken), moveTrailer, d.id))
+}
+
+// keptPath is a file with the contents of the row a: the one on the server's disk, or a
+// copy of the object of the bucket in dir. ErrAttachmentLost when it is not there or is
+// another.
+func (m *Manager) keptPath(ctx context.Context, place string, a store.Attachment, dir string) (string, error) {
+	if place != store.AttachmentsBucket {
+		f, err := m.openKept(ctx, a)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		return f.Name(), nil
+	}
+	dst := filepath.Join(dir, a.Object)
+	return dst, m.copyObject(ctx, a, dst)
+}
+
+// copyObject streams the object of a into dst and checks it by size and content id. The
+// cache is not asked: what is moved is what the bucket has.
+func (m *Manager) copyObject(ctx context.Context, a store.Attachment, dst string) error {
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	client, err := m.bucketClient(ctx)
+	if err != nil {
+		return err
+	}
+	body, err := client.Get(ctx, client.Key(a.SpaceID, a.Object), a.Bytes)
+	if kind := assetbucket.KindOf(err); err != nil && (kind == assetbucket.KindNotFound || kind == assetbucket.KindChecksum) {
+		return lost(err) // not there, or of another length
+	} else if err != nil {
+		m.noteBucketState(false, err)
+		return err
+	}
+	defer body.Close()
+	if _, err := io.Copy(out, newBlobChecker(body, a.Bytes, a.BlobID)); errors.Is(err, errBlobMismatch) {
+		return lost(err)
+	} else if err != nil {
+		return err
+	}
+	return out.Close()
 }
 
 // refusedFile is the file of a push that was refused for its size: the largest of those the
@@ -548,8 +650,9 @@ func refusedLarge(err error) bool {
 	return false
 }
 
-// takeOut removes files from the repository that a move of this space put there and that
-// are no attachments, or other ones, by now. Any other file is never removed:
+// takeOut removes files from the repository that are no attachments, or other ones, by
+// now: those a move of this space put there, and those the space had a row for at that
+// path with those contents, whoever committed them. Any other file is never removed:
 // needed says that its path is, which ends the move; else it is left.
 func (d *diskMove) takeOut(ctx context.Context, rels []string, needed bool) error {
 	if len(rels) == 0 {
@@ -558,11 +661,15 @@ func (d *diskMove) takeOut(ctx context.Context, rels []string, needed bool) erro
 	if err := d.byServer(ctx); err != nil {
 		return err
 	}
+	had, err := store.AttachmentContents(ctx, d.m.opt.Store.Q(), d.id)
+	if err != nil {
+		return err
+	}
 	var gone []string
 	have := d.repo.Files()
 	for _, rel := range rels {
 		switch {
-		case d.mine[madeFile{rel, have[rel]}]:
+		case d.mine[madeFile{rel, have[rel]}] || had[[2]string{rel, have[rel]}]:
 			gone = append(gone, rel)
 		case needed:
 			return said(codeAttachmentsDiffer, nil, "The attachment repository has a different file at %s.", rel)
@@ -573,7 +680,7 @@ func (d *diskMove) takeOut(ctx context.Context, rels []string, needed bool) erro
 	}
 	sort.Strings(gone)
 	svc := d.m.serviceIdentity()
-	_, err := d.repo.RemoveFiles(ctx, gone, "Remove attachments that changed while they were being moved", svc, svc)
+	_, err = d.repo.RemoveFiles(ctx, gone, "Remove attachments that changed while they were being moved", svc, svc)
 	return err
 }
 
@@ -664,7 +771,7 @@ func (d *diskMove) leave(ctx context.Context, sp *space.Space) error {
 	// On a context of its own: a stop now must not leave it unknown whether it was made.
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	err = store.LeaveDisk(wctx, m.opt.Store.Q(), id, d.url, had, m.opt.Now().Add(diskGrace))
+	err = store.LeaveKept(wctx, m.opt.Store.Q(), id, d.place, d.url, had, m.opt.Now().Add(diskGrace))
 	switch {
 	case errors.Is(err, store.ErrAttachmentState):
 		return errDiskChanged
@@ -715,27 +822,34 @@ func lastRemovals(rs, old []space.AssetRemoval) []space.AssetRemoval {
 	return out
 }
 
-// restoreFromDisk puts files that were removed on the disk back into the repository the
-// space has moved to. Their rows go after the push: a stop in between leaves a file that is
-// back and a row nobody is offered any more, whose file goes when its days are over.
-func (m *Manager) restoreFromDisk(ctx context.Context, id string, r *assetrepo.Repo, files []space.AssetRestore, message string, author, committer gitstore.Identity) error {
+// restoreKept puts files that were removed while they were kept apart back into the
+// repository the space has moved to. Their rows go after the push, once the remote is seen
+// to have them: a stop in between leaves a file that is back and a row nobody is offered
+// any more, whose file goes when its days are over.
+func (m *Manager) restoreKept(ctx context.Context, id string, r *assetrepo.Repo, files []space.AssetRestore, message string, author, committer gitstore.Identity) error {
 	q := m.opt.Store.Q()
 	rs, err := store.FindRemoved(ctx, q, id, undoOf(files))
 	if err != nil {
 		return restoreFailed(err)
 	}
-	put, objects := make([]assetrepo.File, len(rs)), make([]string, len(rs))
+	scratch, err := r.TempDir()
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
+	put, objects, want := make([]assetrepo.File, len(rs)), make([]string, len(rs)), map[string]string{}
 	for i, a := range rs {
-		f, err := m.openKept(ctx, a.Attachment)
+		path, err := m.keptPath(ctx, a.Place, a.Attachment, scratch)
 		if errors.Is(err, ErrAttachmentLost) {
-			m.noteLost(a.Attachment, errors.Unwrap(err))
-			return &space.UnavailableError{Msg: "The file of a removed attachment is missing on the server; it cannot be put back.", Err: err}
+			if a.Place != store.AttachmentsBucket {
+				m.noteLost(a.Attachment, errors.Unwrap(err))
+			}
+			return &space.UnavailableError{Msg: "The file of a removed attachment is missing; it cannot be put back.", Err: err}
 		} else if err != nil {
-			return err
+			return &space.UnavailableError{Msg: "The file of a removed attachment cannot be read now; try again.", Err: err}
 		}
-		put[i] = assetrepo.File{Rel: a.Path, Path: f.Name(), ID: a.BlobID, Size: a.Bytes}
-		objects[i] = a.Object
-		f.Close()
+		put[i] = assetrepo.File{Rel: a.Path, Path: path, ID: a.BlobID, Size: a.Bytes}
+		objects[i], want[a.Path] = a.Object, a.BlobID
 	}
 	if err := r.Put(ctx, put, author, committer, message); errors.Is(err, assetrepo.ErrNameTaken) {
 		return space.ErrExists
@@ -745,8 +859,12 @@ func (m *Manager) restoreFromDisk(ctx context.Context, id string, r *assetrepo.R
 	m.at("restored-from-disk")
 	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	if miss, err := r.Missing(gctx, want); err != nil || len(miss) > 0 {
+		m.log.Warn("the files of attachments that were put back are kept until their days are over: the repository could not be seen to have them", "space", id, "error", err)
+		return nil
+	}
 	if err := store.GiveUpRemoved(gctx, q, objects, m.opt.Now()); err != nil {
-		m.log.Warn("the files on the disk of attachments that were put back are deleted when their days are over", "space", id, "files", len(objects), "error", err)
+		m.log.Warn("the files of attachments that were put back are deleted when their days are over", "space", id, "files", len(objects), "error", err)
 		return nil
 	}
 	m.kickSweeper()

@@ -375,6 +375,7 @@ var recycledTables = []recycledTable{
 	{name: "space_members", user: "user_id"},
 	{name: "space_groups", grp: "group_id"},
 	{name: "remotes"},
+	{name: "assets_listing"},
 	{name: "space_daily"},
 	{name: "space_autoclean"},
 	{name: "folder_moves"},
@@ -386,6 +387,7 @@ var recycledTables = []recycledTable{
 	{name: "space_prefs", user: "user_id", own: true},
 	{name: "drafts", user: "user_id", text: true},
 	{name: "todos", user: "user_id", own: true},
+	{name: "storage_told", user: "user_id", own: true},
 	{name: "share_invites", where: `page_id <> ''`}, // a restored space invites again
 	{name: "layered_settings", key: "layer_id", where: `layer = 'space'`},
 }
@@ -570,6 +572,8 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		`DELETE FROM public_pages WHERE space_id = ?`,
 		`DELETE FROM space_publish WHERE space_id = ?`,
 		`DELETE FROM folder_moves WHERE space_id = ?`,
+		`DELETE FROM storage_told WHERE space_id = ?`,
+		`DELETE FROM assets_moves WHERE space_id = ?`,
 		`DELETE FROM space_members WHERE space_id = ?`,
 		`DELETE FROM space_groups WHERE space_id = ?`,
 		`DELETE FROM layered_settings WHERE layer = 'space' AND layer_id = ?`,

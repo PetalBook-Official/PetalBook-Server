@@ -170,6 +170,7 @@ CREATE TABLE spaces (
   remote_via   TEXT COLLATE "C" NOT NULL DEFAULT '',
   remote_state TEXT COLLATE "C" NOT NULL DEFAULT '',
   remote_lost_at BIGINT NOT NULL DEFAULT 0,
+  assets_lost_at BIGINT NOT NULL DEFAULT 0,
   kept         BIGINT NOT NULL DEFAULT 0,
   archived_at  BIGINT NOT NULL DEFAULT 0,
   restored_at  BIGINT NOT NULL DEFAULT 0,
@@ -203,6 +204,8 @@ CREATE INDEX spaces_rstate ON spaces(remote_state, created, id);
 CREATE INDEX spaces_pinned ON spaces(created, id) WHERE pinned <> 0;
 CREATE INDEX spaces_lost ON spaces(remote_lost_at, id) WHERE remote_lost_at <> 0;
 CREATE INDEX spaces_lost_t ON spaces(tenant_id, remote_lost_at, id) WHERE remote_lost_at <> 0;
+CREATE INDEX spaces_assets_lost ON spaces(assets_lost_at, id) WHERE assets_lost_at <> 0;
+CREATE INDEX spaces_assets_lost_t ON spaces(tenant_id, assets_lost_at, id) WHERE assets_lost_at <> 0;
 CREATE INDEX spaces_exempt ON spaces(created, id) WHERE exempt <> 0;
 CREATE INDEX spaces_idle ON spaces(last_used, id) WHERE pinned = 0 AND exempt = 0 AND remote_via <> '';
 CREATE INDEX spaces_idle_t ON spaces(tenant_id, last_used, id) WHERE pinned = 0 AND exempt = 0 AND remote_via <> '';
@@ -288,6 +291,7 @@ CREATE TABLE remotes (
   used            BIGINT NOT NULL DEFAULT 0,
   job_id          TEXT COLLATE "C" NOT NULL DEFAULT '',
   found_empty     BIGINT NOT NULL DEFAULT 0,
+  seen_head       TEXT COLLATE "C" NOT NULL DEFAULT '',
   PRIMARY KEY (space_id, role)
 );
 CREATE INDEX remotes_installation ON remotes(installation_id) WHERE installation_id <> 0;
@@ -927,8 +931,6 @@ CREATE TABLE usage (
   held_bytes      BIGINT NOT NULL DEFAULT 0,
   remote_spaces   BIGINT NOT NULL DEFAULT 0,
   partial_spaces  BIGINT NOT NULL DEFAULT 0,
-  grace_spaces    BIGINT NOT NULL DEFAULT 0,
-  overdue_spaces  BIGINT NOT NULL DEFAULT 0,
   evicted_spaces  BIGINT NOT NULL DEFAULT 0,
   archived_spaces BIGINT NOT NULL DEFAULT 0,
   pinned_spaces   BIGINT NOT NULL DEFAULT 0,
@@ -951,8 +953,6 @@ CREATE INDEX usage_dormant ON usage(tenant_id, dormant, created, id) WHERE kind 
 CREATE INDEX usage_dormant_all ON usage(kind, dormant, created, id) WHERE kind = 'user';
 CREATE INDEX usage_nspaces ON usage(tenant_id, spaces DESC, id) WHERE kind = 'user';
 CREATE INDEX usage_nspaces_all ON usage(kind, spaces DESC, id) WHERE kind = 'user';
-CREATE INDEX usage_grace ON usage(tenant_id, id) WHERE kind = 'user' AND grace_spaces > 0;
-CREATE INDEX usage_overdue ON usage(tenant_id, id) WHERE kind = 'user' AND overdue_spaces > 0;
 CREATE INDEX usage_marks ON usage(tenant_id, id) WHERE kind = 'user' AND (over <> '' OR near <> '');
 CREATE INDEX usage_marks_all ON usage(kind, id, tenant_id) WHERE kind = 'user' AND (over <> '' OR near <> '');
 CREATE INDEX usage_tenant_over ON usage(id, over) WHERE kind = 'tenant' AND over <> '';
@@ -1430,6 +1430,53 @@ CREATE UNIQUE INDEX attachments_live ON attachments(space_id, path) WHERE state 
 CREATE INDEX attachments_removed ON attachments(space_id, removed_at) WHERE state = 'removed';
 CREATE INDEX attachments_due ON attachments(due) WHERE state <> 'live';
 CREATE INDEX attachments_bucket ON attachments(space_id) WHERE place = 'bucket';
+CREATE TABLE storage_deadlines (
+  subject_kind TEXT COLLATE "C" NOT NULL CHECK (subject_kind IN ('user', 'tenant')),
+  subject_id   TEXT COLLATE "C" NOT NULL,
+  until        BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (subject_kind, subject_id)
+);
+CREATE INDEX storage_deadlines_until ON storage_deadlines(subject_kind, until) WHERE until <> 0;
+CREATE TABLE storage_told (
+  user_id  TEXT COLLATE "C" NOT NULL,
+  space_id TEXT COLLATE "C" NOT NULL,
+  about    TEXT COLLATE "C" NOT NULL CHECK (about IN ('notes', 'assets')),
+  day      BIGINT NOT NULL,
+  stage    BIGINT NOT NULL,
+  PRIMARY KEY (user_id, space_id, about)
+);
+CREATE INDEX storage_told_space ON storage_told(space_id);
+CREATE TABLE missing_attachments (
+  space_id TEXT COLLATE "C" NOT NULL,
+  path     TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  untold   BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (space_id, path)
+);
+CREATE INDEX missing_attachments_blob ON missing_attachments(space_id, blob_id);
+CREATE TABLE assets_listing (
+  space_id TEXT COLLATE "C" NOT NULL,
+  role     TEXT COLLATE "C" NOT NULL DEFAULT 'assets' CHECK (role = 'assets'),
+  path     TEXT COLLATE "C" NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  PRIMARY KEY (space_id, path),
+  FOREIGN KEY (space_id, role) REFERENCES remotes(space_id, role) ON DELETE CASCADE
+);
+CREATE TABLE assets_moves (
+  space_id TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  job_id   TEXT COLLATE "C" NOT NULL,
+  secret   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created  BIGINT NOT NULL
+);
+CREATE TABLE assets_move_files (
+  space_id TEXT COLLATE "C" NOT NULL REFERENCES assets_moves(space_id) ON DELETE CASCADE,
+  path     TEXT COLLATE "C" NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  PRIMARY KEY (space_id, path)
+);
 CREATE TABLE attachment_store (
   id       BIGINT PRIMARY KEY CHECK (id = 1),
   store_id TEXT COLLATE "C" NOT NULL

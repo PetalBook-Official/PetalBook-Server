@@ -124,6 +124,7 @@ var allowedOverQuota = map[string]bool{
 	"PUT /api/spaces/{space}/remote/assets":                                   true,
 	"DELETE /api/spaces/{space}/remote/assets":                                true,
 	"POST /api/spaces/{space}/remote/assets/move":                             true,
+	"DELETE /api/spaces/{space}/assets/missing":                               true, // rows of the state database
 	"POST /api/app/spaces/{space}/apply":                                      true, // the handler refuses it, but for what only deletes or was made already (device.go)
 	"POST /api/spaces/{space}/exports":                                        true, // reads the space; the file made is the person's and counts in no space
 }

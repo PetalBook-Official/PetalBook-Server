@@ -59,7 +59,7 @@ type Options struct {
 	// 200 ms with jitter, to 5 s.
 	Backoff func(n int) time.Duration
 	// RequestTimeout bounds the wait for a response's headers, after the request
-	// is written (default 60 s).
+	// is written, and for the next bytes of a body being read (default 60 s).
 	RequestTimeout time.Duration
 }
 
@@ -161,8 +161,9 @@ func loopbackHost(h string) bool {
 
 // Client is safe for concurrent use.
 type Client struct {
-	cfg Config
-	s3  *s3.Client
+	cfg  Config
+	s3   *s3.Client
+	idle time.Duration // ends a body that stops coming
 }
 
 // New makes a client. It does not connect.
@@ -209,7 +210,7 @@ func New(cfg Config, o Options) (*Client, error) {
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 	})
-	return &Client{cfg: cfg, s3: cl}, nil
+	return &Client{cfg: cfg, s3: cl, idle: o.RequestTimeout}, nil
 }
 
 type backoffFunc func(n int) time.Duration
@@ -315,17 +316,20 @@ func isHex(s string) bool {
 
 // Get opens the object at key for reading; size is the length the table has
 // for it and the object must have the same (a different one is KindChecksum).
-// The caller closes the body. KindNotFound when there is no such object.
+// The caller closes the body. KindNotFound when there is no such object. A body
+// that breaks off, or from which no byte comes for the request timeout, ends
+// with an error of a bucket that is away; the whole transfer has no limit.
 func (c *Client) Get(ctx context.Context, key string, size int64) (io.ReadCloser, error) {
-	out, err := c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.cfg.Bucket), Key: aws.String(key)})
+	return c.GetRange(ctx, key, size, 0, -1, 0)
+}
+
+// Head is the size of the object at key; KindNotFound when there is none.
+func (c *Client) Head(ctx context.Context, key string) (int64, error) {
+	out, err := c.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(c.cfg.Bucket), Key: aws.String(key)})
 	if err != nil {
-		return nil, c.fail("read", err)
+		return 0, c.fail("read", err)
 	}
-	if got := aws.ToInt64(out.ContentLength); size >= 0 && got != size {
-		out.Body.Close()
-		return nil, &Error{Kind: KindChecksum, Msg: fmt.Sprintf("The bucket's object has %d bytes, and %d were written.", got, size)}
-	}
-	return out.Body, nil
+	return aws.ToInt64(out.ContentLength), nil
 }
 
 // Delete deletes the object at key; one that is not there is not an error.

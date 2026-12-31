@@ -870,6 +870,9 @@ func (s *server) dropInboxFailed(c *call, err error) bool {
 // then the page, the file through the attachment path of a page, and the body that links it.
 func (s *server) dropFileToPage(c *call, h *spaces.Handle, author space.Author, it store.DropItem, limit int64) (*space.Page, error) {
 	ctx := c.r.Context()
+	if err := s.spaces.AdmitAttachments(ctx, h.Info.ID); err != nil {
+		return nil, err // the item stays in the drop area
+	}
 	// The rule of the personal space; the item stays in the drop area.
 	types := s.attachmentTypes(ctx, h.Info.TenantID)
 	if err := filetypes.Check(types, it.Name); err != nil {

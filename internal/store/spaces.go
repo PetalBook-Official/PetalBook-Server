@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -49,6 +50,13 @@ func InsertSpace(ctx context.Context, q Q, tenantID, id, name, personalOf, inbox
 		return err
 	}
 	return usageOfNewSpace(ctx, q, tenantID)
+}
+
+// StampFirstAttachment records when a space that is asked went from no
+// attachments to some. A later time that is there already stays.
+func StampFirstAttachment(ctx context.Context, q Q, spaceID string, now time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE spaces SET assets_lost_at = ? WHERE id = ? AND assets_lost_at < ?`, ms(now), spaceID, ms(now))
+	return err
 }
 
 // AddMember makes a user a member of a space. The statement joins the two rows
@@ -135,6 +143,60 @@ func OwnedSharedSpaces(ctx context.Context, q Q, userID, tenant string) ([]strin
 func OwnedSpacesDirect(ctx context.Context, q Q, userID, tenant string) ([]string, error) {
 	return strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
 		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL AND s.tenant_id = ? ORDER BY m.space_id`, userID, tenant)
+}
+
+// OwnSpaces are the spaces a person may move to repositories of their own: the
+// personal one, and the shared ones of the default organization they own, by
+// membership or through a group.
+func OwnSpaces(ctx context.Context, q Q, userID string) ([]string, error) {
+	personal, err := strCol(ctx, q, `SELECT id FROM spaces WHERE personal_of = ?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	shared, err := ownedSharedSpaces(ctx, q, userID, DefaultTenantID)
+	return append(personal, shared...), err
+}
+
+// Totals are how many attachments there are, and their bytes.
+type Totals struct{ Files, Bytes int64 }
+
+// AttachmentTotalsOf is AttachmentTotals of many spaces at once, by space id; one
+// without attachments is not in the answer.
+func AttachmentTotalsOf(ctx context.Context, q Q, spaces []string) (map[string]Totals, error) {
+	out := map[string]Totals{}
+	for part := range slices.Chunk(spaces, 200) {
+		args := make([]any, len(part))
+		for i, id := range part {
+			args[i] = id
+		}
+		rows, err := q.Query(ctx, `SELECT space_id, COUNT(*), COALESCE(SUM(bytes), 0) FROM attachments
+			WHERE state = 'live' AND space_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`) GROUP BY space_id`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var t Totals
+			if err := rows.Scan(&id, &t.Files, &t.Bytes); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = t
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// AttachmentTotals is how many live attachments a space has, and their bytes, as
+// its rows have them.
+func AttachmentTotals(ctx context.Context, q Q, spaceID string) (files, bytes int64, err error) {
+	err = q.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM attachments WHERE space_id = ? AND state = 'live'`, spaceID).Scan(&files, &bytes)
+	return files, bytes, err
 }
 
 func ownedSharedSpaces(ctx context.Context, q Q, userID, tenant string) ([]string, error) {

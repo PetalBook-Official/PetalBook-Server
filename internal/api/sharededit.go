@@ -618,6 +618,9 @@ func (s *server) postSharedAsset(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	if !s.mayAddAttachments(c, e.spaceID) {
+		return
+	}
 	a, err := e.sp.PutAssetFrom(e.by, e.id, name, body, limit, func(size int64) error {
 		if err := s.stillEdits(c, e); err != nil {
 			return err

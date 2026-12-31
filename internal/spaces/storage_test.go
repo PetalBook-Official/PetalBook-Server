@@ -982,7 +982,6 @@ func TestASpaceThatLostItsGitHubRemoteHasItsGraceAgain(t *testing.T) {
 			CredType: "connection", Provider: "github", Via: "app", InstallationID: 5, RepoID: 1, CredUserID: f.user.ID}); err != nil {
 			t.Fatal(err)
 		}
-		f.m.PolicyChanged()
 		f.clk.Advance(90 * 24 * time.Hour) // far past what the requirement gave it
 		if n, err := f.m.Notice(ctx, in.ID); err != nil || n != nil {
 			t.Fatalf("with its remote: %+v %v", n, err)
@@ -1101,7 +1100,6 @@ func TestANewSpaceHasItsDaysAndNoDaysMeanARepositoryFromTheStart(t *testing.T) {
 		if err := store.SetRemoteExempt(ctx, st.Q(), f.user.ID, true); err != nil {
 			t.Fatal(err)
 		}
-		f.m.PolicyChanged()
 		if _, err := f.m.Create(ctx, f.user.ID, "Exempt"); err != nil {
 			t.Fatalf("an exempt person: %v", err)
 		}

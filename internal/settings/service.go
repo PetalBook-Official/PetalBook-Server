@@ -792,6 +792,72 @@ func (s *Service) SetSite(ctx context.Context, key string, ch Change) (affected 
 	return affected, err
 }
 
+// Value is one setting and the value a write of several gives it.
+type Value struct {
+	Key   string
+	Value any
+}
+
+// SetSiteTogether writes the site's value of several settings in one
+// transaction, all or nothing, in the order given. The bindings' Check is not
+// asked: the caller has judged the state they end in. A setting a flag set
+// refuses the whole.
+func (s *Service) SetSiteTogether(ctx context.Context, by string, values []Value) error {
+	type one struct {
+		d *Def
+		v any
+	}
+	var all []one
+	locked := map[*sync.Mutex]bool{}
+	for _, x := range values {
+		d, ok := s.byK[x.Key]
+		if !ok {
+			return &Error{Code: CodeNotFound, Msg: "no such setting", Key: x.Key}
+		}
+		if err := d.refuseGeneric(); err != nil {
+			return err
+		}
+		b, bound := s.binding(x.Key)
+		if b.Lock != nil && !locked[b.Lock] {
+			locked[b.Lock] = true
+			b.Lock.Lock()
+			defer b.Lock.Unlock()
+		}
+		if bound && b.ReadOnly != nil && b.ReadOnly() {
+			return &Error{Code: CodeConflict, Msg: x.Key + " is set by a command-line flag; change the flag", Key: x.Key}
+		}
+		v, err := s.checkShape(ctx, d, "", x.Value)
+		if err != nil {
+			return err
+		}
+		all = append(all, one{d, v})
+	}
+	err := s.write(ctx, func(q store.Q) error {
+		for _, o := range all {
+			if _, err := s.putSite(ctx, q, o.d, Change{HasValue: true, Value: o.v, By: by}, o.v, nil, false); err != nil {
+				var se *Error
+				if errors.As(err, &se) {
+					se.Key = o.d.Key
+				}
+				return err
+			}
+		}
+		return nil
+	})
+	s.Invalidate()
+	return err
+}
+
+// CheckValue checks a value against the kind and range of the setting, without
+// its binding's check, and answers it as it would be kept.
+func (s *Service) CheckValue(ctx context.Context, key string, v any) (any, error) {
+	d, ok := s.byK[key]
+	if !ok {
+		return nil, &Error{Code: CodeNotFound, Msg: "no such setting", Key: key}
+	}
+	return s.checkShape(ctx, d, "", v)
+}
+
 // putSite writes the site's row of a setting in the transaction q: the value
 // (already checked) when ch.HasValue, through the binding's Set and After when
 // it has them, and the rule when ch.HasLower. before is the value in effect

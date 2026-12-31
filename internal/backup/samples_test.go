@@ -91,6 +91,7 @@ func TestWriteSamples(t *testing.T) {
 		fillTable(t, st, name, map[string]any{
 			"attachments.object_id": object, "attachments.state": store.AttachmentLive, "attachments.sha256": out[0].SHA256, "attachments.bytes": len(sampleFile),
 			"attachment_store.store_id": files.ID(),
+			"remotes.role":              store.RoleAssets,
 		})
 	}
 	if t.Failed() {

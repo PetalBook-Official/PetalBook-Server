@@ -63,6 +63,12 @@ func newSite(t *testing.T, backend string) *site {
 	if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: "space", LayerID: "S1", Key: "ai.access", Value: `"off"`, Updated: time.UnixMilli(1)}); err != nil {
 		t.Fatal(err)
 	}
+	// Attachments lacking, and a move of attachments under way.
+	exec(`INSERT INTO remotes(space_id, role, url, updated, seen_head) VALUES ('S1', 'assets', 'https://git.example/a.git', 1, 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391')`)
+	exec(`INSERT INTO assets_listing(space_id, path, blob_id, bytes) VALUES ('S1', 'p/c.png', 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391', 3)`)
+	exec(`INSERT INTO missing_attachments(space_id, path, bytes, blob_id, untold) VALUES ('S1', 'assets/p/a.png', 3, 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391', 1)`)
+	exec(`INSERT INTO assets_moves(space_id, job_id, secret, created) VALUES ('S1', 'J9', 'sealed', 1)`)
+	exec(`INSERT INTO assets_move_files(space_id, path, blob_id, bytes) VALUES ('S1', 'assets/p/b.png', 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391', -1)`)
 	exec(`INSERT INTO recycle_items(id, tenant_id, kind, deleted_at, space_id) VALUES ('R1', '0000000000', 'space', 1, 'S9')`)
 	exec(`INSERT INTO recycle_items(id, tenant_id, kind, deleted_at, space_id, dirs) VALUES ('R2', '0000000000', 'space', 1, 'S8', '["space","cache"]')`)
 	exec(`INSERT INTO recycle_items(id, tenant_id, kind, deleted_at, dirs) VALUES ('R3', '0000000000', 'tenant', 1, '[]')`)

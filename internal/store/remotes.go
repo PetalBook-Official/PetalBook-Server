@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -176,6 +177,35 @@ func LockProviders(ctx context.Context, q Q, ids ...string) error {
 
 // ErrProviderGone refuses a write that names a provider whose row is gone.
 var ErrProviderGone = errors.New("the provider is gone")
+
+// AssetRemotesOf are the attachment repositories of many spaces at once, by space
+// id; one without is not in the answer.
+func AssetRemotesOf(ctx context.Context, q Q, spaces []string) (map[string]*Remote, error) {
+	out := map[string]*Remote{}
+	for part := range slices.Chunk(spaces, 200) {
+		args := []any{RoleAssets}
+		for _, id := range part {
+			args = append(args, id)
+		}
+		rows, err := q.Query(ctx, `SELECT `+remoteCols+` FROM remotes WHERE role = ? AND space_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			r, err := scanRemote(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[r.SpaceID] = r
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
 
 // PutRemote inserts or replaces the remote of a space in its role (r.Role, ""
 // for RoleContent): its address, credential and state. Of an attachment

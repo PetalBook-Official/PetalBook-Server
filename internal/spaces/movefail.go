@@ -3,10 +3,10 @@ package spaces
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/connections"
-	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -77,7 +77,20 @@ func MoveFailure(err error) *ConnectError {
 		}
 		return of(code, own.message)
 	}
+	var away *placeAway
+	var unread *copyUnread
+	var many manyUnread
 	switch {
+	case errors.As(err, &many):
+		var named []string
+		for _, a := range many[:min(3, len(many))] {
+			named = append(named, a.rel)
+		}
+		return of(codeInternalFailure, fmt.Sprintf("The server's copies of %d attachments cannot be read, among them %s.", len(many), strings.Join(named, ", ")))
+	case errors.As(err, &unread):
+		return of(codeInternalFailure, fmt.Sprintf("The server's copy of the attachment %s cannot be read.", unread.rel))
+	case errors.As(err, &away):
+		return of(codeInternalFailure, "The server cannot reach "+away.place+", where copies of the attachments are.")
 	case errors.As(err, &done):
 		return done
 	case errors.As(err, &hie):
@@ -93,7 +106,9 @@ func MoveFailure(err error) *ConnectError {
 	case errors.As(err, &quota):
 		return of("quota_exceeded", quota.Error())
 	case errors.Is(err, ErrAttachmentsFull):
-		return of("insufficient_storage", "The server's disk has no room for the attachments. They stay where they are.")
+		return of(codeNoRoom, "The server's disk has no room for the attachments. They stay where they are.")
+	case noRoom(err):
+		return of(codeNoRoom, noRoomMessage)
 	case errors.As(err, &full):
 		return of("space_full", full.Error())
 	case errors.As(err, &limit):
@@ -133,9 +148,12 @@ func MoveFailure(err error) *ConnectError {
 	return of(codeInternalFailure, "The server could not move the space.")
 }
 
+// noRoomMessage is what a job says of a full disk, the server's or the other side's.
+const noRoomMessage = "A disk is full, on the server or where the files go. Nothing was lost; make room and try again."
+
 // moveFailed records on the job why the move of a space failed; what the error
 // said stays in the log.
-func moveFailed(p *jobs.Progress, spaceID string, err error) error {
+func moveFailed(p interface{ Fail(store.JobFailure) }, spaceID string, err error) error {
 	f := MoveFailure(err)
 	out := store.JobFailure{ID: spaceID, Error: f.Message, Code: f.Code}
 	if own := (*moveSaid)(nil); errors.As(err, &own) && own.path != "" {

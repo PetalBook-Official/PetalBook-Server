@@ -16,7 +16,7 @@ import (
 // GetRange opens n bytes of the object at key from byte from (n < 0: to the
 // end), signed as Get is. size is the length the table has for the object
 // (< 0: not known); another is KindChecksum. idle ends a bucket that stops
-// sending (0: 60 s). The caller closes the body.
+// sending (0: the request timeout). The caller closes the body.
 func (c *Client) GetRange(ctx context.Context, key string, size, from, n int64, idle time.Duration) (io.ReadCloser, error) {
 	if from < 0 || n == 0 {
 		return nil, &Error{Kind: KindRefused, Msg: "That is not a part of an object."}
@@ -54,6 +54,9 @@ func (c *Client) GetRange(ctx context.Context, key string, size, from, n int64, 
 	length := int64(-1)
 	if out.ContentLength != nil {
 		length = *out.ContentLength
+	}
+	if idle <= 0 {
+		idle = c.idle
 	}
 	body := connections.NewStreamBody(ctx, rctx, cancel, out.Body, idle, "bucket")
 	// Without a Content-Range the bucket sent the whole object.

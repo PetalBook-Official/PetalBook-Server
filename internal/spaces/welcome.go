@@ -621,11 +621,8 @@ func (m *Manager) WelcomeSignedIn(ctx context.Context, userID, acceptLanguage st
 	ctx = context.WithoutCancel(ctx)
 	// Before the answer: the first request with the session counts as activity.
 	if p := m.remotePolicy(); p.Active() {
-		id, err := store.StartAtFirstSignIn(ctx, m.opt.Store.Q(), userID, p.From, m.opt.Now())
-		if err != nil {
+		if _, err := store.StartAtFirstSignIn(ctx, m.opt.Store.Q(), userID, p.From, m.opt.Now()); err != nil {
 			m.log.Warn("could not start the days of a person's space at their first sign-in", "error", err)
-		} else if id != "" {
-			m.dropFacts(id)
 		}
 	}
 	if m.welcomeRuleFn() == nil {

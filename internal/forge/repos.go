@@ -256,6 +256,41 @@ func (p *Provider) CreateRepo(ctx context.Context, plan *connections.Plan, n con
 	return repoOf(r), nil
 }
 
+// madeAt reads the time a host tells of, the zero time when it is none.
+func madeAt(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// MadeSince is the empty repository at the name in the plan's account, private as asked,
+// that was made at or after since (connections.RepoAdopter).
+func (p *Provider) MadeSince(ctx context.Context, plan *connections.Plan, name string, private bool, since time.Time) (*connections.Repo, error) {
+	if _, _, err := p.need(); err != nil {
+		return nil, err
+	}
+	tok, err := p.UserToken(ctx, plan.UserID)
+	if err != nil {
+		return nil, p.tokenError(err)
+	}
+	var r *repoInfo
+	err = p.asUser(ctx, plan.UserID, tok, func(tok string) (err error) {
+		r, err = p.d.getRepo(ctx, p.c, tok, plan.Owner, name)
+		return err
+	})
+	switch {
+	case isStatus(err, http.StatusNotFound) && !isLimited(err):
+		return nil, nil
+	case err != nil:
+		return nil, p.userFailed(err)
+	case !r.Empty || r.Private != private || r.Created.IsZero() || r.Created.Before(since.Truncate(time.Second)) || !strings.EqualFold(r.FullName, plan.Owner+"/"+name):
+		return nil, nil
+	}
+	return repoOf(r), nil
+}
+
 // tokenError maps what UserToken fails with.
 func (p *Provider) tokenError(err error) error {
 	switch {

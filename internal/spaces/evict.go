@@ -1686,6 +1686,5 @@ func (m *Manager) SetExempt(ctx context.Context, id string, exempt bool) error {
 		}
 		return err
 	}
-	m.dropFacts(id)
 	return nil
 }

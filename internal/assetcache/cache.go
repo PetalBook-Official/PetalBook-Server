@@ -102,6 +102,10 @@ type Options struct {
 	// Verify says whether the file at p has the content id id and size bytes;
 	// nil reads it and hashes it as Git does. It is a hook for tests.
 	Verify func(p, id string, size int64) bool
+	// Needed are files that may be the only copy there is, by space and id: they are
+	// not removed. It is asked only when something is about to be removed.
+	// Where that cannot be told (false), nothing is removed.
+	Needed func() (map[string]map[string]bool, bool)
 }
 
 // Open prepares the directory and counts what is in it by size (once: the
@@ -253,6 +257,25 @@ func okSpace(space string) bool {
 	return space != "" && !strings.ContainsAny(space, `/\`) && space[0] != '.'
 }
 
+// IDs are the contents of the space the cache has, for a caller that does not know
+// their ids.
+func (c *Cache) IDs(space string) []string {
+	if !okSpace(space) {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Join(c.dir, space))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && ValidID(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
 // Open opens the cached or temporary file for reading. fs.ErrNotExist when it is not there.
 // A read moves the file to the front of the queue (at most once an hour).
 func (c *Cache) Open(space, id string) (*os.File, fs.FileInfo, error) {
@@ -366,17 +389,41 @@ func (c *Cache) Budget() int64 {
 	return c.budget()
 }
 
-// DropSpace removes every file of a space (it was evicted, or deleted).
+// needed asks which files are not to be removed; false: that cannot be told. Callers
+// do not hold c.mu.
+func (c *Cache) needed() (map[string]map[string]bool, bool) {
+	if c.o.Needed == nil {
+		return nil, true
+	}
+	return c.o.Needed()
+}
+
+// DropSpace removes every file of a space (it was evicted, or deleted), but those that
+// are needed.
 func (c *Cache) DropSpace(space string) error {
 	if !okSpace(space) {
 		return nil
 	}
+	all, known := c.needed()
+	if !known {
+		return nil
+	}
+	needed := all[space]
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if len(needed) > 0 {
+		c.dropHeld(space, needed)
+		for _, e := range c.entriesOf([]string{space}) {
+			if !needed[e.id] {
+				c.remove(e)
+			}
+		}
+		return nil
+	}
 	if err := os.RemoveAll(filepath.Join(c.dir, space)); err != nil {
 		return err
 	}
-	c.dropHeld(space)
+	c.dropHeld(space, nil)
 	c.total -= c.space[space]
 	delete(c.space, space)
 	for p := range c.fresh {
@@ -409,16 +456,24 @@ func (c *Cache) Trim() {
 		return
 	}
 	c.mu.Lock()
-	if c.counted() <= limit {
-		c.mu.Unlock()
+	over := c.counted() > limit
+	c.mu.Unlock()
+	if !over {
 		return
 	}
+	needed, known := c.needed()
+	if !known {
+		return
+	}
+	c.mu.Lock()
 	defer c.mu.Unlock()
 	target := int64(float64(limit) * trimTo)
 	for _, e := range c.entries() {
 		if c.counted() <= target {
 			break
 		}
-		c.remove(e)
+		if !needed[e.space][e.id] {
+			c.remove(e)
+		}
 	}
 }

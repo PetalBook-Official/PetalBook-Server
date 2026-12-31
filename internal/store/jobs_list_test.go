@@ -163,3 +163,29 @@ func TestARecycleItemIsHeldByOneJobAndStuckWhenItsJobEnded(t *testing.T) {
 		}
 	})
 }
+
+// A person's moves to their own repositories stay together until the last of
+// them has been over for the days jobs are kept: their list answers until then.
+func TestPruneJobsKeepsAPersonsMovesTogether(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		now := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+		old, recent := now.Add(-40*24*time.Hour), now.Add(-time.Hour)
+		for _, j := range []store.Job{
+			{ID: "A1", MadeBy: "ana", State: "done", Created: old},
+			{ID: "A2", MadeBy: "ana", State: "done", Created: recent},
+			{ID: "B1", MadeBy: "bo", State: "failed", Created: old},
+			{ID: "B2", MadeBy: "bo", State: "queued", Created: old},
+			{ID: "C1", MadeBy: "cy", State: "done", Created: old},
+		} {
+			j.Kind = store.JobStorageOwn
+			insertJob(t, st, j)
+		}
+		if n, err := store.PruneJobs(ctx, st.Q(), now.Add(-store.JobKeep)); err != nil || n != 1 {
+			t.Fatalf("pruned %d, %v", n, err)
+		}
+		if got := count(t, st, `SELECT COUNT(*) FROM jobs WHERE id = 'C1'`); got != 0 {
+			t.Fatal("the moves all long over are still there")
+		}
+	})
+}
