@@ -323,15 +323,26 @@ func TestThePolicyInOneAnswer(t *testing.T) {
 		if fmt.Sprint(got["ai.apps"]["entries"]) != "[map[app:bad.example by:site list:block] map[app:good.example by:tenant list:allow]]" {
 			t.Fatal(got["ai.apps"]["entries"])
 		}
+		if fmt.Sprint(got["ai.apps"]["limit"]) != "map[mode:any]" {
+			t.Fatal(got["ai.apps"]["limit"])
+		}
 		f.root.do("PUT", "/api/admin/settings/tokens.access", map[string]any{"lower": map[string]any{"mode": "lock"}}).want(t, 200, "")
 		if got := keys(f.admA.do("GET", "/api/admin/ai/policy", nil).want(t, 200, "")); got["tokens.access"]["editable"] != false || got["tokens.access"]["reason"] == nil {
 			t.Fatal(got["tokens.access"])
 		}
 		site := keys(f.root.do("GET", "/api/admin/ai/policy", nil).want(t, 200, ""))
+		if site["ai.apps"]["limit"] != nil {
+			t.Fatal(site["ai.apps"]["limit"])
+		}
 		if site["ai.apps"]["editable"] != true || fmt.Sprint(site["ai.apps"]["entries"]) != "[map[app:bad.example by:site list:block]]" {
 			t.Fatal(site["ai.apps"])
 		}
-		keys(f.root.do("GET", "/api/admin/ai/policy?tenant="+f.tenA, nil).want(t, 200, ""))
+		// A rule of the site for this organization stands in place of the site's own list.
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenA+"/settings/ai.apps", map[string]any{"siteRule": map[string]any{"value": map[string]any{"mode": "listed", "allow": []any{"only.example"}, "block": []any{}}}}).want(t, 200, "")
+		ruled := keys(f.root.do("GET", "/api/admin/ai/policy?tenant="+f.tenA, nil).want(t, 200, ""))
+		if fmt.Sprint(ruled["ai.apps"]["limit"]) != "map[mode:listed]" || fmt.Sprint(ruled["ai.apps"]["entries"]) != "[map[app:only.example by:site list:allow] map[app:good.example by:tenant list:allow]]" {
+			t.Fatal(ruled["ai.apps"])
+		}
 		f.root.do("GET", "/api/admin/ai/policy?tenant=nothing", nil).want(t, 404, "not_found")
 	})
 }

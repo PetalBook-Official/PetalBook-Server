@@ -658,6 +658,13 @@ type policyItem struct {
 	Editable  bool                 `json:"editable"`
 	// Entries are those of ai.apps in both layers.
 	Entries *[]appEntry `json:"entries,omitempty"`
+	// Limit is what stands above an organization's own ai.apps: the site's, or
+	// the site's rule for this organization.
+	Limit *appsLimit `json:"limit,omitempty"`
+}
+
+type appsLimit struct {
+	Mode string `json:"mode"`
 }
 
 // appEntries are the entries of one layer's ai.apps, the allowed ones first.
@@ -707,6 +714,10 @@ func (s *server) adminAIPolicy(c *call) {
 			site := e.Site.Value
 			if reach.tenant != "" {
 				site = e.Floor
+				if m, ok := site.(map[string]any); ok {
+					mode, _ := m["mode"].(string)
+					it.Limit = &appsLimit{Mode: mode}
+				}
 			}
 			entries = append(entries, appEntries(site, "site")...)
 			if e.Tenant != nil && reach.tenant != "" {
