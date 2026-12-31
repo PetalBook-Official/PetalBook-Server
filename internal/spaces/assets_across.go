@@ -801,17 +801,6 @@ func (m *Manager) startAcross(ctx context.Context, h *Handle, old *store.Remote,
 			return nil, err
 		}
 	}
-	// So is one that was taken as missing before this request: asked before the tell
-	// below, which makes every listed file such a one for the next request.
-	rows, err := store.MissingAttachments(ctx, m.opt.Store.Q(), id, "", 0)
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range rows {
-		if !f.Untold {
-			unreadable = append(unreadable, f.Path)
-		}
-	}
 	params, err := json.Marshal(assetMoveParams{Direction: MoveAcross, Exempt: startAgain, CooldownHours: hours, From: old.URL, FromRepoID: old.RepoID,
 		To: to, StartAgain: startAgain, Replaced: l.replaced, Unreadable: unreadable})
 	if err != nil {
@@ -875,8 +864,8 @@ type across struct {
 	startAgain bool
 	// held is what the move has to account for, by path (store.AssetsMove).
 	held map[string]store.MissingAttachment
-	// unreadable are the files an earlier move gave up on, its copy unreadable, and
-	// those taken as missing before: one that cannot be read is taken for lacking.
+	// unreadable are the files an earlier move gave up on, its copy unreadable: one
+	// that still cannot be read is taken for lacking.
 	unreadable map[string]bool
 	sp         *space.Space
 	// lost are the files lacking that the server has no copy of; unread those whose
@@ -1368,7 +1357,7 @@ func (a *across) send(ctx context.Context, todo []string, want map[string]string
 			case err != nil:
 				// A place that is away ends the pass at once. One file that cannot
 				// be read is noted, and taken as lost where an earlier move gave up
-				// on it or it was taken as missing before.
+				// on it.
 				var unread *copyUnread
 				if !errors.As(err, &unread) {
 					return 0, err

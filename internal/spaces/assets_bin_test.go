@@ -131,22 +131,9 @@ func TestARecycledSpaceKeepsTheCopiesOfItsMissingFiles(t *testing.T) {
 	}
 }
 
-// A file that was taken as missing once does not stop a later move when its copy still
-// cannot be read.
-func TestAnAcceptedMissingFileDoesNotStopALaterMove(t *testing.T) {
-	t.Parallel()
-	storetest.Each(t, func(t *testing.T, st *store.Store) {
-		o := newOnlyCopies(t, st, store.AttachmentsBucket)
-		bad := o.rels[2]
-		o.fake.Set(o.keys[bad], []byte(strings.Repeat("?", len(o.want[bad]))))
-		if err := store.AddMissingAttachments(ctx, st.Q(), o.in.ID, []store.MissingAttachment{{Path: below(bad), BlobID: gitstore.BlobID([]byte(o.want[bad])), Bytes: -1}}); err != nil {
-			t.Fatal(err)
-		}
-		o.done(bad)
-	})
-}
-
-// One that is listed and was not accepted yet is named first, as any other.
+// A copy that cannot be read is named before it is taken as missing, also of a file
+// that is listed, and also after a move that ended for a place that was away: asking
+// for that one accepted no file nobody had named.
 func TestAListedFileThatWasNotAcceptedIsNamedFirst(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -156,6 +143,9 @@ func TestAListedFileThatWasNotAcceptedIsNamedFirst(t *testing.T) {
 		if err := store.AddMissingAttachments(ctx, st.Q(), o.in.ID, []store.MissingAttachment{{Path: below(bad), BlobID: gitstore.BlobID([]byte(o.want[bad])), Bytes: -1, Untold: true}}); err != nil {
 			t.Fatal(err)
 		}
+		o.full()
+		o.failed("the server's own disk")
+		o.on("", nil)
 		if said := o.run(); !strings.Contains(said, below(bad)) {
 			t.Fatal(said)
 		}
