@@ -160,6 +160,9 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if _, err := store.AddFavorite(ctx, q, editor, info.ID, store.Favorite{Kind: store.FavPage, Target: pg.ID}, f.clock()); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.PutTold(ctx, q, store.Told{UserID: editor, SpaceID: info.ID, About: "notes", Day: f.clock(), Stage: 1}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := q.Exec(ctx, `INSERT INTO space_prefs(user_id, space_id, pinned_at, visited_at) VALUES (?, ?, ?, NULL)`, editor, info.ID, f.clock().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}

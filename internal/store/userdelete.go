@@ -864,6 +864,7 @@ func PurgeUserData(ctx context.Context, q Q, userID, itemID string, now time.Tim
 		`UPDATE tenant_members SET name_key = '' WHERE user_id = ?`,
 		`DELETE FROM usage WHERE kind = 'user' AND id = ?`,
 		`DELETE FROM storage_deadlines WHERE subject_kind = 'user' AND subject_id = ?`,
+		`DELETE FROM storage_told WHERE user_id = ?`,
 		`DELETE FROM user_emails WHERE user_id = ?`,
 		`DELETE FROM awaiting_sso WHERE user_id = ?`,
 		`DELETE FROM terms_acceptances WHERE user_id = ?`,

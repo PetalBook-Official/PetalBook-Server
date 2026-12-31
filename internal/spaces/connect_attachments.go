@@ -82,6 +82,9 @@ type attachmentsAsk struct {
 // askAttachments decides what a connection of the space does with its attachments. It makes
 // nothing.
 func (m *Manager) askAttachments(ctx context.Context, sp *store.SpaceInfo, req ConnectRequest) (ask attachmentsAsk, err error) {
+	if req.attachmentsLater {
+		return ask, nil
+	}
 	want := req.Attachments
 	on, err := m.onDisk(ctx, sp.ID)
 	if err != nil {

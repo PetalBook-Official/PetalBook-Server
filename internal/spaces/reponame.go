@@ -69,6 +69,8 @@ type ConnectCreate struct {
 	Name  string // "" for petalbook-<the space's name>, numbered when taken
 	// Public makes it readable by everyone.
 	Public bool
+	// Numbered gives a Name that is taken a number, as one the server chose.
+	Numbered bool
 }
 
 // makeOwnRepo makes the repository the request asks for and puts its address and
@@ -123,7 +125,7 @@ func (m *Manager) makeOwnRepo(ctx context.Context, sp *store.SpaceInfo, req *Con
 		}
 		name = ownRepoName(of, sp.ID)
 	}
-	repo, err := createNumbered(ctx, p, plan, connections.NewRepoSpec{Name: name, Private: !c.Public}, c.Name == "", sp.ID)
+	repo, err := createNumbered(ctx, p, plan, connections.NewRepoSpec{Name: name, Private: !c.Public}, c.Name == "" || c.Numbered, sp.ID)
 	if err != nil {
 		return err
 	}
@@ -135,6 +137,6 @@ func (m *Manager) makeOwnRepo(ctx context.Context, sp *store.SpaceInfo, req *Con
 	if err != nil {
 		return m.markRepo(ctx, p, req.UserID, sp.Name, err, repo, true)
 	}
-	req.URL, req.Via = p.RepoURL(repo.Owner, repo.Name), cred.Via
+	req.URL, req.Via, req.made = p.RepoURL(repo.Owner, repo.Name), cred.Via, repo
 	return nil
 }

@@ -157,7 +157,10 @@ func (m *Manager) refuseWhileMoving(id string) error {
 	if err := m.refuseWhileMoveWaits(ctx, id, ""); err != nil {
 		return err
 	}
-	return m.refuseWhileConnecting(ctx, id)
+	if err := m.refuseWhileConnecting(ctx, id); err != nil {
+		return err
+	}
+	return m.refuseWhileOwnMove(ctx, id)
 }
 
 // refuseWhileConnecting refuses while the space has a connection job that has

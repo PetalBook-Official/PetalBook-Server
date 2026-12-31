@@ -510,6 +510,21 @@ func (m *Manager) isClosed() bool {
 type errCrash struct{ error }
 
 func (k moveKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error {
+	return k.run(ctx, j, p)
+}
+
+// moveSink is what a move reports to: the job's progress, or that of a job the
+// move is a part of (ownmoves.go).
+type moveSink interface {
+	SetTotal(items, bytes int64)
+	Step(n, bytes int64)
+	Advanced()
+	Checkpoint(v any) error
+	Fail(f store.JobFailure)
+	Now() time.Time
+}
+
+func (k moveKind) run(ctx context.Context, j *store.Job, p moveSink) error {
 	m, id := k.m, j.Subject
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -659,7 +674,7 @@ func (m *Manager) closedCtx() context.Context {
 // moveProgress turns the counts of a run, which starts again from what the
 // repository has, into the steps of the job.
 type moveProgress struct {
-	p                 *jobs.Progress
+	p                 moveSink
 	files, filesDone  int64
 	bytes, bytesDone  int64
 	stepped, stepByte int64 // what the job has been told is done

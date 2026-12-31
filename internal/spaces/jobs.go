@@ -28,6 +28,7 @@ func (m *Manager) UseJobs(r *jobs.Runner) {
 	}
 	if m.single == nil {
 		m.goBg(func() { m.startPendingMoves(m.closedCtx(), r) })
+		m.goBg(func() { m.tellOwnMovedLeft(m.closedCtx(), r) })
 	}
 }
 
@@ -39,6 +40,7 @@ func (m *Manager) registerKinds(r *jobs.Runner) {
 		r.Register(RebuildKind, rebuildKind{m})            // the rebuild from the site's storage organisation (siterebuild.go)
 		r.Register(WelcomeKind, welcomeKind{m})            // the copy of the welcome pages into a new personal space (welcome.go)
 		r.Register(store.JobRemoteConnect, connectKind{m}) // the connections of spaces to repositories (connectjob.go)
+		r.Register(store.JobStorageOwn, ownKind{m})        // the moves of several spaces to one's own repositories (ownmoves.go)
 	}
 	r.Register(AutoCleanKind, autoCleanKind{m}) // the daily cleanup of attachments no page refers to (autoclean.go)
 	r.Register(store.JobExport, exportKind{m})

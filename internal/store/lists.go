@@ -15,6 +15,7 @@ import (
 	"context"
 	"database/sql"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -592,6 +593,13 @@ var personSorts = []sortSpec{
 	{name: "spaces", col: "p.spaces", desc: true},
 }
 
+// dueSort is by the nearest last day, of the table of those who are not done:
+// a list that is narrowed to them sorts by it too (DueSort).
+var dueSort = sortSpec{name: DueSort, col: "due.day"}
+
+// DueSort names the sort by the nearest last day.
+const DueSort = "deadline"
+
 // PersonSorts and the like are the names ListPeople accepts.
 var (
 	PersonSorts   = []string{"held", "bytes", "lastActive", "created", "spaces"}
@@ -611,6 +619,10 @@ type PersonUsage struct {
 	GraceSpaces, OverdueSpaces   int64
 	UsageBytes, HeldBytes        int64
 	Measured                     time.Time // zero: never
+	// Due is what they have not done, where the list was asked for it, and
+	// NeverSignedIn goes with it.
+	Due           *DueCounts
+	NeverSignedIn bool
 }
 
 // PeopleFilter picks a page of ListPeople. The filters combine.
@@ -628,7 +640,9 @@ type PeopleFilter struct {
 	// InactiveBefore keeps the people last active before it, or never.
 	InactiveBefore time.Time
 	// Disabled keeps the disabled (true) or the enabled (false) people.
-	Disabled    *bool
+	Disabled *bool
+	// Due narrows the list to those who are not done; the sort "deadline" needs it.
+	Due         *DueFilter
 	Sort, Order string
 	After       string
 	Limit       int
@@ -643,7 +657,11 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 	if f.Sort == "" {
 		f.Sort = "held"
 	}
-	k, ok := pickSort("people", personSorts, f.Sort, f.Order)
+	sorts := personSorts
+	if f.Due != nil {
+		sorts = append(slices.Clip(sorts), dueSort)
+	}
+	k, ok := pickSort("people", sorts, f.Sort, f.Order)
 	if !ok {
 		return nil, "", ErrBadFilter
 	}
@@ -686,6 +704,19 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 	if f.Disabled != nil {
 		add(`u.disabled = ?`, b2i(*f.Disabled))
 	}
+	from, extraCols := `usage p JOIN users u ON u.id = p.id`, ""
+	if f.Due != nil {
+		missing, known := missingDue(f.Due.Missing)
+		if !known || missing == "" {
+			return nil, "", ErrBadFilter
+		}
+		table, targs := dueByOwner(SubjectUser, *f.Due)
+		from += ` JOIN ` + table + ` due ON due.who = p.id`
+		// The table's placeholders come before those of the conditions.
+		args = append(append([]any(nil), targs...), args...)
+		where = append(where, missing)
+		extraCols = `, due.day, ` + dueSelect(SubjectUser, "p.id") + `, CASE WHEN u.last_active IS NULL AND NOT EXISTS (SELECT 1 FROM sessions se WHERE se.user_id = u.id) THEN 1 ELSE 0 END`
+	}
 	pq := pageQuery{k: k, idCol: "p.id", cursor: f.After, limit: f.Limit}
 	var vals []any
 	err = pq.run(func(extra string, eargs []any, orderBy string, n int, none bool) (int, error) {
@@ -693,8 +724,8 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 		a := append(append([]any(nil), args...), eargs...)
 		a = append(a, n)
 		rows, err := q.Query(ctx, `SELECT p.id, p.tenant_id, u.username, u.name, u.disabled, p.created, p.last_active, u.first_write, p.dormant, p.connected,
-				p.spaces, p.remote_spaces, p.evicted_spaces, p.pinned_spaces, p.grace_spaces, p.overdue_spaces, p.bytes, p.held_bytes, p.measured
-			FROM usage p JOIN users u ON u.id = p.id WHERE `+strings.Join(nonEmpty(w), " AND ")+` ORDER BY `+orderBy+` LIMIT ?`, a...)
+				p.spaces, p.remote_spaces, p.evicted_spaces, p.pinned_spaces, p.grace_spaces, p.overdue_spaces, p.bytes, p.held_bytes, p.measured`+extraCols+`
+			FROM `+from+` WHERE `+strings.Join(nonEmpty(w), " AND ")+` ORDER BY `+orderBy+` LIMIT ?`, a...)
 		if err != nil {
 			return 0, err
 		}
@@ -704,9 +735,19 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 			var e PersonUsage
 			var disabled, created, active, dormant, connected, measured int64
 			var first sql.NullInt64
-			if err := rows.Scan(&e.ID, &e.TenantID, &e.Username, &e.Name, &disabled, &created, &active, &first, &dormant, &connected,
-				&e.Spaces, &e.RemoteSpaces, &e.EvictedSpaces, &e.PinnedSpaces, &e.GraceSpaces, &e.OverdueSpaces, &e.UsageBytes, &e.HeldBytes, &measured); err != nil {
+			dest := []any{&e.ID, &e.TenantID, &e.Username, &e.Name, &disabled, &created, &active, &first, &dormant, &connected,
+				&e.Spaces, &e.RemoteSpaces, &e.EvictedSpaces, &e.PinnedSpaces, &e.GraceSpaces, &e.OverdueSpaces, &e.UsageBytes, &e.HeldBytes, &measured}
+			var day, never int64
+			var due dueScan
+			if f.Due != nil {
+				dest = append(append(append(dest, &day), due.dest()...), &never)
+			}
+			if err := rows.Scan(dest...); err != nil {
 				return 0, err
+			}
+			if f.Due != nil {
+				counts := due.counts()
+				e.Due, e.NeverSignedIn = &counts, never != 0
 			}
 			e.Disabled, e.Created, e.Dormant, e.Connected = disabled != 0, fromMS(created), dormant != 0, connected != 0
 			if active > 0 {
@@ -719,7 +760,11 @@ func ListPeople(ctx context.Context, q Q, d Dialect, sc Scope, f PeopleFilter) (
 				e.Measured = fromMS(measured)
 			}
 			out = append(out, e)
-			vals = append(vals, personSortValue(f.Sort, e))
+			v := personSortValue(f.Sort, e)
+			if f.Sort == "deadline" {
+				v = day
+			}
+			vals = append(vals, v)
 			got++
 		}
 		return got, rows.Err()

@@ -177,6 +177,8 @@ type personResp struct {
 	UsageBytes    int64 `json:"usageBytes"`
 	HeldBytes     int64 `json:"heldBytes"`
 	MeasuredAt    any   `json:"measuredAt,omitempty"`
+	// With missing= only.
+	*dueResp
 }
 
 func optTime(t time.Time) *string {
@@ -210,7 +212,7 @@ func (s *server) adminListPeople(c *call) {
 		limit = defaultAdminLimit
 	}
 	f := store.PeopleFilter{Query: q.Get("q"), After: q.Get("cursor"), Limit: limit, Order: q.Get("order")}
-	if f.Sort, ok = oneOf(c, "sort", store.PersonSorts); !ok {
+	if f.Sort, ok = oneOf(c, "sort", append(slices.Clip(store.PersonSorts), store.DueSort)); !ok {
 		return
 	}
 	if f.Order != "" && f.Order != "asc" && f.Order != "desc" {
@@ -230,6 +232,21 @@ func (s *server) adminListPeople(c *call) {
 		return
 	} else if present {
 		f.InactiveBefore = s.now().Add(-time.Duration(days) * 24 * time.Hour)
+	}
+	missing, ok := oneOf(c, "missing", []string{"notes", "assets", "any"})
+	if !ok {
+		return
+	}
+	if missing != "" {
+		// A tenant's administrators have their spaces' missing in the list of spaces.
+		if !c.can(authz.SiteStorageManage) {
+			s.refuse(c.w, &accessError{status: http.StatusForbidden, code: "forbidden", key: authz.SiteStorageManage.Name(), msg: "Only a site administrator sees who is not done."})
+			return
+		}
+		f.Due = &store.DueFilter{Missing: missing, Notes: s.spaces.RemotePolicy(), Assets: s.spaces.AttachmentsPolicy()}
+	} else if f.Sort == "deadline" {
+		writeError(c.w, http.StatusBadRequest, "invalid", "The sort by deadline goes with missing.")
+		return
 	}
 	wide := c.siteWide(authz.TenantStorageRead)
 	if !wide && (f.Sort == "lastActive" || !f.InactiveBefore.IsZero()) {
@@ -261,6 +278,13 @@ func (s *server) adminListPeople(c *call) {
 	items := make([]personResp, len(rows))
 	for i, e := range rows {
 		items[i] = personOf(e, wide)
+		if e.Due != nil {
+			reason := ""
+			if e.NeverSignedIn {
+				reason = "never_signed_in"
+			}
+			items[i].dueResp = dueOf(*e.Due, reason)
+		}
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Items []personResp `json:"items"`
@@ -363,4 +387,92 @@ func (s *server) storageSummary(c *call, sc store.Scope) (storageSummaryResp, er
 		}
 	}
 	return r, nil
+}
+
+// dueResp is what a person or an organization has not done.
+type dueResp struct {
+	Missing        []string `json:"missing"`
+	DueSpaces      int64    `json:"dueSpaces"`
+	DueAssets      int64    `json:"dueAssets"`
+	Deadline       *string  `json:"deadline"`
+	AssetsDeadline *string  `json:"assetsDeadline"`
+	Until          *string  `json:"until"`
+	Reason         string   `json:"reason"`
+}
+
+// dueOf says d; reason is what comes before a failed move among the reasons, or
+// after it ("never_signed_in").
+func dueOf(d store.DueCounts, reason string) *dueResp {
+	missing := []string{}
+	if d.Notes > 0 {
+		missing = append(missing, "notes")
+	}
+	if d.Assets > 0 {
+		missing = append(missing, "assets")
+	}
+	switch {
+	case reason == "no_administrator":
+	case d.MoveFailed:
+		reason = "move_failed"
+	case reason == "" && !d.Until.IsZero():
+		reason = "extended"
+	}
+	return &dueResp{Missing: missing, DueSpaces: d.Notes, DueAssets: d.Assets, Deadline: optTime(d.Deadline),
+		AssetsDeadline: optTime(d.AssetsDeadline), Until: optTime(d.Until), Reason: reason}
+}
+
+type dueTenantResp struct {
+	ID   string `json:"id"`
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+type dueOrganizationResp struct {
+	Tenant         dueTenantResp `json:"tenant"`
+	Administrators int64         `json:"administrators"`
+	*dueResp
+}
+
+// adminListStorageOrganizations is the organizations and what each has not done.
+func (s *server) adminListStorageOrganizations(c *call) {
+	q := c.r.URL.Query()
+	limit, _, ok := intParam(c, "limit", 1, maxAdminLimit)
+	if !ok {
+		return
+	}
+	if limit == 0 {
+		limit = defaultAdminLimit
+	}
+	f := store.OrganizationFilter{Query: q.Get("q"), After: q.Get("cursor"), Limit: limit, Order: q.Get("order"),
+		Due: store.DueFilter{Notes: s.spaces.RemotePolicy(), Assets: s.spaces.AttachmentsPolicy()}}
+	if f.Sort, ok = oneOf(c, "sort", store.OrganizationSorts); !ok {
+		return
+	}
+	if f.Order != "" && f.Order != "asc" && f.Order != "desc" {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Order is asc or desc.")
+		return
+	}
+	if f.Due.Missing, ok = oneOf(c, "missing", []string{"notes", "assets", "any"}); !ok {
+		return
+	}
+	rows, next, err := store.ListDueOrganizations(c.r.Context(), s.opt.Store.Q(), f)
+	if s.badList(c, err) {
+		return
+	}
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	items := make([]dueOrganizationResp, len(rows))
+	for i, o := range rows {
+		reason := ""
+		if o.Administrators == 0 {
+			reason = "no_administrator"
+		}
+		items[i] = dueOrganizationResp{Tenant: dueTenantResp{o.ID, o.Slug, o.Name}, Administrators: o.Administrators, dueResp: dueOf(o.Due, reason)}
+	}
+	writeJSON(c.w, http.StatusOK, struct {
+		Items []dueOrganizationResp `json:"items"`
+		Next  string                `json:"next"`
+	}{items, next})
 }

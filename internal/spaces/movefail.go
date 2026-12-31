@@ -6,7 +6,6 @@ import (
 
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/connections"
-	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 )
@@ -135,7 +134,7 @@ func MoveFailure(err error) *ConnectError {
 
 // moveFailed records on the job why the move of a space failed; what the error
 // said stays in the log.
-func moveFailed(p *jobs.Progress, spaceID string, err error) error {
+func moveFailed(p interface{ Fail(store.JobFailure) }, spaceID string, err error) error {
 	f := MoveFailure(err)
 	out := store.JobFailure{ID: spaceID, Error: f.Message, Code: f.Code}
 	if own := (*moveSaid)(nil); errors.As(err, &own) && own.path != "" {

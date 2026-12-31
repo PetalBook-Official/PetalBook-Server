@@ -91,7 +91,7 @@ func (m *Manager) releaseRepo(spaceID, url string) {
 // restart.
 func (m *Manager) claimedByConnection(ctx context.Context, spaceID, provider string, repoID int64, url string) (bool, error) {
 	// Neither kind has a repository before it has recorded something.
-	active, err := store.JobsUnderWay(ctx, m.opt.Store.Q(), store.JobRemoteConnect, StorageMoveKind)
+	active, err := store.JobsUnderWay(ctx, m.opt.Store.Q(), store.JobRemoteConnect, StorageMoveKind, store.JobStorageOwn)
 	if err != nil {
 		return false, err
 	}
@@ -103,6 +103,12 @@ func (m *Manager) claimedByConnection(ctx context.Context, spaceID, provider str
 			// A move's repositories are its space's from the moment they are made.
 			var cp moveCheckpoint
 			if json.Unmarshal(j.Result, &cp) == nil && cp.sameRepo(provider, repoID, url) {
+				return true, nil
+			}
+		}
+		if j.Kind == store.JobStorageOwn {
+			var res ownResult
+			if json.Unmarshal(j.Result, &res) == nil && res.takes(provider, repoID, url) {
 				return true, nil
 			}
 		}

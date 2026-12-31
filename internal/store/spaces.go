@@ -144,6 +144,25 @@ func OwnedSpacesDirect(ctx context.Context, q Q, userID, tenant string) ([]strin
 		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL AND s.tenant_id = ? ORDER BY m.space_id`, userID, tenant)
 }
 
+// OwnSpaces are the spaces a person may move to repositories of their own: the
+// personal one, and the shared ones of the default organization they own, by
+// membership or through a group.
+func OwnSpaces(ctx context.Context, q Q, userID string) ([]string, error) {
+	personal, err := strCol(ctx, q, `SELECT id FROM spaces WHERE personal_of = ?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	shared, err := ownedSharedSpaces(ctx, q, userID, DefaultTenantID)
+	return append(personal, shared...), err
+}
+
+// AttachmentTotals is how many live attachments a space has, and their bytes, as
+// its rows have them.
+func AttachmentTotals(ctx context.Context, q Q, spaceID string) (files, bytes int64, err error) {
+	err = q.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM attachments WHERE space_id = ? AND state = 'live'`, spaceID).Scan(&files, &bytes)
+	return files, bytes, err
+}
+
 func ownedSharedSpaces(ctx context.Context, q Q, userID, tenant string) ([]string, error) {
 	return strCol(ctx, q, `SELECT m.space_id FROM space_members m JOIN spaces s ON s.id = m.space_id
 		WHERE m.user_id = ? AND m.role = 'owner' AND s.personal_of IS NULL AND s.tenant_id = ?

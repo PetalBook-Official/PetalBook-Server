@@ -844,6 +844,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 		if todoSched != nil {
 			runReleased(todoSched.Run)
 		}
+		runReleased(handler.RunStorageDue)
 		if pusher != nil {
 			runReleased(pusher.Run)
 		}

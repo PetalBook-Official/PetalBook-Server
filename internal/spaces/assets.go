@@ -978,7 +978,7 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	lk.Lock()
 	defer lk.Unlock()
 	// Asked again: the platform was waited for, and a move may have run meanwhile.
-	if err := m.refuseWhileMoving(id); err != nil {
+	if err := m.refuseButOwn(ctx, id); err != nil {
 		return nil, err
 	}
 	if err := m.refuseHalfInBucket(ctx, h); err != nil {
@@ -1617,7 +1617,7 @@ func (m *Manager) ConnectAssetsSync(ctx context.Context, h *Handle, userID, via 
 	if m.single != nil {
 		return nil, ErrNotFound
 	}
-	if err := m.refuseWhileMoving(h.Info.ID); err != nil {
+	if err := m.refuseButOwn(ctx, h.Info.ID); err != nil {
 		return nil, err
 	}
 	if err := m.refuseHalfInBucket(ctx, h); err != nil {

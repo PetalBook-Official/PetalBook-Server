@@ -24,6 +24,13 @@ var platformFileLimit = func(provider, address string) int64 {
 	return 0
 }
 
+func (m *Manager) fileLimit(provider, address string) int64 {
+	if m.opt.FileLimit != nil {
+		return m.opt.FileLimit(provider, address)
+	}
+	return platformFileLimit(provider, address)
+}
+
 // tooLargeListed is how many of the files an AttachmentsTooLargeError names.
 const tooLargeListed = 50
 
@@ -48,7 +55,7 @@ func (e *AttachmentsTooLargeError) Error() string {
 // checkFileLimit refuses a repository on a platform that would not take some attachment
 // of the space: *AttachmentsTooLargeError. Removed files are not counted.
 func (m *Manager) checkFileLimit(ctx context.Context, h *Handle, provider, address string) error {
-	limit := platformFileLimit(provider, address)
+	limit := m.fileLimit(provider, address)
 	if limit <= 0 {
 		return nil
 	}

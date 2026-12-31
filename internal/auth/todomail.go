@@ -149,6 +149,10 @@ func keepableLink(kind string, u *url.URL) bool {
 		}
 		return u.RawQuery == "invited=1" && u.Fragment == "" && (u.Path == "/spaces" || strings.HasPrefix(u.Path, "/s/") && todoLinkPath.MatchString(u.Path))
 	}
+	// The lists of the spaces a last day is about.
+	if kind == mail.KindStorageDue {
+		return u.RawQuery == "" && u.Fragment == "" && (u.Path == "/spaces" || u.Path == "/admin/storage")
+	}
 	// /admin/reports is where reports are read: it names none.
 	return u.RawQuery == "" && u.Fragment == "" && (u.Path == "/login" || u.Path == "/admin/reports" || todoLinkPath.MatchString(u.Path))
 }

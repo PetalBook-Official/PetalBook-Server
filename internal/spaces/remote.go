@@ -119,6 +119,11 @@ type ConnectRequest struct {
 	assets *connectAssets
 	// repoID is the provider's id the repository has to have still; 0 for any.
 	repoID int64
+	// attachmentsLater: whoever asks sees to the attachments itself, after the
+	// connection (ownmoves.go).
+	attachmentsLater bool
+	// made is the repository Create made.
+	made *connections.Repo
 }
 
 func (m *Manager) knownHosts(id string) string {

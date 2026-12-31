@@ -1434,11 +1434,18 @@ CREATE TABLE storage_deadlines (
   subject_kind TEXT COLLATE "C" NOT NULL CHECK (subject_kind IN ('user', 'tenant')),
   subject_id   TEXT COLLATE "C" NOT NULL,
   until        BIGINT NOT NULL DEFAULT 0,
-  told         BIGINT NOT NULL DEFAULT 0,
-  told_for     BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (subject_kind, subject_id)
 );
 CREATE INDEX storage_deadlines_until ON storage_deadlines(subject_kind, until) WHERE until <> 0;
+CREATE TABLE storage_told (
+  user_id  TEXT COLLATE "C" NOT NULL,
+  space_id TEXT COLLATE "C" NOT NULL,
+  about    TEXT COLLATE "C" NOT NULL CHECK (about IN ('notes', 'assets')),
+  day      BIGINT NOT NULL,
+  stage    BIGINT NOT NULL,
+  PRIMARY KEY (user_id, space_id, about)
+);
+CREATE INDEX storage_told_space ON storage_told(space_id);
 CREATE TABLE attachment_store (
   id       BIGINT PRIMARY KEY CHECK (id = 1),
   store_id TEXT COLLATE "C" NOT NULL

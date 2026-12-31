@@ -35,7 +35,6 @@ import (
 
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetrepo"
-	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/store"
 )
 
@@ -641,7 +640,7 @@ func (c *bucketBackCopier) add(ctx context.Context, sources []space.AssetSource)
 }
 
 // doMoveBackBucket is the job's work of a move out of the bucket.
-func (m *Manager) doMoveBackBucket(ctx context.Context, id string, j *store.Job, p *jobs.Progress) error {
+func (m *Manager) doMoveBackBucket(ctx context.Context, id string, j *store.Job, p moveSink) error {
 	sp, release, err := m.Acquire(ctx, id)
 	if err != nil {
 		return err

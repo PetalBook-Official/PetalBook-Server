@@ -288,6 +288,8 @@ type Options struct {
 	// recording a failure, as a crash would (tests).
 	AssetsHook func(step string) error
 
+	// FileLimit, when set, stands for the largest file a platform takes (tests).
+	FileLimit func(provider, address string) int64
 	// MoveHook is called at each step of a move of a space between storage
 	// modes (storagemove.go), with the move's context; an error ends the move
 	// there as a failure of that step (tests).
@@ -489,6 +491,7 @@ type Manager struct {
 	bk      bucketState    // the site's bucket for attachments (bucket.go)
 	dk      diskState      // the attachments on the server's disk (disk.go)
 	sm      storageMoves   // the moves between storage modes under way here (storagemove.go)
+	own     ownState       // the moves of several spaces to one's own repositories (ownmoves.go)
 	recycle recycleState   // the recycle bin (recycle.go)
 	auto    autoCleanState // the daily cleanup of attachments no page refers to (autoclean.go)
 

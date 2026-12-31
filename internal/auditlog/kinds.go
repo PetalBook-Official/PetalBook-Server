@@ -72,6 +72,8 @@ var registered = []Kind{
 	{Name: "site_storage_target_changed", Category: Security, Visibility: Site},
 	// The site's bucket for attachments (5.5): set, checked or removed. Never a key.
 	{Name: "storage_bucket_changed", Category: Security, Visibility: Site},
+	// The last day for repositories of a person or an organization was moved.
+	{Name: "storage_deadline_extended", Category: Security, Visibility: Site},
 	{Name: "provider_created", Sensitive: true, Category: Security, Visibility: Site},
 	{Name: "provider_changed", Sensitive: true, Category: Security, Visibility: Site},
 	{Name: "provider_deleted", Sensitive: true, Category: Security, Visibility: Site},

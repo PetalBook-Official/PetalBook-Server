@@ -194,6 +194,30 @@ func JobsUnderWay(ctx context.Context, q Q, kinds ...string) ([]*Job, error) {
 	return scanJobs(rows)
 }
 
+// JobsBy returns every job of a kind the person made, the newest first.
+func JobsBy(ctx context.Context, q Q, kind, person string) ([]*Job, error) {
+	rows, err := q.Query(ctx, `SELECT `+jobCols+` FROM jobs WHERE made_by = ? AND kind = ? ORDER BY created DESC, id DESC`, person, kind)
+	if err != nil {
+		return nil, err
+	}
+	return scanJobs(rows)
+}
+
+// JobsOfKind returns every job of a kind, the newest first.
+func JobsOfKind(ctx context.Context, q Q, kind string) ([]*Job, error) {
+	rows, err := q.Query(ctx, `SELECT `+jobCols+` FROM jobs WHERE kind = ? ORDER BY created DESC, id DESC`, kind)
+	if err != nil {
+		return nil, err
+	}
+	return scanJobs(rows)
+}
+
+// SetEndedJobResult writes the result of a job that has ended.
+func SetEndedJobResult(ctx context.Context, q Q, id string, result []byte) error {
+	res, err := q.Exec(ctx, `UPDATE jobs SET result = ? WHERE id = ? AND state NOT IN ('queued', 'running')`, jsonOr(result, "{}"), id)
+	return oneRow(res, err)
+}
+
 func scanJobs(rows *sql.Rows) ([]*Job, error) {
 	defer rows.Close()
 	var out []*Job
@@ -287,11 +311,14 @@ const JobKeep = 30 * 24 * time.Hour
 
 // PruneJobs deletes the jobs that ended before the given time (the daily pass;
 // a queued or running job is never deleted, nor an export, whose file its days
-// decide (ExpiredExports), nor a job that holds a recycle item). It reads
-// jobs_updated.
+// decide (ExpiredExports), nor a job that holds a recycle item). A person's
+// moves to their own repositories (storage.own) stay together until the last of
+// them has been over for that long. It reads jobs_updated.
 func PruneJobs(ctx context.Context, q Q, before time.Time) (int64, error) {
 	res, err := q.Exec(ctx, `DELETE FROM jobs WHERE updated < ? AND state NOT IN ('queued', 'running') AND expires = 0
-		AND id NOT IN (SELECT job_id FROM recycle_items WHERE job_id <> '')`, ms(before))
+		AND id NOT IN (SELECT job_id FROM recycle_items WHERE job_id <> '')
+		AND (kind <> '`+JobStorageOwn+`' OR made_by NOT IN (SELECT made_by FROM jobs WHERE kind = '`+JobStorageOwn+`'
+			AND (state IN ('queued', 'running') OR updated >= ?)))`, ms(before), ms(before))
 	if err != nil {
 		return 0, err
 	}

@@ -263,7 +263,7 @@ func (m *Manager) startPendingMoves(ctx context.Context, r *jobs.Runner) {
 // lastConnector is who last gave the space a repository, by a connection or a move.
 func (m *Manager) lastConnector(ctx context.Context, id string) (person, name string) {
 	var last *store.Job
-	for _, kind := range []string{store.JobRemoteConnect, StorageMoveKind} {
+	for _, kind := range []string{store.JobRemoteConnect, store.JobStorageOwn, StorageMoveKind} {
 		if j, err := store.LastJobOf(ctx, m.opt.Store.Q(), kind, id); err == nil && (last == nil || j.Created.After(last.Created)) {
 			last = j
 		}

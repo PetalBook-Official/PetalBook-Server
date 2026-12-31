@@ -39,6 +39,7 @@ import (
 	"petalbook.app/server/internal/secrets"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
+	"petalbook.app/server/internal/storagedue"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tenanthosts"
 	"petalbook.app/server/internal/todos"
@@ -348,6 +349,8 @@ type server struct {
 	tlsGate, tlsNameGate *ratelimit.Bucket
 	// now is the clock of what has an end (confirmations, views).
 	now func() time.Time
+	// due tells of the last days for repositories.
+	due *storagedue.Teller
 	// originHosts are the hosts of the allowed origins: a request addressed to
 	// one of them (through a reverse proxy, say) passes the Host restriction.
 	originHosts map[string]bool
@@ -531,6 +534,10 @@ func New(opt Options) *Handler {
 	}
 	s.searches.now, s.searches.budget, s.searches.parallel = opt.SearchNow, opt.SearchBudget, opt.SearchParallel
 	now := func() time.Time { return s.now() }
+	s.due = &storagedue.Teller{Store: opt.Store, Spaces: opt.Spaces, Auth: opt.Auth, Log: opt.Logger, Now: now}
+	if s.due.Log == nil {
+		s.due.Log = slog.Default()
+	}
 	s.shared = localapi.New(localapi.Options{Host: serverHost{s}, Drafts: opt.Drafts, State: serverState{opt.Store}, PrefsQuiet: opt.PrefsQuiet, Now: s.now, Version: opt.Version, MaxBody: opt.MaxBody, MaxUpload: opt.MaxUpload, MaxImport: opt.MaxImport, Logger: opt.Logger, LongWrite: pubsite.Paced})
 	s.initAnnouncements()
 	if opt.Spaces != nil {

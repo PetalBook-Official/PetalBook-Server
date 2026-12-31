@@ -2373,19 +2373,28 @@ CREATE INDEX attachments_due ON attachments(due) WHERE state <> 'live';
 CREATE INDEX attachments_bucket ON attachments(space_id) WHERE place = 'bucket';
 
 -- What the requirement of a repository keeps of a person or an organization. until is the
--- prolonged last day of their spaces (0: none). told is the last stage they were told of
--- (0 nothing, 1 the start, 2 seven days left, 3 one day, 4 overdue) and told_for the last
--- day it was told for.
+-- prolonged last day of their spaces (0: none).
 CREATE TABLE storage_deadlines (
   subject_kind TEXT COLLATE "C" NOT NULL CHECK (subject_kind IN ('user', 'tenant')),
   subject_id   TEXT COLLATE "C" NOT NULL,
   until        BIGINT NOT NULL DEFAULT 0,
-  told         BIGINT NOT NULL DEFAULT 0,
-  told_for     BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (subject_kind, subject_id)
 );
 -- The prolonged days that have not passed.
 CREATE INDEX storage_deadlines_until ON storage_deadlines(subject_kind, until) WHERE until <> 0;
+
+-- What a person was told of a last day of a space, for its notes and for its
+-- attachments: the latest day told of, and the furthest stage for it (1 the
+-- start, 2 seven days left, 3 one day, 4 overdue).
+CREATE TABLE storage_told (
+  user_id  TEXT COLLATE "C" NOT NULL,
+  space_id TEXT COLLATE "C" NOT NULL,
+  about    TEXT COLLATE "C" NOT NULL CHECK (about IN ('notes', 'assets')),
+  day      BIGINT NOT NULL,
+  stage    BIGINT NOT NULL,
+  PRIMARY KEY (user_id, space_id, about)
+);
+CREATE INDEX storage_told_space ON storage_told(space_id);
 
 -- The folder the rows with place 'disk' belong to. One row, made with the folder.
 -- store_id is also in DATA/attachments/store-id: where they differ (a disk that is not
