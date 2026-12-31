@@ -155,22 +155,24 @@ type personUserResp struct {
 }
 
 type personResp struct {
-	User          personUserResp `json:"user"`
-	Tenant        string         `json:"tenant"`
-	Created       string         `json:"created"`
-	LastActive    *string        `json:"lastActive"`
-	FirstWrite    *string        `json:"firstWrite"`
-	Dormant       bool           `json:"dormant"`
-	Connected     bool           `json:"connected"`
-	Spaces        int64          `json:"spaces"`
-	RemoteSpaces  int64          `json:"remoteSpaces"`
-	EvictedSpaces int64          `json:"evictedSpaces"`
-	PinnedSpaces  int64          `json:"pinnedSpaces"`
-	GraceSpaces   int64          `json:"graceSpaces"`
-	OverdueSpaces int64          `json:"overdueSpaces"`
-	UsageBytes    int64          `json:"usageBytes"`
-	HeldBytes     int64          `json:"heldBytes"`
-	MeasuredAt    *string        `json:"measuredAt"`
+	User    personUserResp `json:"user"`
+	Tenant  string         `json:"tenant"`
+	Created string         `json:"created"`
+	// When the person was here is for a site administrator across the whole site
+	// (nil: left out). A nil *string in it is null: never.
+	LastActive    any     `json:"lastActive,omitempty"`
+	FirstWrite    any     `json:"firstWrite,omitempty"`
+	Dormant       bool    `json:"dormant"`
+	Connected     bool    `json:"connected"`
+	Spaces        int64   `json:"spaces"`
+	RemoteSpaces  int64   `json:"remoteSpaces"`
+	EvictedSpaces int64   `json:"evictedSpaces"`
+	PinnedSpaces  int64   `json:"pinnedSpaces"`
+	GraceSpaces   int64   `json:"graceSpaces"`
+	OverdueSpaces int64   `json:"overdueSpaces"`
+	UsageBytes    int64   `json:"usageBytes"`
+	HeldBytes     int64   `json:"heldBytes"`
+	MeasuredAt    *string `json:"measuredAt"`
 }
 
 func optTime(t time.Time) *string {
@@ -181,11 +183,16 @@ func optTime(t time.Time) *string {
 	return &v
 }
 
-func personOf(e store.PersonUsage) personResp {
-	return personResp{User: personUserResp{e.ID, e.Username, e.Name, e.Disabled}, Tenant: e.TenantID, Created: rfc3339(e.Created),
-		LastActive: optTime(e.LastActive), FirstWrite: optTime(e.FirstWrite), Dormant: e.Dormant, Connected: e.Connected,
+// personOf is a person as the lists say it; wide as in personResp.
+func personOf(e store.PersonUsage, wide bool) personResp {
+	out := personResp{User: personUserResp{e.ID, e.Username, e.Name, e.Disabled}, Tenant: e.TenantID, Created: rfc3339(e.Created),
+		Dormant: e.Dormant, Connected: e.Connected,
 		Spaces: e.Spaces, RemoteSpaces: e.RemoteSpaces, EvictedSpaces: e.EvictedSpaces, PinnedSpaces: e.PinnedSpaces,
 		GraceSpaces: e.GraceSpaces, OverdueSpaces: e.OverdueSpaces, UsageBytes: e.UsageBytes, HeldBytes: e.HeldBytes, MeasuredAt: optTime(e.Measured)}
+	if wide {
+		out.LastActive, out.FirstWrite = optTime(e.LastActive), optTime(e.FirstWrite)
+	}
+	return out
 }
 
 // adminListPeople is the people and what they hold, a page at a time.
@@ -220,6 +227,12 @@ func (s *server) adminListPeople(c *call) {
 	} else if present {
 		f.InactiveBefore = s.now().Add(-time.Duration(days) * 24 * time.Hour)
 	}
+	wide := c.siteWide(authz.TenantStorageRead)
+	if !wide && (f.Sort == "lastActive" || !f.InactiveBefore.IsZero()) {
+		// Who is in the answer, or in which order, would say what personOf leaves out.
+		s.refuse(c.w, &accessError{status: http.StatusForbidden, code: "forbidden", key: authz.TenantStorageRead.Name(), msg: "Only a site administrator, across the whole site, sees when people were last active."})
+		return
+	}
 	switch q.Get("disabled") {
 	case "":
 	case "0", "1":
@@ -243,7 +256,7 @@ func (s *server) adminListPeople(c *call) {
 	}
 	items := make([]personResp, len(rows))
 	for i, e := range rows {
-		items[i] = personOf(e)
+		items[i] = personOf(e, wide)
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Items []personResp `json:"items"`
@@ -274,7 +287,7 @@ func (s *server) adminGetPerson(c *call) {
 	writeJSON(c.w, http.StatusOK, struct {
 		personResp
 		Items []adminSpaceResp `json:"items"`
-	}{personOf(e), s.adminSpaceItems(c, rows)})
+	}{personOf(e, c.siteWide(authz.TenantStorageRead)), s.adminSpaceItems(c, rows)})
 }
 
 type storageSummaryResp struct {
