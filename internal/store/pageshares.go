@@ -27,9 +27,9 @@ const (
 
 func pageRole(edit bool) string {
 	if edit {
-		return OrgRoleEditor
+		return OpenRoleEditor
 	}
-	return OrgRoleViewer
+	return OpenRoleViewer
 }
 
 // PageShare is a person a page is shared with by name.
@@ -57,7 +57,7 @@ func ListPageShares(ctx context.Context, q Q, spaceID, pageID string) ([]PageSha
 		if err := rows.Scan(&p.UserID, &p.Username, &p.Name, &role, &disabled, &p.Created); err != nil {
 			return nil, err
 		}
-		p.Edit, p.Disabled = role == OrgRoleEditor, disabled != 0
+		p.Edit, p.Disabled = role == OpenRoleEditor, disabled != 0
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -70,7 +70,7 @@ func GetPageShare(ctx context.Context, q Q, spaceID, pageID, userID string) (nam
 	if err != nil || len(l) == 0 {
 		return false, false, err
 	}
-	return true, l[0] == OrgRoleEditor, nil
+	return true, l[0] == OpenRoleEditor, nil
 }
 
 // PutPageShare adds a person to a page by name, or changes what they may do. The
@@ -130,7 +130,7 @@ func dropSharesIn(ctx context.Context, q Q, tenant, userID string) error {
 }
 
 // ListSharedWith are the pages the person was added to by name, or opened by the
-// link they still have, the last first, after the place (at, space, page) of the
+// link they still have, and the whole spaces (PageID "", with the space's name as the title), the last first, after the place (at, space, page) of the
 // last one listed (0 for the start). A page of both is there once, by name.
 func ListSharedWith(ctx context.Context, q Q, userID string, at int64, space, page string, limit int) ([]OpenedPage, error) {
 	where, args := ``, []any{userID, userID, userID}
@@ -143,7 +143,7 @@ func ListSharedWith(ctx context.Context, q Q, userID string, at int64, space, pa
 			FROM page_shares n JOIN page_sharing p ON p.space_id = n.space_id AND p.page_id = n.page_id JOIN spaces s ON s.id = n.space_id
 			LEFT JOIN users b ON b.id = n.shared_by AND b.deleted_at IS NULL
 			WHERE n.user_id = ? AND p.gone_at IS NULL
-			UNION ALL SELECT o.space_id, s.name, o.page_id, p.title, o.opened, ''`+openedFrom+`
+			UNION ALL SELECT o.space_id, s.name, o.page_id, CASE WHEN o.page_id = '' THEN s.name ELSE p.title END, o.opened, ''`+openedFrom+`
 			AND NOT EXISTS (SELECT 1 FROM page_shares n WHERE n.space_id = o.space_id AND n.page_id = o.page_id AND n.user_id = ?)
 		) t`+where+` ORDER BY t.at DESC, t.space_id DESC, t.page_id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
@@ -193,7 +193,7 @@ func shareInvites(ctx context.Context, q Q, where string, args ...any) ([]ShareI
 		if err := rows.Scan(&i.ID, &i.SpaceID, &i.PageID, &i.Email, &i.EmailKey, &role, &i.By, &i.ByID, &i.ByName, &i.ByUsername, &i.Created, &i.Expires, &i.Sent, &i.Sends, &declined); err != nil {
 			return nil, err
 		}
-		i.Edit, i.Declined = role == OrgRoleEditor, declined != 0
+		i.Edit, i.Declined = role == OpenRoleEditor, declined != 0
 		out = append(out, i)
 	}
 	return out, rows.Err()

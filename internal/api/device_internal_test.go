@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/perm"
 )
 
 // Not parallel: what it measures is of the whole process.
@@ -42,6 +43,28 @@ func TestAChangeOfTooManyFilesIsReadNoFurther(t *testing.T) {
 		rec := httptest.NewRecorder()
 		if _, ok := readChange(rec, []byte(body)); ok || rec.Code != 400 || !json.Valid(rec.Body.Bytes()) {
 			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+}
+
+// A route of a device never lets in who has the space by its link: a device's copy
+// is not taken back when the link ends.
+func TestNoRouteOfADeviceIsOpenByALink(t *testing.T) {
+	refused := func(name string, make func() access) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}()
+		make()
+	}
+	refused("byLink of a device's route", func() access { return inSpace(perm.Read).always().forDevices().byLink() })
+	refused("forDevices of a route by the link", func() access { return inSpace(perm.Read).byLink().always().forDevices() })
+	refused("a route that is not of a space", func() access { return signedIn.byLink() })
+	for _, r := range routeTable {
+		if r.access.link && r.access.device {
+			t.Errorf("%s %s is both", r.method, r.pattern)
 		}
 	}
 }

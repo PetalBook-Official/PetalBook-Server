@@ -118,3 +118,9 @@ const (
 )
 
 func CostlyRoutes() []string { return slices.Collect(maps.Keys(costlyRoutes)) }
+
+// LinkCostOf says whether a route has a cost for who writes in a space by its link,
+// and whether it is of what is the person's own.
+func LinkCostOf(route string) (cost, free bool) {
+	return linkCosts[route] != nil, linkFree[route]
+}

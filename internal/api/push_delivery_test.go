@@ -380,6 +380,35 @@ func TestANoticeAsksTheOrganizationItsSpaceIsInNow(t *testing.T) {
 	})
 }
 
+// Their own to-do on a page of a space they have by its link is pushed as long as the link lets them in.
+func TestAReminderInASpaceByItsLinkIsPushed(t *testing.T) {
+	t.Parallel()
+	eachPush(t, func(t *testing.T, w *pushWorld) {
+		root := w.setup("root", pw)
+		root.putSetting("features.tenancy", true).want(t, 200, "")
+		tm := newTeam(t, w.acc)
+		_, adm := auditTenant(t, w.acc, root, "acme")
+		sid := adm.do("POST", "/api/spaces", obj{"name": "Plans"}).want(t, 201, "").body["id"].(string)
+		page := adm.do("POST", "/api/spaces/"+sid+"/pages", obj{"folder": "", "meta": obj{"title": "Trip"}, "body": "x"}).want(t, 201, "").body["id"].(string)
+		link, key := linkOf(t, adm.do("PUT", "/api/spaces/"+sid+"/sharing", byLinkPair("read")).want(t, 200, ""))
+		tm.editor.openLink(link, key).want(t, 200, "")
+		subscribe(t, tm.editor, "edith")
+		w.later(t)
+		todo := tm.editor.do("PUT", "/api/spaces/"+sid+"/pages/"+page+"/todo", obj{"remindAt": todoAt(w.acc, time.Minute), "tz": "UTC"}).want(t, 200, "").body["id"].(string)
+		tell := func() int {
+			w.notify(t, tm.editorID, store.NotifyTodo, "", map[string]any{"todo": todo, "title": "Trip", "space": "Plans", "at": w.clock.Now().Add(time.Hour).Format(time.RFC3339)})
+			return len(w.later(t))
+		}
+		if n := tell(); n != 1 {
+			t.Fatalf("%d sent", n)
+		}
+		adm.do("PUT", "/api/spaces/"+sid+"/sharing/blocked/"+tm.editorID, nil).want(t, 204, "")
+		if n := tell(); n != 0 {
+			t.Fatalf("%d sent to somebody who was blocked", n)
+		}
+	})
+}
+
 func TestWithoutTheTermsOnlyTheSentenceIsSaid(t *testing.T) {
 	t.Parallel()
 	eachPush(t, func(t *testing.T, w *pushWorld) {

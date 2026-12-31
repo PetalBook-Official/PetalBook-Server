@@ -379,7 +379,7 @@ func MoveSpaceTenant(ctx context.Context, q Q, mv SpaceMove) (SpaceMoved, error)
 			}
 		}
 		// The space itself.
-		if _, err := q.Exec(ctx, `UPDATE spaces SET tenant_id = ?, org_role = '' WHERE id = ?`, mv.To, mv.Space); err != nil {
+		if _, err := q.Exec(ctx, `UPDATE spaces SET tenant_id = ?, open_to = '', open_role = '' WHERE id = ?`, mv.To, mv.Space); err != nil {
 			return err
 		}
 		// Sharing does not move with the space: nobody keeps it in their list by having added it.
@@ -758,9 +758,9 @@ func ReleaseTenantNames(ctx context.Context, q Q, tenant string) error {
 
 // TenantCounted is what a tenant's shared spaces count toward the quotas of
 // whoever takes them: the number of spaces, their bytes and pages. open is how
-// many of them are open to the tenant by their stored choice (org_role).
+// many of them are open to the tenant by their stored choice (open_to).
 func TenantCounted(ctx context.Context, q Q, tenant string) (spaces, bytes, pages, open int64, err error) {
-	err = q.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(usage_bytes), 0), COALESCE(SUM(page_count), 0), COALESCE(SUM(CASE WHEN org_role <> '' THEN 1 ELSE 0 END), 0)
+	err = q.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(usage_bytes), 0), COALESCE(SUM(page_count), 0), COALESCE(SUM(CASE WHEN open_to <> '' THEN 1 ELSE 0 END), 0)
 		FROM spaces WHERE tenant_id = ? AND personal_of IS NULL`, tenant).Scan(&spaces, &bytes, &pages, &open)
 	return
 }

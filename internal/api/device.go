@@ -105,6 +105,9 @@ const (
 // session: not one for a single organisation, nor a view as another person, nor an
 // emergency sign-in.
 func (a access) forDevices() access {
+	if a.link {
+		panic("api: a device keeps a copy, which no end of a link takes back")
+	}
 	a.device = true
 	return a
 }
@@ -1134,7 +1137,7 @@ func (a *applying) failApply(err error) {
 }
 
 // afterDeletions does what the deletion of a page at the web does for the pages the
-// change deleted: everybody's drafts of them go, and their sharing ends (call.deleted).
+// change deleted: the drafts of them that who sent it has go, and their sharing ends (call.deleted).
 func (a *applying) afterDeletions(files []space.AppliedFile) {
 	var gone []string
 	for _, f := range files {
@@ -1149,7 +1152,7 @@ func (a *applying) afterDeletions(files []space.AppliedFile) {
 	if a.s.drafts == nil || len(gone) == 0 {
 		return
 	}
-	if err := a.s.drafts.DeletePages(a.ctx, a.c.sp.Info.ID, gone); err != nil {
+	if err := a.s.drafts.DeletePages(a.ctx, a.c.sp.Info.ID, a.c.p.User.ID, gone); err != nil {
 		a.s.log.Warn("could not discard the drafts of deleted pages", "space", a.c.sp.Info.ID, "pages", len(gone), "error", err)
 	}
 }

@@ -555,7 +555,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		return Info{}, err
 	}
 	now := m.opt.Now()
-	orgRole, err := m.newSpaceRole(ctx, tenantID)
+	open, err := m.newSpaceAccess(ctx, tenantID)
 	if err != nil {
 		os.RemoveAll(m.assetsDir(id))
 		return Info{}, err
@@ -573,7 +573,7 @@ func (m *Manager) createWithRepo(ctx context.Context, rc repoCreate) (Info, erro
 		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, attachments, now); err != nil {
 			return err
 		}
-		if err := storeNewRole(ctx, q, id, orgRole); err != nil {
+		if err := storeNewAccess(ctx, q, id, open); err != nil {
 			return err
 		}
 		if err := store.AddMember(ctx, q, id, userID, perm.Owner, now); err != nil {
@@ -886,7 +886,7 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		return Info{}, err
 	}
 	now := m.opt.Now()
-	orgRole, err := m.newSpaceRole(ctx, tenantID)
+	open, err := m.newSpaceAccess(ctx, tenantID)
 	if err != nil {
 		os.RemoveAll(m.assetsDir(id))
 		return Info{}, err
@@ -897,7 +897,7 @@ func (m *Manager) CreateWithRemote(ctx context.Context, userID, name, inbox stri
 		if err := store.InsertSpace(ctx, q, tenantID, id, stg.Name(), "", inbox, attachments, now); err != nil {
 			return err
 		}
-		if err := storeNewRole(ctx, q, id, orgRole); err != nil {
+		if err := storeNewAccess(ctx, q, id, open); err != nil {
 			return err
 		}
 		if err := store.AddMember(ctx, q, id, userID, perm.Owner, now); err != nil {

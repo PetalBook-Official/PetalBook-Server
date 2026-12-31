@@ -9,15 +9,15 @@ import (
 	"unicode/utf8"
 
 	"petalbook.app/core/client/localapi"
-	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/perm"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 )
 
-// A space open to its organisation (Core's docs/api.md, "Sharing"). What is
-// decided is in spaces/sharing.go.
+// A space open to its organisation, or by its link to who has an account (Core's
+// docs/api.md, "Sharing"). What is decided is in spaces/sharing.go; what the link
+// gives is in spacelink.go.
 
 const (
 	openPerWindow = 20 // the list of open spaces: 20 requests in 10 seconds for one person
@@ -26,12 +26,15 @@ const (
 	maxOpenLimit  = 50
 )
 
-const badGeneral = `General access is {"who": "members", "access": ""}, or {"who": "organization", "access": "read" or "edit"}.`
+const badGeneral = `General access is {"who": "members", "access": ""}, or {"who": "organization" or "signedIn", "access": "read" or "edit"}.`
+
+const badNewGeneral = `General access of a new space is {"who": "members", "access": ""}, or {"who": "organization", "access": "read" or "edit"}. A link is made once the space is there.`
 
 // Who general access reaches, narrowest first.
 const (
 	whoMembers      = "members"
 	whoOrganization = "organization"
+	whoSignedIn     = "signedIn"
 )
 
 // generalAccess is who may open a space beside the people with a role in it,
@@ -42,8 +45,11 @@ type generalAccess struct {
 }
 
 func generalOf(a settings.Access) generalAccess {
-	if a == settings.AccessNone {
+	switch {
+	case a == settings.AccessNone:
 		return generalAccess{Who: whoMembers}
+	case a.ByLink():
+		return generalAccess{whoSignedIn, a.String()}
 	}
 	return generalAccess{whoOrganization, a.String()}
 }
@@ -56,7 +62,7 @@ func parseGeneral(raw []byte) (settings.Access, bool) {
 		return 0, false
 	}
 	g := generalAccess{*in.Who, *in.Access}
-	for _, a := range []settings.Access{settings.AccessNone, settings.AccessRead, settings.AccessEdit} {
+	for _, a := range settings.Accesses() {
 		if g == generalOf(a) {
 			return a, true
 		}
@@ -68,11 +74,12 @@ func parseGeneral(raw []byte) (settings.Access, bool) {
 type openTo = localapi.SpaceOpenTo
 
 // openToOf is Info.OpenTo as the API says it: null while the space is not open.
-func openToOf(word string) *openTo {
-	if word == "" {
+func openToOf(a settings.Access) *openTo {
+	if a == settings.AccessNone {
 		return nil
 	}
-	return &openTo{Who: whoOrganization, Access: word}
+	g := generalOf(a)
+	return &openTo{Who: g.Who, Access: g.Access}
 }
 
 // generalChoice is one step of who, with what may be given at it.
@@ -125,7 +132,10 @@ type sharingResp struct {
 	InEffect     generalAccess      `json:"inEffect"`
 	Choices      []generalChoice    `json:"choices"`
 	Reason       *sharingReasonResp `json:"reason"`
+	Link         *pageLinkResp      `json:"link"`
+	TakenDown    bool               `json:"takenDown"`
 	CanChange    bool               `json:"canChange"`
+	CanLink      bool               `json:"canLink"`
 	NarrowOnly   bool               `json:"narrowOnly"`
 }
 
@@ -139,17 +149,21 @@ func (s *server) sharingOf(c *call) (sharingResp, error) {
 	if err != nil {
 		return sharingResp{}, err
 	}
-	out := sharingResp{General: generalOf(sh.Access), InEffect: generalOf(sh.InEffect), Choices: generalChoices(sh.Allowed), CanChange: sh.CanChange, NarrowOnly: sh.NarrowOnly}
+	out := sharingResp{General: generalOf(sh.Access), InEffect: generalOf(sh.InEffect), Choices: generalChoices(sh.Allowed),
+		TakenDown: sh.TakenDown, CanChange: sh.CanChange, CanLink: sh.CanLink, NarrowOnly: sh.NarrowOnly}
 	if sh.OrgID != "" {
 		out.Organization = &sharingOrgResp{sh.OrgID, sh.OrgName}
 	}
 	if r := sh.Reason; r != nil {
 		out.Reason = &sharingReasonResp{r.Key, r.By, r.Mode, r.Note}
 	}
+	if sh.Link != nil {
+		out.Link = s.linkResp(c, *sh.Link, sh.LinkKey, sh.Opened)
+	}
 	return out, nil
 }
 
-func (s *server) getSharing(c *call) {
+func (s *server) answerSharing(c *call) {
 	out, err := s.sharingOf(c)
 	if err != nil {
 		s.fail(c.w, err)
@@ -157,6 +171,8 @@ func (s *server) getSharing(c *call) {
 	}
 	writeJSON(c.w, http.StatusOK, out)
 }
+
+func (s *server) getSharing(c *call) { s.answerSharing(c) }
 
 func (s *server) putSharing(c *call) {
 	var req json.RawMessage
@@ -168,7 +184,7 @@ func (s *server) putSharing(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", badGeneral)
 		return
 	}
-	from, err := s.spaces.SetSharing(c.r.Context(), c.user().ID, c.sp, want)
+	done, err := s.spaces.SetSharing(c.r.Context(), c.user().ID, c.sp, want)
 	// The two refusals of the settings say what they are now: a limit may have come in since the client asked.
 	var refused, message string
 	switch {
@@ -176,29 +192,33 @@ func (s *server) putSharing(c *call) {
 		refused, message = "setting_locked", "Who can open this space is set by an administrator."
 	case errors.Is(err, spaces.ErrSharingRestricted):
 		refused, message = "setting_restricted", "An administrator does not allow this access."
+	case errors.Is(err, spaces.ErrNoPermission):
+		writeError(c.w, http.StatusForbidden, "no_permission", "Your role in this space does not allow changing its link; it needs the "+perm.Manage.String()+" permission.")
+		return
 	case err != nil:
 		s.fail(c.w, err)
 		return
 	}
 	// Before anything else that may fail: the change is stored.
-	if refused == "" && from != want {
-		via := viaSpaceMember
-		if c.sp.Info.ViaAdmin {
-			via = viaAdmin
-		}
-		s.audit(c, auth.AuditEvent{Kind: "space_sharing_changed", Actor: c.user().ID, Tenant: c.sp.Info.TenantID,
-			Detail: map[string]any{"space": c.sp.Info.ID, "from": generalOf(from), "to": generalOf(want), "via": via}})
+	if refused == "" && done.From != want {
+		s.auditPage(c, "", "space_sharing_changed", map[string]any{"from": generalOf(done.From), "to": generalOf(want)})
+	}
+	if done.Made != "" {
+		s.auditPage(c, "", "link_created", map[string]any{"link": done.Made})
+	}
+	if done.Gone != "" {
+		s.auditPage(c, "", "link_ended", map[string]any{"link": done.Gone})
+	}
+	if refused == "" {
+		s.answerSharing(c)
+		return
 	}
 	out, err := s.sharingOf(c)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	if refused != "" {
-		writeJSON(c.w, http.StatusConflict, errorBody{Error: refused, Message: message, Current: out})
-		return
-	}
-	writeJSON(c.w, http.StatusOK, out)
+	writeJSON(c.w, http.StatusConflict, errorBody{Error: refused, Message: message, Current: out})
 }
 
 // addToList is PUT /api/spaces/{space}/added.
@@ -304,5 +324,5 @@ func (s *server) newSharing(c *call, tenant string) (value generalAccess, choice
 	if err != nil {
 		return generalAccess{}, nil, false, err
 	}
-	return generalOf(rule.New()), generalChoices(rule.Allowed()), rule.Forced, nil
+	return generalOf(rule.New()), generalChoices(rule.AllowedNew()), rule.Forced, nil
 }
