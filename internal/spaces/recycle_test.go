@@ -472,6 +472,8 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 			"reports":              "a report outlives the space it is about, its copy kept (no foreign key); it goes with its days",
 			"publish_takedowns":    "an administrator's takedown, kept on purpose with no foreign key and apart from space_publish: it survives the bin and a restore, and only the administrator lifts it",
 			"role_grants":          "a custom role held in a space names it with no foreign key, and is kept while the space is in the bin",
+			"assets_moves":         "what a running move of the attachments keeps, its sealed credential: it goes with the space's row, and a restored space is moved anew",
+			"assets_move_files":    "the files of such a move: they go with it",
 			"remote_attempts":      "the sealed token of a connection under way or just failed: it goes with the space's row, and a restored space is connected again by hand",
 			"space_invites":        "an invitation waits for an answer about a space that is there: a restored space invites again",
 			"offline_copies":       "which device keeps a copy, no foreign key: it stays while the space is in the bin, so that the device is told that the space is gone, and holds again after a restore",

@@ -88,13 +88,12 @@ type assetMoveParams struct {
 	// Of a move across (assets_across.go): the address the space leaves, the repository
 	// it goes to, and whether it may be without what the old one alone has.
 	From string `json:"from,omitempty"`
-	// Of a move across: the old repository's id, whether the new one is at its
-	// address, and what the old one is taken to hold.
-	FromRepoID int64      `json:"fromRepoId,omitempty"`
-	Replaced   bool       `json:"replaced,omitempty"`
-	Held       []heldFile `json:"held,omitempty"`
-	To         *acrossTo  `json:"to,omitempty"`
-	StartAgain bool       `json:"startAgain,omitempty"`
+	// Of a move across: the old repository's id, and whether the new one is at its
+	// address.
+	FromRepoID int64     `json:"fromRepoId,omitempty"`
+	Replaced   bool      `json:"replaced,omitempty"`
+	To         *acrossTo `json:"to,omitempty"`
+	StartAgain bool      `json:"startAgain,omitempty"`
 }
 
 // assetMoveParamsOf are the params of a new move; via is ViaBucket or "".
@@ -480,7 +479,7 @@ func holdsNoUploads(j *store.Job) bool { return viaDisk(j) || directionOf(j) == 
 // EndedInQueue: a move cancelled or broken before it ran holds no uploads.
 func (k moveKind) EndedInQueue(ctx context.Context, j *store.Job) {
 	if directionOf(j) == MoveAcross {
-		k.m.forgetAcrossSecret(ctx, j)
+		k.m.forgetAcross(ctx, j)
 		return
 	}
 	if directionOf(j) == MoveBack {
@@ -523,7 +522,7 @@ func (m *Manager) letGoUploads(ctx context.Context, j *store.Job, kind string) {
 // queue, and holds no uploads either. Another may have been asked for since.
 func (k moveKind) Ended(ctx context.Context, j *store.Job) {
 	if directionOf(j) == MoveAcross {
-		k.m.forgetAcrossSecret(ctx, j)
+		k.m.forgetAcross(ctx, j)
 		return
 	}
 	if j.State != store.JobCancelled || directionOf(j) == MoveBack {

@@ -1446,6 +1446,21 @@ CREATE TABLE missing_attachments (
   space_id TEXT COLLATE "C" NOT NULL,
   path     TEXT COLLATE "C" NOT NULL,
   bytes    BIGINT NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  untold   BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (space_id, path)
+);
+CREATE TABLE assets_moves (
+  space_id TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  job_id   TEXT COLLATE "C" NOT NULL,
+  secret   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created  BIGINT NOT NULL
+);
+CREATE TABLE assets_move_files (
+  space_id TEXT COLLATE "C" NOT NULL REFERENCES assets_moves(space_id) ON DELETE CASCADE,
+  path     TEXT COLLATE "C" NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
   PRIMARY KEY (space_id, path)
 );
 CREATE TABLE attachment_store (

@@ -235,6 +235,7 @@ func (r *Repo) removeOnce(ctx context.Context, del []string, message string, aut
 		}
 		return "", err
 	}
+	r.pushed(commit, nil, del)
 	return commit, nil
 }
 
@@ -334,6 +335,7 @@ func (r *Repo) restoreOnce(ctx context.Context, files []space.AssetRestore, mess
 		}
 		return "", err
 	}
+	r.pushed(commit, put, nil)
 	// They are in the scratch repository now: keep them in the cache too, as an
 	// upload does.
 	for _, id := range ids {

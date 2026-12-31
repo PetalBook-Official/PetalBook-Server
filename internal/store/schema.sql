@@ -2391,11 +2391,34 @@ CREATE TABLE storage_told (
 );
 CREATE INDEX storage_told_space ON storage_told(space_id);
 
--- The attachments a space lost when it left an attachment repository that could not be
--- read any more: the server had no copy of them. bytes is -1 when that is not known.
+-- The attachments a space lacks: those a replaced history of its attachment repository
+-- took with it, and those the server had no copy of when the space left one. blob_id is
+-- the content id ('' not known), bytes -1 when that is not known. untold is 1 until
+-- somebody has taken a repository knowing of it (startAgain).
 CREATE TABLE missing_attachments (
   space_id TEXT COLLATE "C" NOT NULL,
   path     TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  untold   BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (space_id, path)
+);
+
+-- A move of a space's attachments from one attachment repository to another while it
+-- is queued or running: the credential of the new one, sealed, which its job does not
+-- hold. Deleted when the job ends.
+CREATE TABLE assets_moves (
+  space_id TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  job_id   TEXT COLLATE "C" NOT NULL,
+  secret   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created  BIGINT NOT NULL
+);
+
+-- The files such a move has to account for.
+CREATE TABLE assets_move_files (
+  space_id TEXT COLLATE "C" NOT NULL REFERENCES assets_moves(space_id) ON DELETE CASCADE,
+  path     TEXT COLLATE "C" NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL,
   bytes    BIGINT NOT NULL,
   PRIMARY KEY (space_id, path)
 );

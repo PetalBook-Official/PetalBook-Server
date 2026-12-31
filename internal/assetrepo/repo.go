@@ -19,6 +19,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -89,6 +90,12 @@ type Options struct {
 	// OnFiles, if set, is told whether the repository has files, after each
 	// refresh that worked and before a push; an error fails that operation.
 	OnFiles func(files bool) error
+	// Before is what an earlier clone knew, for a directory that does not say.
+	Before *Seen
+	// OnListed, if set, is told of a listing before it is taken over: the files of
+	// the history known before that a replaced one lacks, and what there is now,
+	// content ids by path. An error keeps the old listing.
+	OnListed func(lost []Lost, now map[string]string) error
 	// Looks, if set, holds a place for each look for damage under way.
 	Looks chan struct{}
 	// Runner and AllowUnsafe are for tests.
@@ -111,6 +118,7 @@ type entry struct {
 
 // Repo is safe for concurrent use.
 type Repo struct {
+	seen *Seen // what the clone knows the remote holds (under opMu)
 	o    Options
 	meta *gitstore.Repo
 	// slow is meta for the fetches of a Patient caller: they end when the
@@ -228,9 +236,22 @@ func Open(ctx context.Context, o Options) (*Repo, error) {
 	}
 	r.ctx, r.stop = context.WithCancel(context.Background())
 	r.removeScratch()
-	if tip := meta.RemoteTip(ctx, o.Branch); tip != "" {
-		if err := r.loadTable(ctx, tip); err != nil {
+	if r.seen = ReadSeen(o.Dir); r.seen == nil && o.Before != nil {
+		r.seen = o.Before
+		r.saveSeen()
+	}
+	switch tip := meta.RemoteTip(ctx, o.Branch); {
+	case r.seen != nil && r.seen.Head == "":
+		r.known.Store(true) // the branch was gone when last looked at
+	case tip != "":
+		table, err := r.listTable(ctx, tip)
+		if err != nil {
 			return nil, err
+		}
+		r.table, r.tip = table, tip
+		if r.seen == nil {
+			r.seen = r.seenOf(tip, table)
+			r.saveSeen()
 		}
 		r.known.Store(true)
 	}
@@ -307,10 +328,10 @@ func (r *Repo) newScratch(ctx context.Context) (*gitstore.Repo, string, error) {
 
 // --- the table ----------------------------------------------------------------------
 
-func (r *Repo) loadTable(ctx context.Context, tip string) error {
+func (r *Repo) listTable(ctx context.Context, tip string) (map[string]entry, error) {
 	es, err := r.meta.ListTree(ctx, tip)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	t := make(map[string]entry, len(es))
 	for _, e := range es {
@@ -318,36 +339,28 @@ func (r *Repo) loadTable(ctx context.Context, tip string) error {
 			t[e.Path] = entry{e.ID, -1}
 		}
 	}
-	r.mu.Lock()
-	r.table, r.tip = t, tip
-	r.mu.Unlock()
-	return nil
+	return t, nil
 }
 
-// LastListing is what the clone knows of the remote's files: what the last fetch
-// that found the branch saw, whatever a later one found. Content ids by path,
-// and the sizes that are known, else -1. Nil when no fetch ever saw it.
-func (r *Repo) LastListing(ctx context.Context) (map[string]space.AssetInfo, error) {
-	r.opMu.Lock()
-	defer r.opMu.Unlock()
-	if r.ctx.Err() != nil {
-		return nil, errClosed()
-	}
-	tip := r.meta.RemoteTip(ctx, r.o.Branch)
-	if tip == "" {
-		return nil, ctx.Err()
-	}
-	es, err := r.meta.ListTree(ctx, tip)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]space.AssetInfo, len(es))
-	for _, e := range es {
-		if e.Type == "blob" {
-			out[e.Path] = space.AssetInfo{ID: e.ID, Size: r.sizeOf(entry{e.ID, -1})}
+// tableAt is the listing of tip: the table of old with the difference applied, or the
+// whole tree where the two cannot be compared.
+func (r *Repo) tableAt(ctx context.Context, old, tip string) (map[string]entry, error) {
+	if old != "" {
+		if changes, err := r.meta.DiffRaw(ctx, old, tip); err == nil {
+			r.mu.RLock()
+			t := maps.Clone(r.table)
+			r.mu.RUnlock()
+			for _, c := range changes {
+				if c.Status == 'D' {
+					delete(t, c.Old)
+				} else if c.Status == 'A' || c.Status == 'M' || c.Status == 'T' {
+					t[c.New] = entry{c.NewID, -1}
+				}
+			}
+			return t, nil
 		}
 	}
-	return out, nil
+	return r.listTable(ctx, tip)
 }
 
 // Info is what the table says of a file.
@@ -537,13 +550,15 @@ func (r *Repo) refreshLocked(ctx context.Context, force bool) (added, removed []
 		// A new repository with nothing in it, or one whose branch is gone
 		// (deleted, or the repository made again, empty): it has no files, so
 		// the table has none either, whatever it had before.
-		r.mu.Lock()
-		for p := range r.table {
+		for p := range r.Files() {
 			removed = append(removed, p)
 		}
-		r.table, r.tip = map[string]entry{}, ""
-		r.mu.Unlock()
 		sort.Strings(removed)
+		if r.seen == nil || r.seen.Head != "" || r.Tip() != "" {
+			if err := r.take(ctx, "", map[string]entry{}); err != nil {
+				return nil, nil, err
+			}
+		}
 		r.lastFresh = time.Now()
 		if err := r.refreshed(); err != nil {
 			return nil, removed, err
@@ -555,45 +570,35 @@ func (r *Repo) refreshLocked(ctx context.Context, force bool) (added, removed []
 	if tip == "" && ctx.Err() == nil {
 		return nil, nil, errors.New("the fetched branch of the attachment repository cannot be read from its clone")
 	}
-	r.lastFresh = time.Now()
-	r.markOK()
-	if tip == old {
-		return nil, nil, r.refreshed()
-	}
 	if tip == "" {
 		return nil, nil, nil // the caller's context ended
 	}
-	if old == "" {
-		if err := r.loadTable(ctx, tip); err != nil {
-			return nil, nil, err
-		}
-		if err := r.refreshed(); err != nil {
-			return nil, nil, err
-		}
-		for p := range r.Files() {
-			added = append(added, p)
-		}
-		sort.Strings(added)
-		return added, nil, nil
+	r.markOK()
+	if tip == old && r.seen != nil && r.seen.Head == tip {
+		r.lastFresh = time.Now()
+		return nil, nil, r.refreshed()
 	}
-	changes, err := r.meta.DiffRaw(ctx, old, tip)
+	table, err := r.tableAt(ctx, old, tip)
 	if err != nil {
 		return nil, nil, err
 	}
-	r.mu.Lock()
-	for _, c := range changes {
-		if c.Status == 'D' {
-			delete(r.table, c.Old)
-			removed = append(removed, c.Old)
-			continue
-		}
-		if c.Status == 'A' || c.Status == 'M' || c.Status == 'T' {
-			r.table[c.New] = entry{c.NewID, -1}
-			added = append(added, c.New)
+	was := r.Files()
+	if err := r.take(ctx, tip, table); err != nil {
+		return nil, nil, err
+	}
+	r.lastFresh = time.Now()
+	for p, e := range table {
+		if id, ok := was[p]; !ok || id != e.id {
+			added = append(added, p)
 		}
 	}
-	r.tip = tip
-	r.mu.Unlock()
+	for p := range was {
+		if _, ok := table[p]; !ok {
+			removed = append(removed, p)
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
 	return added, removed, r.refreshed()
 }
 
@@ -1136,7 +1141,8 @@ func (r *Repo) putOnce(ctx context.Context, files []File, author, committer gits
 	if err != nil {
 		return false, err
 	}
-	if _, err := s.CommitTree(ctx, tree, tip, message, author, committer); err != nil {
+	commit, err := s.CommitTree(ctx, tree, tip, message, author, committer)
+	if err != nil {
 		return false, err
 	}
 	if err := s.Push(ctx, r.o.Branch); err != nil {
@@ -1172,6 +1178,7 @@ func (r *Repo) putOnce(ctx context.Context, files []File, author, committer gits
 			}
 		}
 	}
+	r.pushed(commit, put, nil)
 	return true, nil
 }
 

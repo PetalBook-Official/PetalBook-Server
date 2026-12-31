@@ -76,7 +76,10 @@ func MoveFailure(err error) *ConnectError {
 		}
 		return of(code, own.message)
 	}
+	var away *copyAway
 	switch {
+	case errors.As(err, &away):
+		return of(codeInternalFailure, fmt.Sprintf("The server's copy of the attachment %s cannot be read.", away.rel))
 	case errors.As(err, &done):
 		return done
 	case errors.As(err, &hie):

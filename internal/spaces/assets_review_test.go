@@ -127,8 +127,9 @@ func TestAnOldRepositoryEmptiedDuringTheMoveAcrossLosesNothing(t *testing.T) {
 				if step == "copied-all" {
 					holds(t, other, want)
 				}
-				if got := a.missingRels(); len(got) != 0 {
-					t.Fatalf("missing %v", got)
+				// The history was replaced: what it took is listed from when it was seen.
+				if got, rels := a.missingRels(), slices.Sorted(maps.Keys(want)); !slices.Equal(got, rels) {
+					t.Fatalf("missing %v, want %v", got, rels)
 				}
 			})
 		})
@@ -192,7 +193,14 @@ func TestACopyThatCannotBeReadIsNotALostOne(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		chmod(0)
+		// A place that cannot be asked: here the space's own history.
+		config := filepath.Join(a.h.Space.Root(), ".git", "config")
+		mode := func(path string, m os.FileMode) {
+			if err := os.Chmod(path, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mode(config, 0)
 		_, err := a.across(other, false)
 		var gone *AssetsUnreachableError
 		if !errors.As(err, &gone) || gone.Files != -1 || gone.Bytes != -1 {
@@ -201,6 +209,13 @@ func TestACopyThatCannotBeReadIsNotALostOne(t *testing.T) {
 		var away *space.UnavailableError
 		if _, err := a.across(other, true); !errors.As(err, &away) {
 			t.Fatalf("startAgain: %v", err)
+		}
+		mode(config, 0o600)
+		// The request asks where the copies are and reads none of them: the move reads
+		// them, and waits for one it cannot read.
+		chmod(0)
+		if _, err := a.across(other, false); !errors.As(err, &gone) || gone.Files != int64(len(want)-1) {
+			t.Fatalf("%+v %v", gone, err)
 		}
 		chmod(0o600)
 		hook = func() { chmod(0) }
@@ -225,6 +240,9 @@ func TestACopyThatCannotBeReadIsNotALostOne(t *testing.T) {
 			t.Fatal("the space changed its repository")
 		}
 		chmod(0o600)
+		if said := MoveFailure(&copyAway{rels[0], errors.New("cause")}).Message; !strings.Contains(said, rels[0]) {
+			t.Fatal(said)
+		}
 	})
 }
 
@@ -388,7 +406,7 @@ func TestTheCredentialOfAMoveAcrossIsNotInItsJob(t *testing.T) {
 				})
 				defer a.h.Release()
 				kept := func() (n int) {
-					if err := st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM remote_attempts WHERE space_id = ?`, a.in.ID).Scan(&n); err != nil {
+					if err := st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM assets_moves WHERE space_id = ?`, a.in.ID).Scan(&n); err != nil {
 						t.Fatal(err)
 					}
 					return n

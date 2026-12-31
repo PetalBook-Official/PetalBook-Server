@@ -559,6 +559,7 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		`DELETE FROM folder_moves WHERE space_id = ?`,
 		`DELETE FROM storage_told WHERE space_id = ?`,
 		`DELETE FROM missing_attachments WHERE space_id = ?`,
+		`DELETE FROM assets_moves WHERE space_id = ?`,
 		`DELETE FROM space_members WHERE space_id = ?`,
 		`DELETE FROM space_groups WHERE space_id = ?`,
 	} {

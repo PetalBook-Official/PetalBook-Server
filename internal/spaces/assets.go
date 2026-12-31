@@ -364,7 +364,51 @@ func (m *Manager) openAssetRepo(ctx context.Context, id string, row *store.Remot
 		OnFailure:       func() { m.healAssets(id) },
 		Looks:           m.as.looks,
 		OnFiles:         func(files bool) error { return m.assetsRefreshed(id, files) },
+		OnListed:        func(lost []assetrepo.Lost, now map[string]string) error { return m.assetsListed(id, lost, now) },
 	})
+}
+
+// assetsListed records what a listing of the attachment repository says of what the
+// space lacks, before the listing is taken over: the files a replaced history took
+// with it are missing from now on, and those it has are not.
+func (m *Manager) assetsListed(id string, lost []assetrepo.Lost, now map[string]string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rows, err := store.MissingAttachments(ctx, m.opt.Store.Q(), id, "", 0)
+	if err != nil {
+		return err
+	}
+	var back []string
+	for _, f := range rows {
+		if _, there := now[f.Path]; there {
+			back = append(back, f.Path)
+		}
+	}
+	if len(back) == 0 && len(lost) == 0 {
+		return nil
+	}
+	return m.opt.Store.Tx(ctx, func(q store.Q) error {
+		if err := store.DropMissingAttachments(ctx, q, id, back); err != nil {
+			return err
+		}
+		return store.AddMissingAttachments(ctx, q, id, lostRows(lost))
+	})
+}
+
+func lostRows(lost []assetrepo.Lost) []store.MissingAttachment {
+	out := make([]store.MissingAttachment, len(lost))
+	for i, f := range lost {
+		out[i] = store.MissingAttachment{Path: f.Rel, BlobID: f.ID, Bytes: f.Size, Untold: true}
+	}
+	return out
+}
+
+// noteAttachments records files that came into the attachment repository, or were
+// removed from it. A failure is logged: the files are where they are either way.
+func (b backend) noteAttachments(ctx context.Context, added []store.MissingAttachment, removed []string) {
+	if err := store.NoteAttachments(context.WithoutCancel(ctx), b.m.opt.Store.Q(), b.id, added, removed); err != nil {
+		b.m.log.Warn("could not record a change of a space's attachments", "space", b.id, "error", err)
+	}
 }
 
 // assetOpenLock is the lock of the space's repository directory (assetState.opening).
@@ -606,11 +650,17 @@ func (b backend) Put(ctx context.Context, files []space.AssetFile, author, commi
 		return err
 	}
 	b.m.gotAttachment(ctx, b.id, first)
-	for _, f := range files {
-		if err := store.DropMissingAttachments(context.WithoutCancel(ctx), b.m.opt.Store.Q(), b.id, []string{f.Rel}); err != nil {
-			b.m.log.Warn("could not take an attachment off the list of missing ones", "space", b.id, "error", err)
+	added := make([]store.MissingAttachment, len(files))
+	for i, f := range files {
+		a := store.MissingAttachment{Path: f.Rel, BlobID: f.ID, Bytes: f.Size}
+		if f.Data != nil {
+			a.BlobID, a.Bytes = gitstore.BlobID(f.Data), int64(len(f.Data))
+		} else if info, ok := r.Lookup(f.Rel); a.BlobID == "" && ok {
+			a.BlobID, a.Bytes = info.ID, info.Size
 		}
+		added[i] = a
 	}
+	b.noteAttachments(ctx, added, nil)
 	return nil
 }
 
@@ -676,7 +726,11 @@ func (b backend) Remove(ctx context.Context, rels []string, message string, auth
 	if r == nil {
 		return "", b.none()
 	}
-	return r.RemoveFiles(ctx, rels, message, author, committer)
+	commit, err := r.RemoveFiles(ctx, rels, message, author, committer)
+	if err == nil {
+		b.noteAttachments(ctx, nil, rels)
+	}
+	return commit, err
 }
 
 func (b backend) Removals(ctx context.Context) ([]space.AssetRemoval, error) {
@@ -1137,13 +1191,13 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 	if across {
 		return m.startAcross(ctx, h, old, row, req.UserID, req.StartAgain)
 	}
-	return m.finishConnectAssets(ctx, h, old, row, req.UserID)
+	return m.finishConnectAssets(ctx, h, old, row, req.UserID, req.StartAgain)
 }
 
 // finishConnectAssets opens the repository in a directory of its own, looks at
 // it (the fetch also proves the credential), applies the rules about what it
 // may hold, and only then stores the row. userID is who asks.
-func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store.Remote, row store.Remote, userID string) (*AssetsView, error) {
+func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store.Remote, row store.Remote, userID string, startAgain bool) (*AssetsView, error) {
 	id := h.Info.ID
 	cache := m.AssetCache()
 	if cache == nil {
@@ -1153,10 +1207,23 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	trial := m.assetsDir(id) + ".new"
 	os.RemoveAll(trial)
 	defer os.RemoveAll(trial)
+	apart, err := m.keptApart(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	// The same repository connected again: its history is held to the one known.
+	again := !apart && old != nil && old.URL == row.URL && !old.MovedBack()
+	var before *assetrepo.Seen
+	var lost []assetrepo.Lost
+	if again {
+		m.assetRepo(ctx, id) // one that says nothing yet is made to say it
+		before = assetrepo.ReadSeen(m.assetsDir(id))
+	}
 	repo, err := assetrepo.Open(ctx, assetrepo.Options{
 		Space: id, Dir: trial, URL: row.URL, Branch: row.Branch, Cred: m.credential(id, &row), Cache: cache,
 		Runner: m.opt.RemoteRunner, AllowUnsafe: m.opt.RemotePolicy.AllowUnsafe, NetTimeout: m.opt.NetTimeout,
-		FetchFresh: time.Nanosecond,
+		FetchFresh: time.Nanosecond, Before: before,
+		OnListed: func(l []assetrepo.Lost, _ map[string]string) error { lost = append(lost, l...); return nil },
 	})
 	if err != nil {
 		return nil, err
@@ -1165,9 +1232,10 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	if _, _, err := repo.Refresh(ctx, true); err != nil {
 		return nil, err
 	}
-	apart, err := m.keptApart(ctx, id)
-	if err != nil {
-		return nil, err
+	if again && !startAgain {
+		if err := m.refuseReplaced(ctx, h, lost, repo.Files()); err != nil {
+			return nil, err
+		}
 	}
 	own := false // the space has files in its own assets/
 	if _, follows := h.Space.Remote(); !follows && !apart && (old == nil || old.URL != row.URL) {
@@ -1202,7 +1270,16 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	}
 	// Accepted: the trial directory becomes the repository's. Nothing opens the
 	// repository until the row is the new one and it is open again.
-	r, arow, err := m.swapAssetRepo(ctx, id, trial, repo, row)
+	var told []func(store.Q) error
+	if again && startAgain {
+		told = append(told, func(q store.Q) error {
+			if err := store.AddMissingAttachments(ctx, q, id, lostRows(lost)); err != nil {
+				return err
+			}
+			return store.TellMissingAttachments(ctx, q, id)
+		})
+	}
+	r, arow, err := m.swapAssetRepo(ctx, id, trial, repo, row, told...)
 	if err != nil || r == nil {
 		if old != nil && !apart {
 			m.reattachAssets(h, id)
@@ -1235,6 +1312,34 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	h.Space.SetAssets(backend{m, id, r})
 	m.goBg(func() { m.refreshAssets(id, h.Space) })
 	return m.assetsView(ctx, h, arow), nil
+}
+
+// refuseReplaced refuses the attachment repository of the space, connected again,
+// when its history was replaced and files are lacking that nobody has gone on knowing
+// of: those the trial found lost, and those listed so, that have does not have.
+func (m *Manager) refuseReplaced(ctx context.Context, h *Handle, lost []assetrepo.Lost, have map[string]string) error {
+	rows, err := store.MissingAttachments(ctx, m.opt.Store.Q(), h.Info.ID, "", 0)
+	if err != nil {
+		return err
+	}
+	l := &oldLook{held: map[string]store.MissingAttachment{}, listed: true}
+	for _, f := range append(rows, lostRows(lost)...) {
+		if _, there := have[f.Path]; !there && f.Untold {
+			l.held[f.Path] = f
+		}
+	}
+	if len(l.held) == 0 {
+		return nil
+	}
+	e, err := m.lostOf(ctx, h, l)
+	var away *copyAway
+	switch {
+	case errors.As(err, &away):
+		return &AssetsUnreachableError{-1, -1}
+	case err != nil:
+		return err
+	}
+	return e
 }
 
 // hasOwnAssets reports whether the space has files in its own assets/.

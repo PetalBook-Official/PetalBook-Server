@@ -323,6 +323,15 @@ func (c *Client) Get(ctx context.Context, key string, size int64) (io.ReadCloser
 	return c.GetRange(ctx, key, size, 0, -1, 0)
 }
 
+// Head is the size of the object at key; KindNotFound when there is none.
+func (c *Client) Head(ctx context.Context, key string) (int64, error) {
+	out, err := c.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(c.cfg.Bucket), Key: aws.String(key)})
+	if err != nil {
+		return 0, c.fail("read", err)
+	}
+	return aws.ToInt64(out.ContentLength), nil
+}
+
 // Delete deletes the object at key; one that is not there is not an error.
 func (c *Client) Delete(ctx context.Context, key string) error {
 	_, err := c.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(c.cfg.Bucket), Key: aws.String(key)})
