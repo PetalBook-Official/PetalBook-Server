@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -124,4 +125,25 @@ func mustNoRemote(st *store.Store, id string) *store.Remote {
 		return nil
 	}
 	return r
+}
+
+// When name and -2 to -9 are all somebody's, the last four characters of the
+// space's id follow the name.
+func TestARepositoryNameTakenNineTimesGetsTheSpacesCharacters(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newGHEnv(t, st)
+		e.f.AddRepo("kazuhahub", "petalbook-tang", true)
+		for i := 2; i <= 9; i++ {
+			e.f.AddRepo("kazuhahub", "petalbook-tang-"+strconv.Itoa(i), true)
+		}
+		in, err := e.m.CreateWithSync(ctx, e.user.ID, "Tang", "", SyncCreate{Provider: "github", Owner: "kazuhahub", Private: true, Create: true, Assets: &SyncAssets{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "petalbook-tang-" + strings.ToLower(in.ID[len(in.ID)-4:])
+		if c, a := bothRepos(t, st, in.ID); c != want || a != want+"-assets" {
+			t.Fatalf("%s %s, want %s", c, a, want)
+		}
+	})
 }

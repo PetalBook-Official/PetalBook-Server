@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -235,4 +236,73 @@ func TestConnectingAnAttachmentRepositoryEndsTheOverdue(t *testing.T) {
 			t.Fatalf("moving back: %v", err)
 		}
 	})
+}
+
+// A space without a remote whose attachments are still files of its own connects
+// an attachment repository and moves them there, though it follows no remote.
+func TestAnOlderSpaceWithoutARemoteMovesItsAttachmentsIntoARepository(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []string{"", "copied-all", "switch-verified", "switch-committed", "switch-reset"} {
+		t.Run("stopped at "+stop, func(t *testing.T) {
+			t.Parallel()
+			storetest.Each(t, func(t *testing.T, st *store.Store) {
+				noCooldown(t, st)
+				var stopped atomic.Bool
+				f := remoteManager(t, st, func(o *Options) {
+					o.AssetsHook = func(step string) error {
+						if step == stop && stopped.CompareAndSwap(false, true) {
+							return errors.New("stopped")
+						}
+						return nil
+					}
+				})
+				f.m.SetDraftRefs(noDrafts)
+				in, h := f.space("Notes")
+				p, err := h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "A"}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Not committed yet: the move takes what a quiet period would still have held.
+				as, err := h.Space.PutAsset(space.Author{}, p.ID, "a.txt", []byte("A"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				rel := strings.TrimPrefix(as.Rel, "assets/")
+				bare := filterBare(t)
+				if _, err := f.m.ConnectAssets(ctx, h, fileTokenReq(bare)); err != nil {
+					t.Fatal(err)
+				}
+				if _, started, err := f.m.StartMove(ctx, h, f.user.ID, ""); err != nil || !started {
+					t.Fatalf("starting the move: %v %v", started, err)
+				}
+				if stop != "" {
+					waitFor(t, stopped.Load)
+					h.Release()
+					f.m.Close()
+					f.m = f.open()
+					f.m.SetDraftRefs(noDrafts)
+					if h, err = f.m.Open(ctx, f.user, in.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				defer h.Release()
+				waitFor(t, func() bool {
+					v, err := f.m.AssetsRemote(ctx, h)
+					return err == nil && v.Move != nil && v.Move.State == MoveDone
+				})
+				if !hasFile(t, bare, rel) {
+					t.Fatalf("%s is not in the attachment repository", rel)
+				}
+				if n := h.Space.LocalAssets(10); n != 0 {
+					t.Fatalf("%d files are still in assets/", n)
+				}
+				if body, _, err := readAsset(t, h.Space, as.Rel); err != nil || body != "A" {
+					t.Fatalf("read: %q %v", body, err)
+				}
+				if _, err := h.Space.PutAsset(space.Author{}, p.ID, "b.txt", []byte("B")); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
 }

@@ -21,10 +21,7 @@ const ownRepoPrefix = "petalbook-"
 func ownRepoName(name, spaceID string) string {
 	slug, ok := asciiSlug(name)
 	if !ok || slug == "" {
-		slug = slugOf(spaceID)
-		if len(slug) > 4 {
-			slug = slug[len(slug)-4:] // the start is the time it was made, much the same for all
-		}
+		slug = idEnd(spaceID)
 	}
 	n := ownRepoPrefix + slug
 	if len(n) > maxTargetName {
@@ -33,22 +30,37 @@ func ownRepoName(name, spaceID string) string {
 	return n
 }
 
-// repoNumbers is how many names are tried: name, name-2, name-3 and so on.
-const repoNumbers = 20
+// repoNumbers is the last number put after a taken name: name-2 to name-9.
+const repoNumbers = 9
 
-// createNumbered makes the repository; numbered adds a number to a name that is
-// taken. One this server made before and nobody used is taken again by the
-// provider itself.
-func createNumbered(ctx context.Context, p connections.Provider, plan *connections.Plan, spec connections.NewRepoSpec, numbered bool) (*connections.Repo, error) {
+// createNumbered makes the repository. numbered tries another name for one that
+// is taken: with a number, then with the last four characters of the space's id.
+// One this server made before and nobody used is taken again by the provider
+// itself.
+func createNumbered(ctx context.Context, p connections.Provider, plan *connections.Plan, spec connections.NewRepoSpec, numbered bool, spaceID string) (*connections.Repo, error) {
 	base := spec.Name
 	for i := 1; ; i++ {
 		repo, err := p.CreateRepo(ctx, plan, spec)
 		var ce *connections.Error
-		if err == nil || !numbered || i == repoNumbers || !errors.As(err, &ce) || ce.Code != connections.CodeNameTaken {
+		if err == nil || !numbered || i > repoNumbers || !errors.As(err, &ce) || ce.Code != connections.CodeNameTaken {
 			return repo, err
 		}
-		spec.Name = base + "-" + strconv.Itoa(i+1)
+		suffix := "-" + strconv.Itoa(i+1)
+		if i == repoNumbers {
+			suffix = "-" + idEnd(spaceID)
+		}
+		spec.Name = strings.TrimRight(base[:min(len(base), maxTargetName-len(suffix))], "-") + suffix
 	}
+}
+
+// idEnd is the last four characters of a space's id, in the letters of a name.
+// The start is the time it was made, much the same for all.
+func idEnd(spaceID string) string {
+	slug := slugOf(spaceID)
+	if len(slug) > 4 {
+		slug = slug[len(slug)-4:]
+	}
+	return slug
 }
 
 // ConnectCreate is the repository a connection makes for the space.
@@ -111,7 +123,7 @@ func (m *Manager) makeOwnRepo(ctx context.Context, sp *store.SpaceInfo, req *Con
 		}
 		name = ownRepoName(of, sp.ID)
 	}
-	repo, err := createNumbered(ctx, p, plan, connections.NewRepoSpec{Name: name, Private: !c.Public}, c.Name == "")
+	repo, err := createNumbered(ctx, p, plan, connections.NewRepoSpec{Name: name, Private: !c.Public}, c.Name == "", sp.ID)
 	if err != nil {
 		return err
 	}

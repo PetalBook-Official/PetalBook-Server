@@ -406,6 +406,26 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 		if err != nil || len(rows) != 5 || rows[0].ID != "N1" || rows[4].ID != "Sb" {
 			t.Fatalf("%v %v", rows, err)
 		}
+		// The attachments are asked too: R1 meets the notes' rule and has files in
+		// no repository, so it is past its last day; G1 is asked both and counts once.
+		if _, err := q.Exec(ctx, `UPDATE spaces SET attachments = 'disk', asset_size = 1 WHERE id IN ('R1', 'G1')`); err != nil {
+			t.Fatal(err)
+		}
+		att := pAll
+		att.Assets = true
+		if _, err := st.SettleDeadlines(ctx, p, att); err != nil {
+			t.Fatal(err)
+		}
+		if g, o := got("Uc"); g != 0 || o != 2 {
+			t.Fatalf("both rules, Uc: grace %d overdue %d", g, o)
+		}
+		if g, o := got("Ua"); g != 2 || o != 0 {
+			t.Fatalf("both rules, Ua: grace %d overdue %d", g, o)
+		}
+		both, _, err := store.ListAllSpaces(ctx, q, store.AllTenants(), store.SpaceFilter{Deadline: "overdue", Policy: &p, AssetsPolicy: &att, Sort: "name"})
+		if err != nil || len(both) != 3 || both[2].ID != "R1" {
+			t.Fatalf("both rules: %v %v", both, err)
+		}
 		// The requirement is lifted: nobody is in grace or overdue, and the rows say so.
 		if _, err := st.SettleDeadlines(ctx, store.RemotePolicy{Now: now}); err != nil {
 			t.Fatal(err)

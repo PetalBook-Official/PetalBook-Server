@@ -85,6 +85,19 @@ func TestOverdueAttachmentsAreRefusedInEveryWayIn(t *testing.T) {
 		// Bringing one back is not refused for the last day either.
 		root.do("POST", base+"/attachments/restore", map[string]any{"paths": []string{"assets/" + pid + "/never.png"}}).want(t, 404, "not_found")
 
+		// The space itself says it too, and nothing of the notes, which are asked nothing.
+		for _, it := range root.do("GET", "/api/spaces", nil).want(t, 200, "").body["spaces"].([]any) {
+			x := it.(map[string]any)
+			if x["id"] != sid {
+				continue
+			}
+			storage := x["storage"].(map[string]any)
+			of, _ := storage["assetsRemote"].(map[string]any)
+			if _, has := storage["remote"]; !has || storage["remote"] != nil || of == nil || of["overdue"] != true || of["deadline"] == nil || of["required"] != "any" {
+				t.Fatalf("the space: %v", storage)
+			}
+		}
+
 		// The list of spaces says what is not done, and filters by it.
 		list := func(query string) map[string]map[string]any {
 			out := map[string]map[string]any{}
@@ -108,5 +121,59 @@ func TestOverdueAttachmentsAreRefusedInEveryWayIn(t *testing.T) {
 
 		// The pages are written as before.
 		newPage(t, root, sid, "Beta")
+	})
+}
+
+// Past the last day for the notes' repository a space is read only, except that
+// attachments are still taken out and brought back, and a person's preferences,
+// which are in their own space, are still kept.
+func TestAnOverdueSpaceStillGivesUpItsAttachmentsAndKeepsPreferences(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		// The engine removes nothing of the last week by the real clock.
+		a.clock.Advance(time.Since(a.clock.Now()) - 8*24*time.Hour)
+		root := a.setup("kazuha", pw)
+		// A space made now keeps its attachments on the server's disk.
+		sid := root.do("POST", "/api/spaces", map[string]any{"name": "Films"}).want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid
+		pid := newPage(t, root, sid, "Alpha")["id"].(string)
+		kept := "assets/" + pid + "/" + path.Base(uploadAsset(t, root, sid, pid, "kept.png", pngBytes))
+		gone := "assets/" + pid + "/" + path.Base(uploadAsset(t, root, sid, pid, "gone.png", pngBytes))
+		d := newDevice(t, a, root, "write", sid)
+		a.flush(sid)
+		for key, value := range map[string]string{settings.StorageRemotesScope: `"all"`, settings.StorageRemotesGraceDays: "0"} {
+			if err := store.PutLayeredFields(t.Context(), a.st.Q(), store.LayeredRow{Layer: string(settings.Site), Key: key, Value: value, Updated: a.clock.Now()}, true, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		settings.Of(a.st).Invalidate()
+		if _, err := a.mgr.StoragePolicyChanged(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		a.clock.Advance(time.Minute)
+
+		refused := func(what string, r result) {
+			t.Helper()
+			if r.code != 409 || r.body["error"] != "remote_required" || r.body["reason"] != "overdue" || r.body["about"] != nil {
+				t.Fatalf("%s: %d %s", what, r.code, r.raw)
+			}
+		}
+		refused("a new page", root.do("POST", base+"/pages", map[string]any{"title": "Beta"}))
+		refused("an upload", root.upload(base, pid, "new.png", pngBytes))
+		ans := d.apply(sid, "change-1", obj{"path": "assets/" + pid + "/dev.png", "content": "bytes"})
+		refused("a device's new file", result{code: ans.code, body: ans.body, raw: string(ans.raw)})
+
+		// A device's change that only takes attachments out is let through.
+		d.apply(sid, "change-2", obj{"path": gone, "deleted": true, "base": obj{"commit": a.tip(sid), "path": gone, "blob": gitstore.BlobID(pngBytes)}}).want(t, 200, "")
+		c := root.do("POST", base+"/attachments/cleanup", map[string]any{"paths": []string{kept}}).want(t, 200, "")
+		if removed, _ := c.body["removed"].([]any); len(removed) != 1 {
+			t.Fatalf("cleanup: %s", c.raw)
+		}
+		root.do("POST", base+"/attachments/restore", map[string]any{"paths": []string{kept}}).want(t, 200, "")
+
+		r := root.do("PATCH", "/api/prefs", map[string]any{"set": map[string]any{"theme": "dark"}}).want(t, 200, "")
+		if r.body["personal"] != true {
+			t.Fatalf("the preferences: %s", r.raw)
+		}
 	})
 }

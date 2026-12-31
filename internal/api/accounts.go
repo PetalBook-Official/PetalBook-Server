@@ -96,14 +96,14 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 		}
 		if s.LinkOnly {
 			// Where the space is kept is its own affair: they are told only that it is away, or being brought back.
-			out[i].Sync, s.RemoteNotice, s.Assets, s.ArchivedAt = "local", nil, "", time.Time{}
+			out[i].Sync, s.RemoteNotice, s.AssetsRemoteNotice, s.Assets, s.ArchivedAt = "local", nil, nil, "", time.Time{}
 		}
 		if s.Cache != "" {
 			assets := s.Assets
 			if assets == "" {
 				assets = "space"
 			}
-			st := &spaceStorageResp{Cache: s.Cache, Assets: assets, Remote: toNote(s.RemoteNotice)}
+			st := &spaceStorageResp{Cache: s.Cache, Assets: assets, Remote: toNote(s.RemoteNotice), AssetsRemote: toNote(s.AssetsRemoteNotice)}
 			if s.SizeBytes != nil && s.Perms.Has(perm.Manage) {
 				st.Bytes = s.SizeBytes
 			}

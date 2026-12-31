@@ -419,6 +419,9 @@ func (m *Manager) withSync(ctx context.Context, in []Info) ([]Info, error) {
 		if n, err := m.Notice(ctx, out[i].ID); err == nil {
 			out[i].RemoteNotice = n
 		}
+		if n, err := m.AssetsNotice(ctx, out[i].ID); err == nil {
+			out[i].AssetsRemoteNotice = n
+		}
 	}
 	return out, nil
 }

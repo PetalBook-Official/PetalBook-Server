@@ -258,3 +258,48 @@ func TestAnOrganizationsAttachmentsTakeNoMembersConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The files of a space's own repository may not be measured yet, as in a partial
+// clone: the days do not start again while it is not known that it had none.
+func TestTheDaysDoNotStartAgainForUnmeasuredOwnFiles(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := remoteManager(t, st)
+		in, h := f.space("Notes")
+		defer h.Release()
+		p, err := h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "A"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		attachmentsAt(t, f.m, true, LevelAll)
+		came := f.clk.Now()
+		admit := func(name string) {
+			t.Helper()
+			if err := f.m.AdmitAttachments(ctx, in.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.Space.PutAsset(space.Author{}, p.ID, name, []byte(name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stamp := func() (ms int64) {
+			t.Helper()
+			if err := st.Q().QueryRow(ctx, `SELECT assets_lost_at FROM spaces WHERE id = ?`, in.ID).Scan(&ms); err != nil {
+				t.Fatal(err)
+			}
+			return ms
+		}
+		admit("a.txt")
+		if got := stamp(); got != came.UnixMilli() {
+			t.Fatalf("the first: %d, want %d", got, came.UnixMilli())
+		}
+		f.clk.Advance(24 * time.Hour)
+		if _, err := st.Q().Exec(ctx, `UPDATE spaces SET asset_size = 0 WHERE id = ?`, in.ID); err != nil {
+			t.Fatal(err)
+		}
+		admit("b.txt")
+		if got := stamp(); got != came.UnixMilli() {
+			t.Fatalf("started again: %d, want %d", got, came.UnixMilli())
+		}
+	})
+}

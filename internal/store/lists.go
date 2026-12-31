@@ -253,18 +253,53 @@ type SpaceFilter struct {
 }
 
 // deadlineCond is the SQL that keeps the spaces in their days or past their last
-// one under a policy. askedSQL and lastDaySQL decide; the set of ids beside them
-// only names every space that can be one, as ranges of an index (created;
-// spaces_lost and spaces_lost_t, which hold the spaces that lost a remote, and
-// which the literal "<> 0" lets the planner use). An OR of the ranges in the one
-// WHERE makes SQLite walk the whole created index, so they are put to the
-// database as a union, inside the scope sc of the list.
-func deadlineCond(p RemotePolicy, which string, sc Scope) (string, []any) {
-	since, from, cut := ms(p.Since), ms(p.From), ms(p.Now)-p.Grace.Milliseconds()
+// one under the policies, one for the notes and one for the attachments: past it
+// when either is, in their days while neither is. askedSQL and lastDaySQL decide;
+// the set of ids beside them only names every space that can be one, as ranges of
+// an index (created; spaces_lost and spaces_lost_t, which hold the spaces that
+// lost a remote, and which the literal "<> 0" lets the planner use). An OR of the
+// ranges in the one WHERE makes SQLite walk the whole created index, so they are
+// put to the database as a union, inside the scope sc of the list.
+func deadlineCond(ps []RemotePolicy, which string, sc Scope) (string, []any) {
 	overdue := which == "overdue"
-	if !p.Active() || overdue && since >= cut {
-		return "1 = 0", nil // nobody's days ended before they began
+	var either, not, sub []string
+	var eargs, nargs, sargs []any
+	for _, p := range ps {
+		if !p.Active() {
+			continue
+		}
+		asked, aargs := askedSQL(p)
+		last, largs := lastDaySQL(p)
+		passed := `(CASE WHEN ` + asked + ` AND ` + last + ` < CAST(? AS BIGINT) THEN 1 ELSE 0 END) = `
+		if overdue {
+			if ms(p.Since) >= ms(p.Now)-p.Grace.Milliseconds() {
+				continue // nobody's days ended before they began
+			}
+			either = append(either, passed+`1`)
+			eargs = append(eargs, concat(aargs, largs, ms(p.Now))...)
+		} else {
+			either = append(either, `(`+asked+` AND `+last+` >= CAST(? AS BIGINT))`)
+			eargs = append(eargs, concat(aargs, largs, ms(p.Now))...)
+			not = append(not, passed+`0`)
+			nargs = append(nargs, concat(aargs, largs, ms(p.Now))...)
+		}
+		q, a := deadlineCandidates(p, overdue, sc)
+		sub, sargs = append(sub, q...), append(sargs, a...)
 	}
+	if len(either) == 0 {
+		return "1 = 0", nil
+	}
+	cond := `(` + strings.Join(either, " OR ") + `)`
+	if len(not) > 0 {
+		cond += ` AND ` + strings.Join(not, " AND ")
+	}
+	return cond + ` AND s.id IN (` + strings.Join(sub, " UNION ALL ") + `)`, concat(eargs, nargs, sargs)
+}
+
+// deadlineCandidates are the queries that name every space that can be in its
+// days, or past its last one, under p.
+func deadlineCandidates(p RemotePolicy, overdue bool, sc Scope) (sub []string, sargs []any) {
+	since, from, cut := ms(p.Since), ms(p.From), ms(p.Now)-p.Grace.Milliseconds()
 	type term struct {
 		sql  string
 		args []any
@@ -290,8 +325,6 @@ func deadlineCond(p RemotePolicy, which string, sc Scope) (string, []any) {
 	default:
 		terms = []term{{`d.created >= ?`, []any{max(from, cut)}}, lost(cut)}
 	}
-	var sub []string
-	var sargs []any
 	for _, tm := range terms {
 		scope, scargs := sc.spaceCond("d.tenant_id", "d.personal_of IS NULL")
 		sub = append(sub, `SELECT d.id FROM spaces d WHERE `+scope+` AND `+tm.sql)
@@ -307,13 +340,7 @@ func deadlineCond(p RemotePolicy, which string, sc Scope) (string, []any) {
 				WHERE sd.subject_kind = 'tenant' AND sd.until <> 0 AND sd.until >= ? AND `+scope)
 		sargs = append(append(append(append(sargs, ms(p.Now)), scargs...), ms(p.Now)), scargs...)
 	}
-	asked, aargs := askedSQL(p)
-	last, largs := lastDaySQL(p)
-	op := ` >= `
-	if overdue {
-		op = ` < `
-	}
-	return asked + ` AND ` + last + op + `CAST(? AS BIGINT) AND s.id IN (` + strings.Join(sub, " UNION ALL ") + `)`, concat(aargs, largs, ms(p.Now), sargs)
+	return sub, sargs
 }
 
 // missingCond is the SQL that keeps the spaces with a last day under p, passed or not.
@@ -383,12 +410,14 @@ func ListAllSpaces(ctx context.Context, q Q, sc Scope, f SpaceFilter) (out []Adm
 	switch f.Deadline {
 	case "":
 	case "grace", "overdue":
-		if f.Policy == nil {
-			add(`1 = 0`)
-		} else {
-			c, a := deadlineCond(*f.Policy, f.Deadline, sc)
-			add(c, a...)
+		var ps []RemotePolicy
+		for _, p := range []*RemotePolicy{f.Policy, f.AssetsPolicy} {
+			if p != nil {
+				ps = append(ps, *p)
+			}
 		}
+		c, a := deadlineCond(ps, f.Deadline, sc)
+		add(c, a...)
 	default:
 		return nil, "", ErrBadFilter
 	}
@@ -815,18 +844,41 @@ func GetStorageSummary(ctx context.Context, q Q, sc Scope) (StorageSummary, erro
 // not kept by difference: this one grouped query over the spaces that lack what
 // is required, run every hour, when the policy changes and by the daily recount,
 // sets them. It writes only the rows that differ and reports how many.
-func (s *Store) SettleDeadlines(ctx context.Context, p RemotePolicy) (changed int, err error) {
+func (s *Store) SettleDeadlines(ctx context.Context, ps ...RemotePolicy) (changed int, err error) {
 	type pair struct{ grace, overdue int64 }
 	want := map[string]pair{}
-	if p.Active() {
+	// A space counts once: past its last day when that of the notes or of the
+	// attachments is, else in its days.
+	var cols, grace, overdue, asks []string
+	var cargs, wargs []any
+	var now int64
+	for i, p := range ps {
+		if !p.Active() {
+			continue
+		}
 		asked, aargs := askedSQL(p)
 		last, largs := lastDaySQL(p)
+		col := "last" + strconv.Itoa(i)
+		cols = append(cols, `(CASE WHEN `+asked+` THEN `+last+` END) AS `+col)
+		cargs = append(cargs, concat(aargs, largs)...)
+		asks = append(asks, `(`+asked+`)`)
+		wargs = append(wargs, aargs...)
+		grace = append(grace, `x.`+col+` IS NOT NULL`)
+		overdue = append(overdue, `COALESCE(x.`+col+`, 9223372036854775807) < CAST(? AS BIGINT)`)
+		now = ms(p.Now)
+	}
+	if len(cols) > 0 {
+		passed := `(` + strings.Join(overdue, " OR ") + `)`
 		// The two counts of each person and, with usage_user '', of each tenant.
 		query := `SELECT x.usage_user, x.tenant_id,
-			COALESCE(SUM(CASE WHEN x.last >= CAST(? AS BIGINT) THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN x.last < CAST(? AS BIGINT) THEN 1 ELSE 0 END), 0)
-			FROM (SELECT s.usage_user, s.tenant_id, ` + last + ` AS last FROM spaces s WHERE ` + asked + `) x WHERE x.last IS NOT NULL GROUP BY x.usage_user, x.tenant_id`
-		args := concat(ms(p.Now), ms(p.Now), largs, aargs)
+			COALESCE(SUM(CASE WHEN NOT ` + passed + ` AND (` + strings.Join(grace, " OR ") + `) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN ` + passed + ` THEN 1 ELSE 0 END), 0)
+			FROM (SELECT s.usage_user, s.tenant_id, ` + strings.Join(cols, ", ") + ` FROM spaces s WHERE ` + strings.Join(asks, " OR ") + `) x GROUP BY x.usage_user, x.tenant_id`
+		var nows []any
+		for range overdue {
+			nows = append(nows, now)
+		}
+		args := concat(nows, nows, cargs, wargs)
 		rows, err := s.Q().Query(ctx, query, args...)
 		if err != nil {
 			return 0, err

@@ -1119,14 +1119,10 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	if err != nil {
 		return nil, err
 	}
-	// A space that follows no remote cannot move the files of its own assets/.
-	own := false
+	own := false // the space has files in its own assets/
 	if _, follows := h.Space.Remote(); !follows && !onDisk && (old == nil || old.URL != row.URL) {
 		if own, err = hasOwnAssets(h.Space); err != nil {
 			return nil, err
-		}
-		if own {
-			return nil, assetsConflict("The attachments of this space are in its own files. Moving them into an attachment repository needs the space to follow a remote repository.")
 		}
 	}
 	// A new credential for the repository the attachments came back from: they stay.

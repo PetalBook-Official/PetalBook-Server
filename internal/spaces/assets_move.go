@@ -742,7 +742,7 @@ func (m *Manager) sinceLastRun(ctx context.Context, id string, sp *space.Space, 
 	} else if recovered {
 		m.log.Info("finished a switch of attachments a stop of the server cut short", "space", id)
 	}
-	if prog.landing {
+	if _, follows := sp.Remote(); prog.landing && follows {
 		// Whether an earlier run's switch reached the remote is the remote's to say.
 		if err := sp.Pull(ctx, true); err != nil {
 			return false, err

@@ -129,6 +129,8 @@ type Info struct {
 	// that it does not have yet (nil if nothing). Both are read with Sync.
 	Cache        string
 	RemoteNotice *RemoteNotice
+	// AssetsRemoteNotice is RemoteNotice for the attachments.
+	AssetsRemoteNotice *RemoteNotice
 	// ArchivedAt is when the space was archived (zero when it is not, and while it
 	// has no time recorded); Restore is where a restore that runs for it stands.
 	ArchivedAt time.Time
@@ -1330,6 +1332,7 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	}
 	rem := opt.Remote
 	opt.WriteGate = func() error { return m.CheckWritable(id) }
+	opt.RemovalGate, opt.PrefsGate = m.checkRemoval, m.checkPrefs
 	sp, err := space.Open(opt)
 	if err != nil {
 		return nil, err
@@ -1498,7 +1501,8 @@ func (m *Manager) stageAs(wantID, name string, author Identity, ident *space.Ide
 	sp, err := space.Open(space.Options{
 		Root: root, Name: name, Identity: sid, StateDir: state, Committer: m.opt.Committer, Author: author.String(),
 		CommitIdle: m.opt.CommitIdle, CommitMax: m.opt.CommitMax, Logger: m.log.With("space", id),
-		WriteGate: func() error { return m.CheckWritable(id) },
+		WriteGate:   func() error { return m.CheckWritable(id) },
+		RemovalGate: m.checkRemoval, PrefsGate: m.checkPrefs,
 	})
 	if err != nil {
 		os.RemoveAll(root)

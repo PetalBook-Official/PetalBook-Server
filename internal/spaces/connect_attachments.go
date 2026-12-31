@@ -197,7 +197,7 @@ func (m *Manager) makeAttachments(ctx context.Context, sp *store.SpaceInfo, p co
 	created := true
 	var cred *connections.Cred
 	numbered := req.Create != nil && want == name+"-assets" // the server's name for it, not the person's
-	repo, err := createNumbered(ctx, p, plan, connections.NewRepoSpec{Name: want, Private: notes.Private, Description: "Attachments of " + name}, numbered)
+	repo, err := createNumbered(ctx, p, plan, connections.NewRepoSpec{Name: want, Private: notes.Private, Description: "Attachments of " + name}, numbered, sp.ID)
 	var ce *connections.Error
 	switch {
 	case err == nil:

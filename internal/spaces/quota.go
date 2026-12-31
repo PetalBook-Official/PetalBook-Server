@@ -303,7 +303,7 @@ func (m *Manager) SettleDeadlines(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	m.initStorage(ctx)
-	return m.opt.Store.SettleDeadlines(ctx, m.remotePolicy())
+	return m.opt.Store.SettleDeadlines(ctx, m.remotePolicy(), m.attachmentsPolicy())
 }
 
 // runRecount recounts once when it starts (a crash may have left a difference,

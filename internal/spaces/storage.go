@@ -753,7 +753,7 @@ func (m *Manager) StoragePolicyChanged(ctx context.Context) (Affected, error) {
 		return Affected{}, err
 	}
 	m.dropFacts("")
-	if _, err := m.opt.Store.SettleDeadlines(ctx, m.remotePolicy()); err != nil {
+	if _, err := m.opt.Store.SettleDeadlines(ctx, m.remotePolicy(), m.attachmentsPolicy()); err != nil {
 		m.log.Warn("could not count the spaces by deadline", "error", err)
 	}
 	return m.Affected(ctx)
@@ -918,8 +918,9 @@ func (m *Manager) AssetsNoticeOfRow(r store.AdminSpace) *RemoteNotice {
 
 // CheckAttachmentsWritable refuses adding or replacing attachments of the space:
 // past the last day for an attachment repository, and, where the space's
-// organization requires one, the first attachment in a unified place. Removing
-// and bringing back are never refused here, and pages are CheckWritable's.
+// organization requires one, the first attachment in a unified place; and, as
+// every change, while the space is read only (CheckWritable, which answers
+// first). Removing and bringing back are never refused here.
 func (m *Manager) CheckAttachmentsWritable(ctx context.Context, id string) error {
 	_, err := m.admitAttachments(ctx, id)
 	return err
@@ -931,16 +932,28 @@ func (m *Manager) admitAttachments(ctx context.Context, id string) (first bool, 
 	if m.single != nil {
 		return false, nil
 	}
+	if err := m.CheckWritable(id); err != nil {
+		return false, err
+	}
 	f, err := store.GetPolicyFacts(ctx, m.opt.Store.Q(), id)
 	if err != nil {
 		return false, nil // a failed lookup does not stop someone writing
 	}
 	p := m.attachmentsPolicy()
+	// The rows of a space's own files are as old as its last full measurement:
+	// the files themselves say whether it has any.
+	unknown := false
+	if !f.Assets.Has && f.Assets.Place == store.AttachmentsGit && !f.Assets.Repo {
+		var known bool
+		f.Assets.Has, known = m.ownFiles(id)
+		unknown = !known
+	}
 	if !f.Assets.Has {
 		// The first one is never late.
 		asked := f
 		asked.Assets.Has = true
-		first = p.Active() && p.AsksAssets(asked)
+		// Its days start only when it is known that there was none.
+		first = !unknown && p.Active() && p.AsksAssets(asked)
 		if f.Exempt || f.OwnerExempt {
 			return first, nil
 		}
@@ -969,6 +982,18 @@ func (m *Manager) admitAttachments(ctx context.Context, id string) (first bool, 
 	}
 	return false, &RequiredError{Reason: ReasonOverdue, About: AboutAssets, Require: p.Require, Deadline: last,
 		Msg: "This space is past the last day for an attachment repository (" + m.describeRequire(p.Require) + "), so attachments cannot be added or replaced until they are in one."}
+}
+
+// ownFiles says whether the open space has files in its own assets/; known is
+// false when that cannot be seen now.
+func (m *Manager) ownFiles(id string) (has, known bool) {
+	sp, release, ok := m.peekOpen(id)
+	if !ok {
+		return false, false
+	}
+	defer release()
+	has, err := hasOwnAssets(sp)
+	return has, err == nil
 }
 
 // gotAttachment records the first attachment of a space that is asked. A failure
@@ -1110,6 +1135,15 @@ func (m *Manager) CheckWritable(id string) error {
 	return &RequiredError{Reason: ReasonOverdue, Require: n.Required, Deadline: n.Deadline,
 		Msg: "This space is past the last day for a repository of its own (" + m.describeRequire(n.Required) + "), so it is read only until it is in one."}
 }
+
+// checkRemoval is what keeps an attachment from being taken out or brought back:
+// nothing of CheckWritable, whose only refusal is the last day, which allows both
+// so that a file that keeps a move from ending can always be taken out.
+func (m *Manager) checkRemoval() error { return nil }
+
+// checkPrefs is what keeps the preferences in a person's own space from being
+// written: nothing of CheckWritable either, as they stay writable past the last day.
+func (m *Manager) checkPrefs() error { return nil }
 
 func (m *Manager) describeRequire(r string) string {
 	if r == "any" || r == "" {

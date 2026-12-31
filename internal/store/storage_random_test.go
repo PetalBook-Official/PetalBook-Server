@@ -176,6 +176,7 @@ func TestTheRuleInGoAndInSQLAgreeOnRandomSpaces(t *testing.T) {
 			}
 			pol.Now, att.Now = now, now
 			var missNotes, missAtt, missAny []string
+			var allGrace, allOverdue []string
 			for _, p := range []store.RemotePolicy{pol, att} {
 				var grace, overdue []string
 				exempt := 0
@@ -216,6 +217,7 @@ func TestTheRuleInGoAndInSQLAgreeOnRandomSpaces(t *testing.T) {
 						}
 					}
 				}
+				allGrace, allOverdue = append(allGrace, grace...), append(allOverdue, overdue...)
 				seen[fmt.Sprintf("grace %v", p.Assets)] += len(grace)
 				seen[fmt.Sprintf("overdue %v", p.Assets)] += len(overdue)
 				for which, want := range map[string][]string{"grace": grace, "overdue": overdue} {
@@ -238,6 +240,17 @@ func TestTheRuleInGoAndInSQLAgreeOnRandomSpaces(t *testing.T) {
 				if !p.Assets {
 					_, err := st.SettleDeadlines(ctx, p)
 					must(err)
+				}
+			}
+			// Asked both, a space is past its last day when either is, and in its
+			// days only while neither is.
+			slices.Sort(allOverdue)
+			allOverdue = slices.Compact(allOverdue)
+			slices.Sort(allGrace)
+			allGrace = slices.DeleteFunc(slices.Compact(allGrace), func(id string) bool { return slices.Contains(allOverdue, id) })
+			for which, want := range map[string][]string{"grace": allGrace, "overdue": allOverdue} {
+				if got := list(store.SpaceFilter{Deadline: which, Policy: &pol, AssetsPolicy: &att}); !slices.Equal(got, want) {
+					t.Fatalf("round %d, %s of %+v and %+v:\nSQL %v\nGo  %v\nfirst: %+v", round, which, pol, att, got, want, facts[firstOff(got, want)])
 				}
 			}
 			missAny = append(append([]string{}, missNotes...), missAtt...)
