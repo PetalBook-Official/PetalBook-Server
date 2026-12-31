@@ -32,6 +32,16 @@ type GrantStanding struct {
 	Custom bool
 }
 
+// IsMember reports whether the owner is an active member of the space's tenant
+// and no administrator of the site.
+func (g GrantStanding) IsMember() bool { return g.State == MemberActive && !g.SiteAdmin }
+
+// Stands reports whether a role the owner holds in the space counts: they are in
+// its tenant, the tenant is the one of everybody, or they administer the site.
+func (g GrantStanding) Stands() bool {
+	return g.State == MemberActive || g.TenantID == DefaultTenantID || g.SiteAdmin
+}
+
 // GrantStandings reads how the owners of these grants hold the spaces the grants name.
 func GrantStandings(ctx context.Context, q Q, grantIDs []string) ([]GrantStanding, error) {
 	if len(grantIDs) == 0 {

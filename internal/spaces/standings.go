@@ -42,14 +42,13 @@ func (m *Manager) GrantStandings(ctx context.Context, grantIDs []string, owner m
 		}
 		st, ok := in[r.SpaceID]
 		if !ok {
-			st = Standing{Name: r.Name, TenantID: r.TenantID, Disabled: r.Disabled, Member: r.State == store.MemberActive && !r.SiteAdmin}
+			st = Standing{Name: r.Name, TenantID: r.TenantID, Disabled: r.Disabled, Member: r.IsMember()}
 			if r.State == store.MemberActive && r.TenantID != store.DefaultTenantID {
 				member[open{r.GrantID, r.SpaceID}] = r.UserRole
 			}
 		}
 		mine := r.PersonalOf != "" && r.PersonalOf == owner[r.GrantID]
-		stands := r.State == store.MemberActive || r.TenantID == store.DefaultTenantID || r.SiteAdmin
-		if r.Role != "" && (stands || mine) {
+		if r.Role != "" && (r.Stands() || mine) {
 			ps := r.Perms
 			if r.Custom {
 				on, seen := roles[r.TenantID]
