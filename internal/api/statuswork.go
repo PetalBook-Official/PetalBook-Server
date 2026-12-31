@@ -50,7 +50,7 @@ func queueOf(kind string) string {
 	switch kind {
 	case store.JobAppleRevoke:
 		return ""
-	case store.JobRemoteConnect:
+	case store.JobRemoteConnect, store.JobStorageOwn:
 		return queueConnect
 	case bulkKindName, store.JobTenantMove, store.JobTenantMerge, store.JobStorageMove, store.JobSiteRebuild, spaces.MoveKind:
 		return queueChanges

@@ -492,6 +492,9 @@ type Measurement struct {
 	Bytes int64
 	// AssetBytes is the attachments' part of Bytes.
 	AssetBytes int64
+	// Repository is the attachment repository's part of AssetBytes. No quota
+	// counts it for a space whose text is on the server.
+	Repository int64
 	// Pages is the number of pages in its index; HavePages is false when the
 	// index could not be read (a space never opened), and then the space keeps
 	// the page count it had.
@@ -554,7 +557,7 @@ func (s *Store) RecordMeasurement(ctx context.Context, spaceID string, m Measure
 		counted, countedAssets := disk, disk
 		switch before.location {
 		case LocationServer:
-			counted, countedAssets = size, assetSize
+			counted, countedAssets = size-m.Repository, assetSize-m.Repository
 		case LocationSite:
 			// What the provider reports for the repositories (SetSiteSpaceSize), not
 			// what the server's clone weighs; it does not say which part is attachments.

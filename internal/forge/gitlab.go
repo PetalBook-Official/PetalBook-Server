@@ -149,6 +149,8 @@ type glProject struct {
 	Visibility        string `json:"visibility"`
 	DefaultBranch     string `json:"default_branch"`
 	WebURL            string `json:"web_url"`
+	CreatedAt         string `json:"created_at"`
+	EmptyRepo         bool   `json:"empty_repo"`
 	Permissions       struct {
 		Project *struct {
 			Level int `json:"access_level"`
@@ -169,7 +171,7 @@ func (p glProject) info() repoInfo {
 		level = max(level, p.Permissions.Group.Level)
 	}
 	return repoInfo{ID: p.ID, Owner: owner, Name: name, FullName: p.PathWithNamespace, HTMLURL: p.WebURL,
-		Private: p.Visibility != "public", DefaultBranch: p.DefaultBranch, CanPush: level >= 30}
+		Private: p.Visibility != "public", Created: madeAt(p.CreatedAt), Empty: p.EmptyRepo, DefaultBranch: p.DefaultBranch, CanPush: level >= 30}
 }
 
 // splitFull splits "group/sub/name" into "group/sub" and "name".

@@ -71,7 +71,7 @@ func TestArchiveAndRestoreThroughTheAPI(t *testing.T) {
 		}
 		// Who has it by its link is told that it is away, and not where it is kept.
 		theirs := theSpace(t, otto.do("GET", base, nil))
-		if got := fmt.Sprint(theirs["storage"]); theirs["sync"] != "local" || got != "map[assets:space cache:archived remote:<nil>]" {
+		if got := fmt.Sprint(theirs["storage"]); theirs["sync"] != "local" || got != "map[assets:space assetsRemote:<nil> cache:archived remote:<nil>]" {
 			t.Fatalf("by the link: %v %v", theirs["sync"], got)
 		}
 		// It cannot be archived twice.

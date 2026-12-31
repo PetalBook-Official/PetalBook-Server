@@ -177,6 +177,13 @@ func (m *Manager) onDisk(ctx context.Context, id string) (bool, error) {
 	return place == store.AttachmentsDisk, err
 }
 
+// keptApart reports whether the attachments of the space are kept outside its own files
+// and repository: on the server's disk or in the bucket.
+func (m *Manager) keptApart(ctx context.Context, id string) (bool, error) {
+	place, err := m.placeOf(ctx, id)
+	return err == nil && place != store.AttachmentsGit, err
+}
+
 // refuseOnDisk refuses what would move the attachments of a space that are on the
 // server's disk, or make them another place.
 func (m *Manager) refuseOnDisk(ctx context.Context, id string) error {
@@ -211,8 +218,13 @@ func (m *Manager) purgeAttachments(ctx context.Context, id string) error {
 	}
 	m.at("purged")
 	m.forgetPlace(id)
+	// The cache kept the copies of missing files past the space; those given up with
+	// rows that waited for them are due again.
+	if c := m.AssetCache(); c != nil {
+		c.DropSpace(id)
+	}
+	m.kickSweeper()
 	if n > 0 {
-		m.kickSweeper()
 		return nil
 	}
 	// Nothing is left for the sweeper, which removes the folder with the last file.

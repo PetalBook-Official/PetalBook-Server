@@ -35,7 +35,6 @@ import (
 
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/assetrepo"
-	"petalbook.app/server/internal/jobs"
 	"petalbook.app/server/internal/store"
 )
 
@@ -62,9 +61,6 @@ func (m *Manager) StartMove(ctx context.Context, h *Handle, byID, byName string)
 func (m *Manager) StartMoveTo(ctx context.Context, h *Handle, to, byID, byName string, opts ...MoveOption) (*AssetsView, bool, error) {
 	switch to {
 	case "", ToRepository:
-		if err := m.refuseInBucket(ctx, h.Info.ID); err != nil {
-			return nil, false, err
-		}
 		return m.startMoveRepository(ctx, h, byID, byName, opts...)
 	case ToBucket:
 		return m.startMoveBucket(ctx, h, byID, byName, opts...)
@@ -94,7 +90,14 @@ func (m *Manager) startMoveBucket(ctx context.Context, h *Handle, byID, byName s
 	if err != nil {
 		return nil, false, err
 	}
-	pol, err := m.assetsPolicyOf(ctx, sp.TenantID)
+	mode, _, err := store.GetSpaceMode(ctx, m.opt.Store.Q(), id)
+	if err != nil {
+		return nil, false, errPlaceUnknown(err)
+	}
+	if err := m.checkAttachmentsOneWay(ctx, id); err != nil {
+		return nil, false, err
+	}
+	pol, err := m.assetsPolicyForSpace(ctx, id, sp.TenantID, store.OwnMode(mode))
 	if err != nil {
 		return nil, false, err
 	}
@@ -247,6 +250,12 @@ func (m *Manager) startMoveBackBucket(ctx context.Context, h *Handle, sb *store.
 	}
 	if m.moveActive(ctx, bucketRow(sb)) {
 		return nil, false, assetsConflict("The attachments are being moved already.")
+	}
+	if row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets); err == nil && row.URL != "" && !row.MovedBack() {
+		// They are on their way there.
+		return nil, false, assetsConflict("The space has an attachment repository; disconnect it first.")
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, false, err
 	}
 	if err := m.settleBucketMove(ctx, h.Space, sb); err != nil {
 		return nil, false, err
@@ -631,7 +640,7 @@ func (c *bucketBackCopier) add(ctx context.Context, sources []space.AssetSource)
 }
 
 // doMoveBackBucket is the job's work of a move out of the bucket.
-func (m *Manager) doMoveBackBucket(ctx context.Context, id string, j *store.Job, p *jobs.Progress) error {
+func (m *Manager) doMoveBackBucket(ctx context.Context, id string, j *store.Job, p moveSink) error {
 	sp, release, err := m.Acquire(ctx, id)
 	if err != nil {
 		return err

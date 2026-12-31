@@ -208,7 +208,8 @@ func shareDeletes(ctx context.Context, st *attachstore.Store) (*attachstore.Lock
 
 // listAttachments reads which files the backup has to hold, by space.
 func (b *builder) listAttachments(ctx context.Context, snap *store.Snapshot, f *dbFacts) error {
-	rows, err := snap.Rows(ctx, `SELECT object_id, space_id, bytes, sha256 FROM attachments WHERE place = 'disk' AND state IN ('live', 'removed') ORDER BY space_id, object_id`)
+	rows, err := snap.Rows(ctx, `SELECT object_id, space_id, bytes, sha256 FROM attachments WHERE place = 'disk' AND (state IN ('live', 'removed')
+		OR state = 'deleting' AND EXISTS (SELECT 1 FROM missing_attachments m WHERE m.space_id = attachments.space_id AND m.blob_id = attachments.blob_id)) ORDER BY space_id, object_id`)
 	if err != nil {
 		return err
 	}
@@ -509,8 +510,23 @@ func (a *archive) attachments(ctx context.Context, file func(space, object, same
 	rows := map[[16]byte]*row{}
 	var got AttachmentInfo
 	spaces := map[string]string{}
-	if err := a.eachRow("attachments", []string{"object_id", "space_id", "bytes", "sha256", "place", "state"}, func(v []any) error {
-		if v[4] != store.AttachmentsDisk || v[5] != store.AttachmentLive && v[5] != store.AttachmentRemoved {
+	// A copy that is given up is there too where a missing file's list names it.
+	listed := map[[2]string]bool{}
+	if slices.ContainsFunc(a.m.Tables, func(t TableInfo) bool { return t.Name == "missing_attachments" }) {
+		if err := a.eachRow("missing_attachments", []string{"space_id", "blob_id"}, func(v []any) error {
+			space, _ := v[0].(string)
+			blob, _ := v[1].(string)
+			listed[[2]string{space, blob}] = true
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if err := a.eachRow("attachments", []string{"object_id", "space_id", "bytes", "sha256", "place", "state", "blob_id"}, func(v []any) error {
+		in, _ := v[1].(string)
+		blob, _ := v[6].(string)
+		given := v[5] == store.AttachmentDeleting && listed[[2]string{in, blob}]
+		if v[4] != store.AttachmentsDisk || v[5] != store.AttachmentLive && v[5] != store.AttachmentRemoved && !given {
 			return nil
 		}
 		object, _ := v[0].(string)

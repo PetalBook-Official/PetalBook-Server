@@ -321,9 +321,9 @@ func TestLastActiveIsWrittenOnceAnHour(t *testing.T) {
 	})
 }
 
-// The counts of spaces in their grace period and past it are set from the policy and
+// The counts of spaces in their grace period and past it follow the policies and
 // agree with what the list's filter says.
-func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
+func TestTheDayCountsAgreeWithTheFilter(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		twoTenants(t, st)
@@ -359,23 +359,20 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 		since := now.Add(-8 * day)
 		p := store.RemotePolicy{Require: "any", From: since, Since: since, Grace: 3 * day, Now: now}
 		// N1 was made before the requirement began and the scope is new spaces only.
-		if n, err := st.SettleDeadlines(ctx, p); err != nil || n == 0 {
-			t.Fatalf("%d %v", n, err)
-		}
-		got := func(id string) (g, o int64) {
-			u, err := store.GetPerson(ctx, q, st.Dialect(), store.AllTenants(), id)
+		got := func(id string, ps ...store.RemotePolicy) (g, o int64) {
+			u, err := store.GetPerson(ctx, q, st.Dialect(), store.AllTenants(), id, ps...)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return u.GraceSpaces, u.OverdueSpaces
 		}
-		if g, o := got("Ua"); g != 2 || o != 0 {
+		if g, o := got("Ua", p); g != 2 || o != 0 {
 			t.Fatalf("Ua: grace %d overdue %d", g, o)
 		}
-		if g, o := got("Uc"); g != 0 || o != 1 { // R1 follows a remote, E1 is exempt
+		if g, o := got("Uc", p); g != 0 || o != 1 { // R1 follows a remote, E1 is exempt
 			t.Fatalf("Uc: grace %d overdue %d", g, o)
 		}
-		sum, err := store.GetStorageSummary(ctx, q, store.InTenant(tenA))
+		sum, err := store.GetStorageSummary(ctx, q, store.InTenant(tenA), p)
 		if err != nil || sum.InGrace != 2 || sum.Overdue != 2 { // O2 counts for the tenant only
 			t.Fatalf("%+v %v", sum, err)
 		}
@@ -396,25 +393,33 @@ func TestSettleDeadlinesAgreesWithTheFilter(t *testing.T) {
 		// Scope "all": the old space is covered too, and its deadline is since + grace, which passed.
 		pAll := p
 		pAll.All = true
-		if _, err := st.SettleDeadlines(ctx, pAll); err != nil {
-			t.Fatal(err)
-		}
-		if g, o := got("Ua"); g != 2 || o != 1 {
+		if g, o := got("Ua", pAll); g != 2 || o != 1 {
 			t.Fatalf("scope all, Ua: grace %d overdue %d", g, o)
 		}
 		rows, _, err := store.ListAllSpaces(ctx, q, store.AllTenants(), store.SpaceFilter{Deadline: "overdue", Policy: &pAll, Sort: "name"})
 		if err != nil || len(rows) != 5 || rows[0].ID != "N1" || rows[4].ID != "Sb" {
 			t.Fatalf("%v %v", rows, err)
 		}
-		// The requirement is lifted: nobody is in grace or overdue, and the rows say so.
-		if _, err := st.SettleDeadlines(ctx, store.RemotePolicy{Now: now}); err != nil {
+		// The attachments are asked too: R1 meets the notes' rule and has files in
+		// no repository, so it is past its last day; G1 is asked both and counts once.
+		if _, err := q.Exec(ctx, `UPDATE spaces SET attachments = 'disk', asset_size = 1 WHERE id IN ('R1', 'G1')`); err != nil {
 			t.Fatal(err)
 		}
+		att := pAll
+		att.Assets = true
+		if g, o := got("Uc", p, att); g != 0 || o != 2 {
+			t.Fatalf("both rules, Uc: grace %d overdue %d", g, o)
+		}
+		if g, o := got("Ua", p); g != 2 || o != 0 {
+			t.Fatalf("both rules, Ua: grace %d overdue %d", g, o)
+		}
+		both, _, err := store.ListAllSpaces(ctx, q, store.AllTenants(), store.SpaceFilter{Deadline: "overdue", Policy: &p, AssetsPolicy: &att, Sort: "name"})
+		if err != nil || len(both) != 3 || both[2].ID != "R1" {
+			t.Fatalf("both rules: %v %v", both, err)
+		}
+		// Nothing is asked: nobody is in grace or overdue.
 		if g, o := got("Ua"); g != 0 || o != 0 {
 			t.Fatalf("no policy: grace %d overdue %d", g, o)
-		}
-		if n, err := st.SettleDeadlines(ctx, store.RemotePolicy{Now: now}); err != nil || n != 0 {
-			t.Fatalf("a second pass changed %d rows: %v", n, err)
 		}
 		consistent(t, st)
 	})

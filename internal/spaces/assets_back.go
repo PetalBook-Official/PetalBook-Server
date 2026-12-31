@@ -96,6 +96,11 @@ func (m *Manager) StartMoveBack(ctx context.Context, h *Handle, byID, byName str
 	if err != nil {
 		return nil, false, err
 	}
+	if !row.MovedBack() {
+		if err := m.checkAttachmentsOneWay(ctx, id); err != nil {
+			return nil, false, err
+		}
+	}
 	pol, err := m.assetsPolicyOf(ctx, sp.TenantID)
 	if err != nil {
 		return nil, false, err

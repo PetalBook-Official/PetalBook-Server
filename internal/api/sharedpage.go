@@ -373,6 +373,7 @@ func (s *server) sharedGrounds(c *call) (g spaces.PageGrounds, ok bool) {
 	if g.NeedsProof() && !s.enter(c, g.Tenant) {
 		return g, false
 	}
+	asOutsider(c)
 	return g, true
 }
 

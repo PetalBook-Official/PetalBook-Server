@@ -100,7 +100,6 @@ func TestARemoteCannotBeRemovedWhereTheOrganisationLeavesOutTheServer(t *testing
 		if _, err := a.st.Q().Exec(t.Context(), `UPDATE users SET remote_exempt = 1 WHERE username = ?`, "tang"); err != nil {
 			t.Fatal(err)
 		}
-		a.mgr.PolicyChanged()
 		member.do("DELETE", "/api/spaces/"+second+"/remote", nil).want(t, 204, "")
 	})
 }

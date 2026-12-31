@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -84,6 +85,8 @@ type Repo struct {
 	Name    string
 	Private bool
 	Desc    string
+	// Created is when it was made.
+	Created time.Time
 	// Collab are people with rights on it beyond their ownership of its namespace.
 	Collab map[string]int
 }
@@ -307,7 +310,7 @@ func (f *Fake) BareDir(full string) string {
 }
 
 func (f *Fake) newRepoLocked(owner, name string, private bool, desc string) *Repo {
-	r := &Repo{ID: f.id(), Owner: owner, Name: name, Private: private, Desc: desc}
+	r := &Repo{ID: f.id(), Owner: owner, Name: name, Private: private, Desc: desc, Created: f.Clock.Now()}
 	key := strings.ToLower(owner + "/" + name)
 	f.repos[key] = r
 	dir := filepath.Join(f.gitRoot, key+".git")
@@ -898,3 +901,19 @@ func (c *Clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
 
 // Advance moves the clock on.
 func (c *Clock) Advance(d time.Duration) { c.mu.Lock(); c.t = c.t.Add(d); c.mu.Unlock() }
+
+// emptyRepo says whether the repository has no ref.
+func (f *Fake) emptyRepo(r *Repo) bool {
+	dir := f.BareDir(r.Owner + "/" + r.Name)
+	if _, err := os.Stat(filepath.Join(dir, "packed-refs")); err == nil {
+		return false
+	}
+	empty := true
+	_ = filepath.WalkDir(filepath.Join(dir, "refs"), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			empty = false
+		}
+		return nil
+	})
+	return empty
+}

@@ -34,7 +34,11 @@ type repoInfo struct {
 	HTMLURL       string
 	Private       bool
 	DefaultBranch string
-	CanPush       bool
+	// Created is when it was made, zero where that is not told; Empty says it has no
+	// commit.
+	Created time.Time
+	Empty   bool
+	CanPush bool
 }
 
 type tokens struct {

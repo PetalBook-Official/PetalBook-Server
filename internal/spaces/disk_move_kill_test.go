@@ -28,6 +28,7 @@ type killedMove struct {
 	At                 string
 	Undo               string // put this back instead of moving
 	Back               bool   // it moves back to the disk
+	Bucket             bool   // they are in the bucket, not on the disk
 	Now                time.Time
 }
 
@@ -53,7 +54,11 @@ func TestDiskMoveKillHelper(t *testing.T) {
 		}
 	}
 	f := &rm{t: t, st: st, r: &runner{}, clk: &fakeClock{t: k.Now}, dir: k.Dir, user: store.User{ID: "U1", Username: "kazuha"}}
-	f.m = f.openBare(onDisk, serving, func(o *Options) {
+	place := onDisk
+	if k.Bucket {
+		place = bucketOptions
+	}
+	f.m = f.openBare(place, serving, func(o *Options) {
 		o.AssetsHook = func(s string) error { die(s); return nil }
 	})
 	f.m.testHook = die
@@ -75,7 +80,13 @@ func TestDiskMoveKillHelper(t *testing.T) {
 	}
 	req := fileTokenReq(k.Remote)
 	req.UserID, req.Attachments = f.user.ID, &ConnectAttachments{URL: "file://" + k.ARemote}
-	if _, _, err := f.m.StartConnect(ctx, h, req); err != nil {
+	if k.Bucket {
+		req = fileTokenReq(k.ARemote)
+		req.UserID = f.user.ID
+		if _, err := f.m.ConnectAssets(ctx, h, req); err != nil {
+			t.Fatal(err)
+		}
+	} else if _, _, err := f.m.StartConnect(ctx, h, req); err != nil {
 		t.Fatal(err)
 	}
 	for end := time.Now().Add(2 * time.Minute); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {

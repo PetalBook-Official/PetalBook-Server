@@ -6,13 +6,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (f *Fake) gtRepo(r *Repo, login string) map[string]any {
 	full := r.Owner + "/" + r.Name
 	l := f.levelLocked(login, r)
 	return map[string]any{"id": r.ID, "name": r.Name, "full_name": full, "html_url": f.URL + "/" + full, "clone_url": f.URL + "/" + full + ".git",
-		"private": r.Private, "default_branch": "main", "description": r.Desc, "owner": map[string]any{"login": r.Owner, "username": r.Owner},
+		"private": r.Private, "default_branch": "main", "description": r.Desc, "created_at": r.Created.UTC().Format(time.RFC3339), "empty": f.emptyRepo(r), "owner": map[string]any{"login": r.Owner, "username": r.Owner},
 		"permissions": gtPerms{Admin: l >= Owner, Push: l >= Developer, Pull: l >= Guest}}
 }
 

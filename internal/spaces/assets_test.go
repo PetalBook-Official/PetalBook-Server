@@ -804,7 +804,7 @@ func TestWhetherAssetsIsOursIsKeptUntilTheSpaceChanges(t *testing.T) {
 }
 
 // A space whose attachment repository has files (taken when it was connected)
-// may refer to them: the repository cannot be swapped for another address.
+// may refer to them: they go along to another repository.
 func TestAnAttachmentRepositoryWithFilesIsNotSwappedForAnother(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -826,8 +826,13 @@ func TestAnAttachmentRepositoryWithFilesIsNotSwappedForAnother(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 		other := filterBare(t)
-		if _, err := a.m.ConnectAssets(ctx, a.h, fileTokenReq(other)); !errors.Is(err, ErrAssetsConflict) {
-			t.Fatalf("swapped for another repository: %v", err)
+		v, err := a.m.ConnectAssets(ctx, a.h, fileTokenReq(other))
+		if err != nil || v.Move == nil || v.Move.Direction != MoveAcross {
+			t.Fatalf("swapped for another repository without moving: %+v %v", v, err)
+		}
+		a.waitMove(MoveDone)
+		if !hasFile(t, other, pageA+"/theirs.png") {
+			t.Fatalf("the file did not come along: %v", remoteFiles(t, other))
 		}
 	})
 }

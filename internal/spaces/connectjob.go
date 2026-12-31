@@ -32,13 +32,14 @@ const (
 	codeRepoInUse         = "repo_in_use"
 	codeNoRight           = "forbidden"
 	codeSpaceGone         = "space_gone"
+	codeNoRoom            = "insufficient_storage"
 )
 
 // ConnectRetryable reports whether a connection that failed with the code may
 // be started again with what was given.
 func ConnectRetryable(code string) bool {
 	switch code {
-	case codeRemoteUnavailable, codeStalled, codeHistoryIncomplete, codeInternalFailure:
+	case codeRemoteUnavailable, codeStalled, codeHistoryIncomplete, codeInternalFailure, codeNoRoom:
 		return true
 	}
 	return false
@@ -142,33 +143,71 @@ func (m *Manager) StartConnect(ctx context.Context, h *Handle, req ConnectReques
 	if err != nil {
 		return nil, nil, err
 	}
-	id, q := h.Info.ID, m.opt.Store.Q()
+	id := h.Info.ID
 	// Asked before anything is written: a new SSH key would go into the row.
 	if err := m.refuseWhileMoving(id); err != nil {
 		return nil, nil, err
 	}
-	sp, err := store.GetSpace(ctx, q, store.AllTenants(), id) // the space the caller has open, by id
+	p, err := m.prepareConnect(ctx, h, req, box)
 	if err != nil {
 		return nil, nil, err
+	}
+	params, err := json.Marshal(p.params)
+	if err != nil {
+		return nil, nil, err
+	}
+	now := m.opt.Now()
+	attempt := store.RemoteAttempt{SpaceID: id, JobID: store.NewJobID(now), Created: now}
+	if req.CredType == CredToken && req.Token != "" {
+		attempt.TokenEnc = p.token
+	}
+	job, done, err := m.runner().EnqueueWait(ctx, store.Job{ID: attempt.JobID, TenantID: p.params.Tenant, Kind: store.JobRemoteConnect, Subject: id,
+		LockKey: spaceLock(id), MadeBy: req.UserID, MadeByName: p.name, SiteOnly: p.personal, Params: params},
+		func(q store.Q) error { return store.PutRemoteAttempt(ctx, q, attempt) })
+	if errors.Is(err, store.ErrJobLocked) {
+		err = fmt.Errorf("%w: another job is changing where the space's files are kept", ErrMoveBusy)
+	}
+	return job, done, err
+}
+
+// preparedConnect is a connection that has been checked and not yet made.
+type preparedConnect struct {
+	params   connectParams
+	token    string // the sealed token the request gave
+	name     string // of the person who asks
+	personal bool
+}
+
+// prepareConnect refuses what can be refused at once, makes the repositories the
+// request asks for, and says what the connection is to do.
+func (m *Manager) prepareConnect(ctx context.Context, h *Handle, req ConnectRequest, box sealer) (*preparedConnect, error) {
+	id, q := h.Info.ID, m.opt.Store.Q()
+	sp, err := store.GetSpace(ctx, q, store.AllTenants(), id) // the space the caller has open, by id
+	if err != nil {
+		return nil, err
 	}
 	name := ""
 	if req.UserID != "" {
 		ok, err := m.manages(ctx, req.UserID, id)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if !ok {
-			return nil, nil, ErrForbidden // the right was lost since the space was opened
+			return nil, ErrForbidden // the right was lost since the space was opened
 		}
 		u, err := store.GetUser(ctx, q, store.AllTenants(), req.UserID) // the caller, by id
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		name = u.Name
 	}
+	// Before a repository is made or anything is sent.
+	if err := m.checkConnectLimit(ctx, h, sp, req); err != nil {
+		return nil, err
+	}
 	if req.Create != nil {
 		if err := m.makeOwnRepo(ctx, sp, &req); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	// A repository that was renamed is followed first: what it holds goes along.
@@ -177,49 +216,59 @@ func (m *Manager) StartConnect(ctx context.Context, h *Handle, req ConnectReques
 	}
 	to, err := m.connectTarget(ctx, id, req)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	ask, err := m.askAttachments(ctx, sp, req)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	// No wait for the lock of its remotes, which may be held for minutes: the job's
 	// run asks all of this again under it.
 	a, err := m.connectAttempt(ctx, id, req, to, box)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if req.repoID != 0 && req.repoID != to.repoID() {
-		return nil, nil, connectConflict("the repository at that address changed meanwhile")
+		return nil, connectConflict("the repository at that address changed meanwhile")
 	}
 	// The last thing that can be refused, and the only one that makes something.
 	assets := req.assets
 	if assets == nil {
 		if assets, err = m.haveAttachments(ctx, sp, ask, req, a.row); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	cp := connectParams{Assets: assets, URL: to.remote.URL, Branch: to.branch, CredType: req.CredType, Username: req.Username,
 		Provider: req.Provider, Via: req.Via, Tenant: sp.TenantID, RepoID: to.repoID(), Followed: followedHash(a.stored), StartAgain: req.StartAgain}
 	if err := m.begunBefore(ctx, id, &cp); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	params, err := json.Marshal(cp)
-	if err != nil {
-		return nil, nil, err
+	return &preparedConnect{params: cp, token: a.row.TokenEnc, name: name, personal: sp.Personal}, nil
+}
+
+// checkConnectLimit is checkPushLimit for a connection of the space: its history goes to
+// the repository, and with it the attachments that follow by themselves. A connection
+// anew of the repository the space follows sends nothing it does not have.
+func (m *Manager) checkConnectLimit(ctx context.Context, h *Handle, sp *store.SpaceInfo, req ConnectRequest) error {
+	provider := ""
+	if req.Create != nil {
+		provider, req.CredType = req.Provider, CredConnection
+	} else {
+		if req.CredType == CredConnection {
+			provider = req.Provider
+		}
+		row, err := store.GetRemote(ctx, m.opt.Store.Q(), sp.ID, store.RoleContent)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err == nil && row.Connected() && store.NormRepoURL(row.URL) == store.NormRepoURL(req.URL) {
+			return nil
+		}
 	}
-	now := m.opt.Now()
-	attempt := store.RemoteAttempt{SpaceID: id, JobID: store.NewJobID(now), Created: now}
-	if req.CredType == CredToken && req.Token != "" {
-		attempt.TokenEnc = a.row.TokenEnc
-	}
-	job, done, err := m.runner().EnqueueWait(ctx, store.Job{ID: attempt.JobID, TenantID: sp.TenantID, Kind: store.JobRemoteConnect, Subject: id,
-		LockKey: spaceLock(id), MadeBy: req.UserID, MadeByName: name, SiteOnly: sp.Personal, Params: params},
-		func(q store.Q) error { return store.PutRemoteAttempt(ctx, q, attempt) })
-	if errors.Is(err, store.ErrJobLocked) {
-		err = fmt.Errorf("%w: another job is changing where the space's files are kept", ErrMoveBusy)
-	}
-	return job, done, err
+	// What cannot be asked is refused further on, in its own words.
+	ask, err := m.askAttachments(ctx, sp, req)
+	kept := err == nil && (ask.want != nil || req.assets != nil)
+	return m.checkPushLimit(ctx, h, provider, req.URL, kept)
 }
 
 // begunBefore takes over how far the space's last connection got with beginning
@@ -364,6 +413,7 @@ func (m *Manager) cancelConnect(ctx context.Context, id string, runningOnly bool
 	if m.single != nil {
 		return
 	}
+	m.cancelOwnMove(ctx, id, runningOnly)
 	j, err := store.LastJobOf(ctx, m.opt.Store.Q(), store.JobRemoteConnect, id)
 	if errors.Is(err, store.ErrNotFound) || err == nil && (store.JobEnded(j.State) || runningOnly && j.State != store.JobRunning) {
 		return
@@ -541,9 +591,24 @@ type connectRun struct {
 	taken bool
 	// What the runs before this one had sent.
 	sentBefore, piecesBefore int64
+	// save and report stand for the job's own checkpoint and progress when the
+	// connection is a part of another job.
+	save   func(connectCheckpoint) error
+	report func(step string, done, total, bytesDone, bytesTotal int64)
+}
+
+func (r *connectRun) checkpoint() error {
+	if r.save != nil {
+		return r.save(r.cp)
+	}
+	return r.p.Checkpoint(r.cp)
 }
 
 func (r *connectRun) at(step string) {
+	if r.report != nil {
+		r.report(step, r.cp.Pieces, r.cp.PiecesTotal, r.cp.Sent, r.cp.Bytes)
+		return
+	}
 	r.p.At(step, r.cp.Pieces, r.cp.PiecesTotal, r.cp.Sent, r.cp.Bytes)
 }
 
@@ -551,7 +616,7 @@ func (r *connectRun) at(step string) {
 func (r *connectRun) pushing(commit string, pieces, bytes int64) error {
 	r.cp.Pushing = commit
 	r.cp.PushingPieces, r.cp.PushingSent = r.piecesBefore+pieces, r.sentBefore+bytes
-	return r.p.Checkpoint(r.cp)
+	return r.checkpoint()
 }
 
 // Advanced and At are what a push in pieces reports to (pushReport).
@@ -565,7 +630,7 @@ func (r *connectRun) At(step string, done, total, bytesDone, bytesTotal int64) {
 	// What is left is cut anew by each run: a total never falls for it.
 	r.cp.Pieces, r.cp.PiecesTotal = r.piecesBefore+done, max(r.cp.PiecesTotal, r.piecesBefore+total)
 	r.cp.Sent, r.cp.Bytes = r.sentBefore+bytesDone, max(r.cp.Bytes, r.sentBefore+bytesTotal)
-	if err := r.p.Checkpoint(r.cp); err != nil {
+	if err := r.checkpoint(); err != nil {
 		r.m.log.Warn("could not record how far a connection is", "space", r.id, "error", err)
 	}
 	r.at(step)
@@ -607,7 +672,7 @@ func (r *connectRun) progressed(ctx context.Context, sp *space.Space, tip string
 			r.Advanced()
 		}
 	}
-	return r.p.Checkpoint(r.cp)
+	return r.checkpoint()
 }
 
 // connect does what is left of the connection and switches the space.
@@ -808,7 +873,6 @@ func (r *connectRun) switched(ctx context.Context) (*RemoteView, error) {
 	}
 	defer release()
 	r.m.setSync(r.id, row.State)
-	r.m.dropFacts(r.id)
 	r.m.ensureHook(ctx, row, true)
 	r.m.keepOutOnDisk(ctx, r.id, sp)
 	return r.m.viewOf(&Handle{Info: Info{ID: r.id}, Space: sp}, row), nil
@@ -827,7 +891,7 @@ func (r *connectRun) upload(ctx context.Context, h *Handle, a *connectAttempt, h
 			return "", err
 		}
 		r.cp.Missing = len(missing)
-		if err := r.p.Checkpoint(r.cp); err != nil {
+		if err := r.checkpoint(); err != nil {
 			return "", err
 		}
 	}
@@ -847,7 +911,7 @@ func (r *connectRun) upload(ctx context.Context, h *Handle, a *connectAttempt, h
 	if r.cp.Missing > 0 {
 		r.cp.Missing = 0
 		r.Advanced()
-		if err := r.p.Checkpoint(r.cp); err != nil {
+		if err := r.checkpoint(); err != nil {
 			return "", err
 		}
 	}
@@ -900,11 +964,11 @@ func (r *connectRun) finish(ctx context.Context, h *Handle, a *connectAttempt, u
 	r.at("switch")
 	a.onAgain = func(commit string) error {
 		r.cp.BegunNext = commit
-		return r.p.Checkpoint(r.cp)
+		return r.checkpoint()
 	}
 	a.begun, a.by = r.cp.Begun, r.j.MadeBy
 	r.cp.Switching = true
-	if err := r.p.Checkpoint(r.cp); err != nil {
+	if err := r.checkpoint(); err != nil {
 		return nil, err
 	}
 	return r.m.finishConnect(ctx, h, a, uploaded)

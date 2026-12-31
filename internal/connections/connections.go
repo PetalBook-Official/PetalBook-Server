@@ -322,6 +322,14 @@ type RepoReuser interface {
 	EmptyRepo(ctx context.Context, p *Plan, repo *Repo, private bool) (*Repo, error)
 }
 
+// RepoAdopter is a provider that can say which repository a creation made whose answer
+// was lost, or that was stopped before it was written down: the one at the name in the
+// plan's account when it is private as asked, was made at or after since and has no
+// commit; nil, with no error, when there is none such.
+type RepoAdopter interface {
+	MadeSince(ctx context.Context, p *Plan, name string, private bool, since time.Time) (*Repo, error)
+}
+
 // Removal is what became of an empty repository the server wanted deleted.
 type Removal int
 

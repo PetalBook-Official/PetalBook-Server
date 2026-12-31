@@ -33,6 +33,8 @@ type Server struct {
 	*httptest.Server
 
 	mu      sync.Mutex
+	refused string
+	gone    bool
 	objects map[string][]byte
 	calls   map[string]int
 	down    bool
@@ -57,6 +59,13 @@ func New() *Server {
 
 // SetDown makes every request fail (503) while down is true.
 func (s *Server) SetDown(down bool) { s.mu.Lock(); s.down = down; s.mu.Unlock() }
+
+// SetGone answers as where the bucket is not there, while gone is true.
+func (s *Server) SetGone(gone bool) { s.mu.Lock(); s.gone = gone; s.mu.Unlock() }
+
+// Refuse has the object at key refused to GET and HEAD, and no other; "*" has every
+// request refused, as keys that are no longer taken are.
+func (s *Server) Refuse(key string) { s.mu.Lock(); s.refused = key; s.mu.Unlock() }
 
 // FailNext answers the next requests with these statuses, one each.
 func (s *Server) FailNext(statuses ...int) {
@@ -169,6 +178,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	if name != Bucket {
 		drain(r)
 		xmlError(w, http.StatusNotFound, "NoSuchBucket", "no such bucket")
+		return
+	}
+	s.mu.Lock()
+	refused := s.refused == "*" || s.refused != "" && s.refused == key && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+	gone := s.gone
+	s.mu.Unlock()
+	if gone {
+		drain(r)
+		xmlError(w, http.StatusNotFound, "NoSuchBucket", "no such bucket")
+		return
+	}
+	if refused {
+		xmlError(w, http.StatusForbidden, "AccessDenied", "refused")
 		return
 	}
 	switch {

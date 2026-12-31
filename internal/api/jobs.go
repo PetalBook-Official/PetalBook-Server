@@ -84,6 +84,9 @@ func jobOf(j *store.Job) jobResp {
 		case store.JobRemoteConnect:
 			out.Code = f[len(f)-1].Code
 			out.Retryable, out.StartAgain = spaces.ConnectRetryable(out.Code), f[len(f)-1].StartAgain
+		case store.JobStorageOwn:
+			out.Code = f[len(f)-1].Code
+			out.Retryable = spaces.ConnectRetryable(out.Code)
 		case store.JobStorageMove, spaces.MoveKind:
 			out.Code = f[len(f)-1].Code
 		}
@@ -130,12 +133,15 @@ func jobKeyOf(kind string) authz.Key {
 		return authz.SiteTenantsManage
 	case store.JobRemoteConnect:
 		return authz.TenantSpacesManage
+	case store.JobStorageOwn:
+		// Site only, so no organization's administrator reaches one.
+		return authz.TenantSpacesManage
 	}
 	return authz.TenantBulkRun
 }
 
 // jobKinds are the kinds a person may follow, in a list.
-var jobKinds = []string{bulkKindName, store.JobExport, store.JobRecycleMove, store.JobRecycleRestore, store.JobRecyclePurge, store.JobAuditPurge, store.JobStorageMove, store.JobSiteRebuild, store.JobTenantMove, store.JobTenantMerge, store.JobRemoteConnect}
+var jobKinds = []string{bulkKindName, store.JobExport, store.JobRecycleMove, store.JobRecycleRestore, store.JobRecyclePurge, store.JobAuditPurge, store.JobStorageMove, store.JobSiteRebuild, store.JobTenantMove, store.JobTenantMerge, store.JobRemoteConnect, store.JobStorageOwn}
 
 func (s *server) adminGetJob(c *call) {
 	j, err := s.jobs.Get(c.r.Context(), c.reach(), c.r.PathValue("id"))
@@ -170,7 +176,7 @@ func (s *server) adminGetJob(c *call) {
 func (s *server) nameJobs(c *call, sc store.Scope, rows []*store.Job, items []jobResp) error {
 	var ids []string
 	for _, j := range rows {
-		if j.Subject != "" && (j.Kind == store.JobStorageMove || j.Kind == store.JobRemoteConnect) {
+		if j.Subject != "" && (j.Kind == store.JobStorageMove || j.Kind == store.JobRemoteConnect || j.Kind == store.JobStorageOwn) {
 			ids = append(ids, j.Subject)
 		}
 	}
@@ -179,7 +185,7 @@ func (s *server) nameJobs(c *call, sc store.Scope, rows []*store.Job, items []jo
 		return err
 	}
 	for i, j := range rows {
-		if j.Kind == store.JobStorageMove || j.Kind == store.JobRemoteConnect {
+		if j.Kind == store.JobStorageMove || j.Kind == store.JobRemoteConnect || j.Kind == store.JobStorageOwn {
 			items[i].SubjectName = names[j.Subject]
 		}
 		if sc.All() {
@@ -213,7 +219,7 @@ func (s *server) adminListJobs(c *call) {
 			known = known || kk == k
 		}
 		if !known {
-			writeError(c.w, http.StatusBadRequest, "invalid", "Kind is bulk, export, recycle.move, recycle.restore, recycle.purge, audit.purge, storage.move, storage.rebuild, tenant.move, tenant.merge or remote.connect.")
+			writeError(c.w, http.StatusBadRequest, "invalid", "Kind is bulk, export, recycle.move, recycle.restore, recycle.purge, audit.purge, storage.move, storage.rebuild, tenant.move, tenant.merge, remote.connect or storage.own.")
 			return
 		}
 		kinds = []string{k}

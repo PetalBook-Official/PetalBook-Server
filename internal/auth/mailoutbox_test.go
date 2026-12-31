@@ -23,6 +23,8 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 	want = append(want, mail.KindReportReceived, mail.KindModerationNotice)
 	// The address of the spaces or a shared page, with a mark and no secret, and the link that stops such mail (TestOnlyPlainLinksAreKept).
 	want = append(want, mail.KindSpaceInvite, mail.KindPageInvite)
+	// A last day for repositories: the plain address of a list.
+	want = append(want, mail.KindStorageDue)
 	// When and where a sign-in was, and no link.
 	want = append(want, mail.KindNewDevice)
 	var got []string
@@ -46,7 +48,7 @@ func TestOnlyLinkFreeKindsAreDurable(t *testing.T) {
 			if strings.Contains(m.Text+m.HTML, secret) {
 				t.Errorf("%s (%s) carries a code or a list of links", k, lang)
 			}
-			if k != mail.KindJoinApproved && k != mail.KindTodoReminder && k != mail.KindSpaceInvite && k != mail.KindPageInvite && strings.Contains(m.Text+m.HTML, linkSecret) {
+			if k != mail.KindJoinApproved && k != mail.KindTodoReminder && k != mail.KindSpaceInvite && k != mail.KindPageInvite && k != mail.KindStorageDue && strings.Contains(m.Text+m.HTML, linkSecret) {
 				t.Errorf("%s (%s) carries a link", k, lang)
 			}
 		}
@@ -124,6 +126,25 @@ func TestTheUrgencyOfEachKind(t *testing.T) {
 		}
 		if got := urgencyOf(k); got != w {
 			t.Errorf("%s: urgency %d, want %d", k, got, w)
+		}
+	}
+}
+
+// The email of a last day for repositories is kept with the plain address of a
+// list, of the person's spaces or of the organization's, and with no other.
+func TestAKeptLastDayCarriesOnlyTheAddressOfAList(t *testing.T) {
+	t.Parallel()
+	s := &Service{cfg: Config{PublicURL: "https://pb.example.test"}}
+	for link, want := range map[string]bool{
+		"https://pb.example.test/spaces":            true,
+		"https://pb.example.test/admin/storage":     true,
+		"https://pb.example.test/spaces?invited=1":  false,
+		"https://pb.example.test/admin/storage#abc": false,
+		"https://pb.example.test/reset":             false,
+		"https://other.example.test/spaces":         false,
+	} {
+		if got := s.keepable(mail.KindStorageDue, mail.Message{Text: "See " + link + " now."}); got != want {
+			t.Errorf("%s: kept %v, want %v", link, got, want)
 		}
 	}
 }

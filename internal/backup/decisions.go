@@ -36,8 +36,8 @@ var keptTables = []string{
 	"page_sharing", "share_links", "page_openers", "page_shares", "space_publish", "publish_takedowns", "public_pages",
 	"public_redirects", "pages_push", "pages_files", "pages_targets",
 	// Remotes, storage and what is still owed to them.
-	"remotes", "remote_attempts", "remote_hosts", "remote_pushes", "repo_leftovers", "storage_targets", "storage_target_repos",
-	"storage_target_shares", "site_bucket", "attachments", "attachment_store", "attachment_sweep",
+	"remotes", "assets_listing", "remote_attempts", "remote_hosts", "remote_pushes", "repo_leftovers", "storage_targets", "storage_target_repos",
+	"storage_target_shares", "site_bucket", "attachments", "missing_attachments", "assets_moves", "assets_move_files", "attachment_store", "attachment_sweep",
 	// Safety: blocks, reports with their copies, the audit log, feedback.
 	"person_blocks", "reports", "report_owners", "report_entries", "report_copies", "audit_log", "feedback", "feedback_uploads",
 	// Announcements, and who has read them.
@@ -45,7 +45,7 @@ var keptTables = []string{
 	// Work under way. A restored site does none of it by itself (store.Hold).
 	"jobs", "mail_outbox", "terms_notices",
 	// Counts that no other place has.
-	"usage", "tenant_usage_daily", "site_usage_daily", "site_client_daily", "site_version_daily", "publish_traffic",
+	"storage_deadlines", "storage_told", "usage", "tenant_usage_daily", "site_usage_daily", "site_client_daily", "site_version_daily", "publish_traffic",
 }
 
 // emptyTables are in a backup with no rows, for the reason given.
@@ -65,7 +65,7 @@ var keptFolders = map[string]string{
 	"avatars":       "pictures of people, organizations and spaces",
 	spaces.DropDir:  "the files of the drop area its rows name",
 	"feedback":      "the screenshots of feedback its rows name",
-	attachmentsDir:  "the attachments kept on the server's disk that are live or can be brought back; the folder's id is in the database",
+	attachmentsDir:  "the attachments kept on the server's disk that are live or can be brought back, and the copies of missing files; the folder's id is in the database",
 	moderation.Dir:  "the images of reported pages the copies name",
 }
 

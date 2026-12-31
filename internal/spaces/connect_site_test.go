@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"petalbook.app/core/engine/page"
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -128,6 +130,48 @@ func TestASpaceWithAttachmentsInTheSitesRepositoryBringsThemBackFirst(t *testing
 			t.Fatalf("%v", err)
 		}
 		if _, err := e.m.PlanMove(ctx, in.ID, ModeOwn); !errors.Is(err, errSiteAttachments) {
+			t.Fatalf("%v", err)
+		}
+	})
+}
+
+// Attachments in the files of a space's own repository do not go along to the
+// site's organization while the site asks for an attachment repository.
+func TestAttachmentsInOwnFilesDoNotGoToTheSitesOrganization(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		e := newSiteEnv(t, st)
+		in, err := e.m.Create(ctx, e.user.ID, "Notes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := e.m.Open(ctx, e.user, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "A"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Space.PutAsset(space.Author{}, p.ID, "a.txt", []byte("A")); err != nil {
+			t.Fatal(err)
+		}
+		h.Release()
+		if err := store.PutRemote(ctx, st.Q(), store.Remote{SpaceID: in.ID, URL: "https://github.com/kazuhak/notes.git", RepoID: 1,
+			Branch: "main", State: store.RemoteOK, CredType: CredConnection, Provider: "github", Via: "app", Updated: e.clk.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		// What a measurement of the clone finds.
+		if _, err := st.Q().Exec(ctx, `UPDATE spaces SET asset_size = 1, storage_mode = 'own' WHERE id = ?`, in.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutStorageTarget(ctx, st.Q(), store.StorageTarget{ID: "TGSITE", Owner: store.SiteOwner, ProviderID: store.ProviderGitHub,
+			InstallationID: e.kazuhub, Namespace: "site-org", App: "site", State: store.TargetOK, InUse: true, Created: e.clk.Now(), Updated: e.clk.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		attachmentsAt(t, e.m, true, LevelAll)
+		var re *RequiredError
+		if _, err := e.m.PlanMove(ctx, in.ID, ModeSite); !errors.As(err, &re) || re.Reason != ReasonOneWay || re.About != AboutAssets {
 			t.Fatalf("%v", err)
 		}
 	})

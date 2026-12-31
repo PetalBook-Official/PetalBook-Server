@@ -241,15 +241,20 @@ func LeaveBucket(ctx context.Context, q Q, spaceID string, had map[string]bool, 
 	})
 }
 
-// LeaveDisk records that the attachments of a space on the server's disk are in its
-// attachment repository at url, and gives their files up to be deleted at due, in one
-// transaction. had is every live file that was seen in the repository, by object: when
+// LeaveKept records that the attachments of a space that keeps them apart in place, the
+// server's disk or the bucket, are in its attachment repository at url, and gives their
+// files up to be deleted at due, in one transaction. had is every live file that was seen in the repository, by object: when
 // the space has another one, or one of them was removed meanwhile, nothing is done
-// (ErrAttachmentState). ErrPlaceLeft when the space is not on the disk or has another
+// (ErrAttachmentState). ErrPlaceLeft when the space is not in place or has another
 // repository. The removed files stay until their days are over: the undo is the server's.
 func LeaveDisk(ctx context.Context, q Q, spaceID, url string, had map[string]bool, due time.Time) error {
+	return LeaveKept(ctx, q, spaceID, AttachmentsDisk, url, had, due)
+}
+
+// LeaveKept is LeaveDisk for the place the space keeps them in.
+func LeaveKept(ctx context.Context, q Q, spaceID, place, url string, had map[string]bool, due time.Time) error {
 	return atomically(ctx, q, func(q Q) error {
-		if err := inPlace(ctx, q, spaceID, AttachmentsDisk); err != nil {
+		if err := inPlace(ctx, q, spaceID, place); err != nil {
 			return err
 		}
 		live, err := LiveAttachments(ctx, q, spaceID)
@@ -287,13 +292,13 @@ func LeaveDisk(ctx context.Context, q Q, spaceID, url string, had map[string]boo
 	})
 }
 
-// PendingDiskMoves are the spaces whose attachments are on the disk though they have an
-// attachment repository, and whose last move into it, if any, did not end: "" or a job
+// PendingDiskMoves are the spaces whose attachments are kept apart (in the bucket, once
+// some went there) though they have an attachment repository, and whose last move into it, if any, did not end: "" or a job
 // that is not there. Those whose move failed wait for a person, and those whose attachments
 // came back from it (AssetsBack) stay.
 func PendingDiskMoves(ctx context.Context, q Q) ([]string, error) {
 	rows, err := q.Query(ctx, `SELECT s.id FROM spaces s JOIN remotes r ON r.space_id = s.id AND r.role = 'assets' AND r.url <> '' AND r.used <> ?
-		WHERE s.attachments = 'disk' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = r.job_id) ORDER BY s.id`, AssetsBack)
+		WHERE (s.attachments = 'disk' OR s.attachments = 'bucket' AND s.attachments_used <> 0) AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id = r.job_id) ORDER BY s.id`, AssetsBack)
 	if err != nil {
 		return nil, err
 	}
@@ -778,11 +783,32 @@ func stepped(res sql.Result, err error) error {
 	return nil
 }
 
+// AttachmentContents are the paths and contents (path, blob id) the space has a row for,
+// live, removed or on its way out: what it can have had in a repository. A file whose
+// writing never ended is none of them.
+func AttachmentContents(ctx context.Context, q Q, spaceID string) (map[[2]string]bool, error) {
+	rows, err := q.Query(ctx, `SELECT path, blob_id FROM attachments WHERE space_id = ? AND state <> 'writing'`, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[[2]string]bool{}
+	for rows.Next() {
+		var at [2]string
+		if err := rows.Scan(&at[0], &at[1]); err != nil {
+			return nil, err
+		}
+		out[at] = true
+	}
+	return out, rows.Err()
+}
+
 // --- removed, and the undo --------------------------------------------------------------
 
 // RemovedAttachment is a file a cleanup removed, which can still be brought back.
 type RemovedAttachment struct {
 	Attachment
+	Place     string // AttachmentsDisk or AttachmentsBucket: where its file is
 	RemovedAt time.Time
 	RemovedBy string
 	Removal   string
@@ -835,12 +861,12 @@ func RemoveAttachments(ctx context.Context, q Q, spaceID string, objects []strin
 	})
 }
 
-const removedCols = `object_id, path, bytes, blob_id, sha256, created, removed_at, removed_by, removal`
+const removedCols = `object_id, path, bytes, blob_id, sha256, created, removed_at, removed_by, removal, place`
 
 func scanRemoved(row interface{ Scan(...any) error }, spaceID string) (RemovedAttachment, error) {
 	r := RemovedAttachment{Attachment: Attachment{SpaceID: spaceID}}
 	var created, at int64
-	err := row.Scan(&r.Object, &r.Path, &r.Bytes, &r.BlobID, &r.SHA256, &created, &at, &r.RemovedBy, &r.Removal)
+	err := row.Scan(&r.Object, &r.Path, &r.Bytes, &r.BlobID, &r.SHA256, &created, &at, &r.RemovedBy, &r.Removal, &r.Place)
 	r.Created, r.RemovedAt = fromMS(created), fromMS(at)
 	return r, err
 }
@@ -960,6 +986,10 @@ func PurgeAttachments(ctx context.Context, q Q, spaceID string, now time.Time) (
 		if err := giveUpBucketObjects(ctx, q, spaceID, now); err != nil {
 			return err
 		}
+		// The list of files it lacked goes too: it kept their copies, in the bin as well.
+		if _, err := q.Exec(ctx, `DELETE FROM missing_attachments WHERE space_id = ?`, spaceID); err != nil {
+			return err
+		}
 		for _, from := range []string{`state = 'live'`, `state = 'removed'`} {
 			res, err := q.Exec(ctx, `UPDATE attachments SET state = 'deleting', tries = 0, last_error = '', due = ? WHERE space_id = ? AND `+from+` AND place = 'disk'`, ms(now), spaceID)
 			if err != nil {
@@ -985,6 +1015,12 @@ func giveUpBucketObjects(ctx context.Context, q Q, spaceID string, now time.Time
 	return err
 }
 
+// notListedMissing holds for a row whose contents the list of missing attachments of its
+// space does not name. A copy of a file on that list is all there may be of it: it is
+// not deleted until the file leaves the list (put aside, back again, or the space
+// gone). A write that was never finished is no copy.
+const notListedMissing = `(state = 'writing' OR NOT EXISTS (SELECT 1 FROM missing_attachments m WHERE m.space_id = attachments.space_id AND m.blob_id = attachments.blob_id))`
+
 // DueAttachment is a file the sweeper has to look at.
 type DueAttachment struct {
 	Object, SpaceID, State string
@@ -994,7 +1030,7 @@ type DueAttachment struct {
 // DueAttachments returns up to limit files in place whose time has come, the longest
 // due first.
 func DueAttachments(ctx context.Context, q Q, place string, now time.Time, limit int) ([]DueAttachment, error) {
-	rows, err := q.Query(ctx, `SELECT object_id, space_id, state, tries FROM attachments WHERE state <> 'live' AND due <= ? AND place = `+placeWord(place)+` ORDER BY due LIMIT ?`, ms(now), limit)
+	rows, err := q.Query(ctx, `SELECT object_id, space_id, state, tries FROM attachments WHERE state <> 'live' AND due <= ? AND place = `+placeWord(place)+` AND `+notListedMissing+` ORDER BY due LIMIT ?`, ms(now), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1023,7 +1059,15 @@ func GiveUpAttachment(ctx context.Context, q Q, d DueAttachment, now time.Time) 
 	default:
 		return ErrAttachmentState
 	}
-	return stepped(q.Exec(ctx, `UPDATE attachments SET state = 'deleting', tries = 0, last_error = '' WHERE object_id = ? AND `+from+` AND due <= ?`, d.Object, ms(now)))
+	return stepped(q.Exec(ctx, `UPDATE attachments SET state = 'deleting', tries = 0, last_error = '' WHERE object_id = ? AND `+from+` AND due <= ? AND `+notListedMissing, d.Object, ms(now)))
+}
+
+// AttachmentListedMissing reports whether the list of missing files has come to name
+// the contents of a file that is due: it must not be deleted then.
+func AttachmentListedMissing(ctx context.Context, q Q, object string) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE object_id = ? AND NOT `+notListedMissing, object).Scan(&n)
+	return n > 0, err
 }
 
 // PutOffAttachment makes a file due later: it is still being written.
@@ -1060,7 +1104,7 @@ func AttachmentDeleteFailed(ctx context.Context, q Q, object, reason string, nex
 // yet.
 func AttachmentDeletesOwed(ctx context.Context, q Q, place string) (int, error) {
 	var n int
-	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE state <> 'live' AND state = 'deleting' AND place = `+placeWord(place)).Scan(&n)
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE state <> 'live' AND state = 'deleting' AND place = `+placeWord(place)+` AND `+notListedMissing).Scan(&n)
 	return n, err
 }
 
@@ -1068,7 +1112,7 @@ func AttachmentDeletesOwed(ctx context.Context, q Q, place string) (int, error) 
 // nothing).
 func NextAttachmentDue(ctx context.Context, q Q, place string) (time.Time, bool, error) {
 	var at int64
-	err := q.QueryRow(ctx, `SELECT due FROM attachments WHERE state <> 'live' AND place = `+placeWord(place)+` ORDER BY due LIMIT 1`).Scan(&at)
+	err := q.QueryRow(ctx, `SELECT due FROM attachments WHERE state <> 'live' AND place = `+placeWord(place)+` AND `+notListedMissing+` ORDER BY due LIMIT 1`).Scan(&at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, false, nil
 	}

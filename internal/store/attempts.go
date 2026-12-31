@@ -10,6 +10,10 @@ import (
 // JobRemoteConnect is the kind of the jobs that connect a space to a repository.
 const JobRemoteConnect = "remote.connect"
 
+// JobStorageOwn is the kind of the jobs that move a space to repositories of the
+// person's own, one of many asked for together.
+const JobStorageOwn = "storage.own"
+
 // RemoteAttemptKeep is how long the credential of a connection that failed is
 // kept for another try.
 const RemoteAttemptKeep = 7 * 24 * time.Hour

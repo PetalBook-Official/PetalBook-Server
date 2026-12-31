@@ -71,6 +71,15 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// What is missing since a space left an attachment repository that could not be read (assets_across_test.go).
+	"GET /api/spaces/{space}/assets/missing": {"ok", "ok", "403 no_permission", "403 token_scope"},
+	// Missing files are put aside (assets_across_test.go).
+	"DELETE /api/spaces/{space}/assets/missing": {"ok", "ok", "403 no_permission", "403 token_scope"},
+	// A person moves their own spaces to their own repositories (ownmoves_test.go).
+	"GET /api/account/storage/spaces":           {"ok", "ok", "ok", "403 token_scope"},
+	"POST /api/account/storage/moves":           {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/account/storage/moves":            {"ok", "ok", "ok", "403 token_scope"},
+	"DELETE /api/account/storage/moves/{space}": {"ok", "ok", "ok", "403 token_scope"},
 	// The attachments on the server's disk, for the site's storage administrators (storageattachments_test.go).
 	"GET /api/admin/storage/attachments":           {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"GET /api/account/notifications":               {"ok", "ok", "ok", "403 token_scope"},
@@ -331,6 +340,9 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/admin/storage/bucket":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"PUT /api/admin/storage/bucket":        {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"DELETE /api/admin/storage/bucket":     {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/storage/rules":         {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PUT /api/admin/storage/extension":     {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/storage/organizations": {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"POST /api/admin/storage/bucket/check": {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	// Moving the attachments back into the space: as the move in is, for the space's members who manage it (the
 	// administrators take it over first); never a token's.

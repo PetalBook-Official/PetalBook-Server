@@ -3,8 +3,12 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
+	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/jobs"
@@ -89,6 +93,8 @@ func (s *server) putAssetsRemote(c *call) {
 			Create      *bool  `json:"create"`
 			Via         string `json:"via"`
 		} `json:"sync"`
+		// StartAgain takes another repository although the one the space has is gone.
+		StartAgain bool `json:"startAgain"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, remoteBodyLimit) {
 		return
@@ -104,11 +110,11 @@ func (s *server) putAssetsRemote(c *call) {
 			return
 		}
 		v, err = s.spaces.ConnectAssetsSync(c.r.Context(), c.sp, c.user().ID, g.Via, spaces.SyncCreate{Provider: g.Provider,
-			Owner: g.Owner, Name: g.Name, Private: g.Private == nil || *g.Private, Description: g.Description, Create: g.Create == nil || *g.Create})
+			Owner: g.Owner, Name: g.Name, Private: g.Private == nil || *g.Private, Description: g.Description, Create: g.Create == nil || *g.Create, StartAgain: req.StartAgain})
 	} else {
 		v, err = s.spaces.ConnectAssets(c.r.Context(), c.sp, spaces.ConnectRequest{URL: req.URL, Branch: req.Branch,
 			CredType: req.Credential.Type, Username: req.Credential.Username, Token: req.Credential.Token,
-			Provider: req.Credential.Provider, Via: req.Credential.Via, UserID: c.user().ID})
+			Provider: req.Credential.Provider, Via: req.Credential.Via, UserID: c.user().ID, StartAgain: req.StartAgain})
 	}
 	if err != nil {
 		s.fail(c.w, err)
@@ -222,4 +228,70 @@ func (s *server) moveOptions(c *call) []spaces.MoveOption {
 		return nil
 	}
 	return []spaces.MoveOption{spaces.ExemptFromCooldown}
+}
+
+// getMissingAssets lists the attachments that are missing since the space left a
+// repository that could not be read (docs/api.md "Another attachment repository").
+func (s *server) getMissingAssets(c *call) {
+	limit := 100
+	if v := c.r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 200 {
+			writeError(c.w, http.StatusBadRequest, "invalid", "Limit is a number from 1 to 200.")
+			return
+		}
+		limit = n
+	}
+	items, next, err := s.spaces.MissingAssets(c.r.Context(), c.sp, c.r.URL.Query().Get("cursor"), limit)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	type missing struct {
+		Path  string `json:"path"`
+		Bytes *int64 `json:"bytes"`
+	}
+	out := make([]missing, len(items))
+	for i, f := range items {
+		out[i] = missing{Path: space.AssetsDir + "/" + f.Path}
+		if f.Bytes >= 0 {
+			out[i].Bytes = &f.Bytes
+		}
+	}
+	writeJSON(c.w, http.StatusOK, map[string]any{"items": out, "next": next})
+}
+
+// dismissMissingAssets takes entries off the list of missing attachments, and does
+// nothing else (docs/api.md "Another attachment repository").
+func (s *server) dismissMissingAssets(c *call) {
+	var req struct {
+		Paths []string `json:"paths"`
+		All   bool     `json:"all"`
+	}
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if req.All == (len(req.Paths) > 0) {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Name the files in paths, or send all.")
+		return
+	}
+	paths := make([]string, len(req.Paths))
+	for i, p := range req.Paths {
+		rel, ok := strings.CutPrefix(p, space.AssetsDir+"/")
+		if !ok {
+			writeError(c.w, http.StatusBadRequest, "invalid", "A path starts with assets/.")
+			return
+		}
+		paths[i] = rel
+	}
+	removed, kept, bytes, err := s.spaces.DismissMissing(c.r.Context(), c.sp, paths, req.All)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if removed > 0 {
+		s.audit(c, auth.AuditEvent{Kind: "attachments_removed", Actor: c.user().ID, Tenant: c.sp.Info.TenantID,
+			Detail: map[string]any{"space": c.sp.Info.ID, "count": removed, "bytes": bytes, "missing": true}})
+	}
+	writeJSON(c.w, http.StatusOK, map[string]any{"removed": removed, "kept": kept})
 }

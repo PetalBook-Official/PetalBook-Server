@@ -160,9 +160,11 @@ type Repo struct {
 	// SizeKB is the size GitHub reports for the repository, in kilobytes.
 	SizeKB int64
 	// Fork: GitHub says it was made from another repository.
-	Fork   bool
-	hide   int // Git requests still answered "not found"
-	collab map[string]bool
+	Fork bool
+	// Created is when it was made.
+	Created time.Time
+	hide    int // Git requests still answered "not found"
+	collab  map[string]bool
 }
 
 // repoPerms is the "permissions" of a repository in GitHub's answers.
@@ -291,6 +293,8 @@ type Fake struct {
 	// FailCreate, when set, is asked for every repository creation (owner and
 	// name); a status other than 0 is the answer, and nothing is made.
 	FailCreate func(owner, name string) int
+	// LoseCreate, when it says so, loses the answer to a creation that was made.
+	LoseCreate func(owner, name string) bool
 	// CreateLimit is how many repositories an installation's token may create
 	// in CreateWindow (a minute when 0) before GitHub's secondary limit
 	// answers 403 with Retry-After; 0 is no limit.
@@ -490,7 +494,7 @@ func (f *Fake) BareDir(full string) string {
 }
 
 func (f *Fake) newRepoLocked(owner, name string, private bool, desc string, hide int) *Repo {
-	r := &Repo{ID: f.id(), Owner: owner, Name: name, Private: private, Desc: desc, hide: hide}
+	r := &Repo{ID: f.id(), Owner: owner, Name: name, Private: private, Desc: desc, hide: hide, Created: f.Clock.Now()}
 	f.repos[strings.ToLower(owner+"/"+name)] = r
 	dir := filepath.Join(f.gitRoot, strings.ToLower(owner), strings.ToLower(name)+".git")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1026,7 +1030,7 @@ func (f *Fake) repoJSON(repo *Repo, push bool) map[string]any {
 		}
 	}
 	return map[string]any{"id": repo.ID, "name": repo.Name, "full_name": repo.Owner + "/" + repo.Name, "private": repo.Private,
-		"default_branch": "main", "html_url": f.URL + "/" + repo.Owner + "/" + repo.Name, "description": repo.Desc, "topics": append([]string{}, repo.Topics...), "size": repo.SizeKB, "fork": repo.Fork,
+		"default_branch": "main", "html_url": f.URL + "/" + repo.Owner + "/" + repo.Name, "description": repo.Desc, "topics": append([]string{}, repo.Topics...), "size": repo.SizeKB, "fork": repo.Fork, "created_at": repo.Created.UTC().Format(time.RFC3339),
 		"owner": map[string]any{"id": id, "login": repo.Owner, "type": typ}, "permissions": repoPerms{Push: push, Admin: push, Pull: true}}
 }
 
@@ -1817,6 +1821,10 @@ func (f *Fake) createRepo(w http.ResponseWriter, r *http.Request, p principal, o
 				in.Repos[repo.ID] = true
 			}
 		}
+	}
+	if f.LoseCreate != nil && f.LoseCreate(owner, b.Name) {
+		apiError(w, 502, "Server Error")
+		return
 	}
 	writeJSON(w, 201, f.repoJSON(repo, true))
 }

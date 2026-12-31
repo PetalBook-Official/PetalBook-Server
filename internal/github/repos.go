@@ -382,6 +382,51 @@ func (s *Service) EmptyRepo(ctx context.Context, p *connections.Plan, repo *conn
 	return repoOf(got), nil
 }
 
+// MadeSince is the empty repository at the name in the plan's account, private as asked,
+// that was made at or after since (connections.RepoAdopter).
+func (s *Service) MadeSince(ctx context.Context, p *connections.Plan, name string, private bool, since time.Time) (*connections.Repo, error) {
+	st, err := s.need(ctx)
+	if err != nil {
+		return nil, err
+	}
+	token, err := s.repoToken(ctx, st, p, map[string]string{"contents": "read"})
+	if err != nil {
+		return nil, err
+	}
+	var got *githubapp.Repo
+	look := func(tok string) error {
+		got = nil
+		r, err := s.c.GetRepo(ctx, tok, p.Owner, name)
+		if err != nil {
+			return err
+		}
+		made, err := time.Parse(time.RFC3339, r.CreatedAt)
+		if err != nil || made.Before(since.Truncate(time.Second)) || r.Private != private || !strings.EqualFold(r.FullName, p.Owner+"/"+name) {
+			return nil
+		}
+		empty, err := s.c.RepoIsEmpty(ctx, tok, p.Owner, name)
+		if err != nil || !empty {
+			return err
+		}
+		got = r
+		return nil
+	}
+	if p.Via == ViaUser {
+		err = s.asUser(ctx, p.UserID, &token, look)
+	} else {
+		err = look(token)
+	}
+	switch {
+	case githubapp.IsStatus(err, http.StatusNotFound) && !limited(err):
+		return nil, nil
+	case err != nil:
+		return nil, s.userFailed(err)
+	case got == nil:
+		return nil, nil
+	}
+	return repoOf(got), nil
+}
+
 // DeleteEmptyRepo deletes a repository a failed try made, while it has no commit
 // (see connections.RepoRemover). It takes administration, which an installation
 // need not have. The token is for this repository alone, so that another one

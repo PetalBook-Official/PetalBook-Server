@@ -13,6 +13,7 @@ import (
 
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
@@ -681,5 +682,71 @@ func TestARemovalThatWasCommittedIsAuditedAndToldEvenIfTheJobIsCancelledAfterIt(
 			t.Fatalf("notices: %v", n)
 		}
 		_ = id
+	})
+}
+
+// The daily pass waits while a space is past its last day for an attachment repository.
+func TestTheDailyPassWaitsWhileTheAttachmentsAreOverdue(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var ahead atomic.Int64
+		f := newAutoFx(t, st, func(o *Options) { o.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) } })
+		id, root := f.space("Docs")
+		f.turnOn(id, 30)
+		if _, _, err := f.m.Resize(ctx, store.AllTenants(), id); err != nil {
+			t.Fatal(err)
+		}
+		forceSetting(t, f.m, settings.StorageAssetsGraceDays, "0")
+		attachmentsAt(t, f.m, true, LevelAll)
+		ahead.Store(int64(time.Minute))
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Files != 0 || !has(root, "assets/a/old.png") {
+			t.Fatalf("while overdue: %+v %v", res, err)
+		}
+		attachmentsAt(t, f.m, true, LevelOff)
+		ahead.Store(int64(48 * time.Hour)) // the next day's run
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Files == 0 || has(root, "assets/a/old.png") {
+			t.Fatalf("afterwards: %+v %v", res, err)
+		}
+		// By hand they are brought back and taken out while overdue too.
+		attachmentsAt(t, f.m, true, LevelAll)
+		h, err := f.m.Open(ctx, f.owner, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		if err := f.m.CheckAttachmentsWritable(ctx, id); err == nil {
+			t.Fatal("not overdue")
+		}
+		if _, err := h.Space.RestoreAttachments(ctx, space.Author{}, []string{"assets/a/old.png"}); err != nil {
+			t.Fatalf("bringing back: %v", err)
+		}
+		gone, err := h.Space.RemoveUnreferencedAttachments(ctx, space.Author{}, space.CleanupInput{All: true})
+		if err != nil || len(gone.Removed) == 0 {
+			t.Fatalf("removing by hand: %+v %v", gone, err)
+		}
+	})
+}
+
+// Nothing is deleted at the last day for the notes' repository either: the daily
+// pass waits.
+func TestTheDailyPassWaitsWhileTheNotesAreOverdue(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var ahead atomic.Int64
+		f := newAutoFx(t, st, func(o *Options) { o.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) } })
+		id, root := f.space("Docs")
+		f.turnOn(id, 30)
+		forceSetting(t, f.m, settings.StorageRemotesGraceDays, "0")
+		forceSetting(t, f.m, settings.StorageRemotesScope, `"`+LevelAll+`"`)
+		if _, err := f.m.StoragePolicyChanged(ctx); err != nil {
+			t.Fatal(err)
+		}
+		ahead.Store(int64(time.Minute))
+		if err := f.m.CheckWritable(id); err == nil {
+			t.Fatal("not overdue")
+		}
+		if res, err := f.m.AutoCleanPass(ctx, nil); err != nil || res.Files != 0 || !has(root, "assets/a/old.png") {
+			t.Fatalf("while overdue: %+v %v", res, err)
+		}
 	})
 }

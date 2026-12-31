@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,9 @@ type AdminSpace struct {
 	CredType    string
 	Provider    string
 	OwnerExempt bool
+	// Assets and Until are what the requirement looks at besides (see PolicyFacts).
+	Assets AssetsFacts
+	Until  time.Time
 
 	// Location is where the space's bytes live (LocationServer and the others)
 	// and RemoteState the state of its remote ("" without one), as stored.
@@ -60,7 +64,8 @@ type AdminSpace struct {
 // PolicyFacts is what the requirement of a repository looks at in the row.
 func (r AdminSpace) PolicyFacts() PolicyFacts {
 	return PolicyFacts{Created: r.Created, RemoteLost: r.RemoteLostAt, TenantID: r.TenantID, Personal: r.Personal, Mode: r.StorageMode,
-		Exempt: r.Storage.Exempt, OwnerExempt: r.OwnerExempt, CredType: r.CredType, Provider: r.Provider}
+		Exempt: r.Storage.Exempt, OwnerExempt: r.OwnerExempt, CredType: r.CredType, Provider: r.Provider,
+		Assets: r.Assets, Until: r.Until}
 }
 
 // Counted reports whether the space counts toward quotas (see LocationCounts).
@@ -80,6 +85,22 @@ func FoldName(s string) string { return cases.Fold().String(s) }
 // likeEscape makes s a literal inside a LIKE pattern (ESCAPE '\').
 func likeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// GetAdminSpaces is GetAdminSpace of many spaces at once, by id; one that is not
+// there is not in the answer.
+func GetAdminSpaces(ctx context.Context, q Q, sc Scope, ids []string) (map[string]AdminSpace, error) {
+	out := make(map[string]AdminSpace, len(ids))
+	for part := range slices.Chunk(ids, 200) {
+		rows, _, err := ListAllSpaces(ctx, q, sc, SpaceFilter{IDs: part, Limit: len(part)})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out[r.ID] = r
+		}
+	}
+	return out, nil
 }
 
 // GetAdminSpace returns one space as the list shows it (the same query, cut to
@@ -331,6 +352,9 @@ func DeleteSpace(ctx context.Context, q Q, sc Scope, id string) (members []strin
 		`DELETE FROM public_redirects WHERE space_id = ?`,
 		`DELETE FROM public_pages WHERE space_id = ?`,
 		`DELETE FROM space_publish WHERE space_id = ?`,
+		`DELETE FROM storage_told WHERE space_id = ?`,
+		`DELETE FROM missing_attachments WHERE space_id = ?`,
+		`DELETE FROM assets_moves WHERE space_id = ?`,
 		`DELETE FROM space_members WHERE space_id = ?`,
 		`DELETE FROM space_groups WHERE space_id = ?`,
 	} {

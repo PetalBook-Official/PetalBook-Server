@@ -18,6 +18,50 @@ import (
 // Attachments that come back from the space's attachment repository to the server's disk
 // (disk_back.go). A process killed at each step is in disk_move_kill_test.go.
 
+// Files of two places are put back all or none: a refusal for those on the disk leaves
+// those fetched from elsewhere removed too.
+func TestPuttingBackFromTwoPlacesIsAllOrNone(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newDiskBack(t, st)
+		gone := f.add("gone.png", "GONE")
+		id := gitstore.Identity{Name: "Bo", Email: "bo@example.test"}
+		if _, err := f.h.Space.Assets().(backend).Remove(ctx, []string{below(gone)}, space.RemovedMarker+": 1\n", id, id); err != nil {
+			t.Fatal(err)
+		}
+		delete(f.want, gone)
+		f.tip = runGit(t, f.aRemote, "rev-parse", "main")
+		f.start()
+		f.back()
+		rs, err := f.backend().Removals(ctx)
+		if err != nil || len(rs) != 2 {
+			t.Fatalf("%+v %v", rs, err)
+		}
+		var files []space.AssetRestore
+		for _, r := range rs {
+			files = append(files, space.AssetRestore{Rel: r.Rel, Commit: r.Commit, Removal: r.Removal})
+		}
+		full := errors.New("no room")
+		f.m.readOnlyHooks.Room = func(_ context.Context, _, _ string, extra int64, _ bool, _ int64, _ func(string) (int64, int64)) (*ReadOnly, error) {
+			if extra == int64(len("REMOVED")) {
+				return nil, full // the one that was removed on the disk
+			}
+			return nil, nil
+		}
+		c := f.h.Space.Assets().(space.AssetCleaner)
+		if _, err := c.Restore(ctx, files, "", id, id); !errors.Is(err, full) {
+			t.Fatalf("put back: %v", err)
+		}
+		f.onTheDisk()
+		f.m.readOnlyHooks.Room = nil
+		if _, err := c.Restore(ctx, files, "", id, id); err != nil {
+			t.Fatal(err)
+		}
+		f.want[gone], f.want[f.removed] = "GONE", "REMOVED"
+		f.onTheDisk()
+	})
+}
+
 // diskBackFixture is a space whose attachments are in its repository, and what that was.
 type diskBackFixture struct {
 	*diskMoveFixture

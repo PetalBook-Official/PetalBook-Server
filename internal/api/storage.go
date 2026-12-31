@@ -6,8 +6,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"petalbook.app/server/internal/auth"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -26,6 +29,9 @@ type storageResp struct {
 	Remotes struct {
 		From  string `json:"from,omitempty"`
 		Since string `json:"since,omitempty"`
+		// The same of the attachments, while their level asks.
+		AssetsFrom  string `json:"assetsFrom,omitempty"`
+		AssetsSince string `json:"assetsSince,omitempty"`
 	} `json:"remotes"`
 	Git struct {
 		Version      string `json:"version,omitempty"` // the site's only
@@ -35,14 +41,20 @@ type storageResp struct {
 		InGrace int `json:"inGrace"`
 		Overdue int `json:"overdue"`
 		Exempt  int `json:"exempt"`
+		// Assets is the same for the attachments alone.
+		Assets spaces.Affected `json:"assets"`
 	} `json:"affected"`
 }
 
-func (s *server) storageBody(set spaces.StorageSettings, aff spaces.Affected, site bool) storageResp {
+func (s *server) storageBody(set spaces.StorageSettings, aff, assets spaces.Affected, site bool) storageResp {
 	var r storageResp
 	if !set.Remotes.Since.IsZero() {
 		r.Remotes.From, r.Remotes.Since = rfc3339(set.Remotes.From), rfc3339(set.Remotes.Since)
 	}
+	if !set.Assets.Since.IsZero() {
+		r.Remotes.AssetsFrom, r.Remotes.AssetsSince = rfc3339(set.Assets.From), rfc3339(set.Assets.Since)
+	}
+	r.Affected.Assets = assets
 	version, partial := s.spaces.GitInfo()
 	r.Git.PartialClone = partial
 	if site {
@@ -83,6 +95,14 @@ func (s *server) adminGetStorage(c *call) {
 			return
 		}
 	}
+	assets, err := s.spaces.AssetsAffected(c.r.Context(), sc)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if !sc.All() {
+		assets.Exempt = 0
+	}
 	sum, err := s.storageSummary(c, sc)
 	if err != nil {
 		s.fail(c.w, err)
@@ -93,7 +113,7 @@ func (s *server) adminGetStorage(c *call) {
 		// exemptions are the site's to count).
 		aff = spaces.Affected{InGrace: int(sum.Remotes.InGrace), Overdue: int(sum.Remotes.Overdue)}
 	}
-	writeJSON(c.w, http.StatusOK, storageGetResp{s.storageBody(s.spaces.Storage(), aff, c.can(authz.SiteStorageManage)), sum})
+	writeJSON(c.w, http.StatusOK, storageGetResp{s.storageBody(s.spaces.Storage(), aff, assets, c.can(authz.SiteStorageManage)), sum})
 }
 
 // previewStorageRule answers what the spaces would be asked under another level,
@@ -105,50 +125,104 @@ func (s *server) previewStorageRule(c *call) {
 		return
 	}
 	ctx, q := c.r.Context(), c.r.URL.Query()
-	set := s.spaces.Storage().Remotes
-	level, require, days := q.Get("level"), set.Require, set.GraceDays
+	ch := s.spaces.CurrentRule()
 	def := func(key string) *settings.Def { d, _ := s.settings.Def(key); return d }
-	if _, err := def(settings.StorageRemotesScope).Value(level); err != nil {
-		s.failSetting(c, err)
+	// level is checked and taken, then the values of the others that are given.
+	level := func(key, name string, into *string) bool {
+		v := q.Get(name)
+		if _, err := def(key).Value(v); err != nil {
+			s.failSetting(c, err)
+			return false
+		}
+		*into = v
+		return true
+	}
+	days := func(key, name string, into *int) bool {
+		if !q.Has(name) {
+			return true
+		}
+		n, err := strconv.ParseInt(q.Get(name), 10, 64)
+		if err == nil {
+			_, err = def(key).Value(n)
+		}
+		if err != nil {
+			writeError(c.w, http.StatusBadRequest, "invalid", name+" is not a number of days the setting takes.")
+			return false
+		}
+		*into = int(n)
+		return true
+	}
+	if !level(settings.StorageRemotesScope, "level", &ch.Level) {
 		return
 	}
 	if q.Has("require") {
-		require = q.Get("require")
+		ch.Require = q.Get("require")
 	}
-	if q.Has("graceDays") {
-		n, err := strconv.ParseInt(q.Get("graceDays"), 10, 64)
-		if err == nil {
-			_, err = def(settings.StorageRemotesGraceDays).Value(n)
-		}
-		if err != nil {
-			writeError(c.w, http.StatusBadRequest, "invalid", "graceDays is not a number of days the setting takes.")
+	if q.Has("assetsSeparate") {
+		v := q.Get("assetsSeparate")
+		if v != "true" && v != "false" {
+			writeError(c.w, http.StatusBadRequest, "invalid", "assetsSeparate is true or false.")
 			return
 		}
-		days = int(n)
+		ch.Separate = v == "true"
 	}
-	v, err := s.spaces.PreviewRule(ctx, level, require, days)
+	// Turning `separate` on takes the notes' values for what is not given.
+	turnedOn := ch.Separate && !s.spaces.CurrentRule().Separate
+	if q.Has("assetsLevel") && !level(settings.StorageAssetsScope, "assetsLevel", &ch.AssetsLevel) {
+		return
+	}
+	if !days(settings.StorageRemotesGraceDays, "graceDays", &ch.Days) || !days(settings.StorageAssetsGraceDays, "assetsGraceDays", &ch.AssetsDays) {
+		return
+	}
+	if turnedOn && !q.Has("assetsLevel") {
+		ch.AssetsLevel = ch.Level
+	}
+	if turnedOn && !q.Has("assetsGraceDays") {
+		ch.AssetsDays = ch.Days
+	}
+	v, err := s.spaces.PreviewRule(ctx, ch)
 	if err != nil {
 		s.failSetting(c, err)
 		return
 	}
 	out := struct {
-		Scope         string `json:"scope"`
-		Require       string `json:"require"`
-		GraceDays     int    `json:"graceDays"`
-		Refused       string `json:"refused"`
-		Stay          int    `json:"stay"`
-		Own           int    `json:"own"`
-		Due           int    `json:"due"`
-		Released      int    `json:"released"`
-		Exempt        int    `json:"exempt"`
-		People        int    `json:"people"`
-		Organizations int    `json:"organizations"`
-		Deadline      string `json:"deadline,omitempty"`
-	}{level, require, days, v.Refused, v.Stay, v.Own, v.Due, v.Released, v.Exempt, v.People, v.Organizations, ""}
+		Scope     string `json:"scope"`
+		Require   string `json:"require"`
+		GraceDays int    `json:"graceDays"`
+		Refused   string `json:"refused"`
+		previewCounts
+		Assets *assetsPreview `json:"assets,omitempty"`
+	}{ch.Level, ch.Require, ch.Days, v.Refused, previewOf(v.PolicyPreview), nil}
+	if a := v.Assets; a != nil {
+		out.Assets = &assetsPreview{previewOf(a.PolicyPreview), a.InHistory}
+	}
+	writeJSON(c.w, http.StatusOK, map[string]any{"preview": out})
+}
+
+// previewCounts is what the spaces would be under a change, and assetsPreview the
+// same for the attachments.
+type previewCounts struct {
+	Stay          int    `json:"stay"`
+	Own           int    `json:"own"`
+	Due           int    `json:"due"`
+	Released      int    `json:"released"`
+	Exempt        int    `json:"exempt"`
+	People        int    `json:"people"`
+	Organizations int    `json:"organizations"`
+	Deadline      string `json:"deadline,omitempty"`
+}
+
+type assetsPreview struct {
+	previewCounts
+	InHistory int `json:"inHistory"`
+}
+
+func previewOf(v store.PolicyPreview) previewCounts {
+	out := previewCounts{v.Stay, v.Own, v.Due, v.Released, v.Exempt, v.People, v.Organizations, ""}
 	if !v.Last.IsZero() {
 		out.Deadline = rfc3339(v.Last)
 	}
-	writeJSON(c.w, http.StatusOK, map[string]any{"preview": out})
+	return out
 }
 
 // spaceStorageItem is the storage block of an item of the administration's list.
@@ -168,6 +242,10 @@ type adminStorageResp struct {
 	RemovedBytes int64       `json:"removedBytes"`
 	Assets       string      `json:"assets"`
 	Remote       *remoteNote `json:"remote"`
+	// AssetsRemote is Remote for the attachments, and Missing what is not done:
+	// "notes", "assets", both or neither.
+	AssetsRemote *remoteNote `json:"assetsRemote"`
+	Missing      []string    `json:"missing"`
 	// Mode is where the space is stored (server, own or tenant) and Target the
 	// storage target a space of the tenant is at ("" for the others).
 	Mode   string `json:"mode"`
@@ -180,8 +258,16 @@ func (s *server) adminStorageOf(ctx context.Context, r store.AdminSpace) *adminS
 		Cache:  s.spaces.CacheState(r.Storage.Cache, hasRemote, r.ID),
 		Pinned: r.Storage.Pinned, Exempt: r.Storage.Exempt, Kept: r.Storage.Kept,
 		IndexBytes: r.Storage.IndexBytes, Assets: "space", AssetCacheBytes: s.spaces.AssetBytes(r.ID),
-		Remote: toNote(s.spaces.NoticeOfRow(r)),
-		Mode:   r.StorageMode, Target: r.StorageTarget,
+		Remote:       toNote(s.spaces.NoticeOfRow(r)),
+		AssetsRemote: toNote(s.spaces.AssetsNoticeOfRow(r)),
+		Missing:      []string{},
+		Mode:         r.StorageMode, Target: r.StorageTarget,
+	}
+	if out.Remote != nil {
+		out.Missing = append(out.Missing, "notes")
+	}
+	if out.AssetsRemote != nil {
+		out.Missing = append(out.Missing, "assets")
 	}
 	if r.Storage.AssetsRepo {
 		out.Assets = "repository"
@@ -380,4 +466,85 @@ func (s *server) setPin(c *call, sp store.AdminSpace, pin bool) bool {
 			Message: "Pinning this space would keep more of the server's disk than this organisation may pin."})
 	}
 	return pinned
+}
+
+// adminPutStorageRules writes several of the site's storage rules at once
+// (docs/api.md, "Attachments on their own"). All or nothing is written, and each
+// setting that changed has its row in the audit log.
+func (s *server) adminPutStorageRules(c *call) {
+	var req map[string]map[string]json.RawMessage
+	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	fields := map[string]string{
+		"remotes.require": settings.StorageRemotesRequire, "remotes.scope": settings.StorageRemotesScope, "remotes.graceDays": settings.StorageRemotesGraceDays,
+		"assets.separate": settings.StorageAssetsSeparate, "assets.scope": settings.StorageAssetsScope, "assets.graceDays": settings.StorageAssetsGraceDays,
+	}
+	ctx := c.r.Context()
+	given := map[string]any{}
+	for group, in := range req {
+		for name, raw := range in {
+			key, ok := fields[group+"."+name]
+			if !ok {
+				writeError(c.w, http.StatusBadRequest, "invalid", "Unknown field "+group+"."+name+".")
+				return
+			}
+			var v any
+			err := json.Unmarshal(raw, &v)
+			if err == nil {
+				v, err = s.settings.CheckValue(ctx, key, v)
+			}
+			if err != nil {
+				s.failSetting(c, err)
+				return
+			}
+			given[key] = v
+		}
+	}
+	s.levelMu.Lock()
+	defer s.levelMu.Unlock()
+	values, err := s.spaces.PlanStorageRules(ctx, given)
+	if err != nil {
+		s.failSetting(c, err)
+		return
+	}
+	before := make([]*settings.Effective, len(values))
+	for i, v := range values {
+		if before[i], err = s.settings.Get(ctx, "", v.Key); err != nil {
+			s.failSetting(c, err)
+			return
+		}
+	}
+	if err := s.settings.SetSiteTogether(ctx, c.user().ID, values); err != nil {
+		s.failSetting(c, err)
+		return
+	}
+	// The change is written, so it is in the audit log even when this fails.
+	_, ruleErr := s.spaces.StoragePolicyChanged(ctx)
+	var readErr error
+	for i, v := range values {
+		// What cannot be read back is recorded as it was written.
+		to := before[i].Site
+		to.Value, to.Set = v.Value, true
+		value := v.Value
+		if after, err := s.settings.Get(ctx, "", v.Key); err != nil {
+			readErr = err
+		} else {
+			to, value = after.Site, after.Value
+		}
+		if reflect.DeepEqual(before[i].Value, value) {
+			continue
+		}
+		s.audit(c, auth.AuditEvent{Kind: "setting_changed", Actor: c.user().ID, Tenant: "-",
+			Detail: map[string]any{"key": v.Key, "layer": "site", "source": "manual", "from": before[i].Site, "to": to}})
+	}
+	if readErr != nil {
+		s.failSetting(c, readErr)
+		return
+	}
+	if ruleErr != nil {
+		s.failSetting(c, ruleErr)
+		return
+	}
+	s.adminGetStorage(c)
 }

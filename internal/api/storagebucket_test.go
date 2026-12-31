@@ -195,8 +195,8 @@ func TestAttachmentsInTheBucketThroughTheAPI(t *testing.T) {
 		}
 		root.do("DELETE", bucketPath, nil).want(t, 409, "in_use")
 		root.do("PUT", bucketPath, func() map[string]any { b := bucketBody(fake); b["prefix"] = "other/"; return b }()).want(t, 409, "in_use")
-		// Not a repository too.
-		root.do("PUT", base+"/remote/assets", map[string]any{"url": "https://example.test/x.git", "credential": map[string]any{"type": "token", "token": "t"}}).want(t, 409, "")
+		// A repository that cannot be reached changes nothing.
+		root.do("PUT", base+"/remote/assets", map[string]any{"url": "https://example.test/x.git", "credential": map[string]any{"type": "token", "token": "t"}}).want(t, 503, "unavailable")
 
 		// And back: the objects are deleted once the space has everything.
 		root.do("POST", base+"/remote/assets/move-back", nil).want(t, 202, "")

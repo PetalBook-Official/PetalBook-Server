@@ -358,6 +358,9 @@ CREATE TABLE spaces (
   remote_via   TEXT COLLATE "C" NOT NULL DEFAULT '',
   remote_state TEXT COLLATE "C" NOT NULL DEFAULT '',
   remote_lost_at BIGINT NOT NULL DEFAULT 0,
+  -- The later of when the space lost the access its attachment repository synced
+  -- through and when it last got attachments, having none, while it was asked.
+  assets_lost_at BIGINT NOT NULL DEFAULT 0,
   kept         BIGINT NOT NULL DEFAULT 0,
   archived_at  BIGINT NOT NULL DEFAULT 0,
   restored_at  BIGINT NOT NULL DEFAULT 0,
@@ -415,6 +418,8 @@ CREATE INDEX spaces_rstate ON spaces(remote_state, created, id);
 CREATE INDEX spaces_pinned ON spaces(created, id) WHERE pinned <> 0;
 CREATE INDEX spaces_lost ON spaces(remote_lost_at, id) WHERE remote_lost_at <> 0;
 CREATE INDEX spaces_lost_t ON spaces(tenant_id, remote_lost_at, id) WHERE remote_lost_at <> 0;
+CREATE INDEX spaces_assets_lost ON spaces(assets_lost_at, id) WHERE assets_lost_at <> 0;
+CREATE INDEX spaces_assets_lost_t ON spaces(tenant_id, assets_lost_at, id) WHERE assets_lost_at <> 0;
 CREATE INDEX spaces_exempt ON spaces(created, id) WHERE exempt <> 0;
 -- The controller's idle spaces (eviction and archive), the least recently used
 -- first, among the ones nothing keeps.
@@ -545,6 +550,10 @@ CREATE TABLE remotes (
   used            BIGINT NOT NULL DEFAULT 0,
   job_id          TEXT COLLATE "C" NOT NULL DEFAULT '',
   found_empty     BIGINT NOT NULL DEFAULT 0,
+  -- Of an attachment repository: the head last taken over from it or pushed to it,
+  -- '-' when it had no branch, 'named' when assets_listing has only what the pages
+  -- named, '' before any of these.
+  seen_head       TEXT COLLATE "C" NOT NULL DEFAULT '',
   PRIMARY KEY (space_id, role)
 );
 -- "The spaces using a connection": one index scan for both roles.
@@ -1542,8 +1551,6 @@ CREATE TABLE usage (
   held_bytes      BIGINT NOT NULL DEFAULT 0,
   remote_spaces   BIGINT NOT NULL DEFAULT 0,
   partial_spaces  BIGINT NOT NULL DEFAULT 0,
-  grace_spaces    BIGINT NOT NULL DEFAULT 0,
-  overdue_spaces  BIGINT NOT NULL DEFAULT 0,
   evicted_spaces  BIGINT NOT NULL DEFAULT 0,
   archived_spaces BIGINT NOT NULL DEFAULT 0,
   pinned_spaces   BIGINT NOT NULL DEFAULT 0,
@@ -1575,9 +1582,6 @@ CREATE INDEX usage_dormant ON usage(tenant_id, dormant, created, id) WHERE kind 
 CREATE INDEX usage_dormant_all ON usage(kind, dormant, created, id) WHERE kind = 'user';
 CREATE INDEX usage_nspaces ON usage(tenant_id, spaces DESC, id) WHERE kind = 'user';
 CREATE INDEX usage_nspaces_all ON usage(kind, spaces DESC, id) WHERE kind = 'user';
--- The people with a deadline running or passed are few: a partial index each.
-CREATE INDEX usage_grace ON usage(tenant_id, id) WHERE kind = 'user' AND grace_spaces > 0;
-CREATE INDEX usage_overdue ON usage(tenant_id, id) WHERE kind = 'user' AND overdue_spaces > 0;
 -- The people over a limit or near one are few: the home's list, within a tenant
 -- and across all of them (kind in front, as for the other indexes across all).
 CREATE INDEX usage_marks ON usage(tenant_id, id) WHERE kind = 'user' AND (over <> '' OR near <> '');
@@ -2366,6 +2370,76 @@ CREATE INDEX attachments_removed ON attachments(space_id, removed_at) WHERE stat
 CREATE INDEX attachments_due ON attachments(due) WHERE state <> 'live';
 -- Whether the site's bucket is in use, and all a space has there.
 CREATE INDEX attachments_bucket ON attachments(space_id) WHERE place = 'bucket';
+
+-- What the requirement of a repository keeps of a person or an organization. until is the
+-- prolonged last day of their spaces (0: none).
+CREATE TABLE storage_deadlines (
+  subject_kind TEXT COLLATE "C" NOT NULL CHECK (subject_kind IN ('user', 'tenant')),
+  subject_id   TEXT COLLATE "C" NOT NULL,
+  until        BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (subject_kind, subject_id)
+);
+-- The prolonged days that have not passed.
+CREATE INDEX storage_deadlines_until ON storage_deadlines(subject_kind, until) WHERE until <> 0;
+
+-- What a person was told of a last day of a space, for its notes and for its
+-- attachments: the latest day told of, and the furthest stage for it (1 the
+-- start, 2 seven days left, 3 one day, 4 overdue).
+CREATE TABLE storage_told (
+  user_id  TEXT COLLATE "C" NOT NULL,
+  space_id TEXT COLLATE "C" NOT NULL,
+  about    TEXT COLLATE "C" NOT NULL CHECK (about IN ('notes', 'assets')),
+  day      BIGINT NOT NULL,
+  stage    BIGINT NOT NULL,
+  PRIMARY KEY (user_id, space_id, about)
+);
+CREATE INDEX storage_told_space ON storage_told(space_id);
+
+-- The attachments a space lacks: those a replaced history of its attachment repository
+-- took with it, and those the server had no copy of when the space left one. blob_id is
+-- the content id ('' not known), bytes -1 when that is not known. untold is 1 until
+-- somebody has taken a repository knowing of it (startAgain).
+CREATE TABLE missing_attachments (
+  space_id TEXT COLLATE "C" NOT NULL,
+  path     TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  untold   BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (space_id, path)
+);
+-- The sweeper asks of each copy it is about to delete whether the list names it.
+CREATE INDEX missing_attachments_blob ON missing_attachments(space_id, blob_id);
+
+-- The files the server knows an attachment repository to hold (those of seen_head),
+-- by path below assets/: what a replaced history is compared with.
+CREATE TABLE assets_listing (
+  space_id TEXT COLLATE "C" NOT NULL,
+  role     TEXT COLLATE "C" NOT NULL DEFAULT 'assets' CHECK (role = 'assets'),
+  path     TEXT COLLATE "C" NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  PRIMARY KEY (space_id, path),
+  FOREIGN KEY (space_id, role) REFERENCES remotes(space_id, role) ON DELETE CASCADE
+);
+
+-- A move of a space's attachments from one attachment repository to another while it
+-- is queued or running: the credential of the new one, sealed, which its job does not
+-- hold. Deleted when the job ends.
+CREATE TABLE assets_moves (
+  space_id TEXT COLLATE "C" PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+  job_id   TEXT COLLATE "C" NOT NULL,
+  secret   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  created  BIGINT NOT NULL
+);
+
+-- The files such a move has to account for.
+CREATE TABLE assets_move_files (
+  space_id TEXT COLLATE "C" NOT NULL REFERENCES assets_moves(space_id) ON DELETE CASCADE,
+  path     TEXT COLLATE "C" NOT NULL,
+  blob_id  TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  PRIMARY KEY (space_id, path)
+);
 
 -- The folder the rows with place 'disk' belong to. One row, made with the folder.
 -- store_id is also in DATA/attachments/store-id: where they differ (a disk that is not

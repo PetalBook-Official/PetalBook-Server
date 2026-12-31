@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // memberLevelLocked is the level a person has through membership only (a
@@ -47,7 +48,7 @@ func (f *Fake) glProject(r *Repo, login string) map[string]any {
 	}
 	return map[string]any{"id": r.ID, "name": r.Name, "path": r.Name, "path_with_namespace": full, "visibility": vis,
 		"default_branch": "main", "web_url": f.URL + "/" + full, "http_url_to_repo": f.URL + "/" + full + ".git",
-		"description": r.Desc, "namespace": map[string]any{"full_path": r.Owner}, "permissions": perms}
+		"description": r.Desc, "created_at": r.Created.UTC().Format(time.RFC3339), "empty_repo": f.emptyRepo(r), "namespace": map[string]any{"full_path": r.Owner}, "permissions": perms}
 }
 
 func (f *Fake) serveGitLab(w http.ResponseWriter, r *http.Request, path string) {

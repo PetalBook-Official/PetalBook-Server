@@ -204,6 +204,7 @@ type dashCall struct {
 	// usage row, or the site's sums (and when a space was last measured).
 	tenantFacts store.TenantFacts
 	siteFacts   store.SiteFacts
+	siteOverdue int64 // spaces of the site past their last day
 	siteOver    store.Capped
 	measured    time.Time
 }
@@ -242,28 +243,34 @@ type siteFacts struct {
 	facts store.SiteFacts
 	over  store.Capped
 	meas  time.Time
+	// overdue is how many spaces are past their last day.
+	overdue int64
 }
 
-func (f *siteFacts) get(ctx context.Context, q store.Q, now time.Time) (store.SiteFacts, store.Capped, time.Time, error) {
+func (f *siteFacts) get(ctx context.Context, q store.Q, now time.Time, ps ...store.RemotePolicy) (store.SiteFacts, int64, store.Capped, time.Time, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if age := now.Sub(f.at); !f.at.IsZero() && age >= 0 && age < dashSiteCache {
-		return f.facts, f.over, f.meas, nil
+		return f.facts, f.overdue, f.over, f.meas, nil
 	}
 	facts, err := store.GetSiteFacts(ctx, q)
 	if err != nil {
-		return facts, store.Capped{}, time.Time{}, err
+		return facts, 0, store.Capped{}, time.Time{}, err
+	}
+	past, err := store.CountDays(ctx, q, "", ps...)
+	if err != nil {
+		return facts, 0, store.Capped{}, time.Time{}, err
 	}
 	over, err := store.TenantsOver(ctx, q, dashSample)
 	if err != nil {
-		return facts, over, time.Time{}, err
+		return facts, past.Overdue, over, time.Time{}, err
 	}
 	meas, err := store.LastMeasured(ctx, q, store.AllTenants())
 	if err != nil {
-		return facts, over, meas, err
+		return facts, past.Overdue, over, meas, err
 	}
-	f.at, f.facts, f.over, f.meas = now, facts, over, meas
-	return facts, over, meas, nil
+	f.at, f.facts, f.overdue, f.over, f.meas = now, facts, past.Overdue, over, meas
+	return facts, past.Overdue, over, meas, nil
 }
 
 // adminDashboard is GET /api/admin/dashboard.
@@ -336,7 +343,7 @@ func (d *dashCall) loadFacts() error {
 	}
 	var err error
 	if d.site {
-		d.siteFacts, d.siteOver, d.measured, err = s.siteAgg.get(d.ctx, d.q, d.now)
+		d.siteFacts, d.siteOverdue, d.siteOver, d.measured, err = s.siteAgg.get(d.ctx, d.q, d.now, s.spaces.RemotePolicy(), s.spaces.AttachmentsPolicy())
 	} else {
 		d.tenantFacts, err = store.GetTenantFacts(d.ctx, d.q, d.tenant)
 	}
@@ -506,15 +513,19 @@ func (d *dashCall) attention() (dashAttention, error) {
 		add(d.item(attOffline, offline))
 		add(d.item(attSetAside, aside))
 	}
-	// Spaces past the remote deadline: a counter of the tenant's row, or the
-	// site's sum.
+	// Spaces past the remote deadline: counted by the day, the site's with its
+	// other sums.
 	if s.dashCan(c, authz.TenantStorageRead, d.tenant) {
 		checked(attDeadline)
-		n := d.tenantFacts.Overdue
-		if d.site {
-			n = d.siteFacts.Overdue
+		past := d.siteOverdue
+		if !d.site {
+			n, err := store.CountDays(d.ctx, d.q, d.tenant, s.spaces.RemotePolicy(), s.spaces.AttachmentsPolicy())
+			if err != nil {
+				return out, err
+			}
+			past = n.Overdue
 		}
-		add(dashItem{Kind: attDeadline, Count: n, Sample: []dashRef{}})
+		add(dashItem{Kind: attDeadline, Count: past, Sample: []dashRef{}})
 	}
 	// Mail.
 	if err := d.mail(&out, checked, add); err != nil {

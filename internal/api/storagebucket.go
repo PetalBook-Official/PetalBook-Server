@@ -69,7 +69,7 @@ func (s *server) bucketFail(c *call, err error) {
 	case errors.As(err, &ce):
 		writeJSON(c.w, http.StatusUnprocessableEntity, errorBody{Error: "bucket_check_failed", Message: "The bucket did not pass its check: " + ce.Reason, Reason: ce.Reason})
 	case errors.Is(err, spaces.ErrBucketInUse):
-		writeJSON(c.w, http.StatusConflict, errorBody{Error: "in_use", Message: "Spaces keep attachments in the bucket, or deletes in it are still owed: the bucket stays while they do."})
+		writeJSON(c.w, http.StatusConflict, errorBody{Error: "in_use", Message: "Spaces keep attachments in the bucket or are to, or deletes in it are still owed: the bucket stays while that is so."})
 	case errors.Is(err, spaces.ErrNoBucket):
 		writeError(c.w, http.StatusNotFound, "not_found", "The site has no bucket for attachments.")
 	default:

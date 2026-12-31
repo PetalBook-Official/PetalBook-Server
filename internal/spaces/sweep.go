@@ -234,11 +234,15 @@ func (m *Manager) sweepDisk(ctx context.Context) (deleted int, again time.Durati
 			}
 			if d.State != store.AttachmentDeleting {
 				if err := store.GiveUpAttachment(ctx, q, d, now); errors.Is(err, store.ErrAttachmentState) {
-					continue // brought back, or finished
+					continue // brought back, finished, or listed as missing meanwhile
 				} else if err != nil {
 					return err
 				}
 				d.Tries = 0
+			} else if listed, err := store.AttachmentListedMissing(ctx, q, d.Object); err != nil {
+				return err
+			} else if listed {
+				continue
 			}
 			batch = append(batch, d)
 		}
@@ -323,11 +327,13 @@ func (m *Manager) sweepOne(ctx context.Context, client *assetbucket.Client, cerr
 	}
 	if d.State != store.AttachmentDeleting {
 		if err := store.GiveUpAttachment(ctx, q, d, m.opt.Now()); errors.Is(err, store.ErrAttachmentState) {
-			return false, nil // brought back, or given up already: the next look says which
+			return false, nil // brought back, given up already, or listed as missing
 		} else if err != nil {
 			return false, err
 		}
 		d.Tries = 0
+	} else if listed, err := store.AttachmentListedMissing(ctx, q, d.Object); err != nil || listed {
+		return false, err
 	}
 	if err = cerr; err == nil {
 		dctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -335,6 +341,7 @@ func (m *Manager) sweepOne(ctx context.Context, client *assetbucket.Client, cerr
 		cancel()
 	}
 	if err == nil {
+		m.at("sweep-deleted")
 		return true, store.AttachmentGone(ctx, q, d.Object)
 	}
 	if ctx.Err() != nil {

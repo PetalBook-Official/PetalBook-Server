@@ -129,6 +129,8 @@ type Info struct {
 	// that it does not have yet (nil if nothing). Both are read with Sync.
 	Cache        string
 	RemoteNotice *RemoteNotice
+	// AssetsRemoteNotice is RemoteNotice for the attachments.
+	AssetsRemoteNotice *RemoteNotice
 	// ArchivedAt is when the space was archived (zero when it is not, and while it
 	// has no time recorded); Restore is where a restore that runs for it stands.
 	ArchivedAt time.Time
@@ -286,6 +288,8 @@ type Options struct {
 	// recording a failure, as a crash would (tests).
 	AssetsHook func(step string) error
 
+	// FileLimit, when set, stands for the largest file a platform takes (tests).
+	FileLimit func(provider, address string) int64
 	// MoveHook is called at each step of a move of a space between storage
 	// modes (storagemove.go), with the move's context; an error ends the move
 	// there as a failure of that step (tests).
@@ -312,6 +316,9 @@ type Options struct {
 	PullInterval time.Duration
 	// NetTimeout, FetchFresh and FailFast tune the remote commands (space.RemoteOptions).
 	NetTimeout, FetchFresh, FailFast time.Duration
+	// ProbeAgain is how long a refusal by an attachment repository that is being left
+	// waits to be asked again (assets_across.go); 0 for two seconds.
+	ProbeAgain time.Duration
 	// RemoteRunner replaces the git runner of remote spaces (tests).
 	RemoteRunner gitstore.Runner
 
@@ -487,6 +494,7 @@ type Manager struct {
 	bk      bucketState    // the site's bucket for attachments (bucket.go)
 	dk      diskState      // the attachments on the server's disk (disk.go)
 	sm      storageMoves   // the moves between storage modes under way here (storagemove.go)
+	own     ownState       // the moves of several spaces to one's own repositories (ownmoves.go)
 	recycle recycleState   // the recycle bin (recycle.go)
 	auto    autoCleanState // the daily cleanup of attachments no page refers to (autoclean.go)
 
@@ -1330,6 +1338,7 @@ func (m *Manager) openSpace(ctx context.Context, id string, onRebuild func(phase
 	}
 	rem := opt.Remote
 	opt.WriteGate = func() error { return m.CheckWritable(id) }
+	opt.RemovalGate, opt.PrefsGate = m.checkRemoval, m.checkPrefs
 	sp, err := space.Open(opt)
 	if err != nil {
 		return nil, err
@@ -1498,7 +1507,8 @@ func (m *Manager) stageAs(wantID, name string, author Identity, ident *space.Ide
 	sp, err := space.Open(space.Options{
 		Root: root, Name: name, Identity: sid, StateDir: state, Committer: m.opt.Committer, Author: author.String(),
 		CommitIdle: m.opt.CommitIdle, CommitMax: m.opt.CommitMax, Logger: m.log.With("space", id),
-		WriteGate: func() error { return m.CheckWritable(id) },
+		WriteGate:   func() error { return m.CheckWritable(id) },
+		RemovalGate: m.checkRemoval, PrefsGate: m.checkPrefs,
 	})
 	if err != nil {
 		os.RemoveAll(root)

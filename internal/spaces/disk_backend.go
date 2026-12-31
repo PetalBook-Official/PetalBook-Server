@@ -10,8 +10,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"slices"
 	"time"
 
 	"petalbook.app/core/engine/gitstore"
@@ -150,8 +153,25 @@ func (m *Manager) openKept(ctx context.Context, a store.Attachment) (*os.File, e
 	return f, nil
 }
 
+// checkKept is nil when the file of a row is there with its size and contents:
+// ErrAttachmentLost when it is not.
+func (m *Manager) checkKept(ctx context.Context, a store.Attachment) error {
+	f, err := m.openKept(ctx, a)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := io.Copy(io.Discard, newBlobChecker(f, a.Bytes, a.BlobID)); errors.Is(err, errBlobMismatch) {
+		return lost(err)
+	} else if err != nil {
+		return diskUnavailable(err)
+	}
+	return nil
+}
+
 // Lost reports whether an upload of the file is to be handed to Put though the table
-// has it: its file is not there, or nothing can be said. Put says what is wrong then.
+// has it: its file is not there or is another, or nothing can be said. Put says what is
+// wrong then.
 func (b diskBackend) Lost(rel string) bool {
 	if b.t.doubted() {
 		return true
@@ -162,12 +182,7 @@ func (b diskBackend) Lost(rel string) bool {
 	}
 	ctx, cancel := context.WithTimeout(b.m.closedCtx(), 10*time.Second)
 	defer cancel()
-	f, err := b.m.openKept(ctx, o)
-	if err != nil {
-		return true
-	}
-	f.Close()
-	return false
+	return b.m.checkKept(ctx, o) != nil
 }
 
 // --- writing --------------------------------------------------------------------------
@@ -180,12 +195,23 @@ func (b diskBackend) Lost(rel string) bool {
 // they take room once. What a failure leaves is deleted by the sweeper. While the space is
 // leaving the disk it waits a while, and then goes where the attachments are.
 func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity) error {
+	return b.putAnd(ctx, files, author, committer, nil)
+}
+
+// putAnd is Put with removed files of the disk put back in the same change.
+func (b diskBackend) putAnd(ctx context.Context, files []space.AssetFile, author, committer gitstore.Identity, back []store.AttachmentUndo) error {
+	moved := func(r space.AssetBackend) error {
+		if len(back) > 0 {
+			return &space.UnavailableError{Msg: "The attachments of this space were moved meanwhile; try again."}
+		}
+		return r.Put(ctx, files, author, committer)
+	}
 	if !b.t.begin() {
 		b.t.waitOpen(ctx, switchWait)
 		if r, err := b.repository(ctx); err != nil {
 			return err
 		} else if r != nil {
-			return r.Put(ctx, files, author, committer)
+			return moved(r)
 		}
 		if !b.t.begin() {
 			return &space.UnavailableError{Msg: "The attachments of this space are being moved; try again in a moment."}
@@ -196,20 +222,29 @@ func (b diskBackend) Put(ctx context.Context, files []space.AssetFile, author, c
 	if r, err := b.repository(ctx); err != nil {
 		return err
 	} else if r != nil {
-		return r.Put(ctx, files, author, committer)
+		return moved(r)
 	}
-	return b.put(ctx, files)
+	return b.put(ctx, files, back)
 }
 
 // switchWait is how long an upload waits for the end of a move's switch.
 const switchWait = 30 * time.Second
 
-func (b diskBackend) put(ctx context.Context, files []space.AssetFile) (err error) {
+func (b diskBackend) put(ctx context.Context, files []space.AssetFile, back []store.AttachmentUndo) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
 	if err := b.fresh(ctx); err != nil {
 		return err
 	}
+	first, err := b.m.admitAttachments(ctx, b.id)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err == nil {
+			b.m.gotAttachment(ctx, b.id, first)
+		}
+	}()
 	st, err := b.m.makeAttachStore(ctx)
 	if err != nil {
 		return err
@@ -236,9 +271,8 @@ func (b diskBackend) put(ctx context.Context, files []space.AssetFile) (err erro
 			if cur.BlobID != id {
 				return space.ErrExists
 			}
-			had, err := b.m.openKept(ctx, cur)
+			err := b.m.checkKept(ctx, cur)
 			if err == nil {
-				had.Close()
 				continue // the same contents are there already
 			}
 			if !errors.Is(err, ErrAttachmentLost) {
@@ -262,7 +296,10 @@ func (b diskBackend) put(ctx context.Context, files []space.AssetFile) (err erro
 		rows, from = append(rows, row), append(from, file)
 	}
 	if len(rows) == 0 {
-		return nil
+		if len(back) == 0 {
+			return nil
+		}
+		return b.restore(ctx, store.AttachmentsDisk, back)
 	}
 	same, err := b.sameAs(ctx, rows, instead)
 	if err != nil {
@@ -320,14 +357,24 @@ func (b diskBackend) put(ctx context.Context, files []space.AssetFile) (err erro
 		rows[i].SHA256 = made[i].SHA256
 	}
 	b.m.at("disk-files")
-	var live []store.Attachment
-	if err := b.changing(ctx, func() (err error) {
-		live, err = store.FinishAttachments(ctx, b.m.opt.Store.Q(), b.id, store.AttachmentsDisk, rows, instead, now)
+	var live, returned []store.Attachment
+	var refused error // of what is put back
+	if err := b.changing(ctx, func() error {
+		err := b.m.opt.Store.Tx(ctx, func(q store.Q) (err error) {
+			if live, err = store.FinishAttachments(ctx, q, b.id, store.AttachmentsDisk, rows, instead, now); err != nil || len(back) == 0 {
+				return err
+			}
+			returned, refused = store.RestoreAttachments(ctx, q, b.id, store.AttachmentsDisk, back)
+			return refused
+		})
 		if err == nil {
 			b.m.at("disk-live")
 		}
 		return err
-	}, func() { b.t.set(live) }); err != nil {
+	}, func() { b.t.set(append(slices.Clone(live), returned...)) }); err != nil {
+		if refused != nil {
+			return restoreFailed(err)
+		}
 		return putFailed(err)
 	}
 	for _, r := range live {
@@ -359,7 +406,8 @@ func (b diskBackend) giveUp(ctx context.Context, unused map[string]bool) {
 }
 
 // Restore puts removed files back, all or none, when their files are there: they are
-// looked at first.
+// looked at first. A file removed while the space was in the bucket is read from there,
+// written to the disk and checked, and only then is it an attachment again.
 func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, message string, author, committer gitstore.Identity) (string, error) {
 	// What was removed in the repository the attachments came back from has a commit. It
 	// goes first: the network can stop it, and what is on the disk stays there.
@@ -367,37 +415,89 @@ func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, me
 	if err != nil {
 		return "", err
 	}
+	var away []space.AssetFile // what is elsewhere, fetched
 	if len(own) > 0 {
-		if err := b.restoreRemoved(ctx, own); err != nil {
+		got, done, err := b.fetchRemoved(ctx, own)
+		if err != nil {
 			return "", err
 		}
+		defer done()
+		away = got
 	}
-	if len(files) == 0 {
-		return "", nil
-	}
-	undo := undoOf(files)
-	rs, err := store.FindRemoved(ctx, b.m.opt.Store.Q(), b.id, undo)
+	rs, err := store.FindRemoved(ctx, b.m.opt.Store.Q(), b.id, undoOf(files))
 	if err != nil {
 		return "", restoreFailed(err)
 	}
-	var added int64
-	for i, r := range rs {
-		f, err := b.m.openKept(ctx, r.Attachment)
-		if errors.Is(err, ErrAttachmentLost) {
-			b.m.noteLost(r.Attachment, errors.Unwrap(err))
-			return "", &space.UnavailableError{Msg: "The file of a removed attachment is missing on the server; it cannot be put back.", Err: err}
-		} else if err != nil {
-			return "", err
-		}
-		f.Close()
-		undo[i].Object = r.Object
-		added += r.Bytes
+	if err := b.fresh(ctx); err != nil {
+		return "", err
 	}
-	// They count again from here: as an upload, with the others under way.
+	var here []store.AttachmentUndo
+	var added int64
+	var left []string // the objects of what is in another place
+	scratch := ""
+	defer func() {
+		if scratch != "" {
+			os.RemoveAll(scratch)
+			os.Remove(filepath.Dir(scratch)) // when nothing else is in it
+		}
+	}()
+	for i, r := range rs {
+		if r.Place == store.AttachmentsDisk {
+			f, err := b.m.openKept(ctx, r.Attachment)
+			if errors.Is(err, ErrAttachmentLost) {
+				b.m.noteLost(r.Attachment, errors.Unwrap(err))
+				return "", &space.UnavailableError{Msg: "The file of a removed attachment is missing on the server; it cannot be put back.", Err: err}
+			} else if err != nil {
+				return "", err
+			}
+			f.Close()
+			here = append(here, store.AttachmentUndo{Path: r.Path, Removal: files[i].Removal, Object: r.Object})
+			added += r.Bytes
+			continue
+		}
+		if _, there := b.t.lookup(r.Path); there {
+			return "", space.ErrExists
+		}
+		if scratch == "" {
+			// Where a move back keeps what it fetched, and gone with it.
+			dir := b.m.assetsDir(b.id) + ".back"
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return "", diskUnavailable(err)
+			}
+			if scratch, err = os.MkdirTemp(dir, "undo-"); err != nil {
+				return "", diskUnavailable(err)
+			}
+		}
+		path, err := b.m.keptPath(ctx, r.Place, r.Attachment, scratch)
+		if errors.Is(err, ErrAttachmentLost) {
+			return "", &space.UnavailableError{Msg: "The file of a removed attachment is missing or damaged in the bucket; it cannot be put back.", Err: err}
+		} else if err != nil {
+			return "", &space.UnavailableError{Msg: "The file of a removed attachment cannot be read now; try again.", Err: err}
+		}
+		away = append(away, space.AssetFile{Rel: r.Path, Path: path, ID: r.BlobID, Size: r.Bytes})
+		left = append(left, r.Object)
+	}
+	// Those on the disk count again from here: as an upload, with the others under way.
+	// They are admitted before anything is written.
 	over, err := b.m.admitUpload(ctx, b.id, added)
 	if err != nil {
 		return "", err
 	}
 	defer over()
-	return "", b.restore(ctx, store.AttachmentsDisk, undo)
+	if len(away) > 0 {
+		// As an upload, which writes and checks them; their old objects then go. Those
+		// on the disk come back in the same change.
+		if err := b.putAnd(ctx, away, author, committer, here); err != nil {
+			return "", err
+		}
+		if err := store.GiveUpRemoved(context.WithoutCancel(ctx), b.m.opt.Store.Q(), left, b.m.opt.Now()); err != nil {
+			b.m.log.Warn("the old files of attachments that were put back are deleted when their days are over", "space", b.id, "files", len(left), "error", err)
+		}
+		b.m.kickSweeper()
+		return "", nil
+	}
+	if len(here) == 0 {
+		return "", nil
+	}
+	return "", b.restore(ctx, store.AttachmentsDisk, here)
 }

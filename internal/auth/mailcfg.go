@@ -489,6 +489,8 @@ var mailKinds = map[string]mailClass{
 	mail.KindTermsChanged: {false, false, true},
 	// A reminder of a to-do: ordinary mail whose links are the plain address of a page or of the to-do list, kept across a restart.
 	mail.KindTodoReminder: {false, false, true},
+	// A last day for moving spaces to repositories: ordinary mail with the plain address of a list, kept across a restart.
+	mail.KindStorageDue: {false, false, true},
 	// A new report to who handles it (ordinary mail), and what an administrator decided to whom it concerns
 	// (never held back). Neither has a token.
 	mail.KindReportReceived: {false, false, true}, mail.KindModerationNotice: {true, false, true},

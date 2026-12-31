@@ -626,13 +626,10 @@ finish in a few seconds.
     daily reconciliation corrects everything in one pass (and also corrects
     columns on the space such as `location`).
   - **Not written in the contract, decided by the safest reading**:
-    1. `grace_spaces` and `overdue_spaces` cannot be maintained by deltas: a grace
+    1. How many spaces are in their grace period or overdue is not stored: a grace
        period turns into overdue as time passes, and the policy can change, so
-       neither is a single write. Instead, one grouped query (scanning only spaces
-       that lack a remote) sets them: once an hour, when the policy changes, and in
-       the daily reconciliation. So they may lag by up to one hour. The `deadline`
-       filter of the list is computed at request time from the policy and
-       `created`, so it does not lag.
+       neither is a single write. It is counted when asked, from the policy and
+       the day, by one grouped query over the spaces that lack what is required.
     2. The list cursor is opaque and carries the sort and direction
        (`held.desc:<value>:<id>`); a cursor from another sort answers `400`. Those
        with no sort value (never measured, never used) are placed last, ordered by

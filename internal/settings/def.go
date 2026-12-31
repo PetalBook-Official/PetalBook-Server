@@ -299,6 +299,10 @@ func (d *Def) PerTenant() bool { return d.Has(Tenant) || d.ForTenant }
 type Error struct {
 	Code string
 	Msg  string
+	// Current is what stands in the way, for an answer that names it; nil for most.
+	Current any
+	// Key names the setting, where a write of several refuses the whole.
+	Key string
 }
 
 func (e *Error) Error() string { return e.Msg }
