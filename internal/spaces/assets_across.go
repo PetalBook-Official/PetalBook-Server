@@ -235,18 +235,20 @@ func (m *Manager) copiesOf(ctx context.Context, id string, sp *space.Space) (*co
 	return &copies{m: m, id: id, sp: sp, rows: rows}, err
 }
 
-func isBlob(path, blob string) bool {
+// isBlob reports whether the file just written at path has the content id blob. An
+// error says that it cannot be read back, and nothing of what it was written from.
+func isBlob(path, blob string) (bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		return false
+		return false, err
 	}
 	sum, err := gitstore.BlobIDFrom(f, fi.Size())
-	return err == nil && sum == blob
+	return err == nil && sum == blob, err
 }
 
 func writeTo(path string, write func(io.Writer) error) error {
@@ -393,8 +395,15 @@ func (c *copies) write(ctx context.Context, rel, blob, path, dir string) (bool, 
 				return err
 			})
 		}
+		same := false
+		if err == nil {
+			err = c.m.assetsHook("copy-written")
+		}
+		if err == nil {
+			same, err = isBlob(path, blob)
+		}
 		switch {
-		case err == nil && isBlob(path, blob):
+		case err == nil && same:
 			return true
 		case err == nil:
 			unread = errBlobMismatch
@@ -459,8 +468,10 @@ func (c *copies) write(ctx context.Context, rel, blob, path, dir string) (bool, 
 		var be *assetbucket.Error
 		switch {
 		case err == nil:
-			f, err := os.Open(p)
-			if file(f, p, err) {
+			// What was just fetched: nothing of it is the bucket's if it does not open.
+			if f, err := os.Open(p); err != nil {
+				away = &placeAway{onOwnDisk, err}
+			} else if file(f, p, nil) {
 				return true, nil
 			}
 		case errors.Is(err, errBlobMismatch):
@@ -486,12 +497,17 @@ func (c *copies) write(ctx context.Context, rel, blob, path, dir string) (bool, 
 		out = &writeErr{w: w}
 		return c.history().CatBlob(ctx, blob, out)
 	})
+	same := false
+	wrote := err == nil
+	if wrote {
+		same, err = isBlob(path, blob)
+	}
 	switch {
-	case err == nil && isBlob(path, blob):
+	case err == nil && same:
 		return true, nil
 	case err == nil:
 		unread = errBlobMismatch
-	case out == nil || out.err != nil || ctx.Err() != nil:
+	case wrote || out == nil || out.err != nil || ctx.Err() != nil:
 		away = &placeAway{onOwnDisk, errors.Join(err, ctx.Err())}
 	default:
 		// git failed: only "there is no such object" says the history has none.
@@ -785,6 +801,17 @@ func (m *Manager) startAcross(ctx context.Context, h *Handle, old *store.Remote,
 			return nil, err
 		}
 	}
+	// So is one that was taken as missing before this request: asked before the tell
+	// below, which makes every listed file such a one for the next request.
+	rows, err := store.MissingAttachments(ctx, m.opt.Store.Q(), id, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range rows {
+		if !f.Untold {
+			unreadable = append(unreadable, f.Path)
+		}
+	}
 	params, err := json.Marshal(assetMoveParams{Direction: MoveAcross, Exempt: startAgain, CooldownHours: hours, From: old.URL, FromRepoID: old.RepoID,
 		To: to, StartAgain: startAgain, Replaced: l.replaced, Unreadable: unreadable})
 	if err != nil {
@@ -848,8 +875,8 @@ type across struct {
 	startAgain bool
 	// held is what the move has to account for, by path (store.AssetsMove).
 	held map[string]store.MissingAttachment
-	// unreadable are the files an earlier move gave up on, its copy unreadable: one
-	// that still cannot be read is taken for lacking.
+	// unreadable are the files an earlier move gave up on, its copy unreadable, and
+	// those taken as missing before: one that cannot be read is taken for lacking.
 	unreadable map[string]bool
 	sp         *space.Space
 	// lost are the files lacking that the server has no copy of; unread those whose
@@ -1341,7 +1368,7 @@ func (a *across) send(ctx context.Context, todo []string, want map[string]string
 			case err != nil:
 				// A place that is away ends the pass at once. One file that cannot
 				// be read is noted, and taken as lost where an earlier move gave up
-				// on it.
+				// on it or it was taken as missing before.
 				var unread *copyUnread
 				if !errors.As(err, &unread) {
 					return 0, err

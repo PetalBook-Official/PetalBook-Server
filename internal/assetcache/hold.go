@@ -444,7 +444,10 @@ const sweepEvery = time.Hour
 // minute. The files are looked at without the lock, which every read needs.
 func (c *Cache) Sweep() {
 	rule, budget, now := c.rule(), c.Budget(), c.now()
-	needed := c.needed()
+	needed, known := c.needed()
+	if !known {
+		return
+	}
 	c.mu.Lock()
 	for p, h := range c.held {
 		if now.Sub(h.last) >= HeldFor && !c.isKept(spaceOf(p)) && !needed[spaceOf(p)][filepath.Base(p)] {

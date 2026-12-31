@@ -986,6 +986,10 @@ func PurgeAttachments(ctx context.Context, q Q, spaceID string, now time.Time) (
 		if err := giveUpBucketObjects(ctx, q, spaceID, now); err != nil {
 			return err
 		}
+		// The list of files it lacked goes too: it kept their copies, in the bin as well.
+		if _, err := q.Exec(ctx, `DELETE FROM missing_attachments WHERE space_id = ?`, spaceID); err != nil {
+			return err
+		}
 		for _, from := range []string{`state = 'live'`, `state = 'removed'`} {
 			res, err := q.Exec(ctx, `UPDATE attachments SET state = 'deleting', tries = 0, last_error = '', due = ? WHERE space_id = ? AND `+from+` AND place = 'disk'`, ms(now), spaceID)
 			if err != nil {
@@ -1015,7 +1019,7 @@ func giveUpBucketObjects(ctx context.Context, q Q, spaceID string, now time.Time
 // space does not name. A copy of a file on that list is all there may be of it: it is
 // not deleted until the file leaves the list (put aside, back again, or the space
 // gone). A write that was never finished is no copy.
-const notListedMissing = `(state = 'writing' OR (space_id, blob_id) NOT IN (SELECT space_id, blob_id FROM missing_attachments))`
+const notListedMissing = `(state = 'writing' OR NOT EXISTS (SELECT 1 FROM missing_attachments m WHERE m.space_id = attachments.space_id AND m.blob_id = attachments.blob_id))`
 
 // DueAttachment is a file the sweeper has to look at.
 type DueAttachment struct {
@@ -1055,7 +1059,15 @@ func GiveUpAttachment(ctx context.Context, q Q, d DueAttachment, now time.Time) 
 	default:
 		return ErrAttachmentState
 	}
-	return stepped(q.Exec(ctx, `UPDATE attachments SET state = 'deleting', tries = 0, last_error = '' WHERE object_id = ? AND `+from+` AND due <= ?`, d.Object, ms(now)))
+	return stepped(q.Exec(ctx, `UPDATE attachments SET state = 'deleting', tries = 0, last_error = '' WHERE object_id = ? AND `+from+` AND due <= ? AND `+notListedMissing, d.Object, ms(now)))
+}
+
+// AttachmentListedMissing reports whether the list of missing files has come to name
+// the contents of a file that is due: it must not be deleted then.
+func AttachmentListedMissing(ctx context.Context, q Q, object string) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM attachments WHERE object_id = ? AND NOT `+notListedMissing, object).Scan(&n)
+	return n > 0, err
 }
 
 // PutOffAttachment makes a file due later: it is still being written.

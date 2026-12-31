@@ -464,6 +464,7 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 		// bin's own row.
 		not := map[string]string{"api_token_spaces": "names spaces a token reaches; no foreign key", "oauth_grant_spaces": "the same for a grant", "recycle_items": "the bin's own",
 			"attachments":          "the attachment files kept outside the space's repository, no foreign key: their rows stay while the space is in the bin and go with the files at the purge",
+			"missing_attachments":  "the files the space lacks, no foreign key: their rows stay while the space is in the bin, so that no copy of them is deleted, and go at the purge",
 			"space_measure":        "the measurement's queue: a restored space is queued again (RestoreSpaceRows)",
 			"storage_target_repos": "the record of a repository made at a target, no foreign key: it stays while the space is in the bin and goes to released at the purge",
 			"remote_pushes":        "a space's push webhook is deleted at the forge when the space is recycled, and made again when the restored space is next pulled",

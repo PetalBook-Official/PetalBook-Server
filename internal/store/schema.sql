@@ -2407,6 +2407,8 @@ CREATE TABLE missing_attachments (
   untold   BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (space_id, path)
 );
+-- The sweeper asks of each copy it is about to delete whether the list names it.
+CREATE INDEX missing_attachments_blob ON missing_attachments(space_id, blob_id);
 
 -- The files the server knows an attachment repository to hold (those of seen_head),
 -- by path below assets/: what a replaced history is compared with.

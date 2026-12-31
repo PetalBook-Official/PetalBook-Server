@@ -1451,6 +1451,7 @@ CREATE TABLE missing_attachments (
   untold   BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY (space_id, path)
 );
+CREATE INDEX missing_attachments_blob ON missing_attachments(space_id, blob_id);
 CREATE TABLE assets_listing (
   space_id TEXT COLLATE "C" NOT NULL,
   role     TEXT COLLATE "C" NOT NULL DEFAULT 'assets' CHECK (role = 'assets'),

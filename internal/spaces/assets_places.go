@@ -105,10 +105,10 @@ func (m *Manager) bucketAnswers(ctx context.Context) bool {
 
 // neededCopies are the contents on the lists of missing attachments: the cache keeps
 // what it has of them.
-func (m *Manager) neededCopies() map[string]map[string]bool {
+func (m *Manager) neededCopies() (map[string]map[string]bool, bool) {
 	out, err := store.MissingContents(context.Background(), m.opt.Store.Q())
 	if err != nil {
 		m.log.Warn("the lists of missing attachments could not be read for the cache", "error", err)
 	}
-	return out
+	return out, err == nil
 }

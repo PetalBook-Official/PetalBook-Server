@@ -783,3 +783,30 @@ func TestManyAttachmentsKeepTheHeapFlat(t *testing.T) {
 		return err
 	})
 }
+
+// A copy that is given up and is all there may be of a missing file is in the backup.
+func TestTheCopyOfAMissingFileIsInTheBackup(t *testing.T) {
+	t.Parallel()
+	s := newAttachSite(t, "sqlite")
+	kept := s.mustAdd(t, attA, "a.png", "aaaa")
+	gone := s.mustAdd(t, attB, "b.png", "bbbb")
+	s.exec(t, `UPDATE attachments SET blob_id = 'k' WHERE object_id = ?`, kept)
+	for _, id := range []string{kept, gone} {
+		s.state(t, id, "deleting", time.Now().Add(time.Hour))
+	}
+	s.exec(t, `INSERT INTO missing_attachments(space_id, path, bytes, blob_id, untold) VALUES (?, 'p/a.png', 4, 'k', 0)`, attA)
+	out := filepath.Join(t.TempDir(), "b.zip")
+	if _, err := Create(context.Background(), s.options(out)); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(t.TempDir(), "d")
+	if _, err := Restore(context.Background(), out, RestoreOptions{Data: data}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(data, "attachments", attA, kept)); err != nil || string(b) != "aaaa" {
+		t.Fatal(string(b), err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "attachments", attB, gone)); !os.IsNotExist(err) {
+		t.Fatal("a copy that is only given up is in the backup", err)
+	}
+}

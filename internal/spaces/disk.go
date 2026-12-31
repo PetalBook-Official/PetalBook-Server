@@ -218,8 +218,13 @@ func (m *Manager) purgeAttachments(ctx context.Context, id string) error {
 	}
 	m.at("purged")
 	m.forgetPlace(id)
+	// The cache kept the copies of missing files past the space; those given up with
+	// rows that waited for them are due again.
+	if c := m.AssetCache(); c != nil {
+		c.DropSpace(id)
+	}
+	m.kickSweeper()
 	if n > 0 {
-		m.kickSweeper()
 		return nil
 	}
 	// Nothing is left for the sweeper, which removes the folder with the last file.

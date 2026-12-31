@@ -378,7 +378,6 @@ var recycledTables = []recycledTable{
 	{name: "drafts", user: "user_id", text: true},
 	{name: "todos", user: "user_id", own: true},
 	{name: "storage_told", user: "user_id", own: true},
-	{name: "missing_attachments"},
 	{name: "share_invites", where: `page_id <> ''`}, // a restored space invites again
 }
 
@@ -559,7 +558,6 @@ func RecycleSpaceRows(ctx context.Context, q Q, sc Scope, in RecycleSpaceIn) (ou
 		`DELETE FROM space_publish WHERE space_id = ?`,
 		`DELETE FROM folder_moves WHERE space_id = ?`,
 		`DELETE FROM storage_told WHERE space_id = ?`,
-		`DELETE FROM missing_attachments WHERE space_id = ?`,
 		`DELETE FROM assets_moves WHERE space_id = ?`,
 		`DELETE FROM space_members WHERE space_id = ?`,
 		`DELETE FROM space_groups WHERE space_id = ?`,

@@ -104,7 +104,8 @@ type Options struct {
 	Verify func(p, id string, size int64) bool
 	// Needed are files that may be the only copy there is, by space and id: they are
 	// not removed. It is asked only when something is about to be removed.
-	Needed func() map[string]map[string]bool
+	// Where that cannot be told (false), nothing is removed.
+	Needed func() (map[string]map[string]bool, bool)
 }
 
 // Open prepares the directory and counts what is in it by size (once: the
@@ -388,10 +389,11 @@ func (c *Cache) Budget() int64 {
 	return c.budget()
 }
 
-// needed asks which files are not to be removed. Callers do not hold c.mu.
-func (c *Cache) needed() map[string]map[string]bool {
+// needed asks which files are not to be removed; false: that cannot be told. Callers
+// do not hold c.mu.
+func (c *Cache) needed() (map[string]map[string]bool, bool) {
 	if c.o.Needed == nil {
-		return nil
+		return nil, true
 	}
 	return c.o.Needed()
 }
@@ -402,7 +404,11 @@ func (c *Cache) DropSpace(space string) error {
 	if !okSpace(space) {
 		return nil
 	}
-	needed := c.needed()[space]
+	all, known := c.needed()
+	if !known {
+		return nil
+	}
+	needed := all[space]
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(needed) > 0 {
@@ -455,7 +461,10 @@ func (c *Cache) Trim() {
 	if !over {
 		return
 	}
-	needed := c.needed()
+	needed, known := c.needed()
+	if !known {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	target := int64(float64(limit) * trimTo)
