@@ -148,7 +148,7 @@ type createIn struct {
 	Body      string          `json:"body,omitempty" jsonschema:"the Markdown text, at most 1 MiB"`
 	Template  *string         `json:"template,omitempty" jsonschema:"name of a template to make the page from; \"\" for none; left out for the folder's default"`
 	TZ        *int            `json:"tz,omitempty" jsonschema:"minutes east of UTC, for the date and time in a template"`
-	RequestID string          `json:"requestId,omitempty" jsonschema:"at most 100 characters; the same requestId within an hour returns the first result"`
+	RequestID string          `json:"requestId,omitempty" jsonschema:"at most 100 characters; the same requestId for the same space within an hour returns the first result"`
 }
 
 func (t *mcpTools) pageCreate(c *mcpCall, in createIn) (any, error) {
@@ -230,7 +230,8 @@ func (t *mcpTools) pageCreate(c *mcpCall, in createIn) (any, error) {
 		return map[string]any{"page": item, "replayed": false}, nil
 	}
 	g := c.p.Grant
-	item, replayed, err := t.idem.do(c.ctx, g.Kind+"\x00"+g.ID+"\x00"+in.RequestID, create)
+	// The same requestId for another space is another request.
+	item, replayed, err := t.idem.do(c.ctx, g.Kind+"\x00"+g.ID+"\x00"+in.Space+"\x00"+in.RequestID, create)
 	if err != nil {
 		return nil, err
 	}
