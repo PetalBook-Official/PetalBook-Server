@@ -120,7 +120,7 @@ func (s *Scheduler) deliver(ctx context.Context, rows []store.Todo, now time.Tim
 				p.act = actMail // dropped: claimed, nothing sent
 			}
 		case r.HasPage():
-			in, readable, err := s.cfg.Spaces.ReadableSpace(ctx, r.UserID, r.SpaceID)
+			in, readable, err := s.cfg.Spaces.ReadableSpace(spaces.WithLink(ctx), r.UserID, r.SpaceID)
 			if err != nil {
 				return nil, err
 			}

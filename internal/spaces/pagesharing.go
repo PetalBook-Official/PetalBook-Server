@@ -294,7 +294,7 @@ type Reader func(tenant string) (userID string, entered bool)
 // Link and Guest is set), and what more they may do.
 type PageGrounds struct {
 	Tenant string // the space's
-	Space  bool   // they can read the space itself
+	Space  bool   // they can read the space itself, as its people or by its link
 	Write  bool   // and write in it
 	Named  bool   // the page is shared with them by name
 	Org    bool   // they stand in the space's organisation, which the page is open to
@@ -308,7 +308,9 @@ type PageGrounds struct {
 	// Outside: they are not of the space's organisation. Budget: from outside, and
 	// editing by a link only.
 	Outside, Budget bool
-	st              store.PageStanding
+	// LinkWrite: Write is by the link of the whole space and by nothing else.
+	LinkWrite bool
+	st        store.PageStanding
 }
 
 // NeedsProof says that the organisation's own proof is asked before the page is
@@ -339,6 +341,12 @@ func (m *Manager) PageAccess(ctx context.Context, who Reader, passLink, spaceID,
 		if err != nil {
 			return PageGrounds{}, err
 		}
+		linked, err := m.linked(ctx, u, spaceID)
+		if err != nil {
+			return PageGrounds{}, err
+		}
+		out.LinkWrite = linked.Has(perm.Write) && !ps.Has(perm.Write)
+		ps |= linked
 		out.Space, out.Write = ps.Has(perm.Read), ps.Has(perm.Write)
 	}
 	step, rule, err := m.stepNow(ctx, k, st)
@@ -444,9 +452,11 @@ func (m *Manager) newLink(by, spaceID, pageID string, ends int64) (store.ShareLi
 	return store.ShareLink{ID: string(id), SpaceID: spaceID, PageID: pageID, KeyHash: hashKey(key), KeySealed: sealed, Ends: ends, CreatedBy: by}, nil
 }
 
-// OpenedLink is what a link opened.
+// OpenedLink is what a link opened: a page, or a whole space (PageID "").
 type OpenedLink struct {
 	SpaceID, PageID, LinkID string
+	// Edit: they can write in the space (a whole space only).
+	Edit bool
 	// Guest: nobody is signed in; the caller gives a pass.
 	Guest  bool
 	Tenant string
@@ -470,6 +480,9 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 	right := subtle.ConstantTimeCompare([]byte(hashKey(key)), []byte(l.KeyHash)) == 1
 	if err != nil || !right {
 		return OpenedLink{}, ErrNotFound
+	}
+	if l.PageID == "" {
+		return m.openSpaceLink(ctx, who, l)
 	}
 	k := pageKey{l.SpaceID, l.PageID}
 	st, err := m.pageStanding(ctx, k)
@@ -532,12 +545,16 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 			return OpenedLink{}, ErrNotFound
 		}
 	}
+	m.linkUsed(ctx, l)
+	return out, nil
+}
+
+func (m *Manager) linkUsed(ctx context.Context, l store.ShareLink) {
 	if m.opt.Now().UnixMilli()-l.Used > (24 * time.Hour).Milliseconds() {
-		if err := store.UseLink(ctx, q, id, m.opt.Now()); err != nil {
+		if err := store.UseLink(ctx, m.opt.Store.Q(), l.ID, m.opt.Now()); err != nil {
 			m.log.Warn("could not note the use of a link", "error", err)
 		}
 	}
-	return out, nil
 }
 
 // --- changing it -----------------------------------------------------------------
@@ -597,23 +614,40 @@ func (m *Manager) PageSharingOf(ctx context.Context, h *Handle, pageID string, p
 			out.OrgName = ref.Name
 		}
 	}
-	l, err := store.PageLink(ctx, q, h.Info.ID, pageID)
+	l, key, err := m.linkOf(ctx, q, h.Info.ID, pageID, withKey)
 	if errors.Is(err, store.ErrNotFound) {
 		return out, nil
 	}
 	if err != nil {
 		return PageSharing{}, err
 	}
-	out.Link = &l
-	if withKey {
-		key, err := m.opt.Secrets.Open(l.SpaceID, linkPurpose+l.ID, l.KeySealed)
-		if err != nil {
-			m.log.Warn("the key of a link cannot be shown: the server's secret key is not the one it was sealed with", "space", l.SpaceID)
-		}
-		out.LinkKey = string(key)
-	}
+	out.Link, out.LinkKey = &l, key
 	out.Opened, err = store.CountOpeners(ctx, q, l.SpaceID, pageID, l.ID, MaxOpenersCounted)
 	return out, err
+}
+
+// linkOf is the link of a page, or of the whole space (page ""), with its key when
+// asked for; store.ErrNotFound for none.
+func (m *Manager) linkOf(ctx context.Context, q store.Q, spaceID, pageID string, withKey bool) (l store.ShareLink, key string, err error) {
+	l, err = store.PageLink(ctx, q, spaceID, pageID)
+	if err != nil || !withKey {
+		return l, "", err
+	}
+	raw, err := m.opt.Secrets.Open(l.SpaceID, linkPurpose+l.ID, l.KeySealed)
+	if err != nil {
+		m.log.Warn("the key of a link cannot be shown: the server's secret key is not the one it was sealed with", "space", l.SpaceID)
+	}
+	return l, string(raw), nil
+}
+
+// linkChanged is called after the commit of a change of the link of a page, or of
+// the whole space (page "").
+func (m *Manager) linkChanged(ctx context.Context, spaceID, pageID string) {
+	if pageID == "" {
+		m.refreshOpen(ctx, spaceID)
+		return
+	}
+	m.PageSharingChanged(spaceID)
 }
 
 // PageOpen is a page's general access: who, and whether they may edit it.
@@ -746,7 +780,7 @@ func (m *Manager) UndoPageSharing(ctx context.Context, h *Handle, c PageChange, 
 	return err
 }
 
-// RenewPageLink replaces the link of a page: the old one, and who came by it, is
+// RenewPageLink replaces the link of a page, or of the whole space (page ""): the old one, and who came by it, is
 // out. It keeps an end that is still to come. ErrTakeover for an administrator
 // who is not a member; store.ErrNotFound for a page without a link.
 func (m *Manager) RenewPageLink(ctx context.Context, actorID string, h *Handle, pageID string) (old, now string, err error) {
@@ -777,11 +811,11 @@ func (m *Manager) RenewPageLink(ctx context.Context, actorID string, h *Handle, 
 	if err != nil {
 		return "", "", err
 	}
-	m.PageSharingChanged(h.Info.ID)
+	m.linkChanged(ctx, h.Info.ID, pageID)
 	return old, link.ID, nil
 }
 
-// SetPageLinkEnds sets when a page's link ends (0: never). An administrator who
+// SetPageLinkEnds sets when the link of a page, or of the whole space (page ""), ends (0: never). An administrator who
 // is not a member can only bring it forward (ErrTakeover).
 func (m *Manager) SetPageLinkEnds(ctx context.Context, h *Handle, pageID string, ends int64) (id string, changed bool, err error) {
 	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
@@ -805,11 +839,12 @@ func (m *Manager) SetPageLinkEnds(ctx context.Context, h *Handle, pageID string,
 	if err != nil {
 		return "", false, err
 	}
-	m.PageSharingChanged(h.Info.ID)
+	m.linkChanged(ctx, h.Info.ID, pageID)
 	return id, changed, nil
 }
 
-// BlockPageOpener keeps a person who opened the page by a link from its links,
+// BlockPageOpener keeps a person who opened the page, or the whole space (page
+// ""), by a link from its links,
 // or lets them in again (not by an administrator who is not a member). It
 // reports whether that changed anything; ErrUserNotFound for a person who is not
 // in the page's list.
@@ -818,7 +853,11 @@ func (m *Manager) BlockPageOpener(ctx context.Context, h *Handle, pageID, userID
 		return false, ErrTakeover
 	}
 	changed, err := store.BlockOpener(ctx, m.opt.Store.Q(), h.Info.ID, pageID, userID, on)
-	m.pages.dropUser(userID)
+	if pageID == "" {
+		m.dropUser(userID)
+	} else {
+		m.pages.dropUser(userID)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		if !on {
 			return false, nil
@@ -884,14 +923,23 @@ func (m *Manager) PagesGone(ctx context.Context, spaceID string, sp *space.Space
 		return nil
 	}
 	ctx = context.WithoutCancel(ctx)
+	if err := store.ForgetSharedDrafts(ctx, m.opt.Store.Q(), spaceID, deleted); err != nil {
+		return err
+	}
 	ids, err := store.SharedAmong(ctx, m.opt.Store.Q(), spaceID, deleted)
 	if err != nil {
 		return err
 	}
 	var gone []string
+	var kept []keptDraft
 	for _, id := range ids {
 		if _, err := sp.Get(id); errors.Is(err, space.ErrNotFound) {
 			gone = append(gone, id)
+			k, err := m.draftsOfShared(ctx, spaceID, id)
+			if err != nil {
+				return err
+			}
+			kept = append(kept, k...)
 		}
 	}
 	if len(gone) == 0 {
@@ -907,8 +955,113 @@ func (m *Manager) PagesGone(ctx context.Context, spaceID string, sp *space.Space
 				return err
 			}
 		}
+		for _, k := range kept {
+			if err := store.KeepSharedDraft(ctx, q, spaceID, k.page, k.user, k.kept); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
+}
+
+type keptDraft struct {
+	page, user string
+	kept       int
+}
+
+// draftsOfShared says of everybody with a draft of the page what its sharing gives
+// them now, right before it ends.
+func (m *Manager) draftsOfShared(ctx context.Context, spaceID, pageID string) ([]keptDraft, error) {
+	users, err := store.DraftAuthors(ctx, m.opt.Store.Q(), spaceID, pageID)
+	if err != nil {
+		return nil, err
+	}
+	var out []keptDraft
+	for _, u := range users {
+		g, err := m.PageAccess(ctx, func(string) (string, bool) { return u, true }, "", spaceID, pageID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		k := keptDraft{page: pageID, user: u}
+		if g.Named || g.Org || g.Link {
+			k.kept = store.KeptByPage
+			if !g.Link && !g.Outside {
+				k.kept |= store.KeptOfOrg
+			}
+			if g.Title {
+				k.kept |= store.KeptWithTitle
+			}
+		}
+		out = append(out, k)
+	}
+	return out, nil
+}
+
+// KeptDraft is what somebody may still have of a shared page that is gone: the text
+// they had not saved.
+type KeptDraft struct {
+	Tenant string
+	// NeedsProof: they had the page through the organisation alone.
+	NeedsProof bool
+	// Title: they could change the title, so the one of the draft may be theirs.
+	Title bool
+}
+
+// DraftOfGonePage says whether the reader may have the draft they have of a page that is
+// gone: when the page let them in to its end. ErrNotFound when not, and also while the
+// page is there, for who is suspended in the organisation, and for one who had the page
+// through it and is no more of it.
+func (m *Manager) DraftOfGonePage(ctx context.Context, who Reader, spaceID, pageID string) (KeptDraft, error) {
+	none := KeptDraft{}
+	g, err := m.PageAccess(ctx, who, "", spaceID, pageID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return none, err
+	}
+	if g.Space {
+		return none, ErrNotFound // the space's own route has it
+	}
+	out := KeptDraft{Tenant: g.Tenant, NeedsProof: g.NeedsProof(), Title: g.Title}
+	if err != nil { // the sharing ended with the page
+		if m.single != nil || !page.ValidID(spaceID) || !page.ValidID(pageID) {
+			return none, ErrNotFound
+		}
+		st, err := m.pageStanding(ctx, pageKey{spaceID, pageID})
+		if err != nil {
+			return none, err
+		}
+		userID, _ := who(st.TenantID)
+		if userID == "" {
+			return none, ErrNotFound
+		}
+		kept, err := store.SharedDraftKept(ctx, m.opt.Store.Q(), spaceID, pageID, userID)
+		if err != nil {
+			return none, err
+		}
+		u, err := m.userOf(ctx, userID)
+		if err != nil {
+			return none, err
+		}
+		_, in := u.standing(st.TenantID)
+		ofOrg := kept&store.KeptOfOrg != 0
+		if kept == 0 || slices.Contains(u.suspended, st.TenantID) || ofOrg && !in {
+			return none, ErrNotFound
+		}
+		out = KeptDraft{Tenant: st.TenantID, NeedsProof: ofOrg, Title: kept&store.KeptWithTitle != 0}
+	}
+	sp, release, err := m.Acquire(ctx, spaceID)
+	if errors.Is(err, ErrDisabled) {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return none, err
+	}
+	defer release()
+	if _, err := sp.Get(pageID); err == nil {
+		return none, ErrNotFound
+	} else if !errors.Is(err, space.ErrNotFound) {
+		return none, err
+	}
+	return out, nil
 }
 
 // sweepPageSharing deletes what the sharing of pages left behind, once a day:

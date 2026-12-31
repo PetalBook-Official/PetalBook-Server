@@ -106,11 +106,11 @@ func (f *shareFx) listed(user string) []string {
 
 func (f *shareFx) storedRole(space string) string {
 	f.t.Helper()
-	_, role, err := store.SpaceOrgRole(ctx, f.st.Q(), space)
+	row, err := store.GetOpenSpace(ctx, f.st.Q(), space)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return role
+	return row.Open.Role
 }
 
 var (
@@ -137,7 +137,7 @@ func TestOnlyAPersonOfTheOrganisationOpensAnOpenSpace(t *testing.T) {
 		}
 		h.Release()
 		in := h.Info
-		if in.Perms != readOnlyPerms || in.Role != perm.Viewer || in.DirectRole != "" || in.ViaGroups || !in.ViaOrg || in.Added || in.OpenTo != "read" || in.ViaAdmin {
+		if in.Perms != readOnlyPerms || in.Role != perm.Viewer || in.DirectRole != "" || in.ViaGroups || !in.ViaOrg || in.Added || in.OpenTo != settings.AccessRead || in.ViaAdmin {
 			t.Fatalf("%+v", in)
 		}
 		if ten, ok := f.m.TenantOfMember(ctx, f.mate.ID, f.space); !ok || ten != orgA {
@@ -166,7 +166,7 @@ func TestOnlyAPersonOfTheOrganisationOpensAnOpenSpace(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.Release()
-		if h.Info.ViaOrg || h.Info.Perms.Has(perm.Read) || !h.Info.ViaAdmin || h.Info.OpenTo != "read" {
+		if h.Info.ViaOrg || h.Info.Perms.Has(perm.Read) || !h.Info.ViaAdmin || h.Info.OpenTo != settings.AccessRead {
 			t.Fatalf("site admin: %+v", h.Info)
 		}
 		if err := store.SetMembershipState(ctx, st.Q(), orgA, f.mate.ID, store.MemberSuspended); err != nil {
@@ -232,7 +232,7 @@ func TestSharingDropsNoCachedListAndWarmChecksRunNoQuery(t *testing.T) {
 		if ps, ok, err := f.m.permsOf(dead, f.mate.ID, f.space); err != nil || !ok || ps != readOnlyPerms {
 			t.Fatalf("warm: %v %v %v", ps.Names(), ok, err)
 		}
-		if in, ok, err := f.m.infoOf(dead, f.mate.ID, f.space); err != nil || !ok || in.OpenTo != "read" {
+		if in, ok, err := f.m.infoOf(dead, f.mate.ID, f.space); err != nil || !ok || in.OpenTo != settings.AccessRead {
 			t.Fatalf("warm info: %+v %v %v", in, ok, err)
 		}
 		if ps, ok, err := f.m.permsOf(dead, f.mate.ID, "0000000NONE"); err != nil || ok || ps != 0 {
@@ -267,7 +267,7 @@ func TestASpaceClosedWhileTheOpenSpacesLoadIsClosedAfterwards(t *testing.T) {
 		wg.Add(1)
 		go func() { // the writer, between the load's query and its store
 			defer wg.Done()
-			if err := store.SetSpaceOrgRole(ctx, st.Q(), f.space, store.OrgRoleNone); err != nil {
+			if err := store.SetSpaceOpen(ctx, st.Q(), f.space, store.SpaceOpen{}); err != nil {
 				t.Error(err)
 			}
 			f.m.refreshOpen(ctx, f.space)
@@ -302,7 +302,7 @@ func TestCrossingChangesOfSharingEndAtTheStoredValue(t *testing.T) {
 				}()
 			}
 			wg.Wait()
-			want := accessPerms(accessOfRole(f.storedRole(f.space)))
+			want := accessPerms(accessOf(store.SpaceOpen{To: map[bool]string{true: "organization"}[f.storedRole(f.space) != ""], Role: f.storedRole(f.space)}))
 			if got := f.perms(f.mate.ID, f.space); got != want {
 				t.Fatalf("round %d: holds %v, stored %q", round, got.Names(), f.storedRole(f.space))
 			}
@@ -322,7 +322,7 @@ func TestAFailedRefreshNeverLeavesAClosedSpaceOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := store.SetSpaceOrgRole(ctx, st.Q(), f.space, store.OrgRoleNone); err != nil {
+		if err := store.SetSpaceOpen(ctx, st.Q(), f.space, store.SpaceOpen{}); err != nil {
 			t.Fatal(err)
 		}
 		exec(`ALTER TABLE spaces RENAME COLUMN tenant_id TO tenant_away`)
@@ -474,7 +474,7 @@ func TestSharingSettingsApplyAtOnceAndNeverRewriteSpaces(t *testing.T) {
 		}
 		stored := func() {
 			t.Helper()
-			if a, b := f.storedRole(f.space), f.storedRole(closed); a != store.OrgRoleEditor || b != store.OrgRoleNone {
+			if a, b := f.storedRole(f.space), f.storedRole(closed); a != store.OpenRoleEditor || b != store.OpenRoleNone {
 				t.Fatalf("rows rewritten: %q %q", a, b)
 			}
 		}
@@ -582,7 +582,7 @@ func TestAMoveToAnotherOrganisationEndsSharing(t *testing.T) {
 		if _, err := f.m.MoveToTenant(ctx, TenantMove{SpaceID: f.space, From: orgA, To: orgB, Owner: boss.ID}); err != nil {
 			t.Fatal(err)
 		}
-		if role := f.storedRole(f.space); role != store.OrgRoleNone {
+		if role := f.storedRole(f.space); role != store.OpenRoleNone {
 			t.Fatalf("stored %q", role)
 		}
 		if got := f.listed(f.mate.ID); len(got) != 0 {
@@ -591,7 +591,7 @@ func TestAMoveToAnotherOrganisationEndsSharing(t *testing.T) {
 		if got := f.perms(f.mate.ID, f.space); got != 0 {
 			t.Fatalf("still open: %v", got.Names())
 		}
-		if added, err := store.UserAddedSpaces(ctx, st.Q(), f.mate.ID); err != nil || len(added) != 0 {
+		if added, _, err := store.UserOwnSpaces(ctx, st.Q(), f.mate.ID); err != nil || len(added) != 0 {
 			t.Fatalf("added: %v %v", added, err)
 		}
 	})
@@ -642,7 +642,7 @@ func BenchmarkOpenSpaces(b *testing.B) {
 				query string
 				args  []any
 			}{
-				{`INSERT INTO spaces(id, tenant_id, name, name_key, created, org_role, attachments) VALUES (?, ?, ?, ?, ?, 'viewer', 'git')`, []any{ids[i], orgA, ids[i], ids[i], 1}},
+				{`INSERT INTO spaces(id, tenant_id, name, name_key, created, open_to, open_role, attachments) VALUES (?, ?, ?, ?, ?, 'organization', 'viewer', 'git')`, []any{ids[i], orgA, ids[i], ids[i], 1}},
 				{`INSERT INTO users(id, username, name, created) VALUES (?, ?, 'p', ?)`, []any{users[i], users[i], 1}},
 				{`INSERT INTO tenant_members(tenant_id, user_id, role, via, joined) VALUES (?, ?, 'member', 'admin', ?)`, []any{orgA, users[i], 1}},
 			} {

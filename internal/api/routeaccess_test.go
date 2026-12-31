@@ -160,6 +160,13 @@ var routeAccessAdded = map[string][4]string{
 	"GET /api/shared/{space}/{id}/state":           {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/shared/{space}/{id}/files/{path...}": {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/shared/{space}/{id}/me":           {"ok", "ok", "ok", "403 token_scope"},
+	// The link of a whole space: whoever manages the space; and giving up what it gave is the person's own.
+	"DELETE /api/shared/{space}/me":                     {"ok", "ok", "ok", "403 token_scope"},
+	"PATCH /api/spaces/{space}/sharing/link":            {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"POST /api/spaces/{space}/sharing/link/renew":       {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"GET /api/spaces/{space}/sharing/opened":            {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"PUT /api/spaces/{space}/sharing/blocked/{user}":    {"ok", "ok", "403 no_permission", "403 token_scope"},
+	"DELETE /api/spaces/{space}/sharing/blocked/{user}": {"ok", "ok", "403 no_permission", "403 token_scope"},
 	// Editing it (sharededit_test.go): what the page gives decides, which the handler asks at every request.
 	"PUT /api/shared/{space}/{id}":           {"ok", "ok", "ok", "403 token_scope"},
 	"PUT /api/shared/{space}/{id}/draft":     {"ok", "ok", "ok", "403 token_scope"},

@@ -38,7 +38,6 @@ var (
 	PutDraft           = userstate.PutDraft
 	DeleteDraft        = userstate.DeleteDraft
 	DeleteDraftVersion = userstate.DeleteDraftVersion
-	DeletePageDrafts   = userstate.DeletePageDrafts
 	HoldDraft          = userstate.HoldDraft
 	DelayDraft         = userstate.DelayDraft
 	DueDrafts          = userstate.DueDrafts

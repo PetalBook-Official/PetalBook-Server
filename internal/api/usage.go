@@ -222,8 +222,9 @@ type personUsageResp struct {
 	OwnInEffect quota.OwnInEffect `json:"ownInEffect"`
 	Over        []string          `json:"over"`
 	// Near lists the quotas the person is at 90 % of or more and not over.
-	Near       []string `json:"near"`
-	MeasuredAt *string  `json:"measuredAt"`
+	Near []string `json:"near"`
+	// MeasuredAt as in personResp: across the whole site only.
+	MeasuredAt any `json:"measuredAt,omitempty"`
 }
 
 type limits struct {
@@ -273,6 +274,7 @@ func (s *server) adminUsage(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	wide := c.siteWide(authz.TenantUsageRead)
 	items := make([]personUsageResp, len(rows))
 	for i, r := range rows {
 		l, in, err := s.quota.Layered(ctx, r.TenantID, quota.ParseOwn(r.Quota))
@@ -281,7 +283,10 @@ func (s *server) adminUsage(c *call) {
 			return
 		}
 		it := personUsageResp{Tenant: r.TenantID, Spaces: r.Spaces, Bytes: r.Bytes, Pages: r.Pages, Limits: limits{l.Spaces, l.Bytes, l.Pages, l.FileBytes}, Own: toOwnQuota(r.Quota), OwnInEffect: in,
-			Over: r.Over, Near: r.Near, MeasuredAt: measuredAt(r.Measured)}
+			Over: r.Over, Near: r.Near}
+		if wide {
+			it.MeasuredAt = measuredAt(r.Measured)
+		}
 		if it.Over == nil {
 			it.Over = []string{}
 		}
