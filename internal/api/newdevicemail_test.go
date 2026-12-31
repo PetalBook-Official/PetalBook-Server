@@ -230,14 +230,20 @@ func TestAHeldSignInIsMailedWhenItIsWhole(t *testing.T) {
 			f.mails(0, "while the sign-in is held")
 			c.do("POST", "/api/account/password", obj{"new": pw + "9"}).want(t, 204, "")
 			a.auth.WaitAfterAnswer()
-			settle()
-			n := 0
-			for _, m := range f.srv.Messages() {
-				if m.To == veraMail && strings.Contains(m.Subject, "new device") {
-					n++
+			told := func() int {
+				n := 0
+				for _, m := range f.srv.Messages() {
+					if m.To == veraMail && strings.Contains(m.Subject, "new device") {
+						n++
+					}
 				}
+				return n
 			}
-			if n != want {
+			// (The message is kept by now, and sent beside this.)
+			for end := time.Now().Add(5 * time.Second); told() < want && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			}
+			settle()
+			if n := told(); n != want {
 				t.Fatalf("sign-in %d: %d messages about a device, want %d", i, n, want)
 			}
 			f.n = countTo(f.srv, veraMail)
