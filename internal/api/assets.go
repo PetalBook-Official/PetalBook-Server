@@ -284,14 +284,14 @@ func (s *server) dismissMissingAssets(c *call) {
 		}
 		paths[i] = rel
 	}
-	files, bytes, err := s.spaces.DismissMissing(c.r.Context(), c.sp, paths, req.All)
+	removed, kept, bytes, err := s.spaces.DismissMissing(c.r.Context(), c.sp, paths, req.All)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	if files > 0 {
+	if removed > 0 {
 		s.audit(c, auth.AuditEvent{Kind: "attachments_removed", Actor: c.user().ID, Tenant: c.sp.Info.TenantID,
-			Detail: map[string]any{"space": c.sp.Info.ID, "count": files, "bytes": bytes, "missing": true}})
+			Detail: map[string]any{"space": c.sp.Info.ID, "count": removed, "bytes": bytes, "missing": true}})
 	}
-	writeJSON(c.w, http.StatusOK, map[string]any{"removed": files})
+	writeJSON(c.w, http.StatusOK, map[string]any{"removed": removed, "kept": kept})
 }

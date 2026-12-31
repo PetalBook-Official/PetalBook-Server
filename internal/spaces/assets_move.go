@@ -655,6 +655,13 @@ func (k moveKind) run(ctx context.Context, j *store.Job, p moveSink) error {
 			if away := (*copyAway)(nil); errors.As(err, &away) && away.rel != "" {
 				stalled = saidOf(away.rel, 0, codeStalled, err, movedNowhere+" %s", MoveFailure(err).Message)
 			}
+			// Each of the others is on the job too: the next move takes them all
+			// (gaveUpOn).
+			if many := (manyAway)(nil); errors.As(err, &many) {
+				for _, a := range many[1:] {
+					p.Fail(store.JobFailure{ID: id, Error: MoveFailure(stalled).Message, Code: codeStalled, Path: space.AssetsDir + "/" + a.rel})
+				}
+			}
 			return moveFailed(p, id, stalled)
 		}
 		m.log.Warn("moving the attachments of a space is tried again", "space", id, "attempt", j.Attempt, "at", later.At, "error", gitstore.Scrub(err.Error()))

@@ -1198,14 +1198,38 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 		return nil, err
 	}
 	defer repo.Close()
-	if _, _, err := repo.Refresh(ctx, true); err != nil {
-		return nil, err
-	}
-	if again && !startAgain {
-		lost, err := trialOf.lost(ctx)
+	// The fetch is held to the head recorded before it; one recorded while it ran, by
+	// an upload, has it done again.
+	var lost []store.MissingAttachment
+	for try := 0; ; try++ {
+		var before string
+		if again {
+			if before, err = store.AssetsListingHead(ctx, m.opt.Store.Q(), id); err != nil {
+				return nil, err
+			}
+			trialOf.before, trialOf.taken = &before, nil
+		}
+		if _, _, err := repo.Refresh(ctx, true); err != nil {
+			return nil, err
+		}
+		if !again {
+			break
+		}
+		if lost, err = trialOf.lost(ctx); err != nil {
+			return nil, err
+		}
+		now, err := store.AssetsListingHead(ctx, m.opt.Store.Q(), id)
 		if err != nil {
 			return nil, err
 		}
+		if now == before {
+			break
+		}
+		if try == 4 {
+			return nil, assetsConflict("The attachments keep changing; try again.")
+		}
+	}
+	if again && !startAgain {
 		if err := m.refuseReplaced(ctx, h, lost, repo.Files()); err != nil {
 			return nil, err
 		}
@@ -1243,23 +1267,35 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 	}
 	// Accepted: the trial directory becomes the repository's. Nothing opens the
 	// repository until the row is the new one and it is open again.
-	// The listing of the repository accepted is recorded with its row.
-	head, files := repo.Recorded()
-	with := []func(store.Q) error{func(q store.Q) error {
-		if again {
-			// Unchanged since it was last looked at, when the trial had nothing to take.
-			t := trialOf.taken
-			if t == nil {
-				return nil
+	// The listing of the repository accepted is recorded with its row, worked out
+	// before the transaction.
+	var change *store.ListingChange
+	if t := trialOf.taken; again && t != nil {
+		change, err = store.PlanAssetsListing(ctx, m.opt.Store.Q(), id, t.from, t.head, t.files, t.replaced)
+	} else if !again {
+		head, files := repo.Recorded()
+		var from string
+		if from, err = store.AssetsListingHead(ctx, m.opt.Store.Q(), id); err == nil {
+			change, err = store.PlanAssetsListing(ctx, m.opt.Store.Q(), id, from, head, listedRows(files), false)
+		}
+	}
+	if err != nil && !errors.Is(err, store.ErrListingMoved) {
+		return nil, err
+	}
+	err = nil
+	var with []func(store.Q) error
+	if change != nil {
+		with = append(with, func(q store.Q) error {
+			if !again {
+				return change.Make(ctx, q)
 			}
-			return store.TakeAssetsListing(ctx, q, id, t.from, t.head, t.files, t.replaced)
-		}
-		from, err := store.AssetsListingHead(ctx, q, id)
-		if err != nil {
-			return err
-		}
-		return store.TakeAssetsListing(ctx, q, id, from, head, listedRows(files), false)
-	}}
+			// A listing recorded since is newer than the one tried out: it stays.
+			if err := change.Write(ctx, q); !errors.Is(err, store.ErrListingMoved) {
+				return err
+			}
+			return nil
+		})
+	}
 	if again && startAgain {
 		with = append(with, func(q store.Q) error { return store.TellMissingAttachments(ctx, q, id) })
 	}

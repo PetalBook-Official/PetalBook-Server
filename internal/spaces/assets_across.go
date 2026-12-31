@@ -226,11 +226,13 @@ type copies struct {
 	id   string
 	sp   *space.Space
 	rows map[string][]store.AttachmentCopy
+	// inHistory, once asked (lookUp), says which contents the space's history has.
+	inHistory map[string]bool
 }
 
 func (m *Manager) copiesOf(ctx context.Context, id string, sp *space.Space) (*copies, error) {
 	rows, err := store.AttachmentCopies(ctx, m.opt.Store.Q(), id)
-	return &copies{m, id, sp, rows}, err
+	return &copies{m: m, id: id, sp: sp, rows: rows}, err
 }
 
 func isBlob(path, blob string) bool {
@@ -287,7 +289,13 @@ func (c *copies) has(ctx context.Context, rel, blob string) (bool, error) {
 			away = err
 		}
 	}
-	missing, err := c.history().MissingBlobs(ctx, []string{blob})
+	var missing []string
+	var err error
+	if inHistory, asked := c.inHistory[blob]; !asked {
+		missing, err = c.history().MissingBlobs(ctx, []string{blob})
+	} else if !inHistory {
+		missing = []string{blob}
+	}
 	switch {
 	case err != nil:
 		away = err
@@ -339,6 +347,21 @@ func (e *copyAway) Error() string {
 	return "a copy of an attachment cannot be read now: " + e.err.Error()
 }
 func (e *copyAway) Unwrap() error { return e.err }
+
+// manyAway is every copy a pass over the files could not read. It is a copyAway to
+// what asks for one: the first of them.
+type manyAway []*copyAway
+
+func (e manyAway) Error() string { return e[0].Error() }
+func (e manyAway) Unwrap() error { return e[0] }
+
+// unreadableCopies is the error of a pass that could not read those.
+func unreadableCopies(away []*copyAway) error {
+	if len(away) == 1 {
+		return away[0]
+	}
+	return manyAway(away)
+}
 
 // writeErr remembers whether writing failed, and not reading.
 type writeErr struct {
@@ -730,8 +753,10 @@ func (m *Manager) gaveUpOn(ctx context.Context, id string) ([]string, error) {
 		return nil, nil
 	}
 	out := p.Unreadable
-	if n := len(j.Failed); n > 0 && j.Failed[n-1].Code == codeStalled && j.Failed[n-1].Path != "" {
-		out = append(out, strings.TrimPrefix(j.Failed[n-1].Path, space.AssetsDir+"/"))
+	for _, f := range j.Failed {
+		if f.Code == codeStalled && f.Path != "" {
+			out = append(out, strings.TrimPrefix(f.Path, space.AssetsDir+"/"))
+		}
 	}
 	return out, nil
 }
@@ -754,8 +779,10 @@ type across struct {
 	// that still cannot be read is taken for lacking.
 	unreadable map[string]bool
 	sp         *space.Space
-	// lost are the files lacking that the server has no copy of.
+	// lost are the files lacking that the server has no copy of; away those whose
+	// copy this pass could not read.
 	lost map[string]store.MissingAttachment
+	away []*copyAway
 	prog *moveProgress
 }
 
@@ -919,15 +946,14 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 	to.Used, to.JobID = max(row.Used, store.AssetsUsed), j.ID
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assetsRecordTime)
 	defer cancel()
+	// The new repository's listing is the record from now on.
+	change, err := m.listingOf(wctx, id, dest)
+	if err != nil {
+		return err
+	}
 	swapped = true
 	r, _, err := m.swapAssetRepo(wctx, id, m.acrossDir(id), dest, to, func(q store.Q) error {
-		// The new repository's listing is the record from now on.
-		from, err := store.AssetsListingHead(wctx, q, id)
-		if err != nil {
-			return err
-		}
-		head, files := dest.Recorded()
-		if err := store.TakeAssetsListing(wctx, q, id, from, head, listedRows(files), false); err != nil {
+		if err := change.Make(wctx, q); err != nil {
 			return err
 		}
 		if err := store.DropMissingAttachments(wctx, q, id, slices.Collect(maps.Keys(want))); err != nil {
@@ -1150,16 +1176,20 @@ func (a *across) copy(ctx context.Context) (int, error) {
 	}
 	slices.Sort(todo)
 	found := len(todo)
+	a.away = nil
 	for len(todo) > 0 {
 		n, err := a.send(ctx, todo, want)
 		if err != nil {
 			return 0, err
 		}
 		todo = todo[n:]
-		a.prog.further()
 		if err := m.assetsHook("copied"); err != nil {
 			return 0, errCrash{err}
 		}
+	}
+	// Every file has been tried: those that cannot be read are all named at once.
+	if len(a.away) > 0 {
+		return 0, unreadableCopies(a.away)
 	}
 	return found, nil
 }
@@ -1236,7 +1266,11 @@ func (a *across) send(ctx context.Context, todo []string, want map[string]string
 			case readable:
 				fetch = append(fetch, rel)
 			case err != nil && !a.unreadable[rel]:
-				return 0, err
+				var away *copyAway
+				if !errors.As(err, &away) {
+					return 0, err
+				}
+				a.away = append(a.away, away)
 			default:
 				lost := store.MissingAttachment{Path: rel, Bytes: -1, BlobID: want[rel]}
 				if n := a.held[rel].Bytes; n >= 0 {
@@ -1277,6 +1311,9 @@ func (a *across) send(ctx context.Context, todo []string, want map[string]string
 		sent += f.Size
 	}
 	a.prog.add(int64(len(files)), sent)
+	// Only what reached the repository is further than a run before: a pass that
+	// reads nothing new counts towards giving up.
+	a.prog.further()
 	return n, nil
 }
 
@@ -1452,28 +1489,82 @@ func (m *Manager) MissingAssets(ctx context.Context, h *Handle, cursor string, l
 	return items, next, nil
 }
 
-// DismissMissing takes the paths below assets/, or with all every one, off the space's
-// list of missing attachments, and nothing else. It answers what it took off.
-func (m *Manager) DismissMissing(ctx context.Context, h *Handle, paths []string, all bool) (files, bytes int64, err error) {
+// DismissMissing takes off the space's list of missing attachments those of the
+// paths below assets/, or with all of every one, that the server has no copy of, and
+// does nothing else. One it has a copy of stays, and the next move takes it along.
+// kept counts those; bytes is the size of those taken off.
+func (m *Manager) DismissMissing(ctx context.Context, h *Handle, paths []string, all bool) (removed, kept, bytes int64, err error) {
 	id := h.Info.ID
-	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
-		files, bytes = 0, 0
-		rows, err := store.MissingAttachments(ctx, q, id, "", 0)
-		if err != nil {
-			return err
+	lk := m.remoteLock(id)
+	if err := lk.LockContext(ctx); err != nil {
+		return 0, 0, 0, err
+	}
+	defer lk.Unlock()
+	q := m.opt.Store.Q()
+	row, err := store.GetRemote(ctx, q, id, store.RoleAssets)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return 0, 0, 0, err
+	case m.moveActive(ctx, row):
+		return 0, 0, 0, assetsConflict("The attachments are being moved.")
+	}
+	rows, err := store.MissingAttachments(ctx, q, id, "", 0)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	asked := map[string]bool{}
+	for _, p := range paths {
+		asked[p] = true
+	}
+	rows = slices.DeleteFunc(rows, func(f store.MissingAttachment) bool { return !all && !asked[f.Path] })
+	if len(rows) == 0 {
+		return 0, 0, 0, nil
+	}
+	c, err := m.copiesOf(ctx, id, h.Space)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	c.lookUp(ctx, rows)
+	var drop []string
+	for _, f := range rows {
+		// A place that cannot be asked may have it.
+		ok, err := c.has(ctx, f.Path, f.BlobID)
+		var away *copyAway
+		if err != nil && !errors.As(err, &away) {
+			return 0, 0, 0, err
 		}
-		asked := map[string]bool{}
-		for _, p := range paths {
-			asked[p] = true
+		if ok || err != nil {
+			kept++
+			continue
 		}
-		var drop []string
-		for _, f := range rows {
-			if all || asked[f.Path] {
-				drop = append(drop, f.Path)
-				files, bytes = files+1, bytes+max(f.Bytes, 0)
-			}
+		drop = append(drop, f.Path)
+		removed, bytes = removed+1, bytes+max(f.Bytes, 0)
+	}
+	if err := store.DropMissingAttachments(ctx, q, id, drop); err != nil {
+		return 0, 0, 0, err
+	}
+	return removed, kept, bytes, nil
+}
+
+// lookUp asks the space's history once for all of the files' contents (has). Where it
+// cannot, each is asked for by itself.
+func (c *copies) lookUp(ctx context.Context, files []store.MissingAttachment) {
+	var ids []string
+	for _, f := range files {
+		if f.BlobID != "" {
+			ids = append(ids, f.BlobID)
 		}
-		return store.DropMissingAttachments(ctx, q, id, drop)
-	})
-	return files, bytes, err
+	}
+	missing, err := c.history().MissingBlobs(ctx, ids)
+	if err != nil {
+		return
+	}
+	c.inHistory = make(map[string]bool, len(ids))
+	for _, id := range ids {
+		c.inHistory[id] = true
+	}
+	for _, id := range missing {
+		c.inHistory[id] = false
+	}
 }

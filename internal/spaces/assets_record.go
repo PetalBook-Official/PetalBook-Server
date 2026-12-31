@@ -49,6 +49,18 @@ func (a assetsRecord) Take(ctx context.Context, from, head string, replaced bool
 	return store.TakeAssetsListing(ctx, a.m.opt.Store.Q(), a.id, from, head, listedRows(files), replaced && inUse)
 }
 
+// Known records the clone of a space that has no listing yet, one from before there
+// was one.
+func (a assetsRecord) Known(ctx context.Context, head string, files []assetrepo.Listed) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assetsRecordTime)
+	defer cancel()
+	err := store.TakeAssetsListing(ctx, a.m.opt.Store.Q(), a.id, "", head, listedRows(files), false)
+	if errors.Is(err, store.ErrListingMoved) {
+		return nil // recorded meanwhile, or the space has no row for the repository yet
+	}
+	return err
+}
+
 func (a assetsRecord) Pushed(ctx context.Context, from, head string, added []assetrepo.Listed, removed []string) error {
 	ctx, cancel := context.WithTimeout(ctx, assetsRecordTime)
 	defer cancel()
@@ -63,6 +75,17 @@ func listedRows(files []assetrepo.Listed) []store.MissingAttachment {
 	return out
 }
 
+// listingOf works out how the listing a repository has becomes the record.
+func (m *Manager) listingOf(ctx context.Context, id string, repo *assetrepo.Repo) (*store.ListingChange, error) {
+	q := m.opt.Store.Q()
+	from, err := store.AssetsListingHead(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	head, files := repo.Recorded()
+	return store.PlanAssetsListing(ctx, q, id, from, head, listedRows(files), false)
+}
+
 // taken is a listing a repository tried out would have the record take.
 type taken struct {
 	from, head string
@@ -74,8 +97,20 @@ type taken struct {
 // decide on.
 type trialRecord struct {
 	assetsRecord
-	taken *taken
+	// before is the head recorded before the fetch: what reaches the repository after
+	// that is not held against what the fetch brings.
+	before *string
+	taken  *taken
 }
+
+func (t *trialRecord) Head(ctx context.Context) (string, error) {
+	if t.before != nil {
+		return *t.before, nil
+	}
+	return t.assetsRecord.Head(ctx)
+}
+
+func (t *trialRecord) Known(context.Context, string, []assetrepo.Listed) error { return nil }
 
 func (t *trialRecord) Take(_ context.Context, from, head string, replaced bool, files []assetrepo.Listed) error {
 	t.taken = &taken{from, head, replaced, listedRows(files)}
@@ -95,20 +130,13 @@ func (t *trialRecord) lost(ctx context.Context) ([]store.MissingAttachment, erro
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range t.taken.files {
-		delete(was, f.Path)
-	}
-	out := make([]store.MissingAttachment, 0, len(was))
-	for _, f := range was {
-		f.Untold = true
-		out = append(out, f)
-	}
-	return out, nil
+	return store.LostWith(t.taken.from, was, t.taken.files), nil
 }
 
 // nameBaseline gives a space whose attachment repository has its attachments, and of
-// which no listing is recorded, the files its pages name as the listing: until the
-// repository is read, they are what it is taken to hold.
+// which no listing is recorded and there is no clone to record one from, the files its
+// pages name as the listing: until the repository is read, they are what it is taken
+// to hold.
 func (m *Manager) nameBaseline(ctx context.Context, id string, sp *space.Space) error {
 	q := m.opt.Store.Q()
 	row, err := store.GetRemote(ctx, q, id, store.RoleAssets)
@@ -124,6 +152,13 @@ func (m *Manager) nameBaseline(ctx context.Context, id string, sp *space.Space) 
 		return err
 	}
 	if head, err := store.AssetsListingHead(ctx, q, id); err != nil || head != "" {
+		return err
+	}
+	// Opening the clone records what it has (assetsRecord.Known). One that is damaged
+	// has nothing to say, and may be what the request is there to replace.
+	if _, _, err := m.assetRepo(ctx, id); err != nil && !m.assetsDamaged(id) {
+		return err
+	} else if head, err := store.AssetsListingHead(ctx, q, id); err != nil || head != "" {
 		return err
 	}
 	c, err := m.copiesOf(ctx, id, sp)

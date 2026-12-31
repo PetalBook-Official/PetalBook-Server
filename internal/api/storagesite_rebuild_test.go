@@ -186,6 +186,14 @@ func TestTheSiteOrganisationRebuildsTheSpacesTheServerDoesNotKnow(t *testing.T) 
 			m["repository"] != "storage-gh/"+slug+"-alpha" || m["assetsRepository"] != "storage-gh/"+slug+"-alpha-assets" {
 			t.Fatalf("%v", m)
 		}
+		// What its attachment repository holds is recorded from the clone that read it.
+		var head string
+		if err := a.st.Q().QueryRow(ctx, `SELECT seen_head FROM remotes WHERE role = 'assets' AND space_id = ?`, lost).Scan(&head); err != nil || len(head) != 40 {
+			t.Fatalf("recorded head %q: %v", head, err)
+		}
+		if n := f.countOf(`SELECT COUNT(*) FROM assets_listing WHERE space_id = '` + lost + `'`); n != 1 {
+			t.Fatalf("%d files recorded", n)
+		}
 		// The administrator owns it, alone.
 		var owners, members int
 		for q, p := range map[string]*int{

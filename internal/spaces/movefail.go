@@ -3,6 +3,7 @@ package spaces
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/connections"
@@ -77,7 +78,14 @@ func MoveFailure(err error) *ConnectError {
 		return of(code, own.message)
 	}
 	var away *copyAway
+	var many manyAway
 	switch {
+	case errors.As(err, &many):
+		var named []string
+		for _, a := range many[:min(3, len(many))] {
+			named = append(named, a.rel)
+		}
+		return of(codeInternalFailure, fmt.Sprintf("The server's copies of %d attachments cannot be read, among them %s.", len(many), strings.Join(named, ", ")))
 	case errors.As(err, &away):
 		return of(codeInternalFailure, fmt.Sprintf("The server's copy of the attachment %s cannot be read.", away.rel))
 	case errors.As(err, &done):

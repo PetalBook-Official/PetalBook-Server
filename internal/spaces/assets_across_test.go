@@ -28,6 +28,7 @@ type fetchFails struct {
 	dir   string
 	times int // -1: every time
 	err   func() error
+	after func(gitstore.Cmd) // told of each fetch that has ended
 }
 
 func (f *fetchFails) Run(ctx context.Context, c gitstore.Cmd) (string, string, error) {
@@ -46,7 +47,14 @@ func (f *fetchFails) Run(ctx context.Context, c gitstore.Cmd) (string, string, e
 		}
 		return "", "", e
 	}
-	return f.Runner.Run(ctx, c)
+	out, stderr, rerr := f.Runner.Run(ctx, c)
+	f.mu.Lock()
+	after := f.after
+	f.mu.Unlock()
+	if after != nil && slices.Contains(c.Args, "fetch") {
+		after(c)
+	}
+	return out, stderr, rerr
 }
 
 func (f *fetchFails) set(dir string, times int, err func() error) {

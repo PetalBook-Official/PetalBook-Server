@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/store"
@@ -304,15 +305,15 @@ func TestALossIsAskedAboutOnceAndCanBePutAside(t *testing.T) {
 			t.Fatalf("missing %v, want %v", got, rels)
 		}
 
-		files, _, err := a.m.DismissMissing(ctx, a.h, []string{below(rels[1]), "p/never.png"}, false)
-		if err != nil || files != 1 {
-			t.Fatal(files, err)
+		removed, kept, _, err := a.m.DismissMissing(ctx, a.h, []string{below(rels[1]), "p/never.png"}, false)
+		if err != nil || removed != 1 || kept != 0 {
+			t.Fatal(removed, kept, err)
 		}
 		if got := a.missingRels(); !slices.Equal(got, []string{rels[0], rels[2]}) {
 			t.Fatalf("missing %v", got)
 		}
-		if files, _, err = a.m.DismissMissing(ctx, a.h, nil, true); err != nil || files != 2 {
-			t.Fatal(files, err)
+		if removed, kept, _, err = a.m.DismissMissing(ctx, a.h, nil, true); err != nil || removed != 2 || kept != 0 {
+			t.Fatal(removed, kept, err)
 		}
 		if got := a.lackingRows(); len(got) != 0 {
 			t.Fatalf("still %v", got)
@@ -320,8 +321,8 @@ func TestALossIsAskedAboutOnceAndCanBePutAside(t *testing.T) {
 	})
 }
 
-// A move that gave up on a copy it could not read takes the file for lacking when
-// startAgain is asked again.
+// A move goes through all files before it gives up on those it cannot read, and one
+// startAgain takes them all for lacking.
 func TestStartAgainAfterAMoveGaveUpOnAnUnreadableCopy(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
@@ -333,16 +334,25 @@ func TestStartAgainAfterAMoveGaveUpOnAnUnreadableCopy(t *testing.T) {
 		a := newAssetFixture(t, st, mods...)
 		a.connectAssets()
 		want := a.uploadBeforeMove()
+		for _, name := range []string{"four.txt", "five.txt"} {
+			as, err := a.h.Space.PutAsset(space.Author{}, pageB, name, []byte(name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want[as.Rel] = name
+		}
 		rels := slices.Sorted(maps.Keys(want))
 		a.m.AssetCache().DropSpace(a.in.ID)
 		for _, rel := range rels {
 			writeOwn(t, a.m.ownPath(a.in.ID, below(rel)), want[rel])
 		}
-		bad := a.m.ownPath(a.in.ID, below(rels[0]))
-		if err := os.Chmod(bad, 0); err != nil {
-			t.Fatal(err)
+		for _, rel := range rels[:4] {
+			bad := a.m.ownPath(a.in.ID, below(rel))
+			if err := os.Chmod(bad, 0); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Chmod(bad, 0o600)
 		}
-		defer os.Chmod(bad, 0o600)
 		emptied(t, a.aRemote, "branch deleted")
 		a.h.Release()
 		clock := &gateClock{}
@@ -375,17 +385,25 @@ func TestStartAgainAfterAMoveGaveUpOnAnUnreadableCopy(t *testing.T) {
 			clock.pass()
 			time.Sleep(20 * time.Millisecond)
 		}
-		if !strings.Contains(said, below(rels[0])) {
+		named := 0
+		for _, rel := range rels[:4] {
+			if strings.Contains(said, below(rel)) {
+				named++
+			}
+		}
+		if named != 3 || !strings.Contains(said, " 4 ") {
 			t.Fatal(said)
 		}
 		if _, err := a.across(other, true); err != nil {
 			t.Fatal(err)
 		}
 		a.waitMove(MoveDone)
-		delete(want, rels[0])
+		for _, rel := range rels[:4] {
+			delete(want, rel)
+		}
 		holds(t, other, want)
-		if got := a.missingRels(); !slices.Equal(got, rels[:1]) {
-			t.Fatalf("missing %v, want %v", got, rels[:1])
+		if got := a.missingRels(); !slices.Equal(got, rels[:4]) {
+			t.Fatalf("missing %v, want %v", got, rels[:4])
 		}
 	})
 }
@@ -426,6 +444,190 @@ func TestOpeningAfterAStopComparesTheFetchedHistory(t *testing.T) {
 		}
 		if got := a.lackingRows(); !slices.Equal(got, rels[1:]) {
 			t.Fatalf("missing %v, want %v", got, rels[1:])
+		}
+	})
+}
+
+// forgetListing leaves the space as one from before the listing was recorded.
+func (a *assetFixture) forgetListing() {
+	a.t.Helper()
+	for _, q := range []string{`DELETE FROM assets_listing`, `UPDATE remotes SET seen_head = '' WHERE role = 'assets'`} {
+		if _, err := a.m.opt.Store.Q().Exec(ctx, q); err != nil {
+			a.t.Fatal(err)
+		}
+	}
+}
+
+// restart closes the server's copy of the repository, as a stop of the server does.
+func (a *assetFixture) restart() {
+	if r := a.m.forgetAssetRepo(a.in.ID); r != nil {
+		r.CloseWait()
+	}
+}
+
+func (a *assetFixture) pageNames(rel string) {
+	a.t.Helper()
+	if _, err := a.h.Space.Create(space.Author{}, space.CreateInput{Meta: page.Meta{{Key: "title", Value: "Names " + rel}}, Body: "![n](" + rel + ")\n"}); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+// A space from before the listing was recorded has a clone: what it has is what was
+// there, whatever the pages name, also when a move is the first to read the
+// repository.
+func TestTheCloneOfASpaceWithNoRecordedListingIsWhatWasThere(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		a, want, _ := acrossFixture(t, st)
+		defer a.h.Release()
+		a.m.SetDraftRefs(noDrafts)
+		rels := slices.Sorted(maps.Keys(want))
+		a.refreshOld()
+		a.restart()
+		a.forgetListing()
+		a.m.AssetCache().DropSpace(a.in.ID)
+		emptied(t, a.aRemote, "branch deleted")
+		_, err := a.across(filterBare(t), false)
+		if got := refused(t, err); got.Files != int64(len(rels)) {
+			t.Fatalf("%+v", got)
+		}
+		if got := a.missingRels(); !slices.Equal(got, rels) {
+			t.Fatalf("missing %v, want %v", got, rels)
+		}
+	})
+}
+
+// Names of files the server never knew are no loss of a repository that is otherwise
+// whole.
+func TestPageNamesAreNoLossOfAWholeRepository(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		clone, older bool
+	}{{"never there, no clone", false, false}, {"never there, a clone", true, false}, {"deleted long ago, no clone", false, true}, {"deleted long ago, a clone", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			storetest.Each(t, func(t *testing.T, st *store.Store) {
+				a, want, _ := acrossFixture(t, st)
+				defer a.h.Release()
+				a.m.SetDraftRefs(noDrafts)
+				rels := slices.Sorted(maps.Keys(want))
+				for _, rel := range rels {
+					a.pageNames(rel)
+				}
+				named := "assets/" + pageA + "/never-0a1b2c3d.png"
+				if tc.older {
+					named = rels[0]
+					byHand(t, a.aRemote, false, removeIn(t, named))
+					delete(want, named)
+					a.refreshOld()
+				}
+				a.pageNames(named)
+				a.restart()
+				a.forgetListing()
+				a.m.AssetCache().DropSpace(a.in.ID)
+				if !tc.clone {
+					a.dropClone()
+				}
+				a.refreshOld()
+				a.m.refreshAssets(a.in.ID, a.h.Space)
+				a.refreshOld()
+				if got := a.missingRels(); len(got) != 0 {
+					t.Fatalf("missing %v", got)
+				}
+				other := filterBare(t)
+				if _, err := a.across(other, false); err != nil {
+					t.Fatal(err)
+				}
+				a.waitMove(MoveDone)
+				holds(t, other, want)
+				if got := a.lackingRows(); len(got) != 0 {
+					t.Fatalf("lacking %v", got)
+				}
+			})
+		})
+	}
+}
+
+// What the server has a copy of stays on the list, for the next move to take along;
+// nothing is taken off while one runs.
+func TestOnlyFilesWithNoCopyArePutAside(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		var mu sync.Mutex
+		var stop chan struct{}
+		reached := make(chan struct{}, 1)
+		a, want, _ := acrossFixture(t, st, func(o *Options) {
+			o.AssetsHook = func(s string) error {
+				mu.Lock()
+				wait := stop
+				mu.Unlock()
+				if s == "copied-all" && wait != nil {
+					reached <- struct{}{}
+					<-wait
+				}
+				return nil
+			}
+		})
+		defer a.h.Release()
+		rels := slices.Sorted(maps.Keys(want))
+		emptied(t, a.aRemote, "branch deleted")
+		a.refreshOld()
+		if removed, kept, _, err := a.m.DismissMissing(ctx, a.h, nil, true); err != nil || removed != 0 || kept != 3 {
+			t.Fatal(removed, kept, err)
+		}
+		if got := a.missingRels(); !slices.Equal(got, rels) {
+			t.Fatalf("missing %v, want %v", got, rels)
+		}
+		mu.Lock()
+		stop = make(chan struct{})
+		mu.Unlock()
+		other := filterBare(t)
+		if _, err := a.across(other, true); err != nil {
+			t.Fatal(err)
+		}
+		<-reached
+		_, _, _, err := a.m.DismissMissing(ctx, a.h, nil, true)
+		if !errors.Is(err, ErrAssetsConflict) {
+			t.Fatalf("%v", err)
+		}
+		close(stop)
+		a.waitMove(MoveDone)
+		holds(t, other, want)
+		if got := a.missingRels(); len(got) != 0 {
+			t.Fatalf("missing %v", got)
+		}
+	})
+}
+
+// A file uploaded while the same address is being looked at again is no loss.
+func TestAnUploadWhileTheSameAddressIsTriedIsNoLoss(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		a, _, f := acrossFixture(t, st)
+		defer a.h.Release()
+		var once sync.Once
+		f.mu.Lock()
+		f.after = func(c gitstore.Cmd) {
+			if strings.HasSuffix(c.Dir, ".new") {
+				once.Do(func() {
+					if _, err := a.h.Space.PutAsset(space.Author{}, pageA, "meanwhile.txt", []byte("MEANWHILE")); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+		}
+		f.mu.Unlock()
+		if _, err := a.m.ConnectAssets(ctx, a.h, fileTokenReq(a.aRemote)); err != nil {
+			t.Fatal(err)
+		}
+		if got := a.lackingRows(); len(got) != 0 {
+			t.Fatalf("lacking %v", got)
+		}
+		a.refreshOld()
+		rows, err := store.AssetsListing(ctx, st.Q(), a.in.ID)
+		if err != nil || len(rows) != 4 || len(a.lackingRows()) != 0 {
+			t.Fatal(len(rows), a.lackingRows(), err)
 		}
 	})
 }

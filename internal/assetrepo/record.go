@@ -29,6 +29,8 @@ type Record interface {
 	// Take makes files, the listing of head, the record in place of that of from.
 	// replaced: head is not on top of from. An error keeps the old listing.
 	Take(ctx context.Context, from, head string, replaced bool, files []Listed) error
+	// Known gives a record that has nothing yet what the clone has of head.
+	Known(ctx context.Context, head string, files []Listed) error
 	// Pushed applies a push of the server's own on top of from.
 	Pushed(ctx context.Context, from, head string, added []Listed, removed []string) error
 }
@@ -115,16 +117,19 @@ func (r *Repo) pushed(ctx context.Context, commit string, added map[string]strin
 	}
 }
 
-// reopened compares what an earlier run fetched and did not get to record. A head the
-// clone does not have was pushed and never fetched, and a tip behind the head says
-// nothing: the next fetch compares.
+// reopened compares what an earlier run fetched and did not get to record. A record
+// with nothing gets what the clone has. A head the clone does not have was pushed and
+// never fetched, and a tip behind the head says nothing: the next fetch compares.
 func (r *Repo) reopened(ctx context.Context, tip string, table map[string]entry) error {
 	if r.o.Record == nil {
 		return nil
 	}
 	head, err := r.o.Record.Head(ctx)
-	if err != nil || head == "" || head == tip {
+	if err != nil || head == tip {
 		return err
+	}
+	if head == "" {
+		return r.o.Record.Known(ctx, tip, r.listed(table))
 	}
 	if have, err := r.meta.FindCommit(ctx, head); err != nil || have == "" {
 		return nil

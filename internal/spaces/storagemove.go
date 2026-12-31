@@ -1634,6 +1634,15 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 	}
 	pl.kept = pl.From == ModeSite && !m.tookAll(ctx, id, oldRow)
 	sent := false // see recordMade
+	// The listing of the new attachment repository goes with its row, worked out before
+	// the transaction.
+	var listing *store.ListingChange
+	if hasAssets {
+		if listing, err = m.listingOf(dctx, id, newRepo); err != nil {
+			_, err = revert(err)
+			return err
+		}
+	}
 	err = m.opt.Store.Tx(dctx, func(q store.Q) error {
 		if err := store.LockSpace(dctx, q, id); err != nil { // see recordMade
 			return err
@@ -1652,6 +1661,9 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 				return moveConflict("its attachment repository was changed meanwhile")
 			}
 			if err := store.PutRemote(dctx, q, *newAssets); err != nil {
+				return err
+			}
+			if err := listing.Make(dctx, q); err != nil {
 				return err
 			}
 		}
