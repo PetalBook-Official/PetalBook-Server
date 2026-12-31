@@ -37,7 +37,7 @@ func TestAMergedSaveNamesWhoChangedThePage(t *testing.T) {
 		bo, cy := a.addUser("mio", pw, "member"), a.addUser("rin", pw, "member")
 		sid := ann.do("POST", "/api/spaces", map[string]any{"name": "Team"}).want(t, 201, "").body["id"].(string)
 		for _, u := range []string{"mio", "rin"} {
-			ann.do("POST", "/api/spaces/"+sid+"/members", map[string]any{"username": u, "role": "editor"}).want(t, 201, "")
+			ann.adds(t, "/api/spaces/"+sid, u, "editor")
 		}
 		boID, cyID := mustUserID(t, a, "mio"), mustUserID(t, a, "rin")
 		p := ann.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"meta": map[string]any{"title": "T"}, "body": mergedByPage}).want(t, 201, "").body
@@ -86,7 +86,7 @@ func TestAViewAsAPersonSaysNothingOfAMerge(t *testing.T) {
 	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
 		f := newViewAsFx(t, a)
 		sid := f.memA.do("POST", "/api/spaces", map[string]any{"name": "Two"}).want(t, 201, "").body["id"].(string)
-		f.memA.do("POST", spacePath(sid)+"/members", map[string]any{"username": "adm-a", "role": "editor"}).want(t, 201, "")
+		f.memA.adds(t, spacePath(sid), "adm-a", "editor")
 		p := newPage(t, f.memA, sid, "Merged")
 		url := spacePath(sid) + "/pages/" + p["id"].(string)
 		start := f.memA.do("PUT", url, draftBody(p["rev"], "Merged", mergedByPage)).want(t, 200, "")
@@ -103,5 +103,86 @@ func TestAViewAsAPersonSaysNothingOfAMerge(t *testing.T) {
 			t.Fatal(seen.raw)
 		}
 		f.root.do("PUT", url, draftBody(start.body["rev"], "Merged", "x\n"), as...).want(t, 403, "view_as_read_only")
+	})
+}
+
+// flushed commits what the space's pages have, so a later save can be merged
+// from it.
+func flushed(t *testing.T, a *acc, username, sid string) {
+	t.Helper()
+	h, err := a.mgr.Open(ctxBG, mustUser(t, a, username), sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Release()
+	if err := h.Space.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wantUnnamed: an answer says that there was a merge and nothing of whose.
+func wantUnnamed(t *testing.T, raw string, v map[string]any) {
+	t.Helper()
+	if v["merged"] != true {
+		t.Fatalf("not merged: %s", raw)
+	}
+	for _, key := range []string{"mergedBy", "mergedMore", "mergedSelf", "mergedAt", "lastEditor"} {
+		if strings.Contains(raw, `"`+key+`"`) {
+			t.Fatalf("%s in %s", key, raw)
+		}
+	}
+}
+
+// Who has one page by a link or by name is told that a save was merged, and
+// nothing of whose changes came in: that page's history is not theirs.
+func TestAMergeOnASharedPageNamesNobody(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		nina := f.editors(t)
+		member := func(text string) {
+			flushed(t, a, "mem-acme", f.sid)
+			f.write(t, f.id, text+"\n\n"+f.onDisk(t), map[string]any{"title": "Plan", "salary": "90000", "tags": []string{"confidential"}})
+		}
+		for i, c := range []*client{f.otto, nina} {
+			r := c.do("GET", f.shared(""), nil).want(t, 200, "")
+			member(fmt.Sprintf("Saved %d.", i))
+			s := c.do("PUT", f.shared(""), edited(r, r.body["body"].(string)+fmt.Sprintf("\nMine %d.\n", i))).want(t, 200, "")
+			wantUnnamed(t, s.raw, s.body)
+
+			d := c.do("PUT", f.shared("/draft"), edited(s, s.body["body"].(string)+fmt.Sprintf("\nDraft %d.\n", i))).want(t, 200, "")
+			member(fmt.Sprintf("Committed %d.", i))
+			version := map[string]any{"version": d.body["version"]}
+			done := c.do("POST", f.shared("/commit"), version).want(t, 200, "")
+			wantUnnamed(t, done.raw, done.body)
+			// The record of what was applied, on the page and in the refusal.
+			for _, again := range []result{c.do("GET", f.shared(""), nil).want(t, 200, ""), c.do("POST", f.shared("/commit"), version).want(t, 409, "conflict")} {
+				rec, _ := again.body["committed"].(map[string]any)
+				if rec == nil {
+					t.Fatal(again.raw)
+				}
+				wantUnnamed(t, again.raw, rec)
+			}
+		}
+	})
+}
+
+// In a space that follows a repository an address in a commit is whatever its
+// writer put there: a name is said, an account is not.
+func TestAMergeInAFollowedSpaceNamesNoAccount(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, remoteOpts(&netSwitch{}, []string{"*"}, true), func(t *testing.T, a *acc) {
+		ann := a.setup("kazuha", pw)
+		bo := a.addUser("mio", pw, "member")
+		sid := ann.do("POST", "/api/spaces", map[string]any{"name": "Followed", "remote": connectBody("file://" + bareRemote(t))}).want(t, 201, "").body["id"].(string)
+		ann.adds(t, "/api/spaces/"+sid, "mio", "editor")
+		p := ann.do("POST", "/api/spaces/"+sid+"/pages", map[string]any{"meta": map[string]any{"title": "T"}, "body": mergedByPage}).want(t, 201, "").body
+		url := "/api/spaces/" + sid + "/pages/" + p["id"].(string)
+		flushed(t, a, "kazuha", sid)
+		bo.do("PUT", url, draftBody(p["rev"], "T", "one\n\ntwo, b\n\nthree\n\nfour\n")).want(t, 200, "")
+		done := ann.do("PUT", url, draftBody(p["rev"], "T", "one, a\n\ntwo\n\nthree\n\nfour\n")).want(t, 200, "")
+		if names := mergedNames(t, done.raw, done.body); done.body["merged"] != true || names != "mio/" {
+			t.Fatalf("%q %s", names, done.raw)
+		}
 	})
 }
