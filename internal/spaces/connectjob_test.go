@@ -284,7 +284,7 @@ func TestAConnectionThatGetsNowhereStallsAndCanBeRetried(t *testing.T) {
 		}
 		defer h2.Release()
 		c.off.Store(false)
-		again, done, err := f.m.RetryConnect(ctx, h2, f.user.ID)
+		again, done, err := f.m.RetryConnect(ctx, h2, f.user.ID, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -311,7 +311,7 @@ func TestAFailedConnectionWhoseTokenIsGoneAsksForIt(t *testing.T) {
 			}
 		})
 		_, plain := f.space("Plain")
-		if _, _, err := f.m.RetryConnect(ctx, plain, f.user.ID); !errors.Is(err, ErrNoConnect) {
+		if _, _, err := f.m.RetryConnect(ctx, plain, f.user.ID, false); !errors.Is(err, ErrNoConnect) {
 			t.Fatalf("%v", err)
 		}
 		in, h, _ := f.partialSpace(t)
@@ -330,7 +330,7 @@ func TestAFailedConnectionWhoseTokenIsGoneAsksForIt(t *testing.T) {
 		if n, err := store.PruneRemoteAttempts(ctx, st.Q(), f.clk.Now().Add(100*365*24*time.Hour)); err != nil || n != 1 {
 			t.Fatal(n, err)
 		}
-		if _, _, err := f.m.RetryConnect(ctx, h, f.user.ID); !errors.Is(err, ErrCredentialNeeded) {
+		if _, _, err := f.m.RetryConnect(ctx, h, f.user.ID, false); !errors.Is(err, ErrCredentialNeeded) {
 			t.Fatalf("%v", err)
 		}
 	})

@@ -129,6 +129,9 @@ type Def struct {
 	Lower Lower
 	// Choices are the values of a choice setting, loosest first.
 	Choices []string
+	// OwnChoices, when set, are the only values of Choices a tenant may set for
+	// itself; what the site sets for a tenant is not held to them.
+	OwnChoices []string
 	// Min and Max bound a limit; Nullable lets it be null (no limit).
 	Min, Max int64
 	Nullable bool

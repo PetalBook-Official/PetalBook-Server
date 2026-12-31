@@ -40,6 +40,8 @@ type JobFailure struct {
 	// Path and Bytes are the file of the item it failed for, when it was one.
 	Path  string `json:"path,omitempty"`
 	Bytes int64  `json:"bytes,omitempty"`
+	// StartAgain is spaces.HistoryIncompleteError.StartAgain of a connection.
+	StartAgain bool `json:"startAgain,omitempty"`
 }
 
 // Job is a row of jobs.

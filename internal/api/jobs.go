@@ -47,6 +47,8 @@ type jobResp struct {
 	// that a connection may be tried again.
 	Code      string `json:"code,omitempty"`
 	Retryable bool   `json:"retryable,omitempty"`
+	// StartAgain: that connection may be tried again without the earlier versions.
+	StartAgain bool `json:"startAgain,omitempty"`
 	// Address and Branch are the repository a connection is for, told to those
 	// who manage the space's remote.
 	Address string `json:"address,omitempty"`
@@ -81,7 +83,7 @@ func jobOf(j *store.Job) jobResp {
 		switch j.Kind {
 		case store.JobRemoteConnect:
 			out.Code = f[len(f)-1].Code
-			out.Retryable = spaces.ConnectRetryable(out.Code)
+			out.Retryable, out.StartAgain = spaces.ConnectRetryable(out.Code), f[len(f)-1].StartAgain
 		case store.JobStorageMove, spaces.MoveKind:
 			out.Code = f[len(f)-1].Code
 		}

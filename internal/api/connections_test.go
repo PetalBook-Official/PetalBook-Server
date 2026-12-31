@@ -307,7 +307,7 @@ func TestCreatingASpaceFailsCleanly(t *testing.T) {
 		member.do("POST", "/api/spaces", body("kazuhahub", "taken", true)).want(t, 409, "name_taken")
 		member.do("POST", "/api/spaces", body("nobody-i-know", "x", true)).want(t, 403, "owner_not_allowed")
 		member.do("POST", "/api/spaces", body("kazuhahub", "bad name", true)).want(t, 400, "invalid")
-		member.do("POST", "/api/spaces", map[string]any{"name": "S", "storage": ghSync(map[string]any{"owner": "kazuhahub"})}).want(t, 400, "invalid")
+		member.do("POST", "/api/spaces", map[string]any{"name": "S", "storage": ghSync(map[string]any{"owner": "kazuhahub", "create": false})}).want(t, 400, "invalid")
 		a.fake.SetAccount("kazuhahub", func(ac *ghAccount) { ac.NoCreate = true })
 		nop := member.do("POST", "/api/spaces", body("kazuhahub", "fresh", true)).want(t, 403, "provider_refused")
 		if !strings.Contains(nop.body["message"].(string), "permission") {

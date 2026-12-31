@@ -142,6 +142,12 @@ func (s *server) putRemote(c *call) {
 			Via      string `json:"via"`
 		} `json:"credential"`
 		Attachments json.RawMessage `json:"attachments"`
+		StartAgain  bool            `json:"startAgain"`
+		Create      *struct {
+			Owner   string `json:"owner"`
+			Name    string `json:"name"`
+			Private *bool  `json:"private"`
+		} `json:"create"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, remoteBodyLimit) {
 		return
@@ -155,9 +161,13 @@ func (s *server) putRemote(c *call) {
 	// waited for a moment here.
 	wait := s.connectAnswer()
 	_ = http.NewResponseController(c.w).SetWriteDeadline(time.Now().Add(wait + time.Minute))
-	job, done, err := s.spaces.StartConnect(c.r.Context(), c.sp, spaces.ConnectRequest{URL: req.URL, Branch: req.Branch,
+	var create *spaces.ConnectCreate
+	if n := req.Create; n != nil {
+		create = &spaces.ConnectCreate{Owner: n.Owner, Name: n.Name, Public: n.Private != nil && !*n.Private}
+	}
+	job, done, err := s.spaces.StartConnect(c.r.Context(), c.sp, spaces.ConnectRequest{Create: create, URL: req.URL, Branch: req.Branch,
 		CredType: req.Credential.Type, Username: req.Credential.Username, Token: req.Credential.Token,
-		Provider: req.Credential.Provider, Via: req.Credential.Via, UserID: c.user().ID, Attachments: attachments})
+		Provider: req.Credential.Provider, Via: req.Credential.Via, UserID: c.user().ID, Attachments: attachments, StartAgain: req.StartAgain})
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -272,9 +282,15 @@ func (s *server) connectJobOf(c *call, j *store.Job) jobResp {
 
 // retryConnectJob starts a failed connection again, and answers as putRemote.
 func (s *server) retryConnectJob(c *call) {
+	var req struct {
+		StartAgain bool `json:"startAgain"`
+	}
+	if !s.readJSON(c.w, c.r, &req, true) {
+		return
+	}
 	wait := s.connectAnswer()
 	_ = http.NewResponseController(c.w).SetWriteDeadline(time.Now().Add(wait + time.Minute))
-	job, done, err := s.spaces.RetryConnect(c.r.Context(), c.sp, c.user().ID)
+	job, done, err := s.spaces.RetryConnect(c.r.Context(), c.sp, c.user().ID, req.StartAgain)
 	if err != nil {
 		s.fail(c.w, err)
 		return

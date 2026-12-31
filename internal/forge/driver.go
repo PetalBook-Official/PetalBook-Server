@@ -50,9 +50,10 @@ type tokens struct {
 type driver interface {
 	typ() string
 	// scopes are what the OAuth application is asked for: the least that creates,
-	// reads and writes repositories.
-	scopes() []string
-	authorizeURL(base, clientID, redirect, state, challenge string) string
+	// reads and writes repositories, at a host of this version ("" when it is
+	// not known). None: the host is not asked for less than everything.
+	scopes(version string) []string
+	authorizeURL(base, version, clientID, redirect, state, challenge string) string
 	tokenPath() string
 	// revokePath is "" for a platform that cannot revoke a token.
 	revokePath() string
@@ -77,6 +78,9 @@ type driver interface {
 	createRepo(ctx context.Context, c *client, tok string, o *ownerInfo, name, description string, private bool) (*repoInfo, error)
 	repos(ctx context.Context, c *client, tok string, page int, q string) ([]repoInfo, int, error)
 	getRepo(ctx context.Context, c *client, tok, owner, name string) (*repoInfo, error)
+	// repoByID is the repository with the id the host gave it, whatever it is
+	// called now.
+	repoByID(ctx context.Context, c *client, tok string, id int64) (*repoInfo, error)
 
 	// createHook makes a push webhook on a repository (repoID is the platform's
 	// id, owner and name its path) and returns the platform's id of it;

@@ -21,16 +21,16 @@ import (
 type gitlab struct{}
 
 func (gitlab) typ() string                                { return "gitlab" }
-func (gitlab) scopes() []string                           { return []string{"api"} }
+func (gitlab) scopes(string) []string                     { return []string{"api"} }
 func (gitlab) tokenPath() string                          { return "/oauth/token" }
 func (gitlab) revokePath() string                         { return "/oauth/revoke" }
 func (gitlab) gitUser() string                            { return connections.GitUsernameForType("gitlab") }
 func (gitlab) maxOwnerDepth() int                         { return 20 }
 func (gitlab) refreshExpires(string, time.Time) time.Time { return time.Time{} } // GitLab's refresh tokens do not expire
 
-func (g gitlab) authorizeURL(base, clientID, redirect, state, challenge string) string {
+func (g gitlab) authorizeURL(base, version, clientID, redirect, state, challenge string) string {
 	q := url.Values{"client_id": {clientID}, "redirect_uri": {redirect}, "response_type": {"code"}, "state": {state},
-		"scope": {strings.Join(g.scopes(), " ")}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}}
+		"scope": {strings.Join(g.scopes(version), " ")}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}}
 	return base + "/oauth/authorize?" + q.Encode()
 }
 
@@ -222,6 +222,15 @@ func (gitlab) repos(ctx context.Context, c *client, tok string, page int, q stri
 func (gitlab) getRepo(ctx context.Context, c *client, tok, owner, name string) (*repoInfo, error) {
 	var p glProject
 	if _, err := c.do(ctx, request{method: http.MethodGet, path: "/api/v4/projects/" + escapePath(owner+"/"+name), bearer: tok, kind: "get_repo"}, &p); err != nil {
+		return nil, err
+	}
+	r := p.info()
+	return &r, nil
+}
+
+func (gitlab) repoByID(ctx context.Context, c *client, tok string, id int64) (*repoInfo, error) {
+	var p glProject
+	if _, err := c.do(ctx, request{method: http.MethodGet, path: "/api/v4/projects/" + idString(id), bearer: tok, kind: "get_repo"}, &p); err != nil {
 		return nil, err
 	}
 	r := p.info()

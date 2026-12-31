@@ -1119,7 +1119,36 @@ func (s *server) createSpace(c *call) {
 	}
 	c.w.Header().Set("Location", "/api/spaces/"+url.PathEscape(in.ID))
 	s.flagSpaceName(c.tenant(), in, "")
-	writeJSON(c.w, http.StatusCreated, s.toSpaces(c.r.Context(), []spaces.Info{in})[0])
+	out := s.toSpaces(c.r.Context(), []spaces.Info{in})[0]
+	if n := out.Storage; n != nil && n.Remote != nil && in.TenantID != "" && in.TenantID != store.DefaultTenantID {
+		// It waits on the server: whoever made it is told who can connect the organization.
+		if n.Remote.Administrators, err = s.whoCanConnect(ctx, in.TenantID); err != nil {
+			s.log.Warn("could not read who administers an organization", "tenant", in.TenantID, "error", err)
+		}
+	}
+	writeJSON(c.w, http.StatusCreated, out)
+}
+
+// whoCanConnect are up to three enabled administrators of the organization, by name.
+func (s *server) whoCanConnect(ctx context.Context, tenant string) ([]localapi.PersonRef, error) {
+	q := s.opt.Store.Q()
+	ids, err := store.EnabledTenantAdminIDs(ctx, q, store.InTenant(tenant), "", 3)
+	if err != nil {
+		return nil, err
+	}
+	var out []localapi.PersonRef
+	for _, id := range ids {
+		u, err := store.GetUser(ctx, q, store.InTenant(tenant), id)
+		if err != nil {
+			return nil, err
+		}
+		name := u.Name
+		if name == "" {
+			name = u.Username
+		}
+		out = append(out, localapi.PersonRef{ID: id, Name: name})
+	}
+	return out, nil
 }
 
 func (s *server) renameSpace(c *call) {

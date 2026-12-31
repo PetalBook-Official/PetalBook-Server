@@ -27,11 +27,23 @@ type HistoryIncompleteError struct {
 	Missing int      // old versions that are not on the server
 	Pages   []string // up to historyPages of the files they belong to
 	More    int      // how many further files
+	// StartAgain: the repository the space follows is gone or refuses the
+	// credential, so the space may begin again from its current version.
+	StartAgain bool
+	// Lacks are files of the current version whose contents are not on the server.
+	Lacks []string
 }
 
 const historyPages = 5
 
 func (e *HistoryIncompleteError) Error() string {
+	if n := len(e.Lacks); n > 0 {
+		msg := "The space cannot begin again: files of its current version are not on the server: " + strings.Join(e.Lacks[:min(n, historyPages)], ", ")
+		if n > historyPages {
+			msg += fmt.Sprintf(" and %d more", n-historyPages)
+		}
+		return msg + ". Nothing was changed."
+	}
 	what := fmt.Sprintf("%d old versions of files in this space are", e.Missing)
 	if e.Missing == 1 {
 		what = "One old version of a file in this space is"
@@ -47,8 +59,9 @@ func (e *HistoryIncompleteError) Error() string {
 	return msg + " The current content is complete and nothing was changed. The old repository must be reachable to complete the history."
 }
 
-// completeHistory makes a partial clone whole from the remote the space follows.
-func (m *Manager) completeHistory(ctx context.Context, id string, sp *space.Space) error {
+// completeHistory makes a partial clone whole from the remote the space follows;
+// old is the row of that remote, nil when it is not known.
+func (m *Manager) completeHistory(ctx context.Context, id string, sp *space.Space, old *store.Remote) error {
 	if !sp.Partial() {
 		return nil
 	}
@@ -76,7 +89,31 @@ func (m *Manager) completeHistory(ctx context.Context, id string, sp *space.Spac
 	if herr != nil {
 		return fmt.Errorf("could not tell which old versions are missing: %w", herr)
 	}
+	he.StartAgain = gone || refusedByRemote(err)
+	if !he.StartAgain && old != nil && old.Connected() {
+		// One that answers and has not even the branch was made anew.
+		tip, terr := m.remoteTip(ctx, id, old, m.credential(id, old))
+		he.StartAgain = terr == nil && tip == ""
+	}
+	if he.StartAgain && old != nil && m.mayBeElsewhere(ctx, id, old) {
+		he.StartAgain = false
+	}
 	return he
+}
+
+// refusedByRemote reports that the remote, or the platform that gives the
+// credential for it, said no: not that nobody could be asked, and not that this
+// server cannot read what it stored.
+func refusedByRemote(err error) bool {
+	if gitstore.KindOf(err) != gitstore.KindAuth {
+		return false
+	}
+	var ce *gitstore.CredentialError
+	if errors.As(err, &ce) {
+		return !ce.Offline
+	}
+	var ge *gitstore.GitError
+	return errors.As(err, &ge)
 }
 
 // missingHistory says which old versions the clone of the space lacks. It reads

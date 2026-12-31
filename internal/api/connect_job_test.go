@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -121,5 +122,38 @@ func TestAConnectionThatTakesLongerAnswersItsJob(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		root.do("GET", base, nil).want(t, 200, "")
+	})
+}
+
+// A connection that fails after it was answered with its job says there that the
+// space can begin again, and the retry takes the word.
+func TestAJobSaysThatTheSpaceCanBeginAgain(t *testing.T) {
+	t.Parallel()
+	o := remoteOpts(&netSwitch{}, []string{"*"}, true)
+	eachAccounts(t, o, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		sid := root.do("POST", "/api/spaces", map[string]any{"name": "Notes"}).want(t, 201, "").body["id"].(string)
+		base := "/api/spaces/" + sid + "/remote"
+		root.do("PUT", base, connectBody(bareRemote(t))).want(t, 200, "")
+		q := a.st.Q()
+		failed := func(again bool) {
+			t.Helper()
+			detail := `[{"id":"` + sid + `","error":"x","code":"history_incomplete"}]`
+			if again {
+				detail = strings.Replace(detail, `"}]`, `","startAgain":true}]`, 1)
+			}
+			if _, err := q.Exec(context.Background(), `UPDATE jobs SET state = 'failed', failed = ? WHERE kind = 'remote.connect' AND subject = ?`, detail, sid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, again := range []bool{true, false} {
+			failed(again)
+			j := jobOfAnswer(t, root.do("GET", base+"/job", nil).want(t, 200, ""))
+			if j["retryable"] != true || (j["startAgain"] == true) != again {
+				t.Fatalf("%v", j)
+			}
+		}
+		// Its repository answers, so nothing is given up: the word arrived.
+		root.do("POST", base+"/job/retry", map[string]any{"startAgain": "yes"}).want(t, 400, "invalid")
 	})
 }

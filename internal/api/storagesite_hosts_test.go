@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"petalbook.app/server/internal/store"
 )
 
 // secondApp is another GitHub provider of the site on the same GitHub.
@@ -166,6 +168,10 @@ func TestARebuildFollowsARenamedOrganization(t *testing.T) {
 		}
 		if g := targetOf(t, f.root.do("GET", sitePath, nil).want(t, 200, "")); g["owner"] != "newname-gh" {
 			t.Fatalf("%v", g)
+		}
+		// It is not taken for a new space that has to go to a repository of its own.
+		if sp, err := store.GetAdminSpace(t.Context(), a.st.Q(), store.AllTenants(), sid); err != nil || !sp.PolicyFacts().Exempt {
+			t.Fatalf("%+v %v", sp, err)
 		}
 	})
 }

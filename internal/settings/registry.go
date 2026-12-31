@@ -647,8 +647,10 @@ func baseDefinitions() []*Def {
 		{Key: CaptchaContexts, Kind: Doc, Layers: []Layer{Site, Tenant}, Default: captchaContextsDefault(), Lower: Lower{Mode: Tighten}, Strict: StrictDoc, LooserDoc: captchaLooser},
 
 		// The storage policy.
-		{Key: StorageRemotesRequire, Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, ServerWide: storageWhy},
-		{Key: StorageRemotesScope, Kind: Choice, Layers: []Layer{Site}, Default: "new", Choices: []string{"new", "all"}, Lower: Lower{Mode: Allow}, ServerWide: storageWhy, Strict: StrictOrder},
+		{Key: StorageRemotesRequire, Kind: Text, Layers: []Layer{Site}, Default: "any", Lower: Lower{Mode: Allow}, ServerWide: storageWhy},
+		// An organization asks for a repository of every space from the start, or not at all:
+		// the last days of the other levels are the site's.
+		{Key: StorageRemotesScope, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "suggest", Choices: []string{"off", "suggest", "new", "all"}, OwnChoices: []string{"all"}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},
 		{Key: StorageRemotesGraceDays, Kind: Limit, Layers: []Layer{Site}, Default: int64(30), Min: 0, Max: 365, Lower: Lower{Mode: Allow}, ServerWide: storageWhy, Strict: StrictLower},
 		{Key: StorageLocalMaxBytes, Kind: Limit, Layers: []Layer{Site}, Default: nil, Min: 1 << 20, Max: 1 << 50, Nullable: true, Lower: Lower{Mode: Allow}, ServerWide: storageWhy, Strict: StrictLower},
 		{Key: StorageHosts, Kind: List, Layers: []Layer{Site}, Default: []string{}, Lower: Lower{Mode: Allow}, ServerWide: "the hosts a remote may be on are the server's network policy", Strict: StrictSubset},

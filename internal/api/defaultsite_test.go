@@ -69,6 +69,10 @@ func TestNoRouteWritesTheDefaultOrganisationsSettings(t *testing.T) {
 			if key == "sharing.spaceDefault" {
 				want = general("none")
 			}
+			// Nothing is suggested while no platform is set up.
+			if key == "storage.remotes.scope" {
+				want = "off"
+			}
 			if ok && !reflect.DeepEqual(m["effective"], want) {
 				t.Errorf("GET /api/settings: %s: %v, the site's %v", key, m["effective"], want)
 			}

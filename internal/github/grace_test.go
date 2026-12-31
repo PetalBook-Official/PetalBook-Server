@@ -32,7 +32,7 @@ func TestASpaceThatLosesItsInstallationGetsItsGraceAgain(t *testing.T) {
 				since := o.now.Add(-time.Hour)
 				counts := func() (int, int) {
 					t.Helper()
-					g, ov, _, err := store.PolicyCounts(ctx, st.Q(), store.RemotePolicy{Require: "github", Since: since, Grace: grace, Now: o.clk.Now()})
+					g, ov, _, err := store.PolicyCounts(ctx, st.Q(), store.RemotePolicy{Require: "github", All: true, Since: since, Grace: grace, Now: o.clk.Now()})
 					if err != nil {
 						t.Fatal(err)
 					}

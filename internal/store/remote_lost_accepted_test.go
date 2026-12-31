@@ -66,7 +66,7 @@ func TestALossOfARemoteTheRequirementDoesNotAcceptKeepsTheSpaceOverdue(t *testin
 					t.Fatal(err)
 				}
 				c.remote(t, st)
-				p := store.RemotePolicy{Require: c.require, Since: made.Add(-time.Hour), Grace: 30 * day, Now: now}
+				p := store.RemotePolicy{Require: c.require, From: made.Add(-time.Hour), Since: made.Add(-time.Hour), Grace: 30 * day, Now: now}
 				// The remote is not one the requirement accepts, so the space is
 				// past its deadline with it and without it.
 				counts := func(wantGrace, wantOverdue int) {

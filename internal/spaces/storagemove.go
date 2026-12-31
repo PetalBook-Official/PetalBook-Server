@@ -235,6 +235,9 @@ type MovePlan struct {
 	// follow. Files and FileBytes are how many they are.
 	Attachments      string
 	Files, FileBytes int64
+	// kept: the repository the space left in the site's organization is not deleted
+	// (leaveSite). Known once it moved.
+	kept bool
 }
 
 const (
@@ -275,7 +278,7 @@ func (m *Manager) planDisk(ctx context.Context, pl *MovePlan) error {
 // ErrMoveConflict (already there, or it cannot leave where it is), ErrMoveBusy,
 // RequiredError, a QuotaError and a SpaceFullError (no room on the server).
 func (m *Manager) PlanMove(ctx context.Context, id, to string) (*MovePlan, error) {
-	pl, err := m.planMove(ctx, id, to, false)
+	pl, err := m.planMove(ctx, id, to, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -287,8 +290,9 @@ func (m *Manager) PlanMove(ctx context.Context, id, to string) (*MovePlan, error
 }
 
 // planMove is PlanMove; mine says the move being planned is the one that is
-// under way (its own mark is not a reason to refuse).
-func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*MovePlan, error) {
+// under way (its own mark is not a reason to refuse), follows that the space's
+// organization changed (MoveRequest.Follows).
+func (m *Manager) planMove(ctx context.Context, id, to string, mine, follows bool) (*MovePlan, error) {
 	if m.single != nil {
 		return nil, ErrNotFound
 	}
@@ -373,6 +377,11 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		if from == ModeSite && fromTarget == t.ID {
 			return nil, moveConflict("it is stored in the site's storage organization already")
 		}
+		if !follows {
+			if err := m.checkOneWay(ctx, id, ""); err != nil {
+				return nil, err
+			}
+		}
 		pl.Target = t
 		if a, err := store.GetRemote(ctx, q, id, store.RoleAssets); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, errPlaceUnknown(err)
@@ -386,7 +395,11 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		if from == ModeServer {
 			return nil, moveConflict("it is stored on the server already")
 		}
-		if err := m.checkRemovalPolicy(ctx, id); err != nil {
+		look := m.checkRemovalPolicy
+		if follows {
+			look = m.checkServerMode
+		}
+		if err := look(ctx, id); err != nil {
 			return nil, err
 		}
 		if sb, err := m.bucketActive(ctx, id); err != nil {
@@ -417,7 +430,10 @@ func (m *Manager) planMove(ctx context.Context, id, to string, mine bool) (*Move
 		case ModeTenant:
 			return nil, moveConflict("a space made at the organization's storage target stays at it; move it to the server first, then connect a remote of its own")
 		case ModeSite:
-			return nil, moveConflict("a space made in the site's storage organization stays in it; move it to the server first, then connect a remote of its own")
+			// The connection takes it there, straight from the site's repository.
+			if err := m.attachmentsMayLeave(ctx, id); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return pl, nil
@@ -496,6 +512,9 @@ type MoveRequest struct {
 	// Stay: attachments on the server's disk may stay there where the target has no place
 	// for them (AttachmentsStayError without it).
 	Stay bool
+	// Follows: the space is in another organization already, and its files go after it.
+	// That move was held to the one-way rule before it was made.
+	Follows bool
 }
 
 // StartStorageMove checks the move and queues it as a job (the answer, 202). A move
@@ -708,7 +727,7 @@ func (m *Manager) runMove(ctx context.Context, r *moveRun) error {
 	if err := r.stillMay(ctx); err != nil {
 		return r.ends(ctx, err)
 	}
-	pl, err := m.planMove(ctx, req.SpaceID, req.To, true)
+	pl, err := m.planMove(ctx, req.SpaceID, req.To, true, req.Follows)
 	if err != nil {
 		return r.ends(ctx, err)
 	}
@@ -728,7 +747,11 @@ func (m *Manager) runMove(ctx context.Context, r *moveRun) error {
 
 // auditMove writes the row of a move that finished: the space's tenant sees it.
 func (m *Manager) auditMove(ctx context.Context, pl *MovePlan, req MoveRequest, jobID string) {
-	detail, _ := json.Marshal(map[string]any{"space": pl.SpaceID, "from": pl.From, "to": pl.To, "job": jobID})
+	d := map[string]any{"space": pl.SpaceID, "from": pl.From, "to": pl.To, "job": jobID}
+	if pl.kept {
+		d["repositoryKept"] = true
+	}
+	detail, _ := json.Marshal(d)
 	now := m.opt.Now()
 	row := store.AuditRow{ID: store.NewAuditID(now), At: now.UTC(), Kind: "space_storage_moved", Detail: string(detail), TenantID: pl.TenantID, Actor: req.By, Capacity: req.Capacity}
 	if err := store.InsertAudit(context.WithoutCancel(ctx), m.opt.Store.Q(), []store.AuditRow{row}); err != nil {
@@ -817,7 +840,7 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	}
 	defer lk.Unlock()
 	// The rules again, now that nothing else changes the remotes.
-	if _, err := m.planMove(ctx, id, ModeServer, true); err != nil {
+	if _, err := m.planMove(ctx, id, ModeServer, true, r.req.Follows); err != nil {
 		return err
 	}
 	if err := r.unchanged(ctx, old, aRow); err != nil {
@@ -874,6 +897,7 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 		return rollback(err)
 	}
 	r.at("switch", 3)
+	r.pl.kept = r.pl.From == ModeSite && !m.tookAll(ctx, id, old)
 	dctx := context.WithoutCancel(ctx)
 	err = m.opt.Store.Tx(dctx, func(q store.Q) error {
 		if err := store.LockSpace(dctx, q, id); err != nil { // see recordMade
@@ -893,7 +917,7 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 		}
 		// A space that was in the site's organisation leaves its repositories
 		// there: recorded, deleted after recycle.days.
-		if _, err := store.LeaveSiteReposBehind(dctx, q, id, m.opt.Now()); err != nil {
+		if err := m.leaveSite(dctx, q, id, r.pl.kept); err != nil {
 			return err
 		}
 		return m.moveHook(ctx, id, "recording")
@@ -941,14 +965,22 @@ func (r *moveRun) toServer(ctx context.Context) (err error) {
 	return nil
 }
 
-// recordMade tells whether the record of the move was made though its transaction ended with
+// recordMade is Manager.recordMade for the space of the move.
+func (r *moveRun) recordMade(ctx context.Context, cause error, made func(ctx context.Context, q store.Q) (bool, error)) (bool, error) {
+	yes, err := r.m.recordMade(ctx, r.pl.SpaceID, cause, made)
+	if err != nil && r.resume != nil {
+		<-ctx.Done() // it ends with the server
+	}
+	return yes, err
+}
+
+// recordMade tells whether the record of a switch was made though its transaction ended with
 // cause: the answer to a commit can be lost. made looks at the rows, all of which are the new
 // ones or none. The database is asked until it answers, however long that takes: until then
 // nobody knows which repository is the space's, so the space does not go back and nothing is
 // deleted. An error says that the server stops first. The move then ends without a word, and
 // what goes on with it after the start (movedBefore) asks again.
-func (r *moveRun) recordMade(ctx context.Context, cause error, made func(ctx context.Context, q store.Q) (bool, error)) (bool, error) {
-	m, id := r.m, r.pl.SpaceID
+func (m *Manager) recordMade(ctx context.Context, id string, cause error, made func(ctx context.Context, q store.Q) (bool, error)) (bool, error) {
 	// Not the move's own context, which also ends when somebody cancels the job. The runner is
 	// closed before the manager, and waits for its jobs.
 	stop, end := context.WithCancel(m.closedCtx())
@@ -985,7 +1017,7 @@ func (r *moveRun) recordMade(ctx context.Context, cause error, made func(ctx con
 		yes, err := ask()
 		if err == nil {
 			if yes {
-				m.log.Info("the record of a move between storage modes was made though the database said otherwise", "space", id, "error", cause)
+				m.log.Info("the record of where a space is kept was made though the database said otherwise", "space", id, "error", cause)
 			}
 			return yes, nil
 		}
@@ -994,9 +1026,6 @@ func (r *moveRun) recordMade(ctx context.Context, cause error, made func(ctx con
 		case <-stop.Done():
 		case <-time.After(wait):
 		}
-	}
-	if r.resume != nil {
-		<-ctx.Done() // it ends with the server
 	}
 	return false, fmt.Errorf("%w: %w", errRecordUnsure, context.Canceled)
 }
@@ -1240,7 +1269,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		defer func() { m.refundCreates(ctx, tgt, pl.TenantID, paid) }()
 	}
 	name := tgt.nameOf(pl.Name, id)
-	spec := connections.NewRepoSpec{Name: name, Private: true, Description: tgt.describe(pl.Name, id, pl.TenantID), Topics: targetTopics}
+	spec := connections.NewRepoSpec{Name: name, Private: true, Description: tgt.describe(pl.Name, id, pl.TenantID)}
 	// makeOne takes one of the cap and makes a repository: one at a time, so that
 	// a move that needs two does not wait until two can be had while moves that
 	// need one take each as it comes.
@@ -1313,7 +1342,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 				alts = append(alts, alt+"-assets")
 			}
 		}
-		aspec := connections.NewRepoSpec{Name: aname, Private: true, Description: tgt.describeAssets(pl.Name, id, pl.TenantID), Topics: targetTopics}
+		aspec := connections.NewRepoSpec{Name: aname, Private: true, Description: tgt.describeAssets(pl.Name, id, pl.TenantID)}
 		if arepo, err = makeOne(aspec, alts, store.RoleAssets); err != nil {
 			return err
 		}
@@ -1545,6 +1574,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 			defer letGo()
 		}
 	}
+	pl.kept = pl.From == ModeSite && !m.tookAll(ctx, id, oldRow)
 	err = m.opt.Store.Tx(dctx, func(q store.Q) error {
 		if err := store.LockSpace(dctx, q, id); err != nil { // see recordMade
 			return err
@@ -1590,7 +1620,7 @@ func (r *moveRun) toTenant(ctx context.Context) (err error) {
 		if pl.From == ModeSite {
 			// Moving from one target of the site to another: the old repositories
 			// stay, and are left behind (before the new ones are the space's).
-			if _, err := store.LeaveSiteReposBehind(dctx, q, id, m.opt.Now()); err != nil {
+			if err := m.leaveSite(dctx, q, id, pl.kept); err != nil {
 				return err
 			}
 		}

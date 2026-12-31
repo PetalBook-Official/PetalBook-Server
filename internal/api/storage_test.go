@@ -77,7 +77,7 @@ func TestStorageSettingsEndpoint(t *testing.T) {
 		}
 		// The policy is the site's settings.
 		for key, want := range map[string]any{
-			"storage.remotes.require": "", "storage.remotes.scope": "new", "storage.remotes.graceDays": float64(30),
+			"storage.remotes.require": "any", "storage.remotes.scope": "suggest", "storage.remotes.graceDays": float64(30),
 			"storage.siteBudget": nil, "storage.advanced.preset": nil, "storage.advanced.mode": nil, "storage.advanced.evictDays": nil, "storage.advanced.protectHours": nil,
 			"storage.localSpaces.maxBytes": nil,
 		} {
@@ -112,6 +112,10 @@ func TestStorageSettingsEndpoint(t *testing.T) {
 		// has not set up answers 409 provider_not_configured; see internal/spaces).
 		c.putSetting("storage.remotes.require", "github").want(t, 400, "invalid")
 		c.putSetting("storage.remotes.require", "git").want(t, 400, "invalid")
+		c.putSetting("storage.remotes.require", "").want(t, 400, "invalid")
+		// Nobody could meet a level that asks while no platform is set up.
+		c.putSetting("storage.remotes.scope", "new").want(t, 409, "provider_not_configured")
+		c.putSetting("storage.remotes.scope", "off").want(t, 200, "")
 		// Hosts are stored and apply to the next request.
 		c.putSetting("storage.hosts", []string{"git.example.test"}).want(t, 200, "")
 		sid := c.personalSpace()
@@ -150,10 +154,9 @@ func TestRemoteRequiredEverywhereTheContractLists(t *testing.T) {
 		pid := page.body["id"].(string)
 		rev := page.body["rev"].(string)
 		// Require a remote of every space, with a grace period.
-		admin.putSetting("storage.remotes.require", "any").want(t, 200, "")
-		admin.putSetting("storage.remotes.scope", "all").want(t, 200, "")
+		a.level(t, "all")
 		p := admin.putSetting("storage.remotes.graceDays", 10).want(t, 200, "")
-		if p.body["remotes"].(map[string]any)["inGrace"] != float64(1) || admin.do("GET", "/api/admin/storage", nil).body["remotes"].(map[string]any)["since"] == nil {
+		if p.body["remotes"].(map[string]any)["inGrace"] != float64(1) || admin.do("GET", "/api/admin/storage", nil).body["remotes"].(map[string]any)["from"] == nil {
 			t.Fatal(p.raw)
 		}
 		// The notice is in the space, for every member.
@@ -166,15 +169,17 @@ func TestRemoteRequiredEverywhereTheContractLists(t *testing.T) {
 		if note == nil || note["required"] != "any" || note["overdue"] != false || note["deadline"] == nil {
 			t.Fatalf("%v", note)
 		}
-		// A new space without a remote is refused before anything is made.
+		// Without days a new space without a remote is refused before anything is made.
+		admin.putSetting("storage.remotes.graceDays", 0).want(t, 200, "")
 		before := len(admin.do("GET", "/api/spaces", nil).body["spaces"].([]any))
 		r := admin.do("POST", "/api/spaces", map[string]any{"name": "Local"}).want(t, 409, "remote_required")
-		if r.body["require"] != "any" || r.body["deadline"] != nil {
+		if r.body["require"] != "any" || r.body["reason"] != "new_space" || r.body["deadline"] != nil {
 			t.Fatal(r.raw)
 		}
 		if after := len(admin.do("GET", "/api/spaces", nil).body["spaces"].([]any)); after != before {
 			t.Fatal("a refused space was made")
 		}
+		admin.putSetting("storage.remotes.graceDays", 10).want(t, 200, "")
 		// In the grace period nothing changes.
 		admin.do("PUT", base+"/pages/"+pid, map[string]any{"baseRev": rev, "meta": map[string]any{"id": pid, "title": "Grace"}, "body": "y\n"}).want(t, 200, "")
 		// After the deadline the space is read only, with the deadline in the answer.
@@ -188,7 +193,7 @@ func TestRemoteRequiredEverywhereTheContractLists(t *testing.T) {
 			{"POST", base + "/folders", map[string]any{"path": "F"}},
 		} {
 			r := admin.do(w.method, w.path, w.body).want(t, 409, "remote_required")
-			if r.body["require"] != "any" || r.body["deadline"] == nil {
+			if r.body["require"] != "any" || r.body["reason"] != "overdue" || r.body["deadline"] == nil {
 				t.Fatalf("%s %s: %s", w.method, w.path, r.raw)
 			}
 		}
@@ -212,14 +217,17 @@ func TestRemoteRequiredEverywhereTheContractLists(t *testing.T) {
 			t.Fatal(l.raw)
 		}
 		// Connecting always works, and then the space is writable.
-		remote := bareRemote(t)
+		remote := filterRemote(t)
 		admin.do("PUT", base+"/remote", connectBody("file://"+remote)).want(t, 200, "")
 		admin.do("POST", base+"/pages", map[string]any{"meta": map[string]any{"title": "Now"}, "body": "ok\n"}).want(t, 201, "")
 		if l := admin.do("GET", "/api/admin/spaces?overdue=1", nil).want(t, 200, ""); len(l.body["items"].([]any)) != 0 {
 			t.Fatal(l.raw)
 		}
 		// Removing the remote is refused while the requirement stands.
-		admin.do("DELETE", base+"/remote", nil).want(t, 409, "remote_required")
+		if r := admin.do("DELETE", base+"/remote", nil).want(t, 409, "remote_required"); r.body["reason"] != "one_way" {
+			t.Fatal(r.raw)
+		}
+		admin.putSetting("storage.remotes.graceDays", 0).want(t, 200, "")
 		// An exemption of the user lets them make a space of their own.
 		uid := admin.do("GET", "/api/session", nil).body["user"].(map[string]any)["id"].(string)
 		u := admin.do("PATCH", "/api/users/"+uid, map[string]any{"remoteExempt": true}).want(t, 200, "")
@@ -230,7 +238,7 @@ func TestRemoteRequiredEverywhereTheContractLists(t *testing.T) {
 		admin.do("PATCH", "/api/users/"+uid, map[string]any{"remoteExempt": false}).want(t, 200, "")
 		admin.do("POST", "/api/spaces", map[string]any{"name": "Again"}).want(t, 409, "remote_required")
 		// Relaxing the requirement clears the notices at once.
-		admin.do("PUT", "/api/admin/settings/storage.remotes.require", map[string]any{"value": ""}).want(t, 200, "")
+		admin.putSetting("storage.remotes.scope", "suggest").want(t, 200, "")
 		admin.do("POST", "/api/spaces", map[string]any{"name": "Free"}).want(t, 201, "")
 	})
 }
@@ -241,8 +249,7 @@ func TestASpaceCanBeMadeWithARemoteAndOverdueSpacesAreWritableAfterAnExemption(t
 		admin := a.setup("kazuha", pw)
 		remote := filterRemote(t)
 		pushVersions(t, remote, 2)
-		admin.do("PUT", "/api/admin/settings/storage.remotes.require", map[string]any{"value": "any"}).want(t, 200, "")
-		admin.do("PUT", "/api/admin/settings/storage.remotes.scope", map[string]any{"value": "new"}).want(t, 200, "")
+		a.level(t, "new")
 		// remote and storage.sync together are a mistake.
 		admin.do("POST", "/api/spaces", map[string]any{"name": "X", "remote": connectBody("file://" + remote), "storage": map[string]any{"sync": map[string]any{"provider": "github", "owner": "o", "name": "n"}}}).want(t, 400, "invalid")
 		r := admin.do("POST", "/api/spaces", map[string]any{"name": "Followed", "remote": connectBody("file://" + remote)}).want(t, 201, "")
@@ -590,7 +597,7 @@ func TestRequiringAProviderThatIsNotSetUpIsRefusedAndASetUpOneCannotBeRemovedWhi
 		if r.body["provider"] != "github" {
 			t.Fatal(r.raw)
 		}
-		if admin.siteValue("storage.remotes.require") != "" {
+		if admin.siteValue("storage.remotes.require") != "any" {
 			t.Fatal("a provider that is not set up was required")
 		}
 		admin.do("PUT", "/api/admin/providers/github", map[string]any{"appId": "424242", "privateKey": a.fake.KeyPEM(),
@@ -600,7 +607,7 @@ func TestRequiringAProviderThatIsNotSetUpIsRefusedAndASetUpOneCannotBeRemovedWhi
 		if d.body["provider"] != "github" || !strings.Contains(d.body["message"].(string), "remotes.require") {
 			t.Fatal(d.raw)
 		}
-		admin.do("PUT", "/api/admin/settings/storage.remotes.require", map[string]any{"value": ""}).want(t, 200, "")
+		admin.do("PUT", "/api/admin/settings/storage.remotes.require", map[string]any{"value": "any"}).want(t, 200, "")
 		admin.do("DELETE", "/api/admin/providers/github", nil).want(t, 204, "")
 	})
 }

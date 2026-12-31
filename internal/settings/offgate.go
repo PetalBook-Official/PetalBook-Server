@@ -295,3 +295,29 @@ func (s *Service) siteAfter(ctx context.Context, d *Def, ch Change) (SiteView, e
 	}
 	return site, nil
 }
+
+// ModesAfter are the modes a tenant's spaces, or the site's (""), could be in
+// after a change of storage.mode, which is not made. A change that would be
+// refused answers that refusal.
+func (s *Service) ModesAfter(ctx context.Context, tenant string, ch Change) ([]string, error) {
+	d := s.byK[StorageMode]
+	if tenant == "" {
+		site, err := s.siteAfter(ctx, d, ch)
+		if err != nil {
+			return nil, err
+		}
+		return ModeRuleOf(&Effective{Def: d, Site: site, Value: site.Value, Below: site.Lower, Above: site.Lower, Source: Site, LockedBy: lockedBy(site.Lower)}).Allowed, nil
+	}
+	_, after, err := s.setTenant(ctx, tenant, StorageMode, ch, true)
+	if err != nil {
+		return nil, err
+	}
+	return ModeRuleOf(after.at(d, s.now())).Allowed, nil
+}
+
+func lockedBy(l Lower) Layer {
+	if l.Mode == Lock {
+		return Site
+	}
+	return ""
+}

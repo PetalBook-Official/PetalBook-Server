@@ -79,7 +79,7 @@ func (m *Manager) createAtSite(ctx context.Context, userID, tenantID, name, inbo
 	if err != nil {
 		return Info{}, &TargetError{Reason: connections.CodeNotConfigured, Err: err}
 	}
-	if err := m.CheckNewSpace(ctx, userID, CredConnection, t.ProviderID); err != nil {
+	if err := m.CheckNewSpace(ctx, userID, tenantID, false, "", ""); err != nil {
 		return Info{}, err
 	}
 	if err := m.hostAllowed(gh); err != nil {

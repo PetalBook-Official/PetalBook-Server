@@ -169,13 +169,68 @@ func (s *server) adminListProviders(c *call) {
 	if s.canRepos(c) && s.opt.PublicURL != "" {
 		callback = s.opt.PublicURL + connections.CallbackPath("{id}")
 	}
+	var ready *readyResp
+	if s.canRepos(c) {
+		var err error
+		if ready, err = s.readyList(ctx); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Providers []any `json:"providers"`
 		// LinkCallback is "" without a public address, or for who does not manage connections.
 		LinkCallback string `json:"linkCallback"`
 		// Addresses are what a new site provider's callbacks are built on.
 		Addresses providerAddresses `json:"addresses"`
-	}{items, callback, s.providerAddresses("")})
+		// Ready is left out for who does not manage connections.
+		Ready *readyResp `json:"ready,omitempty"`
+	}{items, callback, s.providerAddresses(""), ready})
+}
+
+// readyResp is what an administrator prepares before people are asked for
+// repositories of their own.
+type readyResp struct {
+	PublicAddress bool            `json:"publicAddress"`
+	Platforms     []readyPlatform `json:"platforms"`
+}
+
+type readyPlatform struct {
+	ID      string   `json:"id"`
+	Type    string   `json:"type"`
+	Name    string   `json:"name"`
+	State   string   `json:"state"`
+	Missing []string `json:"missing,omitempty"`
+	Reason  string   `json:"reason,omitempty"`
+}
+
+// readyList has a row for each of the site's platforms and one for each type
+// nobody has set up. It asks no platform anything.
+func (s *server) readyList(ctx context.Context) (*readyResp, error) {
+	out := &readyResp{PublicAddress: s.opt.PublicURL != "", Platforms: []readyPlatform{}}
+	have := map[string]bool{}
+	for _, p := range s.registry().List() {
+		d := p.Descriptor()
+		r, ok := p.(connections.Readier)
+		if !ok || d.TenantID != "" {
+			continue
+		}
+		got, err := r.Ready(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if got.State == connections.ReadyOff {
+			continue // its type has a row below when nothing else of it is set up
+		}
+		have[d.Type] = true
+		out.Platforms = append(out.Platforms, readyPlatform{ID: d.ID, Type: d.Type, Name: d.Name, State: got.State, Missing: got.Missing, Reason: got.Reason})
+	}
+	for _, t := range [][2]string{{"github", "GitHub"}, {"gitlab", "GitLab"}, {"gitea", "Gitea"}} {
+		if !have[t[0]] {
+			out.Platforms = append(out.Platforms, readyPlatform{ID: t[0], Type: t[0], Name: t[1], State: connections.ReadyOff})
+		}
+	}
+	return out, nil
 }
 
 // repoBody is the repository side of a provider as its administrator sees it
@@ -483,8 +538,8 @@ func (s *server) adminDeleteProvider(c *call) {
 		return
 	}
 	if hasRepo && p.Descriptor().Type != connections.GitID {
-		if r := s.spaces.Storage().Remotes.Require; r != nil && *r == id {
-			s.connError(c, *r, http.StatusConflict, connections.CodeInUse, "The site requires a remote on "+p.Descriptor().Name+": change remotes.require in the storage settings before removing it.")
+		if s.spaces.Storage().Remotes.Require == id {
+			s.connError(c, id, http.StatusConflict, connections.CodeInUse, "The site requires a remote on "+p.Descriptor().Name+": change remotes.require in the storage settings before removing it.")
 			return
 		}
 	}
@@ -770,10 +825,7 @@ func (s *server) requirement() string {
 	if s.opt.Spaces == nil {
 		return ""
 	}
-	if r := s.opt.Spaces.Storage().Remotes.Require; r != nil {
-		return *r
-	}
-	return ""
+	return s.opt.Spaces.Storage().Required()
 }
 
 // accessLost tells the spaces manager that these spaces lost the access their

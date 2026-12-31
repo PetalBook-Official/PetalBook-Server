@@ -570,3 +570,20 @@ func (p *Provider) FindRepo(ctx context.Context, plan *connections.Plan, fullNam
 	}
 	return repoOf(r), nil
 }
+
+// LocateRepo is the space's repository as the host has it now, by its id
+// (connections.RepoLocator).
+func (p *Provider) LocateRepo(ctx context.Context, r *store.Remote) (*connections.Repo, error) {
+	tok, err := p.GitToken(ctx, r, false)
+	if err != nil {
+		return nil, err
+	}
+	got, err := p.d.repoByID(ctx, p.c, tok, r.RepoID)
+	if err != nil {
+		return nil, p.userFailed(err)
+	}
+	if got.ID != r.RepoID || got.Owner == "" || got.Name == "" {
+		return nil, p.errf(http.StatusConflict, connections.CodeRefused, "The host answered about another repository.")
+	}
+	return repoOf(got), nil
+}
