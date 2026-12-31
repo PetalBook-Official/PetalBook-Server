@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"slices"
@@ -214,7 +215,7 @@ func TestNobodyIsToldWhoIsDisabledExemptOrDone(t *testing.T) {
 	})
 }
 
-func TestNotesAndAttachmentsOfOneStageAreOneMessage(t *testing.T) {
+func TestNotesAndAttachmentsOfOneHourAreOneMessage(t *testing.T) {
 	t.Parallel()
 	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
 		f := newDueFx(t, a)
@@ -234,12 +235,21 @@ func TestNotesAndAttachmentsOfOneStageAreOneMessage(t *testing.T) {
 		}
 		f.advance(t, a, 23*dayLong+time.Minute)
 		tell(t, a)
+		wantStages(t, f.bee, "start 2 [notes assets]", "week 2 [notes]")
+		// The notes are overdue in the hour the attachments have a week left: one
+		// message of the more urgent stage, and the other counts as told.
 		f.advance(t, a, 30*dayLong)
 		tell(t, a)
-		wantStages(t, f.bee, "start 2 [notes assets]", "week 2 [notes]", "week 1 [assets]", "overdue 2 [notes]")
-		if p := dues(f.bee)[2]; p["assetsUntil"] == nil || p["until"] == nil {
+		a.clock.Advance(time.Hour)
+		tell(t, a)
+		wantStages(t, f.bee, "start 2 [notes assets]", "week 2 [notes]", "overdue 2 [notes]")
+		if p := dues(f.bee)[2]; p["assetsUntil"] != began.Add(60*dayLong).UTC().Format(time.RFC3339) || p["until"] != began.Add(30*dayLong).UTC().Format(time.RFC3339) {
 			t.Fatalf("a message of one kind names both days: %v", p)
 		}
+		// The attachments' later stages are still told.
+		f.advance(t, a, 6*dayLong)
+		tell(t, a)
+		wantStages(t, f.bee, "start 2 [notes assets]", "week 2 [notes]", "overdue 2 [notes]", "day 1 [assets]")
 	})
 }
 
@@ -516,5 +526,49 @@ func TestWhoIsNotDone(t *testing.T) {
 			t.Fatalf("%v", first)
 		}
 		_ = o.adm
+	})
+}
+
+func TestADisabledOrganizationIsSilent(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		o := newOrgFx(t, a, root, "acme")
+		a.exec(t, `UPDATE spaces SET exempt = 1 WHERE tenant_id = ?`, store.DefaultTenantID)
+		told := func() int {
+			return rowCount(t, a, `SELECT COUNT(*) FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.kind = 'storage_due' AND u.username <> 'root'`)
+		}
+		askRepositories(t, a, "all", 30)
+		a.exec(t, `UPDATE tenants SET disabled = 1 WHERE id = ?`, o.id)
+		tell(t, a)
+		a.clock.Advance(23*dayLong + time.Minute)
+		tell(t, a)
+		if n := told(); n != 0 {
+			t.Fatalf("told %d times of a disabled organization", n)
+		}
+		// Enabled again: the stage that holds now, and none of those missed.
+		a.exec(t, `UPDATE tenants SET disabled = 0 WHERE id = ?`, o.id)
+		tell(t, a)
+		tell(t, a)
+		var stage []string
+		rows, err := a.st.Q().Query(t.Context(), `SELECT payload FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.kind = 'storage_due' AND u.username = 'adm-acme'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p string
+			if err := rows.Scan(&p); err != nil {
+				t.Fatal(err)
+			}
+			var m map[string]any
+			if err := json.Unmarshal([]byte(p), &m); err != nil {
+				t.Fatal(err)
+			}
+			stage = append(stage, fmt.Sprint(m["stage"]))
+		}
+		if fmt.Sprint(stage) != "[week]" {
+			t.Fatalf("told %v, want the week that holds", stage)
+		}
 	})
 }

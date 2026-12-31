@@ -39,7 +39,8 @@ const (
 
 var names = map[int]string{start: mail.StageStart, weekLeft: mail.StageWeek, dayLeft: mail.StageDay, overdue: mail.StageOverdue}
 
-var order = []string{mail.StageExtended, mail.StageStart, mail.StageWeek, mail.StageDay, mail.StageOverdue}
+// urgency ranks the stages a message can have: the more pressing, the higher.
+var urgency = map[string]int{mail.StageStart: 1, mail.StageExtended: 2, mail.StageWeek: 3, mail.StageDay: 4, mail.StageOverdue: 5}
 
 const (
 	notes  = "notes"
@@ -139,7 +140,22 @@ func (t *Teller) gather(ctx context.Context, due []store.DueSpace, now time.Time
 	out := map[recipient][]item{}
 	n, a := t.Spaces.RemotePolicy(), t.Spaces.AttachmentsPolicy()
 	orgs := map[string][]string{}
+	disabled := map[string]bool{}
 	for _, d := range due {
+		// Nobody is told of the spaces of a disabled organization. Nothing is
+		// recorded either: enabled again, the stage that holds then is told.
+		off, known := disabled[d.TenantID]
+		if !known {
+			tn, err := store.GetTenant(ctx, t.Store.Q(), d.TenantID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+			off = err != nil || tn.Disabled
+			disabled[d.TenantID] = off
+		}
+		if off {
+			continue
+		}
 		var items []item
 		for _, x := range []struct {
 			about string
@@ -181,7 +197,8 @@ func (t *Teller) gather(ctx context.Context, due []store.DueSpace, now time.Time
 	return out, nil
 }
 
-// message is one notification: a stage of the days of one recipient.
+// message is one notification: a stage of the days of one recipient, and all
+// that is recorded as told with it.
 type message struct {
 	stage    string
 	rows     []store.Told
@@ -191,7 +208,9 @@ type message struct {
 	assetsAt time.Time
 }
 
-// send tells each recipient what they were not told, one message a stage.
+// send tells each recipient what they were not told, in one message: that of the
+// most urgent stage reached, about what is at that stage. The others count as
+// told.
 func (t *Teller) send(ctx context.Context, byRecipient map[recipient][]item, extended bool) error {
 	var ids []string
 	for r := range byRecipient {
@@ -230,8 +249,8 @@ func (t *Teller) send(ctx context.Context, byRecipient map[recipient][]item, ext
 				nearest[it.about] = it.day
 			}
 		}
-		messages := map[string]*message{}
-		var quiet []store.Told
+		var m *message
+		var rows, quiet []store.Told
 		for _, it := range byRecipient[r] {
 			was, known := before[key{r.user, it.space, it.about}]
 			// Each stage once for a last day; a later day starts them again, and
@@ -251,22 +270,21 @@ func (t *Teller) send(ctx context.Context, byRecipient map[recipient][]item, ext
 				quiet = append(quiet, row)
 				continue
 			}
-			m := messages[name]
-			if m == nil {
+			rows = append(rows, row)
+			if m == nil || urgency[name] > urgency[m.stage] {
 				m = &message{stage: name, spaces: map[string]bool{}, about: map[string]bool{}, notesAt: nearest[notes], assetsAt: nearest[assets]}
-				messages[name] = m
 			}
-			m.rows, m.spaces[it.space], m.about[it.about] = append(m.rows, row), true, true
+			if name == m.stage {
+				m.spaces[it.space], m.about[it.about] = true, true
+			}
 		}
 		if err := t.record(ctx, quiet); err != nil {
 			return err
 		}
-		// The most pressing last, so that it is the newest.
-		for _, name := range order {
-			if m := messages[name]; m != nil {
-				if err := t.deliver(ctx, r, person, m); err != nil {
-					return err
-				}
+		if m != nil {
+			m.rows = rows
+			if err := t.deliver(ctx, r, person, m); err != nil {
+				return err
 			}
 		}
 	}
