@@ -141,7 +141,9 @@ type userCells struct {
 	// suspended are the organisations the person is suspended in, and shut the spaces
 	// there that they, or a group of theirs, are members of.
 	suspended, shut []string
-	el              *list.Element
+	// shutManaged are those of shut that they managed.
+	shutManaged []string
+	el          *list.Element
 }
 
 // size is what the entry counts in the cache's bound.
@@ -154,13 +156,16 @@ type accessCache struct {
 	entries int
 	max     int
 	meta    map[string]*spaceMeta
+	// gone are spaces that were looked for and not found, each with the
+	// generation of the lists it was so at: any change since makes it stale.
+	gone map[string]uint64
 }
 
 func newAccessCache(max int) *accessCache {
 	if max <= 0 {
 		max = DefaultCacheEntries
 	}
-	return &accessCache{users: map[string]*userCells{}, lru: list.New(), max: max, meta: map[string]*spaceMeta{}}
+	return &accessCache{users: map[string]*userCells{}, lru: list.New(), max: max, meta: map[string]*spaceMeta{}, gone: map[string]uint64{}}
 }
 
 func (c *accessCache) get(user string) *userCells {
@@ -210,6 +215,16 @@ func (c *accessCache) putMeta(mt spaceMeta) *spaceMeta {
 	p := &mt
 	c.meta[mt.id] = p
 	return p
+}
+
+func (c *accessCache) putGone(id string, gen uint64) {
+	if len(c.gone) >= maxSpaceMeta {
+		for k := range c.gone {
+			delete(c.gone, k)
+			break
+		}
+	}
+	c.gone[id] = gen
 }
 
 func findCell(cells []spaceCell, id string) (spaceCell, bool) {
@@ -291,7 +306,7 @@ func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error)
 	defer m.mu.Unlock()
 	cur := m.listGen == gen
 	byID := map[string]int{}
-	var shut []string
+	var shut, shutManaged []string
 	cells := make([]spaceCell, 0, len(rows))
 	// The custom roles that could name a cell, by its index in cells (rare: none while no role is held).
 	var cands map[int][]string
@@ -303,8 +318,13 @@ func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error)
 		// left nothing behind. Their own personal space stays, and so do the
 		// spaces an administrator of the server took over (store.UserAccess).
 		if !r.Member && r.PersonalOf != userID {
-			if slices.Contains(suspended, r.TenantID) && !slices.Contains(shut, r.SpaceID) {
-				shut = append(shut, r.SpaceID)
+			if slices.Contains(suspended, r.TenantID) {
+				if !slices.Contains(shut, r.SpaceID) {
+					shut = append(shut, r.SpaceID)
+				}
+				if r.Perms.Has(perm.Manage) && authz.SpaceCeiling(r.UserRole).Has(perm.Manage) && (!r.Custom || gates[r.TenantID]) {
+					shutManaged = append(shutManaged, r.SpaceID)
+				}
 			}
 			continue
 		}
@@ -399,7 +419,7 @@ func (m *Manager) userOf(ctx context.Context, userID string) (*userCells, error)
 		}
 	}
 	sort.Slice(cells, func(i, j int) bool { return cells[i].id < cells[j].id })
-	u := &userCells{user: userID, cells: cells, orgs: orgs, added: added, opened: opened, suspended: suspended, shut: shut}
+	u := &userCells{user: userID, cells: cells, orgs: orgs, added: added, opened: opened, suspended: suspended, shut: shut, shutManaged: shutManaged}
 	if cur {
 		m.cache.put(u)
 	}
@@ -415,9 +435,18 @@ func (m *Manager) metaFor(ctx context.Context, id string) (*spaceMeta, error) {
 		return mt, nil
 	}
 	gen := m.listGen
+	if at, ok := m.cache.gone[id]; ok && at == gen {
+		m.mu.Unlock()
+		return nil, ErrNotFound
+	}
 	m.mu.Unlock()
 	sp, err := store.GetSpace(ctx, m.opt.Store.Q(), store.AllTenants(), id) // a member's space, already resolved by id
 	if errors.Is(err, store.ErrNotFound) {
+		m.mu.Lock()
+		if m.listGen == gen {
+			m.cache.putGone(id, gen)
+		}
+		m.mu.Unlock()
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -482,6 +511,29 @@ func (m *Manager) infoFor(ctx context.Context, u *userCells, spaceID string) (In
 		return Info{}, false, err
 	}
 	return in, true, nil
+}
+
+// StandingIn is what the person is in a space they have in any way, by its link
+// too; ok is false for any other. No query once the lists are warm.
+func (m *Manager) StandingIn(ctx context.Context, userID, spaceID string) (Info, bool, error) {
+	in, ok, err := m.infoOf(WithLink(ctx), userID, spaceID)
+	if errors.Is(err, ErrNotFound) {
+		return Info{}, false, nil
+	}
+	return in, ok, err
+}
+
+// ShutStanding says whether a space is one the person is suspended from
+// (SuspendedFrom), and whether they managed it.
+func (m *Manager) ShutStanding(ctx context.Context, userID, spaceID string) (shut, managed bool, err error) {
+	if _, shut, err = m.SuspendedFrom(ctx, userID, spaceID); err != nil || !shut {
+		return false, false, err
+	}
+	u, err := m.userOf(ctx, userID)
+	if err != nil {
+		return false, false, err
+	}
+	return true, slices.Contains(u.shutManaged, spaceID), nil
 }
 
 // permsOf is infoOf without the names: what a person may do in a space.

@@ -13,9 +13,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -440,6 +442,18 @@ func NewGrant(kind, id, name string, write bool, spaceIDs []string) *Grant {
 
 // Names reports whether the grant names the space.
 func (g *Grant) Names(spaceID string) bool { _, ok := g.set[spaceID]; return ok || g.all }
+
+// Without is the grant naming none of ids besides. The grant itself is shared
+// and is not changed.
+func (g *Grant) Without(ids []string) *Grant {
+	out := *g
+	out.set = maps.Clone(g.set)
+	for _, id := range ids {
+		delete(out.set, id)
+	}
+	out.Spaces = slices.DeleteFunc(slices.Clone(g.Spaces), func(id string) bool { _, ok := out.set[id]; return !ok })
+	return &out
+}
 
 // Access is "read" or "write".
 func (g *Grant) Access() string {

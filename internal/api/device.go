@@ -437,7 +437,8 @@ func (s *server) changeArrives(c *call, rt route) (done func(), ok bool) {
 		_ = rc.SetWriteDeadline(time.Now().Add(applyTime + 2*time.Minute))
 		// What was asked before is so no more, maybe: the token, and then the space.
 		secret, _ := bearerToken(c.r)
-		if _, err := s.credential(c.r, rt, secret); err == nil {
+		if p, err := s.credential(c.r, rt, secret); err == nil {
+			c.p.Grant = p.Grant // what it names now
 			ok = s.deviceMayAsk(c, rt)
 		} else {
 			ok = false

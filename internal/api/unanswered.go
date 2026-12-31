@@ -39,6 +39,13 @@ func (s *server) once(c *call, rt route, h func()) {
 	if g := c.p.Grant; g != nil {
 		by.Session = g.Kind + " " + g.ID
 	}
+	// The routes of a device below /api/app/copies judge the spaces in their
+	// handlers, and what a token reaches there may change: its answers are not
+	// kept. Sending one again does nothing twice.
+	if g := c.p.Grant; g != nil && !isApp(c.p) && rt.access.kind != kindSpace {
+		h()
+		return
+	}
 	s.writes.Do(c.w, c.r, by, func(w http.ResponseWriter, r *http.Request) {
 		c.w, c.r = w, r
 		h()

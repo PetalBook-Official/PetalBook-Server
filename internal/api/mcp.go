@@ -187,6 +187,11 @@ func (s *server) serveMCP(w http.ResponseWriter, r *http.Request, sdk http.Handl
 		writeError(w, http.StatusRequestEntityTooLarge, "invalid", fmt.Sprintf("The request body is larger than %d bytes.", mcpMaxRequest))
 		return
 	}
+	// The body may have been long on its way: what the credential reaches is asked again.
+	if err := s.narrowToExports(r.Context(), p); err != nil {
+		s.fail(w, err)
+		return
+	}
 	if wrapped, done := s.apiCalls(w, &call{w: w, r: r, p: p}, mcpPath, boundTenant(p)); done != nil {
 		w = wrapped
 		defer done()
