@@ -2396,6 +2396,15 @@ CREATE TABLE storage_told (
 );
 CREATE INDEX storage_told_space ON storage_told(space_id);
 
+-- The attachments a space lost when it left an attachment repository that could not be
+-- read any more: the server had no copy of them. bytes is -1 when that is not known.
+CREATE TABLE missing_attachments (
+  space_id TEXT COLLATE "C" NOT NULL,
+  path     TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  PRIMARY KEY (space_id, path)
+);
+
 -- The folder the rows with place 'disk' belong to. One row, made with the folder.
 -- store_id is also in DATA/attachments/store-id: where they differ (a disk that is not
 -- mounted, another data directory) nothing is read, written or deleted.

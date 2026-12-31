@@ -390,13 +390,14 @@ func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, me
 	if err != nil {
 		return "", err
 	}
+	var away []space.AssetFile // what is elsewhere, fetched
 	if len(own) > 0 {
-		if err := b.restoreRemoved(ctx, own); err != nil {
+		got, done, err := b.fetchRemoved(ctx, own)
+		if err != nil {
 			return "", err
 		}
-	}
-	if len(files) == 0 {
-		return "", nil
+		defer done()
+		away = got
 	}
 	rs, err := store.FindRemoved(ctx, b.m.opt.Store.Q(), b.id, undoOf(files))
 	if err != nil {
@@ -407,8 +408,7 @@ func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, me
 	}
 	var here []store.AttachmentUndo
 	var added int64
-	var away []space.AssetFile // what is in another place, fetched
-	var left []string          // and its objects there
+	var left []string // the objects of what is in another place
 	scratch := ""
 	defer func() {
 		if scratch != "" {
@@ -452,6 +452,13 @@ func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, me
 		away = append(away, space.AssetFile{Rel: r.Path, Path: path, ID: r.BlobID, Size: r.Bytes})
 		left = append(left, r.Object)
 	}
+	// Those on the disk count again from here: as an upload, with the others under way.
+	// They are admitted before anything is written.
+	over, err := b.m.admitUpload(ctx, b.id, added)
+	if err != nil {
+		return "", err
+	}
+	defer over()
 	if len(away) > 0 {
 		// As an upload, which writes and checks them; their old objects then go.
 		if err := b.Put(ctx, away, author, committer); err != nil {
@@ -465,11 +472,5 @@ func (b diskBackend) Restore(ctx context.Context, files []space.AssetRestore, me
 	if len(here) == 0 {
 		return "", nil
 	}
-	// They count again from here: as an upload, with the others under way.
-	over, err := b.m.admitUpload(ctx, b.id, added)
-	if err != nil {
-		return "", err
-	}
-	defer over()
 	return "", b.restore(ctx, store.AttachmentsDisk, here)
 }

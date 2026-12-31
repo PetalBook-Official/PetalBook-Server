@@ -71,6 +71,8 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// What is missing since a space left an attachment repository that could not be read (assets_across_test.go).
+	"GET /api/spaces/{space}/assets/missing": {"ok", "ok", "403 no_permission", "403 token_scope"},
 	// A person moves their own spaces to their own repositories (ownmoves_test.go).
 	"GET /api/account/storage/spaces":           {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/account/storage/moves":           {"ok", "ok", "ok", "403 token_scope"},

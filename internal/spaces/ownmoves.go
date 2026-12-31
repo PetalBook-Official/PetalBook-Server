@@ -1192,6 +1192,14 @@ func (r *ownRun) attachments(ctx context.Context, h *Handle) error {
 	}
 	to := r.res.AssetsRepo
 	if row.URL == "" || store.NormRepoURL(row.URL) != store.NormRepoURL(to.URL) {
+		// Leaving a repository the space uses is a move of its own, which this is not.
+		if row.URL != "" && row.HasAssets() {
+			if apart, err := m.keptApart(ctx, id); err != nil {
+				return err
+			} else if !apart {
+				return assetsConflict("Attachments are in the attachment repository already; it cannot be replaced by another one.")
+			}
+		}
 		if _, err := m.ConnectAssetsSync(ctx, h, r.j.MadeBy, to.Via, SyncCreate{Provider: r.params.Provider, Owner: to.Owner, Name: to.Name, Private: !r.params.Public}); err != nil {
 			return err
 		}

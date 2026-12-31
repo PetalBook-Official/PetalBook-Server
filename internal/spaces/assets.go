@@ -578,6 +578,11 @@ func (b backend) Put(ctx context.Context, files []space.AssetFile, author, commi
 		return err
 	}
 	b.m.gotAttachment(ctx, b.id, first)
+	for _, f := range files {
+		if err := store.DropMissingAttachments(context.WithoutCancel(ctx), b.m.opt.Store.Q(), b.id, []string{f.Rel}); err != nil {
+			b.m.log.Warn("could not take an attachment off the list of missing ones", "space", b.id, "error", err)
+		}
+	}
 	return nil
 }
 
@@ -1036,19 +1041,18 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 		return nil, err
 	}
 	// While the attachments are on the server's disk or in the bucket, nothing the
-	// repository has is needed.
-	if old != nil && old.HasAssets() && old.URL != remote.URL && !apart {
-		return nil, assetsConflict("Attachments are in the attachment repository already; it cannot be replaced by another one.")
-	}
-	if old != nil && old.URL != remote.URL && !apart {
-		// Files it had when it was connected (or that went to it without being
-		// recorded): the space may refer to them.
-		r, err := m.assetsToLetGo(ctx, id, old)
-		if err != nil {
-			return nil, err
-		}
-		if r != nil && r.Count() > 0 {
-			return nil, assetsConflict("The attachment repository has files; it cannot be replaced by another one.")
+	// repository has is needed. A repository the space uses, or may refer to files
+	// of, is left only by moving them to the new one.
+	across := false
+	if old != nil && old.URL != remote.URL && !apart && !old.MovedBack() {
+		if across = old.HasAssets(); !across {
+			// Files it had when it was connected (or that went to it without being
+			// recorded): the space may refer to them.
+			r, err := m.assetsToLetGo(ctx, id, old)
+			if err != nil {
+				return nil, err
+			}
+			across = r != nil && r.Count() > 0
 		}
 	}
 	row := store.Remote{SpaceID: id, URL: remote.URL, Branch: branch, State: store.RemoteOK, Updated: m.opt.Now(), TargetID: spaceRow.TargetID}
@@ -1096,6 +1100,9 @@ func (m *Manager) connectAssetsWith(ctx context.Context, h *Handle, req ConnectR
 		row.Via, row.InstallationID, row.RepoID, row.CredUserID = ghCred.Via, ghCred.InstallationID, ghCred.RepoID, ghCred.UserID
 	default:
 		return nil, fmt.Errorf("%w: credential.type must be ssh, token or connection", ErrInvalid)
+	}
+	if across {
+		return m.startAcross(ctx, h, old, row, req.UserID, req.StartAgain)
 	}
 	return m.finishConnectAssets(ctx, h, old, row, req.UserID)
 }
@@ -1282,7 +1289,7 @@ func (m *Manager) dropOldAssets(id string) {
 // on the disk, the row is written, and only then is the old one deleted. When any step
 // fails, the old directory is put back (the caller opens the old repository
 // again from it), so a failure leaves what there was.
-func (m *Manager) swapAssetRepo(ctx context.Context, id, trial string, repo *assetrepo.Repo, row store.Remote) (*assetrepo.Repo, *store.Remote, error) {
+func (m *Manager) swapAssetRepo(ctx context.Context, id, trial string, repo *assetrepo.Repo, row store.Remote, with ...func(store.Q) error) (*assetrepo.Repo, *store.Remote, error) {
 	l := m.assetOpenLock(id)
 	l.Lock()
 	defer l.Unlock()
@@ -1297,7 +1304,21 @@ func (m *Manager) swapAssetRepo(ctx context.Context, id, trial string, repo *ass
 		m.at("assets-swap-row")
 		row.State, row.LastSync, row.Updated = store.RemoteOK, m.opt.Now(), m.opt.Now()
 		row.Role = store.RoleAssets
-		return store.PutRemote(ctx, m.opt.Store.Q(), row)
+		if len(with) == 0 {
+			return store.PutRemote(ctx, m.opt.Store.Q(), row)
+		}
+		// The row and what goes with it are one change.
+		return m.opt.Store.Tx(ctx, func(q store.Q) error {
+			if err := store.PutRemote(ctx, q, row); err != nil {
+				return err
+			}
+			for _, f := range with {
+				if err := f(q); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, nil, err
@@ -1519,6 +1540,7 @@ func (m *Manager) assetsGone(id string) {
 	os.RemoveAll(m.assetsDir(id) + ".back")
 	os.RemoveAll(m.assetsDir(id) + ".old")
 	os.RemoveAll(m.assetsDir(id) + ".heal")
+	os.RemoveAll(m.acrossDir(id))
 	l.Unlock()
 	m.as.mu.Lock()
 	delete(m.as.gates, id)

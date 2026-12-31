@@ -37,7 +37,7 @@ var keptTables = []string{
 	"public_redirects", "pages_push", "pages_files", "pages_targets",
 	// Remotes, storage and what is still owed to them.
 	"remotes", "remote_attempts", "remote_hosts", "remote_pushes", "repo_leftovers", "storage_targets", "storage_target_repos",
-	"storage_target_shares", "site_bucket", "attachments", "attachment_store", "attachment_sweep",
+	"storage_target_shares", "site_bucket", "attachments", "missing_attachments", "attachment_store", "attachment_sweep",
 	// Safety: blocks, reports with their copies, the audit log, feedback.
 	"person_blocks", "reports", "report_owners", "report_entries", "report_copies", "audit_log", "feedback", "feedback_uploads",
 	// Announcements, and who has read them.

@@ -891,10 +891,20 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 	var word *moderation.Refused
 	var stay *spaces.AttachmentsStayError
 	var notHere *spaces.AttachmentsNotAllowedError
+	var gone *spaces.AssetsUnreachableError
 	var big *spaces.AttachmentsTooLargeError
 	switch {
 	case errors.As(err, &big):
 		writeJSON(w, http.StatusConflict, attachmentsTooLargeBody{errorBody{Error: "attachments_too_large", Message: big.Error()}, big.Limit, big.Count, big.Files})
+	case errors.As(err, &gone):
+		body := map[string]any{"error": gone.Code(), "message": gone.Error(), "files": nil, "bytes": nil}
+		if gone.Files >= 0 {
+			body["files"] = gone.Files
+		}
+		if gone.Bytes >= 0 {
+			body["bytes"] = gone.Bytes
+		}
+		writeJSON(w, http.StatusConflict, body)
 	case errors.As(err, &notHere):
 		body := map[string]any{"error": notHere.Code(), "message": notHere.Error(), "spaces": notHere.Spaces}
 		writeJSON(w, http.StatusConflict, attachmentsPlan(body, notHere.TenantAttachments))

@@ -336,6 +336,7 @@ func DeleteSpace(ctx context.Context, q Q, sc Scope, id string) (members []strin
 		`DELETE FROM public_pages WHERE space_id = ?`,
 		`DELETE FROM space_publish WHERE space_id = ?`,
 		`DELETE FROM storage_told WHERE space_id = ?`,
+		`DELETE FROM missing_attachments WHERE space_id = ?`,
 		`DELETE FROM space_members WHERE space_id = ?`,
 		`DELETE FROM space_groups WHERE space_id = ?`,
 	} {

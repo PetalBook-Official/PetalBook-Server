@@ -76,7 +76,7 @@ func (m *Manager) mayBeElsewhere(ctx context.Context, id string, row *store.Remo
 	if to == "" {
 		return false
 	}
-	err = m.mayFollowTo(ctx, id, p, row, repo, to)
+	err = m.mayFollowTo(ctx, id, store.RoleContent, p, row, repo, to)
 	return err == nil || !refusedAddress(err)
 }
 
@@ -125,7 +125,7 @@ func (m *Manager) readdress(ctx context.Context, id string, sp *space.Space) boo
 	if err != nil || row.URL != seen.URL || row.RepoID != seen.RepoID || row.CredType != seen.CredType || row.TargetID != seen.TargetID || m.refuseWhileMoving(id) != nil {
 		return false // connected elsewhere meanwhile
 	}
-	if err := m.mayFollowTo(ctx, id, p, row, repo, to); err != nil {
+	if err := m.mayFollowTo(ctx, id, store.RoleContent, p, row, repo, to); err != nil {
 		log.Warn("a repository that moved is not followed to its new address", "error", err)
 		return false
 	}
@@ -151,7 +151,7 @@ func (m *Manager) readdress(ctx context.Context, id string, sp *space.Space) boo
 // mayFollowTo holds the new address to what a connection to it would be held to:
 // an allowed host, no other space's repository, and, for a space stored in an
 // organization's or the site's place, still that place.
-func (m *Manager) mayFollowTo(ctx context.Context, id string, p connections.Provider, row *store.Remote, repo *connections.Repo, to string) error {
+func (m *Manager) mayFollowTo(ctx context.Context, id, role string, p connections.Provider, row *store.Remote, repo *connections.Repo, to string) error {
 	if err := m.hostAllowed(p); err != nil {
 		return err
 	}
@@ -172,5 +172,5 @@ func (m *Manager) mayFollowTo(ctx context.Context, id string, p connections.Prov
 			return fmt.Errorf("%w (it was %s/%s)", errOtherAccount, owner, name)
 		}
 	}
-	return m.checkRepoFree(ctx, id, store.RoleContent, row.Provider, repo.ID, to)
+	return m.checkRepoFree(ctx, id, role, row.Provider, repo.ID, to)
 }

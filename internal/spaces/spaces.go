@@ -316,6 +316,9 @@ type Options struct {
 	PullInterval time.Duration
 	// NetTimeout, FetchFresh and FailFast tune the remote commands (space.RemoteOptions).
 	NetTimeout, FetchFresh, FailFast time.Duration
+	// ProbeAgain is how long a refusal by an attachment repository that is being left
+	// waits to be asked again (assets_across.go); 0 for two seconds.
+	ProbeAgain time.Duration
 	// RemoteRunner replaces the git runner of remote spaces (tests).
 	RemoteRunner gitstore.Runner
 

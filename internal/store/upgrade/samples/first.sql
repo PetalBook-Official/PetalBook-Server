@@ -1446,6 +1446,12 @@ CREATE TABLE storage_told (
   PRIMARY KEY (user_id, space_id, about)
 );
 CREATE INDEX storage_told_space ON storage_told(space_id);
+CREATE TABLE missing_attachments (
+  space_id TEXT COLLATE "C" NOT NULL,
+  path     TEXT COLLATE "C" NOT NULL,
+  bytes    BIGINT NOT NULL,
+  PRIMARY KEY (space_id, path)
+);
 CREATE TABLE attachment_store (
   id       BIGINT PRIMARY KEY CHECK (id = 1),
   store_id TEXT COLLATE "C" NOT NULL

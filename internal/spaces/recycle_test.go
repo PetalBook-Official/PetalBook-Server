@@ -163,6 +163,9 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if err := store.PutTold(ctx, q, store.Told{UserID: editor, SpaceID: info.ID, About: "notes", Day: f.clock(), Stage: 1}); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SetMissingAttachments(ctx, q, info.ID, []store.MissingAttachment{{Path: "p/lost.png", Bytes: -1}}); err != nil {
+		f.t.Fatal(err)
+	}
 	if _, err := q.Exec(ctx, `INSERT INTO space_prefs(user_id, space_id, pinned_at, visited_at) VALUES (?, ?, ?, NULL)`, editor, info.ID, f.clock().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}

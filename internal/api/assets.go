@@ -3,8 +3,10 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/authz"
 	"petalbook.app/server/internal/connections"
 	"petalbook.app/server/internal/jobs"
@@ -89,6 +91,8 @@ func (s *server) putAssetsRemote(c *call) {
 			Create      *bool  `json:"create"`
 			Via         string `json:"via"`
 		} `json:"sync"`
+		// StartAgain takes another repository although the one the space has is gone.
+		StartAgain bool `json:"startAgain"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, remoteBodyLimit) {
 		return
@@ -108,7 +112,7 @@ func (s *server) putAssetsRemote(c *call) {
 	} else {
 		v, err = s.spaces.ConnectAssets(c.r.Context(), c.sp, spaces.ConnectRequest{URL: req.URL, Branch: req.Branch,
 			CredType: req.Credential.Type, Username: req.Credential.Username, Token: req.Credential.Token,
-			Provider: req.Credential.Provider, Via: req.Credential.Via, UserID: c.user().ID})
+			Provider: req.Credential.Provider, Via: req.Credential.Via, UserID: c.user().ID, StartAgain: req.StartAgain})
 	}
 	if err != nil {
 		s.fail(c.w, err)
@@ -222,4 +226,35 @@ func (s *server) moveOptions(c *call) []spaces.MoveOption {
 		return nil
 	}
 	return []spaces.MoveOption{spaces.ExemptFromCooldown}
+}
+
+// getMissingAssets lists the attachments that are missing since the space left a
+// repository that could not be read (docs/api.md "Another attachment repository").
+func (s *server) getMissingAssets(c *call) {
+	limit := 100
+	if v := c.r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 200 {
+			writeError(c.w, http.StatusBadRequest, "invalid", "Limit is a number from 1 to 200.")
+			return
+		}
+		limit = n
+	}
+	items, next, err := s.spaces.MissingAssets(c.r.Context(), c.sp, c.r.URL.Query().Get("cursor"), limit)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	type missing struct {
+		Path  string `json:"path"`
+		Bytes *int64 `json:"bytes"`
+	}
+	out := make([]missing, len(items))
+	for i, f := range items {
+		out[i] = missing{Path: space.AssetsDir + "/" + f.Path}
+		if f.Bytes >= 0 {
+			out[i].Bytes = &f.Bytes
+		}
+	}
+	writeJSON(c.w, http.StatusOK, map[string]any{"items": out, "next": next})
 }
