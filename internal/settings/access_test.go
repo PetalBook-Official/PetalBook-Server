@@ -190,7 +190,10 @@ func TestAppEntries(t *testing.T) {
 		"app.example.com:8443": "app.example.com:8443",
 		"bücher.example":       "xn--bcher-kva.example",
 		"@local":               "@local",
-		"localhost:7777":       "localhost:7777",
+		"localhost:7777":       "@local",
+		"127.0.0.1":            "@local",
+		"[::1]:8080":           "@local",
+		"my_app.example.com":   "my_app.example.com",
 		"[2001:db8::1]:443":    "[2001:db8::1]",
 		"192.0.2.7":            "192.0.2.7",
 		// A number a browser reads as an address is that address.

@@ -354,6 +354,10 @@ func TestRecycleKeepsEverythingAndRestoreGivesItBack(t *testing.T) {
 				t.Errorf("%s still has %v", tbl, rows)
 			}
 		}
+		// A setting that somebody wrote for it since is not in the way of the restore.
+		if err := store.PutLayered(ctx, st.Q(), store.LayeredRow{Layer: "space", LayerID: info.ID, Key: "ai.access", Value: `"write"`, Updated: f.clock()}); err != nil {
+			t.Fatal(err)
+		}
 		// The directories are in the bin, whole: the history is the same.
 		for _, p := range []string{root, state} {
 			if pathExists(p) {

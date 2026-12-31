@@ -11,6 +11,7 @@ func TestWhichAddressesAreThePersonsOwnDevice(t *testing.T) {
 	const local = "@local"
 	for host, want := range map[string]string{
 		"localhost": local, "LOCALHOST": local, "localhost.": local, "app.localhost": local, "a.b.localhost.": local,
+		"a_b.localhost": local, "-a.localhost": local, "ab--c.localhost": local, "a-.localhost": local, "xn--a.localhost": local, "a!b.localhost": local,
 		"127.0.0.1": local, "127.0.0.2": local, "127.255.255.254": local, "127.0.0.1.": local,
 		"127.1": local, "127.0.1": local, "2130706433": local, "0x7f.1": local, "0x7F000001": local, "0177.0.0.1": local, "017700000001": local,
 		"１２７.0.0.1": local, "ⓛocalhost": local,

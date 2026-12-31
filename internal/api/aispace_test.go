@@ -235,8 +235,8 @@ func TestSomebodyWithoutTheSpaceIsLeftOutOfItsList(t *testing.T) {
 		}
 		f.admA.do("DELETE", f.path+"/grants/"+f.bothID, nil).want(t, 404, "not_found")
 		// Taking the space out of all of them reaches theirs too, so that nothing
-		// of it comes back with them.
-		if r := f.admA.do("DELETE", f.path+"/grants?all=true", nil).want(t, 200, ""); r.body["removed"] != float64(3) {
+		// of it comes back with them, and counts as the list does.
+		if r := f.admA.do("DELETE", f.path+"/grants?all=true", nil).want(t, 200, ""); r.body["removed"] != float64(0) {
 			t.Fatal(r.raw)
 		}
 	})

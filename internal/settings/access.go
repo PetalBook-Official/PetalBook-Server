@@ -200,6 +200,10 @@ func NormalizeApp(entry string) (string, error) {
 			port = ""
 		}
 	}
+	// One entry stands for all apps on people's own devices.
+	if LocalHost(strings.Trim(host, "[]")) {
+		return AppLocal, nil
+	}
 	if inner, ok := strings.CutPrefix(host, "["); ok {
 		a, err := netip.ParseAddr(strings.TrimSuffix(inner, "]"))
 		if err != nil || !a.Is6() || a.Zone() != "" {
@@ -208,6 +212,10 @@ func NormalizeApp(entry string) (string, error) {
 		host = "[" + a.String() + "]"
 	} else {
 		ascii, err := idna.Lookup.ToASCII(strings.TrimSuffix(host, "."))
+		if plain := strings.ToLower(strings.TrimSuffix(host, ".")); err != nil && !strings.Contains(plain, "xn--") {
+			// Names in use that are none by the letter, such as my_app.example.com.
+			ascii, err = plain, nil
+		}
 		if err != nil || !hostName(ascii) {
 			return "", refuse
 		}
@@ -227,6 +235,10 @@ func NormalizeApp(entry string) (string, error) {
 // is spelled, is the device the browser itself runs on: localhost and the names
 // under it, a loopback address, or the unspecified address.
 func LocalHost(host string) bool {
+	// Every name under localhost, also one that is no proper host name.
+	if n := strings.ToLower(strings.TrimRight(host, ".")); n == "localhost" || strings.HasSuffix(n, ".localhost") {
+		return true
+	}
 	a, err := netip.ParseAddr(host)
 	if err != nil {
 		name, err := idna.Lookup.ToASCII(strings.TrimSuffix(host, "."))
@@ -560,6 +572,10 @@ func (s *Service) SetSpaceAccess(ctx context.Context, tenant, space string, valu
 		}
 	}
 	err := s.write(ctx, func(q store.Q) error {
+		// The revision first, as deleting and restoring a space do: they take turns.
+		if _, err := store.BumpSettingsRev(ctx, q); err != nil {
+			return err
+		}
 		if value == nil {
 			return store.DeleteLayered(ctx, q, string(Space), space, AIAccess, store.SourceManual)
 		}

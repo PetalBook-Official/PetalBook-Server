@@ -767,6 +767,10 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 	if _, err := BumpSettingsRev(ctx, q); err != nil {
 		return out, err
 	}
+	// What was written for the space while it was in the bin gives way to its own.
+	if _, err := q.Exec(ctx, `DELETE FROM layered_settings WHERE layer = 'space' AND layer_id = ?`, item.SpaceID); err != nil {
+		return out, err
+	}
 	for _, t := range recycledTables {
 		tr := rec.Tables[t.name]
 		spaceCol := tr.col(t.spaceColumn())
