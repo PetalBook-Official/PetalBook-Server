@@ -92,6 +92,12 @@ func (m *Manager) iconKeyOf(ctx context.Context, id string) string {
 	return t[id]
 }
 
+// IconOf is the icon of one space, from the same memory as the lists' (no query once it is filled, and no space opened).
+// Whether the person can open the space is for the caller to know.
+func (m *Manager) IconOf(ctx context.Context, id string) space.Icon {
+	return IconOfKey(m.iconKeyOf(ctx, id))
+}
+
 // SetIcon keeps the icon of a space the API changed, with the small copy of its
 // image (nil unless it is one).
 func (m *Manager) SetIcon(ctx context.Context, id string, ic space.Icon, small []byte) error {
