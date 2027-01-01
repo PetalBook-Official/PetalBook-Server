@@ -891,7 +891,18 @@ type AssetsView struct {
 	Move *MoveView
 }
 
+// assetsView is what is shown of the attachment repository in row after a change that
+// was made: it has an answer even when the row cannot be read again, which then
+// leaves the move out.
 func (m *Manager) assetsView(ctx context.Context, h *Handle, row *store.Remote) *AssetsView {
+	if now, j, err := m.rowWithMove(ctx, row); err == nil {
+		return m.assetsViewOf(now, j)
+	}
+	return m.assetsViewOf(row, nil)
+}
+
+// assetsViewOf shows row with its last move j, nil when there is none.
+func (m *Manager) assetsViewOf(row *store.Remote, j *store.Job) *AssetsView {
 	v := &AssetsView{RemoteView: RemoteView{URL: row.URL, Branch: row.Branch, CredType: row.CredType, Username: row.Username,
 		State: row.State, LastSync: row.LastSync, Error: row.LastError}}
 	if row.State == store.RemoteError {
@@ -916,7 +927,7 @@ func (m *Manager) assetsView(ctx context.Context, h *Handle, row *store.Remote) 
 		v.Fingerprint, _ = gitstore.Fingerprint(row.PubKey)
 		v.HostKey = gitstore.HostKeyFingerprint(m.knownHosts(row.SpaceID))
 	}
-	v.Move = m.moveView(ctx, row)
+	v.Move = m.moveViewOf(row, j)
 	return v
 }
 
@@ -940,7 +951,14 @@ func (m *Manager) AssetsRemote(ctx context.Context, h *Handle) (*AssetsView, err
 		return nil, err
 	}
 	_ = m.settleMove(ctx, h.Space, row)
-	return m.assetsView(ctx, h, row), nil
+	row, j, err := m.rowWithMove(ctx, row)
+	if errors.Is(err, store.ErrNotFound) {
+		return m.AssetsRemote(ctx, h) // disconnected meanwhile
+	}
+	if err != nil {
+		return nil, err
+	}
+	return m.assetsViewOf(row, j), nil
 }
 
 // --- connecting --------------------------------------------------------------------------

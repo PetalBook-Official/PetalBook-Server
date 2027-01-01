@@ -908,7 +908,7 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 		return said(codeSpaceChanged, nil, "The space has no attachment repository any more.")
 	case err != nil:
 		return err
-	case row.URL == to.URL && (to.RepoID == 0 || row.RepoID == to.RepoID):
+	case cameTo(row, to):
 		// The change was made by a run a stop cut short.
 		m.cameAcross(ctx, id, sp)
 		return nil
@@ -1064,7 +1064,7 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 	})
 	if err != nil || r == nil {
 		// The old one is in its place again, or the change was made all the same.
-		if now, gerr := store.GetRemote(wctx, q, id, store.RoleAssets); gerr != nil || now.URL != to.URL {
+		if now, gerr := store.GetRemote(wctx, q, id, store.RoleAssets); gerr != nil || !cameTo(now, to) {
 			m.reattach(id, sp)
 			return errors.Join(err, gerr, errors.New("the new attachment repository could not be put in place"))
 		}
@@ -1078,6 +1078,12 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 	m.cameAcross(ctx, id, sp)
 	prog.add(prog.files-prog.filesDone, prog.bytes-prog.bytesDone)
 	return nil
+}
+
+// cameTo reports that row names the repository a move across goes to. The address alone
+// does not say so: one that was deleted and made again is at the address of the one before.
+func cameTo(row *store.Remote, to store.Remote) bool {
+	return row.URL == to.URL && (to.RepoID == 0 || row.RepoID == to.RepoID)
 }
 
 // replacedBy reports that the repository of row is at the address of old and is
