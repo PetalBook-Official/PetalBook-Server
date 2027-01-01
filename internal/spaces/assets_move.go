@@ -96,6 +96,8 @@ type assetMoveParams struct {
 	Unreadable []string  `json:"unreadable,omitempty"`
 	To         *acrossTo `json:"to,omitempty"`
 	StartAgain bool      `json:"startAgain,omitempty"`
+	// Part: the move is a part of another job (ownmoves.go), which is no record of it.
+	Part bool `json:"part,omitempty"`
 }
 
 // assetMoveParamsOf are the params of a new move; via is ViaBucket or "".

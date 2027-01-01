@@ -700,7 +700,11 @@ func (m *Manager) sweepAcross(ctx context.Context) error {
 		return err
 	}
 	under := map[string]bool{}
-	for _, j := range jobs {
+	own, err := store.JobsUnderWay(ctx, m.opt.Store.Q(), store.JobStorageOwn)
+	if err != nil {
+		return err
+	}
+	for _, j := range append(jobs, own...) {
 		under[m.acrossDir(j.Subject)] = true
 	}
 	for _, dir := range dirs {
@@ -1032,7 +1036,9 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 	if err := allowed(); err != nil {
 		return err
 	}
-	to.Used, to.JobID = max(row.Used, store.AssetsUsed), j.ID
+	if to.Used = max(row.Used, store.AssetsUsed); !p.Part {
+		to.JobID = j.ID
+	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assetsRecordTime)
 	defer cancel()
 	// The new repository's listing is the record from now on.

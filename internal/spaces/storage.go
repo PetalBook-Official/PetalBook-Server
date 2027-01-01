@@ -919,30 +919,38 @@ func assetsNoticeOf(p store.RemotePolicy, f store.PolicyFacts) *RemoteNotice {
 	return &RemoteNotice{Required: p.Require, Deadline: last, Overdue: p.Now.After(last)}
 }
 
+// spaceNotices is what the storage policy has to say of a space.
+type spaceNotices struct {
+	notes, assets  *RemoteNotice
+	assetsRequired string
+}
+
 // noticesOf is Notice and AssetsNotice of many spaces at once, by space id, for
 // the lists: the facts of all of them are one read.
-func (m *Manager) noticesOf(ctx context.Context, ids []string) (notes, assets map[string]*RemoteNotice, err error) {
+func (m *Manager) noticesOf(ctx context.Context, ids []string) (map[string]spaceNotices, error) {
 	if m.single != nil {
-		return nil, nil, nil
+		return nil, nil
 	}
 	p, a := m.remotePolicy(), m.attachmentsPolicy()
 	if !p.Active() && !a.Active() {
-		return nil, nil, nil
+		return nil, nil
 	}
 	facts, err := store.PolicyFactsOf(ctx, m.opt.Store.Q(), ids)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	notes, assets = map[string]*RemoteNotice{}, map[string]*RemoteNotice{}
+	out := map[string]spaceNotices{}
 	for id, f := range facts {
+		var n spaceNotices
 		if p.Active() {
-			notes[id] = noticeOf(p, f)
+			n.notes = noticeOf(p, f)
 		}
 		if a.Active() {
-			assets[id] = assetsNoticeOf(a, f)
+			n.assets, n.assetsRequired = assetsNoticeOf(a, f), a.RequiresOfAssets(f)
 		}
+		out[id] = n
 	}
-	return notes, assets, nil
+	return out, nil
 }
 
 // AssetsNoticeOfRow is NoticeOfRow for the attachments.
