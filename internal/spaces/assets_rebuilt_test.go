@@ -749,7 +749,7 @@ func (s *filesSpace) asks() {
 	before := s.row()
 	err := s.connect("files", false)
 	var gone *AssetsUnreachableError
-	if !errors.As(err, &gone) || !gone.Replaced || !strings.Contains(gone.Error(), "renaming") && !strings.Contains(gone.Error(), "Renaming") {
+	if !errors.As(err, &gone) || !gone.Replaced || !strings.Contains(gone.Error(), "renamed back") {
 		s.t.Fatalf("%v", err)
 	}
 	if got := s.row(); got.URL != before.URL || got.RepoID != before.RepoID {
