@@ -333,6 +333,23 @@ func (s *server) guestDraftResp(c *call, sp *space.Space, p *space.Page, spaceID
 	return &sharedDraftResp{Version: d.Version, BaseRev: d.Base, Title: p.Meta.Title(), Body: shown.Body, Updated: rfc3339(d.Updated), Stale: d.Stale || !d.Held.IsZero(), Merged: d.Merged, TextRev: d.TextRev}, nil
 }
 
+// keptOfGuest is the text that the guest of the request has of a page they can only read by
+// now, nil when there is none. The database is not asked while no guest ever wrote.
+func (s *server) keptOfGuest(c *call, sp *space.Space, p *space.Page, spaceID string) (*sharedDraftResp, error) {
+	_, guest := s.passOf(c, spaceID, p.ID)
+	if guest == "" {
+		return nil, nil
+	}
+	if known, err := s.spaces.GuestsKnown(c.r.Context()); err != nil || !known {
+		return nil, err
+	}
+	d, _, err := s.spaces.GuestTextOf(c.r.Context(), sp, p, spaceID, guest)
+	if err != nil || d == nil {
+		return nil, err
+	}
+	return s.guestDraftResp(c, sp, p, spaceID, guest, d)
+}
+
 func (s *server) deleteGuestDraft(c *call) {
 	version := c.r.URL.Query().Get("version")
 	if version == "" {
@@ -560,8 +577,9 @@ func (s *server) getSpaceGuests(c *call) {
 // --- for administrators -----------------------------------------------------------------
 
 // adminHeldGuests is the spaces with held texts, the fullest first: how many, and never
-// what is in them.
+// what is in them; and when that was, for clearing no more than was seen.
 func (s *server) adminHeldGuests(c *call) {
+	at := s.now()
 	l, err := store.HeldGuestSpaces(c.r.Context(), s.opt.Store.Q(), guestPagesShown)
 	if err != nil {
 		s.fail(c.w, err)
@@ -572,7 +590,7 @@ func (s *server) adminHeldGuests(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	writeJSON(c.w, http.StatusOK, map[string]any{"items": heldPlaces(l), "full": full})
+	writeJSON(c.w, http.StatusOK, map[string]any{"items": heldPlaces(l), "full": full, "at": at.UTC().Format("2006-01-02T15:04:05.000Z07:00")})
 }
 
 // adminDeleteHeldGuests deletes the held texts of a space up to a time the caller saw.

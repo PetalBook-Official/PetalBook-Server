@@ -607,7 +607,7 @@ func (s *server) accessNow(c *call, g spaces.PageGrounds, h *export.Hider, p *sp
 }
 
 // sharedPageOf is the page as the caller has it, with their draft when they may
-// edit it.
+// edit it; a guest has theirs also afterwards.
 func (s *server) sharedPageOf(c *call, g spaces.PageGrounds, sp *space.Space, p *space.Page, spaceID string) (sharedPageResp, error) {
 	out, err := s.sharedTextOf(c, g, sp, p, spaceID)
 	if err == nil && (out.GuestEdit == "on" || out.GuestEdit == "full") {
@@ -621,6 +621,11 @@ func (s *server) sharedPageOf(c *call, g spaces.PageGrounds, sp *space.Space, p 
 		if d != nil {
 			out.Draft, err = s.guestDraftResp(c, sp, p, spaceID, guest, d)
 		}
+		return out, err
+	}
+	if err == nil && g.Guest && !s.namedIn(c, g) {
+		// Who may change nothing any more is still given what they typed and was not written.
+		out.Draft, err = s.keptOfGuest(c, sp, p, spaceID)
 		return out, err
 	}
 	if err != nil || out.Access != "edit" {

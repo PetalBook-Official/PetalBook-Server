@@ -205,14 +205,31 @@ func TestGuestsAreOutAtOnce(t *testing.T) {
 			t.Parallel()
 			eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
 				f := newGuestsFx(t, a)
-				g := f.guest(t, "203.0.113.60")
+				g, other := f.guest(t, "203.0.113.60"), f.guest(t, "203.0.113.61")
 				rev, body := f.text(t, g)
 				v := f.types(t, g, "", rev, body+"\nkept words\n").want(t, 200, "").body["version"].(string)
 				end(t, f)
 				if r := f.types(t, g, v, rev, body+"\nmore words\n"); r.code != 403 && r.code != 404 {
 					t.Fatalf("a guest still writes: %d %s", r.code, r.raw)
 				}
+				// Whoever still reads the page is given their own text, and nobody else's.
+				mine := func(when string) {
+					t.Helper()
+					if name != "lowered" && name != "off" {
+						return
+					}
+					r := g.do("GET", f.shared(""), nil).want(t, 200, "")
+					d, _ := r.body["draft"].(map[string]any)
+					if r.body["access"] != "read" || r.body["guestEdit"] != nil || d == nil || !strings.Contains(d["body"].(string), "kept words") {
+						t.Fatalf("%s: %s", when, r.raw)
+					}
+					if r := other.do("GET", f.shared(""), nil).want(t, 200, ""); strings.Contains(r.raw, "words") || r.body["draft"] != nil {
+						t.Fatalf("%s, given to another: %s", when, r.raw)
+					}
+				}
+				mine("at once")
 				f.due(t)
+				mine("put aside")
 				if name != "deleted" && strings.Contains(f.now(t), "words") {
 					t.Fatal("written into the page")
 				}
@@ -226,6 +243,8 @@ func TestGuestsAreOutAtOnce(t *testing.T) {
 				// Site administrators see how much there is, and nothing of what it says.
 				if r := f.root.do("GET", "/api/admin/guests/held", nil).want(t, 200, ""); !strings.Contains(r.raw, f.sid) || strings.Contains(r.raw, "words") {
 					t.Fatalf("%s", r.raw)
+				} else if at, err := time.Parse(time.RFC3339, r.body["at"].(string)); err != nil || a.clock.Now().Sub(at).Abs() > time.Second {
+					t.Fatalf("not the time of the server: %v %s", err, r.raw) // what is cleared is counted by it
 				}
 				f.adm.do("GET", "/api/admin/guests/held", nil).want(t, 403, "")
 				held := r.body["held"].([]any)[0].(map[string]any)
