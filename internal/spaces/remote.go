@@ -416,14 +416,15 @@ func (m *Manager) withSync(ctx context.Context, in []Info) ([]Info, error) {
 		return nil, err
 	}
 	// A failed lookup leaves the notices out.
-	notes, assets, _ := m.noticesOf(ctx, ids)
+	notices, _ := m.noticesOf(ctx, ids)
 	for i := range out {
 		out[i].Cache = m.cacheOf(out[i].ID, out[i].Sync != "local")
 		if out[i].Cache == "archived" || out[i].Cache == "restoring" {
 			out[i].ArchivedAt, out[i].Restore = m.archiveNotes(ctx, out[i].ID)
 		}
 		out[i].Assets = modes[out[i].ID]
-		out[i].RemoteNotice, out[i].AssetsRemoteNotice = notes[out[i].ID], assets[out[i].ID]
+		n := notices[out[i].ID]
+		out[i].RemoteNotice, out[i].AssetsRemoteNotice, out[i].AssetsRequired = n.notes, n.assets, n.assetsRequired
 	}
 	return out, nil
 }

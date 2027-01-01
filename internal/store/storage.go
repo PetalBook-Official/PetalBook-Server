@@ -354,6 +354,31 @@ func (p RemotePolicy) AsksAssets(f PolicyFacts) bool {
 	return ok
 }
 
+// RequiresOfAssets is what p asks of an attachment repository of the space, "any" or
+// a provider's id, whether the space has one or attachments yet or not; "" where it
+// asks nothing.
+func (p RemotePolicy) RequiresOfAssets(f PolicyFacts) string {
+	if _, ok := p.dayOf(f, f.assetsLost()); !ok {
+		return ""
+	}
+	return p.Require
+}
+
+// LacksNotes reports whether the notes of a space have yet to go to a repository of
+// its own: they are in none or, where p asks for one, in none that p accepts. One
+// with a last day always lacks it.
+func (p RemotePolicy) LacksNotes(f PolicyFacts) bool {
+	return !anyRemote.Meets(f.Mode, f.CredType, f.Provider) || p.Asks(f) && !p.Meets(f.Mode, f.CredType, f.Provider)
+}
+
+// LacksAssets is LacksNotes for the attachments.
+func (p RemotePolicy) LacksAssets(f PolicyFacts) bool {
+	return !anyRemote.MeetsAssets(f) || p.AsksAssets(f) && !p.MeetsAssets(f)
+}
+
+// anyRemote takes every repository of one's own.
+var anyRemote = RemotePolicy{Require: "any"}
+
 // notesLost is when the space lost the access to its repository, which counts only
 // while it is stored in one.
 func (f PolicyFacts) notesLost() time.Time {
