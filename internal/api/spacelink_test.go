@@ -359,6 +359,14 @@ func TestASpaceByItsLinkOverTheAPI(t *testing.T) {
 		if len(shared) != 1 || shared[0].(map[string]any)["kind"] != "space" || shared[0].(map[string]any)["page"] != "" || shared[0].(map[string]any)["title"] != "Reorganisation" || shared[0].(map[string]any)["access"] != "edit" {
 			t.Fatalf("%v", shared)
 		}
+		if _, has := shared[0].(map[string]any)["icon"]; has {
+			t.Fatalf("an icon the space does not have: %v", shared)
+		}
+		f.mem.do("PUT", f.path("/icon"), map[string]any{"emoji": "🌸"}).want(t, 200, "")
+		shared = f.otto.do("GET", "/api/shared", nil).want(t, 200, "").body["items"].([]any)
+		if len(shared) != 1 || fmt.Sprint(shared[0].(map[string]any)["icon"]) != "map[emoji:🌸]" {
+			t.Fatalf("the icon of the space: %v", shared)
+		}
 		// Their own to-do on a page of it.
 		f.otto.do("PUT", f.path("/pages/"+f.id+"/todo"), map[string]any{"remindAt": nil}).want(t, 200, "")
 		if l := f.otto.do("GET", "/api/todos", nil).want(t, 200, "").body["items"].([]any); len(l) != 1 || l[0].(map[string]any)["access"] != "ok" {
