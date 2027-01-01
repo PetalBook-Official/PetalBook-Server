@@ -96,10 +96,23 @@ func TestPicturesOfAPublishedPageAreSeen(t *testing.T) {
 func TestLookingForPicturesTakesNoLongerForStrangeText(t *testing.T) {
 	t.Parallel()
 	for _, part := range []string{"![", "![`", "![a](", "![a][", "[a]: ", "<a ", "<b \"", "\n", "![](<", "](", "![](   ", "![[", "```mermaid\n", " ![a\n"} {
-		at := time.Now()
-		farPictures(strings.Repeat(part, 256<<10/len(part)), false)
-		if d := time.Since(at); d > 3*time.Second {
-			t.Errorf("%q: %v", part, d)
+		took := func(n int) time.Duration {
+			at := time.Now()
+			farPictures(strings.Repeat(part, n/len(part)), false)
+			return time.Since(at)
+		}
+		// Eight times the text takes about eight times as long, not sixty-four; on a busy
+		// machine one of the two may be held up.
+		ok := false
+		var short, long time.Duration
+		for range 3 {
+			short, long = took(32<<10), took(256<<10)
+			if ok = long < 24*short+100*time.Millisecond; ok {
+				break
+			}
+		}
+		if !ok {
+			t.Errorf("%q: %v, and eight times as much %v", part, short, long)
 		}
 	}
 }
