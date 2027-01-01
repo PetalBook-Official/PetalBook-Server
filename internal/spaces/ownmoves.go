@@ -840,6 +840,8 @@ func (r *ownRun) failure(err error) *ConnectError {
 		return &ConnectError{Code: SkipTooLarge, Message: big.Error(), Err: err}
 	case errors.Is(err, ErrAttachmentsFull), noRoom(err):
 		return &ConnectError{Code: codeNoRoom, Message: noRoomMessage, Err: err}
+	case errors.As(err, &gone) && gone.Replaced:
+		return &ConnectError{Code: gone.Code(), Message: "Another repository is at the address of the space's attachment repository. Files only the earlier one has come back when the repositories are renamed back, if it still exists, best before starting again in the space's settings. The attachments stay where they are.", Err: err}
 	case errors.As(err, &gone):
 		return &ConnectError{Code: gone.Code(), Message: "The attachment repository the space has is gone or refuses its credential, or files are lacking in it. The attachments stay where they are.", Err: err}
 	case errors.Is(err, errMoverGone):
@@ -1099,7 +1101,9 @@ func (r *ownRun) looksAtOld(ctx context.Context, h *Handle, sp *store.SpaceInfo)
 // hasRepository reports whether row, the attachment repository the space has, is on the
 // platform and can stay, and has the job use it: one that did not get all the
 // attachments, or one whose connection can no longer be used while this move's person
-// reaches it. One in the site's organization is nobody's own.
+// reaches it. One in the site's organization is nobody's own. The job's repository
+// carries the id of what is at the address now: where that was made again, it is not
+// the one the space has (replacedBy), and the space comes to it as to any other.
 func (r *ownRun) hasRepository(ctx context.Context, sp *store.SpaceInfo, row *store.Remote) (bool, error) {
 	m := r.m
 	if row.Provider != r.params.Provider {
@@ -1134,7 +1138,18 @@ func (r *ownRun) hasRepository(ctx context.Context, sp *store.SpaceInfo, row *st
 		if err != nil {
 			return false, err
 		}
-		have.Via, r.res.Reconnect = cred.Via, true
+		have.Via, have.ID = cred.Via, cred.RepoID
+		r.res.Reconnect = !replacedBy(row, store.Remote{URL: row.URL, RepoID: cred.RepoID})
+	} else if row.RepoID != 0 {
+		// Asked by its id first: where that has the repository at this address, it is
+		// the one the space has.
+		if _, _, to, lerr := m.locate(ctx, row); !errors.Is(lerr, errNoLocator) && (lerr != nil || to != "") {
+			cred, _, err := resolveExisting(ctx, p, connections.ScopeOfSpace(sp.TenantID, sp.Personal), r.j.MadeBy, owner, name, "")
+			if err != nil {
+				return false, err // which repository is there is not known
+			}
+			have.ID = cred.RepoID
+		}
 	}
 	r.res.AssetsRepo = have
 	return true, r.checkpoint()
@@ -1311,7 +1326,8 @@ func (r *ownRun) attachments(ctx context.Context, h *Handle) error {
 		return err
 	}
 	to := r.res.AssetsRepo
-	if r.res.Moving != MoveAcross && (row.URL == "" || r.res.Reconnect || store.NormRepoURL(row.URL) != store.NormRepoURL(to.URL)) {
+	if r.res.Moving != MoveAcross && (row.URL == "" || r.res.Reconnect || store.NormRepoURL(row.URL) != store.NormRepoURL(to.URL) ||
+		replacedBy(row, store.Remote{URL: row.URL, RepoID: to.ID})) {
 		leaves, err := r.leaves(ctx, row)
 		if err != nil {
 			return err
