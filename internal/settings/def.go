@@ -286,9 +286,10 @@ func (d *Def) Has(l Layer) bool { return slices.Contains(d.Layers, l) }
 // IsFeature reports whether the setting is a feature: a whole thing a tenant may
 // or may not have, a boolean named features.* (and mail.ownSender and
 // accounts.multipleEmails). A route that belongs to one is refused while it is
-// off (the route table's access.on).
+// off (the route table's access.on). thirdParty.access and tokens.access are two too,
+// on while they are not "off" (see IsOn).
 func (d *Def) IsFeature() bool {
-	return d.Kind == Bool && (strings.HasPrefix(d.Key, "features.") || d.Key == MailOwnSender || d.Key == AccountsMultipleEmails)
+	return d.isAccess() || d.Kind == Bool && (strings.HasPrefix(d.Key, "features.") || d.Key == MailOwnSender || d.Key == AccountsMultipleEmails)
 }
 
 // PerTenant reports whether the setting can differ between tenants: it has a
@@ -299,7 +300,10 @@ func (d *Def) PerTenant() bool { return d.Has(Tenant) || d.ForTenant }
 type Error struct {
 	Code string
 	Msg  string
-	// Current is what stands in the way, for an answer that names it; nil for most.
+	// Entry is the entry of a list that was refused.
+	Entry string
+	// Current is what stands in the way, for an answer that names it, or the document as
+	// it is, when a write was made from another; nil for most.
 	Current any
 	// Key names the setting, where a write of several refuses the whole.
 	Key string
@@ -323,6 +327,9 @@ const (
 	CodeConflict   = "conflict"
 	CodeLocked     = "setting_locked"
 	CodeRestricted = "setting_restricted"
+	// CodeAppNotAllowed: an organization's list of apps that would newly allow
+	// one the site does not allow.
+	CodeAppNotAllowed = "app_not_allowed"
 	// CodeAboveMax: a value the site gives above the maximum it holds that
 	// value to (its own restriction, or its rule's for one tenant), which
 	// would only be capped.

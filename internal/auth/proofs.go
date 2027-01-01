@@ -349,6 +349,18 @@ func (s *Service) GrantGate(ctx context.Context, userID, tenant string, proof st
 	return Gate{}, nil
 }
 
+// GrantAsksSSO says whether a tenant refuses a credential with this proof for
+// want of its single sign-on, to whoever is an active member of it and no
+// administrator of the site (as GrantGate has it, without reading the person:
+// for a list of the credentials of many people).
+func (s *Service) GrantAsksSSO(ctx context.Context, tenant string, proof store.Proof) bool {
+	if tenant == "" || tenant == store.DefaultTenantID {
+		return false
+	}
+	proves := proof.Method == store.ProofSSO && s.provesTenant(ctx, proof.ProviderID, tenant)
+	return !proves && s.ssoOnlyHolds(ctx, tenant, false)
+}
+
 // Started is the principal of a session that was just started, for the answer
 // of the sign-in itself: what the session proved, read from its row, with the
 // person as the cache has them. It is not a use of the session (nothing is

@@ -39,8 +39,11 @@ type Error struct {
 	Code       string
 	Msg        string
 	RetryAfter time.Duration // Status 429 only
-	// Feature is the setting a feature_off refusal is about (features.tokens or features.mcp).
+	// Feature is the setting a feature_off refusal is about (tokens.access or thirdParty.access).
 	Feature string
+	// App is the app an app_not_allowed refusal is about: "" for one that is not
+	// known and for an API token, nil for every other refusal.
+	App *string
 	// Tenant and Start say, for a refusal of the organisation's sign-in rule (tenant_sso_required), which
 	// organisation and where its single sign-on starts.
 	Tenant, Start string
@@ -203,12 +206,13 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 		}
 		return nil, no
 	}
-	if on, err := s.TokensOn(ctx, e.tenant); err != nil {
+	g, err := s.Judge(ctx, e.grant, false)
+	if err != nil {
+		var no *Error
+		if errors.As(err, &no) {
+			return nil, e.known(no, store.CopiesKeep) // the token holds again when the setting allows it
+		}
 		return nil, err
-	} else if !on {
-		off := e.known(refuse(http.StatusForbidden, "feature_off", "The API tokens feature is turned off for this organization."), store.CopiesKeep)
-		off.Feature = settings.FeatureTokens
-		return nil, off
 	}
 	s.touch(ctx, e.key, now)
 	if s.st != nil {
@@ -217,7 +221,7 @@ func (s *Service) Authenticate(ctx context.Context, secret, ip string) (*auth.Pr
 		}
 	}
 	// No Access: no route outside spaces takes a token, so none is built.
-	return &auth.Principal{User: *u, Grant: e.grant}, nil
+	return &auth.Principal{User: *u, Grant: g}, nil
 }
 
 // remembers says whether the token of a hash is in memory, also one that is due to be read again.
@@ -282,7 +286,7 @@ func (s *Service) lookup(ctx context.Context, key [32]byte, now time.Time) (*ent
 	for i, sp := range row.Spaces {
 		ids[i] = sp.ID
 	}
-	e := &entry{key: key, id: row.ID, userID: row.UserID, tenant: row.TenantID, grant: auth.NewGrant("token", row.ID, row.Name, row.Access == Write, ids).BoundTo(row.TenantID).Proved(row.Proof),
+	e := &entry{key: key, id: row.ID, userID: row.UserID, tenant: row.TenantID, grant: auth.NewGrant("token", row.ID, row.Name, row.Access == Write, ids).BoundTo(row.TenantID).Proved(row.Proof).Of("", row.Created),
 		expires: row.Expires, revoked: !row.Revoked.IsZero(), reason: row.EndReason, copies: row.EndCopies, loaded: now, persisted: row.LastUsed}
 	s.mu.Lock()
 	if s.gen == gen { // nothing was revoked while we read
@@ -414,10 +418,14 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (store.APIToken, s
 	if p.ExpiresIn > 0 {
 		t.Expires = now.Add(p.ExpiresIn)
 	}
+	cutoffs, err := s.ageCutoffs(ctx, p.UserID, now)
+	if err != nil {
+		return store.APIToken{}, "", err
+	}
 	err = s.st.Tx(ctx, func(q store.Q) error {
 		// The owner's row is held to the commit: creations at once are
 		// counted one after the other, so the cap holds (PostgreSQL too).
-		n, err := store.LockedLiveAPITokenCount(ctx, q, p.UserID, now)
+		n, err := store.LockedLiveAPITokenCount(ctx, q, p.UserID, now, cutoffs)
 		if err != nil {
 			return err
 		}
@@ -432,17 +440,56 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (store.APIToken, s
 	return t, secret, nil
 }
 
+// ageCutoffs is, for each tenant of the user's live tokens that limits how
+// old a token may be, the time one must have been made after. A token past the
+// limit does not count toward MaxLive.
+func (s *Service) ageCutoffs(ctx context.Context, userID string, now time.Time) (map[string]time.Time, error) {
+	if s.set == nil {
+		return nil, nil
+	}
+	tenants, err := store.LiveAPITokenTenants(ctx, s.st.Q(), userID, now)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	for _, tenant := range tenants {
+		days, err := s.set.MaxDays(ctx, tenant, settings.TokensMaxDays)
+		if err != nil {
+			return nil, err
+		}
+		if days > 0 {
+			out[tenant] = now.Add(-time.Duration(days) * 24 * time.Hour)
+		}
+	}
+	return out, nil
+}
+
 // List returns tokens as store.ListAPITokens does.
 func (s *Service) List(ctx context.Context, sc store.Scope, f store.TokenFilter) ([]store.TokenRow, error) {
 	return store.ListAPITokens(ctx, s.st.Q(), sc, f)
 }
 
-// Revoke revokes a token and reports whether it exists. In this process it
-// takes effect at once; another process notices within the cache's time to live.
+// Revoke ends a token and reports whether it exists.
 func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
-	ok, err := store.RevokeAPIToken(ctx, s.st.Q(), id, s.now())
-	if err != nil || !ok {
-		return ok, err
+	found, _, err := s.revoke(ctx, id)
+	return found, err
+}
+
+// End ends a token and reports whether it was live until now: the one ending
+// that is counted, written down and told of.
+func (s *Service) End(ctx context.Context, id string) (bool, error) {
+	_, live, err := s.revoke(ctx, id)
+	return live, err
+}
+
+func (s *Service) revoke(ctx context.Context, id string) (found, live bool, err error) {
+	at := s.now()
+	err = s.st.Tx(ctx, func(q store.Q) (err error) {
+		found, live, err = store.EndLiveAPIToken(ctx, q, id, at)
+		return err
+	})
+	if err != nil || !found {
+		return false, false, err
 	}
 	s.mu.Lock()
 	s.gen++
@@ -450,7 +497,7 @@ func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
 		s.dropLocked(e) // read again, with what its end says
 	}
 	s.mu.Unlock()
-	return true, nil
+	return true, live, nil
 }
 
 // Sweep removes tokens that ended more than KeepAfterEnd ago.
@@ -488,22 +535,22 @@ func (s *Service) Run(ctx context.Context) {
 
 // --- what an administrator switched on --------------------------------------
 
-// TokensOn says whether people of a tenant may use API tokens: the setting
-// features.tokens in effect for the tenant ("Machine access" in docs/api.md).
-// It is one read of the settings' cache, so a request costs no query. Tenant ""
-// is the site's own value.
+// TokensOn says whether people of a tenant may use API tokens at all:
+// tokens.access in effect for the tenant is not "off". It is one read of the
+// settings' cache, so a request costs no query. Tenant "" is the site's own
+// value.
 func (s *Service) TokensOn(ctx context.Context, tenant string) (bool, error) {
-	return s.featureOn(ctx, tenant, settings.FeatureTokens)
+	return s.featureOn(ctx, tenant, settings.TokensAccess)
 }
 
 // MCPOn says whether MCP, and with it the authorization server, is on for a
-// tenant (features.mcp).
+// tenant: thirdParty.access is not "off".
 func (s *Service) MCPOn(ctx context.Context, tenant string) (bool, error) {
-	return s.featureOn(ctx, tenant, settings.FeatureMCP)
+	return s.featureOn(ctx, tenant, settings.ThirdPartyAccess)
 }
 
-// MCPAnywhere says whether MCP can be on for anybody: the site's features.mcp
-// is on; or off without being forced, so that a tenant may switch it on for
+// MCPAnywhere says whether MCP can be on for anybody: the site's thirdParty.access is
+// not off; or off without being forced, so that a tenant may switch it on for
 // itself; or a rule for some tenant (the site's, billing's, its plan's) turns
 // it on or lets the tenant do so (settings.MayBeOn). While it is false the
 // authorization server and /mcp are not there at all. Warm, it is one read of
@@ -512,19 +559,18 @@ func (s *Service) MCPAnywhere(ctx context.Context) (bool, error) {
 	if s.set == nil {
 		return true, nil
 	}
-	return s.set.MayBeOn(ctx, settings.FeatureMCP)
+	return s.set.MayBeOn(ctx, settings.ThirdPartyAccess)
 }
 
 func (s *Service) featureOn(ctx context.Context, tenant, key string) (bool, error) {
 	if s.set == nil {
 		return true, nil
 	}
-	e, err := s.set.Get(ctx, tenant, key)
+	v, err := s.set.Access(ctx, tenant, key)
 	if err != nil {
 		return false, err
 	}
-	on, _ := e.Value.(bool)
-	return on, nil
+	return v != settings.MachineOff, nil
 }
 
 // Ended tells this process that tokens were revoked in the database by a

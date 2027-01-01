@@ -18,8 +18,8 @@ type anyOn struct {
 	on                bool
 }
 
-// MayBeOn says whether a feature (a boolean setting a tenant has) can be on
-// for anybody: the site's own value is on; or a tenant that follows the site
+// MayBeOn says whether a feature (a boolean setting a tenant has, or an access
+// setting, which is on while it is not "off") can be on for anybody: the site's own value is on; or a tenant that follows the site
 // may switch it on (off but allowed); or a rule for a tenant (the site's,
 // billing's, or its plan's) gives it on, or lets the tenant switch it on.
 // While it is false, the feature is off for every tenant and no tenant's
@@ -32,7 +32,7 @@ type anyOn struct {
 // pointer, with no lock and no query.
 func (s *Service) MayBeOn(ctx context.Context, key string) (bool, error) {
 	d, ok := s.byK[key]
-	if !ok || d.Kind != Bool || !d.PerTenant() {
+	if !ok || (d.Kind != Bool && !d.isAccess()) || !d.PerTenant() {
 		return false, &Error{Code: CodeNotFound, Msg: "no such feature"}
 	}
 	v, ok := s.anyOn.Load(key)
@@ -64,11 +64,16 @@ func (s *Service) mayBeOn(ctx context.Context, d *Def, now time.Time) (bool, int
 	}
 	// possible: the value in effect is on, or the tenant's layer may hold on.
 	possible := func(e *Effective) bool {
-		v, _ := e.Value.(bool)
-		return v || e.Above.AllowsOver(d, true, e.Floor)
+		if d.IsOn(e.Value) {
+			return true
+		}
+		if d.Kind == Bool {
+			return e.Above.AllowsOver(d, true, e.Floor)
+		}
+		return e.Above.AllowsOver(d, MachineRead, e.Floor) || e.Above.AllowsOver(d, MachineWrite, e.Floor)
 	}
 	site := sp.m[d.Key]
-	if v, _ := site.Value.(bool); v || possible(sp.follow[d.Key]) {
+	if d.IsOn(site.Value) || possible(sp.follow[d.Key]) {
 		return true, math.MaxInt64, nil
 	}
 	if site.Site.Lower.Mode == Lock {

@@ -34,8 +34,8 @@ func TestTheStraySettingsAreSiteWideKeys(t *testing.T) {
 		}
 	}
 	// Machine access is the site's and the tenant's: the site's default, and each tenant's own.
-	for _, k := range []string{settings.FeatureTokens, settings.FeatureMCP} {
-		if d, _ := s.Def(k); d == nil || !d.Has(settings.Tenant) || d.Default != true {
+	for _, k := range []string{settings.TokensAccess, settings.ThirdPartyAccess} {
+		if d, _ := s.Def(k); d == nil || !d.Has(settings.Tenant) || d.Default != settings.MachineWrite {
 			t.Errorf("%s: %+v", k, d)
 		}
 	}

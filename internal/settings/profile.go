@@ -22,7 +22,7 @@ const (
 )
 
 // profiles are the values of a first-start profile: plain site values (not
-// locks) that an administrator can change afterwards. Every key must exist in
+// locks, and with a rule only where a tenant is to choose for itself) that an administrator can change afterwards. Every key must exist in
 // the registry (the test fails for one that was renamed). default is the
 // registry's defaults and seeds nothing.
 //
@@ -32,8 +32,9 @@ const (
 var profiles = map[string][]KeyValue{
 	ProfileDefault: nil,
 	ProfileCN: {
-		{Key: FeatureTokens, Value: false},
-		{Key: FeatureMCP, Value: false},
+		// Off, and each organization may turn them on for itself.
+		{Key: ThirdPartyAccess, Value: MachineOff, Lower: &Lower{Mode: Allow}},
+		{Key: TokensAccess, Value: MachineOff, Lower: &Lower{Mode: Allow}},
 	},
 }
 

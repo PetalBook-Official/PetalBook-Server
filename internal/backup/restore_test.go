@@ -451,6 +451,38 @@ func TestRestoreRefusesAnotherBaseline(t *testing.T) {
 	}
 }
 
+// The settings of another schema may be ones this build does not read, and a
+// switch it does not read counts for nothing: such a backup is refused whole,
+// with nothing written where it was to go.
+func TestABackupOfAnotherSchemaNeverComesBackWithASwitchUnread(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, "sqlite")
+	for _, key := range []string{"features.mcp", "features.tokens"} {
+		if err := store.PutLayered(context.Background(), s.st.Q(), store.LayeredRow{Layer: "site", Key: key, Value: "false", Updated: time.UnixMilli(1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	good := filepath.Join(t.TempDir(), "good.zip")
+	if _, err := Create(context.Background(), s.options(good)); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "other.zip")
+	base := store.BaselineHash()
+	rewrite(t, good, other, func(n string, d []byte) []byte {
+		if n == HeaderName || n == ManifestName {
+			return bytes.ReplaceAll(d, []byte(base), []byte("9809a5cb6bad3592"))
+		}
+		return d
+	})
+	data := filepath.Join(t.TempDir(), "d")
+	if _, err := Restore(context.Background(), other, RestoreOptions{Data: data}); !errors.Is(err, store.ErrOtherBaseline) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "petalbook.db")); !os.IsNotExist(err) {
+		t.Fatal("a database was written:", err)
+	}
+}
+
 func TestRestoreKeyChecks(t *testing.T) {
 	// Not parallel: it sets the environment.
 	s := newSite(t, "sqlite")

@@ -17,6 +17,7 @@ import (
 	"petalbook.app/server/internal/mail"
 	"petalbook.app/server/internal/oauth"
 	"petalbook.app/server/internal/perm"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/spaces"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/tokens"
@@ -143,11 +144,22 @@ func (s *server) failToken(w http.ResponseWriter, e *tokens.Error) {
 		secs := int((e.RetryAfter + time.Second - 1) / time.Second)
 		w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
 	}
+	if e.App != nil {
+		writeJSON(w, e.Status, appErrorBody{tokenErrorBody(e), *e.App})
+		return
+	}
 	writeJSON(w, e.Status, tokenErrorBody(e))
 }
 
 func tokenErrorBody(e *tokens.Error) errorBody {
 	return errorBody{Error: e.Code, Message: sentence.End(e.Msg), Feature: e.Feature, Tenant: e.Tenant, Start: e.Start}
+}
+
+// appErrorBody is the refusal of an app that may not be connected: app is "" for
+// one that is not known and for an API token.
+type appErrorBody struct {
+	errorBody
+	App string `json:"app"`
 }
 
 // visibleSpaces are the spaces the caller sees: their own list, or for a token
@@ -252,7 +264,9 @@ func (s *server) toToken(ctx context.Context, t store.APIToken, now time.Time) t
 	switch {
 	case !t.Revoked.IsZero():
 		state = "revoked"
-	case !t.Expires.IsZero() && !now.Before(t.Expires):
+	}
+	expires := s.tokenEnds(ctx, t)
+	if state == "active" && !expires.IsZero() && !now.Before(expires) {
 		state = "expired"
 	}
 	sp := make([]tokenSpaceResp, len(t.Spaces))
@@ -260,8 +274,23 @@ func (s *server) toToken(ctx context.Context, t store.APIToken, now time.Time) t
 		sp[i] = tokenSpaceResp{x.ID, x.Name}
 	}
 	return tokenResp{ID: t.ID, Name: t.Name, Prefix: t.Prefix, Access: t.Access, Spaces: sp, Tenant: t.TenantID, Created: rfc3339(t.Created),
-		Expires: timeOrNil(t.Expires), LastUsed: timeOrNil(t.LastUsed), Revoked: timeOrNil(t.Revoked), State: state,
+		Expires: timeOrNil(expires), LastUsed: timeOrNil(t.LastUsed), Revoked: timeOrNil(t.Revoked), State: state,
 		NeedsRemake: state == "active" && s.needsRemake(ctx, t.UserID, t.TenantID, t.Proof)}
+}
+
+// tokenEnds is the day a token stops counting now: its own, or sooner when
+// tokens.maxDays says so; zero for never.
+func (s *server) tokenEnds(ctx context.Context, t store.APIToken) time.Time {
+	ends := t.Expires
+	if s.settings == nil {
+		return ends
+	}
+	if n, err := s.settings.MaxDays(ctx, t.TenantID, settings.TokensMaxDays); err == nil && n > 0 {
+		if m := t.Created.AddDate(0, 0, int(n)); ends.IsZero() || m.Before(ends) {
+			ends = m
+		}
+	}
+	return ends
 }
 
 // gateGrant refuses a token or an OAuth grant that the organisation it is bound to no longer lets act (3.7,
@@ -364,6 +393,35 @@ func (s *server) createToken(c *call) {
 	if !s.enter(c, tenant) {
 		return
 	}
+	// What tokens may do in that tenant, and how long they last there.
+	most, err := s.settings.Access(c.r.Context(), tenant, settings.TokensAccess)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if req.Access == tokens.Write && most != settings.MachineWrite {
+		writeJSON(c.w, http.StatusBadRequest, struct {
+			errorBody
+			Max string `json:"max"`
+		}{errorBody{Error: "invalid", Message: "API tokens may only read here."}, most})
+		return
+	}
+	maxDays, err := s.settings.MaxDays(c.r.Context(), tenant, settings.TokensMaxDays)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if maxDays > 0 {
+		if req.ExpiresInDays == nil {
+			days = min(days, int(maxDays))
+		} else if days == 0 || days > int(maxDays) {
+			writeJSON(c.w, http.StatusBadRequest, struct {
+				errorBody
+				MaxDays int64 `json:"maxDays"`
+			}{errorBody{Error: "invalid", Message: "A token here lasts at most " + strconv.FormatInt(maxDays, 10) + " days."}, maxDays})
+			return
+		}
+	}
 	// Every space must be one the caller belongs to now, in that tenant.
 	l, err := s.spaces.List(c.r.Context(), c.user().ID)
 	if err != nil {
@@ -447,68 +505,26 @@ func (s *server) failTokenRequest(w http.ResponseWriter, err error) {
 }
 
 func (s *server) revokeMyToken(c *call) {
-	s.revokeToken(c, c.user().ID)
-}
-
-// revokeToken revokes a token; owner "" is any (an administrator).
-func (s *server) revokeToken(c *call, owner string) {
+	owner := c.user().ID
 	id := c.r.PathValue("id")
 	rows, err := s.tokens.List(c.r.Context(), c.reach(), store.TokenFilter{ID: id, Limit: 1})
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	if len(rows) == 0 || (owner != "" && rows[0].UserID != owner) {
+	if len(rows) == 0 || rows[0].UserID != owner {
 		writeError(c.w, http.StatusNotFound, "not_found", "No such token.")
 		return
 	}
-	if owner == "" && s.refuseSiteAdminOwner(c, rows[0].UserID) {
-		return
-	}
-	done, err := s.tokens.Revoke(c.r.Context(), id)
+	done, err := s.tokens.End(c.r.Context(), id)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	if done && rows[0].Revoked.IsZero() { // one row per revocation, not per request
-		s.audit(c, auth.AuditEvent{Kind: "token_revoked", Actor: c.user().ID, User: rows[0].UserID,
-			Detail: map[string]any{"token": id, "name": rows[0].Name, "by": revokedBy(owner)}})
+	if done { // one row per revocation, not per request
+		s.auditToken(c, rows[0], byUser)
 	}
 	c.w.WriteHeader(http.StatusNoContent)
-}
-
-// refuseSiteAdminOwner answers 403 and returns true when the person is a site
-// administrator and the caller is not one: a tenant administrator may not end
-// what a site administrator holds (as with changing the account itself).
-func (s *server) refuseSiteAdminOwner(c *call, userID string) bool {
-	// Nor what a person holds who holds more than the caller (docs/design/custom-roles.md, 2.4).
-	if s.refuseOutranked(c, userID) {
-		return true
-	}
-	if c.can(authz.SiteAdminsManage) {
-		return false
-	}
-	u, err := store.GetUser(c.r.Context(), s.opt.Store.Q(), store.AllTenants(), userID)
-	if errors.Is(err, store.ErrNotFound) {
-		return false
-	}
-	if err != nil {
-		s.fail(c.w, err)
-		return true
-	}
-	if u.IsSiteAdmin() {
-		writeError(c.w, http.StatusForbidden, "forbidden", "Only a site administrator may change a site administrator.")
-		return true
-	}
-	return false
-}
-
-// revokedBy is the "by" of a revocation's audit row: owner "" is an administrator.
-func revokedBy(owner string) string {
-	if owner == "" {
-		return "admin"
-	}
-	return "user"
 }
 
 // audit records an event in the audit log of the sign-in service, when there
@@ -524,10 +540,7 @@ func (s *server) audit(c *call, ev auth.AuditEvent) {
 // --- administration -----------------------------------------------------------
 
 func (s *server) adminListTokens(c *call) {
-	if !s.accountsOnly(c, authz.TenantTokensRead) {
-		return
-	}
-	sc, ok := s.adminScope(c)
+	reach, ok := s.thirdPartyReach(c, authz.TenantTokensRead)
 	if !ok {
 		return
 	}
@@ -541,7 +554,7 @@ func (s *server) adminListTokens(c *call) {
 		}
 		limit = n
 	}
-	f := store.TokenFilter{UserID: q.Get("user"), Limit: limit + 1}
+	f := store.TokenFilter{UserID: q.Get("user"), Tenant: reach.tenant, Limit: limit + 1}
 	if cur := q.Get("cursor"); cur != "" {
 		raw, isText := readCursor(cur)
 		msStr, id, ok := strings.Cut(raw, ":")
@@ -552,7 +565,7 @@ func (s *server) adminListTokens(c *call) {
 		}
 		f.AfterCreated, f.AfterID = time.UnixMilli(n).UTC(), id
 	}
-	rows, err := s.tokens.List(c.r.Context(), sc, f)
+	rows, err := s.tokens.List(c.r.Context(), store.AllTenants(), f)
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -576,8 +589,34 @@ func (s *server) adminListTokens(c *call) {
 }
 
 func (s *server) adminRevokeToken(c *call) {
-	if !s.accountsOnly(c, authz.TenantTokensRevoke) {
+	reach, ok := s.thirdPartyReach(c, authz.TenantTokensRevoke)
+	if !ok {
 		return
 	}
-	s.revokeToken(c, "")
+	ctx := c.r.Context()
+	id := c.r.PathValue("id")
+	rows, err := s.tokens.List(ctx, store.AllTenants(), store.TokenFilter{ID: id, Tenant: reach.tenant, Limit: 1})
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if len(rows) == 0 {
+		writeError(c.w, http.StatusNotFound, "not_found", "No such token.")
+		return
+	}
+	if s.refuseProtected(c, rows[0].UserID, rows[0].TenantID) {
+		return
+	}
+	done, err := s.tokens.End(ctx, id)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if done { // one row per revocation, not per request
+		s.auditToken(c, rows[0], byAdmin)
+		t := told{}
+		t.token(rows[0])
+		s.tell(context.WithoutCancel(ctx), c, t, false)
+	}
+	c.w.WriteHeader(http.StatusNoContent)
 }

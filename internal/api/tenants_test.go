@@ -429,8 +429,9 @@ func TestATenantAdministratorCannotRevokeASiteAdministratorsTokensOrGrants(t *te
 		if gid == "" {
 			t.Fatal("no grant listed")
 		}
-		f.admA.do("DELETE", "/api/admin/tokens/"+id, nil).want(t, 403, "account_not_held")
-		f.admA.do("DELETE", "/api/admin/grants/"+gid, nil).want(t, 403, "account_not_held")
+		// What is bound to the personal home is not there for an organisation's administrator.
+		f.admA.do("DELETE", "/api/admin/tokens/"+id, nil).want(t, 404, "not_found")
+		f.admA.do("DELETE", "/api/admin/grants/"+gid, nil).want(t, 404, "not_found")
 		a.bearer(secret, "").do("GET", spacePath(sid)+"/tree", nil).want(t, 200, "")
 		refreshWith(t, a, g.cid, g.refresh).want(t, 200, "")
 		f.root.do("DELETE", "/api/admin/tokens/"+id, nil).want(t, 204, "")

@@ -377,7 +377,9 @@ CREATE TABLE spaces (
   icon_small     TEXT COLLATE "C" NOT NULL DEFAULT '',
   -- What the space's general access gives: '' nothing, 'viewer' or 'editor' (Core's
   -- docs/api.md, "Sharing"). For whom is open_to.
-  open_role      TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_role IN ('', 'viewer', 'editor')),
+  -- 'commenter', here and in the tables of page sharing, and the report kind 'comment' are kept for comments on
+  -- pages: no code writes them yet, and adding them later would rebuild these tables on SQLite.
+  open_role      TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_role IN ('', 'viewer', 'commenter', 'editor')),
   -- Where the attachments are: 'git' (the space's repository, or its attachment repository
   -- when remotes has one), 'disk' (DATA/attachments) or 'bucket' (the site's). No default on
   -- purpose: who makes a space says it. attachments_used and attachments_job are of the moves
@@ -1008,7 +1010,7 @@ CREATE TABLE page_sharing (
   page_id   TEXT COLLATE "C" NOT NULL,
   title     TEXT COLLATE "C" NOT NULL DEFAULT '',
   open_to   TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_to IN ('', 'organization', 'signedIn', 'anyone')),
-  open_role TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_role IN ('', 'viewer', 'editor')),
+  open_role TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (open_role IN ('', 'viewer', 'commenter', 'editor')),
   gone_at   BIGINT,
   updated   BIGINT NOT NULL,
   PRIMARY KEY (space_id, page_id),
@@ -1052,7 +1054,7 @@ CREATE TABLE page_shares (
   space_id  TEXT COLLATE "C" NOT NULL,
   page_id   TEXT COLLATE "C" NOT NULL,
   user_id   TEXT COLLATE "C" NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  role      TEXT COLLATE "C" NOT NULL CHECK (role IN ('viewer', 'editor')),
+  role      TEXT COLLATE "C" NOT NULL CHECK (role IN ('viewer', 'commenter', 'editor')),
   shared_by TEXT COLLATE "C" NOT NULL DEFAULT '',
   created   BIGINT NOT NULL,
   PRIMARY KEY (space_id, page_id, user_id),
@@ -1070,7 +1072,7 @@ CREATE TABLE share_invites (
   page_id    TEXT COLLATE "C" NOT NULL DEFAULT '',
   email      TEXT COLLATE "C" NOT NULL,
   email_key  TEXT COLLATE "C" NOT NULL,
-  role       TEXT COLLATE "C" NOT NULL CHECK (role IN ('viewer', 'editor')),
+  role       TEXT COLLATE "C" NOT NULL CHECK (role IN ('viewer', 'commenter', 'editor')),
   invited_by TEXT COLLATE "C" NOT NULL DEFAULT '',
   created    BIGINT NOT NULL,
   expires    BIGINT NOT NULL,
@@ -1319,8 +1321,18 @@ CREATE TABLE oauth_grants (
   refresh_hash TEXT COLLATE "C" NOT NULL,
   -- refresh_gen counts the refreshes: the live token is of this generation, and
   -- a token of an earlier one (its generation is signed) is a replaced token.
-  refresh_gen  BIGINT NOT NULL DEFAULT 0
+  refresh_gen  BIGINT NOT NULL DEFAULT 0,
+  -- app is which app the grant is of, as worked out when it was approved: a
+  -- host, or @local for one that runs on its person's own device; '' when that
+  -- is not known. thirdParty.apps is judged by it.
+  app          TEXT COLLATE "C" NOT NULL DEFAULT '',
+  -- pending_until is 0 for a grant that is in use. Approval stores the grant
+  -- with the time its authorization code expires here: it is in no list and no
+  -- count, every ending and narrowing acts on it, and only the redeeming of the
+  -- code, before that time, sets 0. One never redeemed is swept.
+  pending_until BIGINT NOT NULL DEFAULT 0
 );
+CREATE INDEX oauth_grants_app ON oauth_grants(app, id);
 CREATE INDEX oauth_grants_user ON oauth_grants(user_id, created);
 CREATE INDEX oauth_grants_created ON oauth_grants(created, id);
 CREATE INDEX oauth_grants_client ON oauth_grants(client_id);
@@ -2705,7 +2717,7 @@ CREATE TABLE reports (
   id              TEXT COLLATE "C" PRIMARY KEY,
   to_kind         TEXT COLLATE "C" NOT NULL CHECK (to_kind IN ('organisation', 'site')),
   tenant_id       TEXT COLLATE "C" NOT NULL REFERENCES tenants(id),
-  kind            TEXT COLLATE "C" NOT NULL CHECK (kind IN ('public_page', 'publisher', 'page', 'space', 'person')),
+  kind            TEXT COLLATE "C" NOT NULL CHECK (kind IN ('public_page', 'publisher', 'page', 'space', 'person', 'comment')),
   space_id        TEXT COLLATE "C" NOT NULL DEFAULT '',
   page_id         TEXT COLLATE "C" NOT NULL DEFAULT '',
   person          TEXT COLLATE "C" NOT NULL DEFAULT '',

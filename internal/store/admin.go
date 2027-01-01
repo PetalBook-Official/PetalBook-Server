@@ -357,6 +357,7 @@ func DeleteSpace(ctx context.Context, q Q, sc Scope, id string) (members []strin
 		`DELETE FROM assets_moves WHERE space_id = ?`,
 		`DELETE FROM space_members WHERE space_id = ?`,
 		`DELETE FROM space_groups WHERE space_id = ?`,
+		`DELETE FROM layered_settings WHERE layer = 'space' AND layer_id = ?`,
 	} {
 		if _, err := q.Exec(ctx, stmt, id); err != nil {
 			return nil, err

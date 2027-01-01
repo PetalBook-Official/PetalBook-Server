@@ -30,19 +30,19 @@ type pendingAuth struct {
 	expires     time.Time
 }
 
-// authCode is an issued authorization code (memory only, single use).
+// authCode is an issued authorization code (memory only, single use). What it
+// stands for is the grant stored at approval, gid.
 type authCode struct {
+	gid         string
 	client      clientInfo
 	redirectURI string
 	challenge   string
 	resource    string
 	userID      string
-	// tenant is the tenant the grant will be bound to: the person's choice at consent.
+	// tenant is the tenant the grant is bound to: the person's choice at consent.
 	tenant string
 	// proof is how the session that gave the consent had proved itself to the tenant.
 	proof   store.Proof
-	access  string
-	spaces  []string
 	expires time.Time
 }
 
@@ -50,7 +50,7 @@ type authCode struct {
 // moment it is taken, before the exchange stores anything, so that a second
 // presentation is a replay however the two requests interleave.
 type usedCode struct {
-	gid      string // the grant the exchange makes; set before it is stored
+	gid      string // the grant the code stands for
 	replayed bool   // the code was presented again
 	expires  time.Time
 }
@@ -163,12 +163,6 @@ func (s *Service) Begin(r *http.Request, userID string) (string, *Problem) {
 	if !ok {
 		return "", badRequest(http.StatusBadRequest, "invalid_scope", "scope must be one of: "+strings.Join(scopesSupported(), " "))
 	}
-	// The person's own features.mcp (their tenant's), as at /mcp.
-	if on, err := s.onForUser(r.Context(), userID); err != nil {
-		return "", badRequest(http.StatusInternalServerError, "server_error", "could not read the machine access setting")
-	} else if !on {
-		return "", badRequest(http.StatusForbidden, "access_denied", "MCP is switched off for your organization")
-	}
 	id, err := randomToken(24)
 	if err != nil {
 		return "", badRequest(http.StatusInternalServerError, "server_error", "could not start the request")
@@ -259,6 +253,8 @@ type ConsentInfo struct {
 	RedirectHost string
 	Punycode     bool
 	Scopes       []string
+	// App is which app an approval would be a grant of (AppOf).
+	App string
 }
 
 // Consent reads the pending request of a person. ErrNotFound when it expired,
@@ -273,7 +269,7 @@ func (s *Service) Consent(userID, req string) (*ConsentInfo, error) {
 		host = u.Hostname()
 	}
 	return &ConsentInfo{ClientName: p.client.Name, ClientID: p.client.ID, ClientHost: host,
-		RedirectHost: redirectHost(p.redirectURI), Scopes: p.scopes,
+		RedirectHost: redirectHost(p.redirectURI), Scopes: p.scopes, App: AppOf(p.client.ID, p.redirectURI),
 		Punycode: hasPunycode(redirectHostname(p.redirectURI)) || hasPunycode(host)}, nil
 }
 
@@ -292,7 +288,7 @@ type Decision struct {
 
 // Decide ends a pending request and returns where to send the browser: the
 // client's redirect_uri with a code, or with access_denied. ErrNotFound, *Invalid.
-func (s *Service) Decide(userID string, d Decision) (string, error) {
+func (s *Service) Decide(ctx context.Context, userID string, d Decision) (string, error) {
 	p := s.takePending(d.Req, userID, true)
 	if p == nil {
 		return "", ErrNotFound
@@ -330,10 +326,24 @@ func (s *Service) Decide(userID string, d Decision) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	gid, err := randomToken(12)
+	if err != nil {
+		return "", err
+	}
 	now := s.now()
+	// The approval is stored as a grant not redeemed yet, so that whatever ends
+	// or narrows grants from here on acts on it too.
+	g := store.OAuthGrant{ID: gid, UserID: userID, TenantID: d.Tenant, Proof: d.Proof, ClientID: p.client.ID, ClientName: p.client.Name, Access: access, Resource: p.resource,
+		App: AppOf(p.client.ID, p.redirectURI), Created: now, LastUsed: now, PendingUntil: now.Add(codeTTL)}
+	for _, id := range spaces {
+		g.Spaces = append(g.Spaces, store.TokenSpace{ID: id})
+	}
+	if err := s.st.Tx(ctx, func(q store.Q) error { return store.InsertOAuthGrant(ctx, q, g) }); err != nil {
+		return "", err
+	}
 	s.mu.Lock()
-	s.codes[codeKey(raw)] = &authCode{client: p.client, redirectURI: p.redirectURI, challenge: p.challenge, resource: p.resource,
-		userID: userID, tenant: d.Tenant, proof: d.Proof, access: access, spaces: spaces, expires: now.Add(codeTTL)}
+	s.codes[codeKey(raw)] = &authCode{gid: gid, client: p.client, redirectURI: p.redirectURI, challenge: p.challenge, resource: p.resource,
+		userID: userID, tenant: d.Tenant, proof: d.Proof, expires: now.Add(codeTTL)}
 	s.mu.Unlock()
 	s.log.Info("oauth authorization approved", "user", userID, "client", p.client.ID, "access", access)
 	return s.callback(p.redirectURI, p.state, url.Values{"code": {raw}}), nil
@@ -402,7 +412,8 @@ func validPort(u *url.URL) bool {
 	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == p
 }
 
-// isLoopbackHost is the one list of hosts an http redirect may use.
+// isLoopbackHost is the one list of hosts an http redirect may use. Which app
+// runs on its person's own device is judged more widely (settings.LocalHost).
 func isLoopbackHost(h string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }

@@ -12,7 +12,7 @@ import (
 	"petalbook.app/server/internal/spaces"
 )
 
-// An API token and an authorization of an AI app reach a space only where their
+// An API token and an authorization of a third-party app reach a space only where their
 // person may export it (exports.members): no copy of it leaves by them. The
 // question is asked here alone, of every such credential as it is presented, and
 // what follows sees a grant that does not name the space. The credential as it
@@ -58,6 +58,15 @@ func (s *server) askAgainAfterBody(c *call, rt route) bool {
 	}{io.MultiReader(bytes.NewReader(raw), rest), r.Body}
 	if err := s.narrowToExports(r.Context(), c.p); err != nil {
 		s.fail(c.w, err)
+		return false
+	}
+	// So is what the settings leave of it.
+	if err := s.judgeGrant(r.Context(), c.p, false); err != nil {
+		s.fail(c.w, err)
+		return false
+	}
+	if !c.p.Grant.Write {
+		writeError(c.w, http.StatusForbidden, "token_scope", "This token is read only.")
 		return false
 	}
 	// A route that names no space in its address asks the grant in its handler.
