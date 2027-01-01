@@ -75,13 +75,13 @@ type Remote struct {
 
 	// Role "assets" only: what has gone to it (AssetsUnused, AssetsUsed,
 	// AssetsMoved) and the last move of the space's attachments into it (a job's
-	// id; the job may have been pruned). PutRemote keeps both while the address
+	// id; the job may have been pruned). PutRemote keeps both while the repository
 	// stays the same.
 	Used  int
 	JobID string
 	// FoundEmpty (role "assets"): the last refresh that worked found no file in
 	// the repository, and none has gone to it since. PutRemote keeps it while
-	// the address stays the same; SetAssetsFoundEmpty changes it.
+	// the repository stays the same; SetAssetsFoundEmpty changes it.
 	FoundEmpty bool
 }
 
@@ -207,12 +207,22 @@ func AssetRemotesOf(ctx context.Context, q Q, spaces []string) (map[string]*Remo
 	return out, nil
 }
 
+// sameRepository says, in PutRemote's statement, that the row written is of the
+// repository the row there was of: an id that is not known (0) says nothing.
+const sameRepository = `remotes.url = excluded.url AND (remotes.repo_id = 0 OR excluded.repo_id = 0 OR remotes.repo_id = excluded.repo_id)`
+
+// usedMeanwhile holds, in PutRemote's upsert, where an attachment went to the
+// address the row keeps after the caller read that none had: a write never takes
+// that back.
+const usedMeanwhile = `(remotes.url = excluded.url AND remotes.used = 1 AND excluded.used = 0)`
+
 // PutRemote inserts or replaces the remote of a space in its role (r.Role, ""
 // for RoleContent): its address, credential and state. Of an attachment
-// repository, Used and JobID are kept while the address stays the same (another
-// repository starts with what r says, unused). When the remote goes to a repository of
-// a provider, the reminders of that repository as an empty leftover are
-// cleared, in the same transaction.
+// repository, Used, JobID and FoundEmpty are kept while the repository is the same
+// one: the address stays, and the provider's ids of the two, where both are known,
+// do too. Another repository starts with what r says, unused. When the remote goes
+// to a repository of a provider, the reminders of that repository as an empty
+// leftover are cleared, in the same transaction.
 func PutRemote(ctx context.Context, q Q, r Remote) error {
 	r.Role = roleOr(r.Role)
 	put := func(q Q) error {
@@ -246,9 +256,9 @@ func PutRemote(ctx context.Context, q Q, r Remote) error {
 			remote_tip = excluded.remote_tip, last_sync = excluded.last_sync, updated = excluded.updated, provider = excluded.provider,
 			via = excluded.via, installation_id = excluded.installation_id, repo_id = excluded.repo_id, cred_user_id = excluded.cred_user_id,
 			target_id = excluded.target_id,
-			used = CASE WHEN remotes.url = excluded.url THEN remotes.used ELSE excluded.used END,
-			found_empty = CASE WHEN remotes.url = excluded.url THEN remotes.found_empty ELSE excluded.found_empty END,
-			job_id = CASE WHEN remotes.url = excluded.url THEN remotes.job_id ELSE excluded.job_id END`,
+			used = CASE WHEN `+sameRepository+` OR `+usedMeanwhile+` THEN remotes.used ELSE excluded.used END,
+			found_empty = CASE WHEN `+sameRepository+` THEN remotes.found_empty WHEN `+usedMeanwhile+` THEN 0 ELSE excluded.found_empty END,
+			job_id = CASE WHEN `+sameRepository+` THEN remotes.job_id ELSE excluded.job_id END`,
 			r.SpaceID, r.Role, r.URL, r.Branch, r.CredType, r.Username, r.TokenEnc, r.PrivKeyEnc, r.PubKey, r.LastGood,
 			r.State, r.ErrorKind, r.LastError, r.RemoteTip, sync, ms(r.Updated), r.Provider, r.Via, r.InstallationID, r.RepoID, r.CredUserID,
 			r.TargetID, r.Used, r.JobID, foundEmpty)

@@ -240,3 +240,65 @@ func TestARepositoryThatWasMadeAndIsGone(t *testing.T) {
 		}
 	})
 }
+
+// A repository of attachments that was deleted and made again is another one, though it
+// is at the address of the one the space has. A move sent again while the attachments
+// are still on the server gives the space the new one, by its id.
+func TestAMoveSentAgainWhenTheAttachmentRepositoryWasMadeAgain(t *testing.T) {
+	t.Parallel()
+	for _, via := range []string{"user", "app"} {
+		t.Run(via, func(t *testing.T) {
+			var fail atomic.Bool
+			opts := func(t *testing.T) (struct{}, accOpts) {
+				o := ghOpts
+				o.spaces = func(s *spaces.Options) {
+					s.MoveHook = func(_ context.Context, _, step string) error {
+						if step == "own:attachments" && fail.Load() {
+							return errors.New("it fails here")
+						}
+						return nil
+					}
+				}
+				o.api = func(o *api.Options) { o.ConnectAnswer = time.Millisecond }
+				return struct{}{}, o
+			}
+			eachAccountsOwn(t, opts, func(t *testing.T, a *acc, _ struct{}) {
+				_, tang := ghSetup(t, a)
+				if via == "app" {
+					a.fake.Install("tang-gh", "all")
+					installGitHub(t, a, tang, "/api/account/github/install", map[string]any{}, "tang-gh", "tang-gh")
+				}
+				rhine := newSpace(t, tang, "Rhine")
+				attach(t, tang, rhine, "a.txt")
+				fail.Store(true)
+				tang.do("POST", movesPath, moveBody(both, rhine)).want(t, 202, "")
+				if r := movesEnded(t, tang); moveOf(t, r, rhine)["state"] != "failed" {
+					t.Fatalf("%s", r.raw)
+				}
+				fail.Store(false)
+				row := func() *store.Remote {
+					r, err := store.GetRemote(context.Background(), a.st.Q(), rhine, store.RoleAssets)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return r
+				}
+				if before := row(); before.Via != via || before.RepoID == 0 {
+					t.Fatalf("%+v", before)
+				}
+				const full = "tang-gh/petalbook-rhine-assets"
+				a.fake.DeleteRepo(full)
+				again := a.fake.AddRepo("tang-gh", "petalbook-rhine-assets", true)
+				a.clock.Advance(time.Hour)
+				tang.do("POST", movesPath, moveBody(both, rhine)).want(t, 202, "")
+				r := movesEnded(t, tang)
+				if got := row(); moveOf(t, r, rhine)["state"] != "done" || got.RepoID != again.ID {
+					t.Fatalf("repository %d, the new one %d: %s", got.RepoID, again.ID, r.raw)
+				}
+				if files := gitOut(t, a.fake.BareDir(full), "ls-tree", "-r", "--name-only", "main"); files == "" {
+					t.Fatal("the attachment is not in the new repository")
+				}
+			})
+		})
+	}
+}
