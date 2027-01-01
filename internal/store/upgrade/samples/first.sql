@@ -592,6 +592,46 @@ CREATE TABLE page_shares (
   FOREIGN KEY (space_id, page_id) REFERENCES page_sharing(space_id, page_id) ON DELETE CASCADE
 );
 CREATE INDEX page_shares_user ON page_shares(user_id, created);
+CREATE TABLE guest_pages (
+  space_id  TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id   TEXT COLLATE "C" NOT NULL,
+  before    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  since     BIGINT NOT NULL DEFAULT 0,
+  last      BIGINT NOT NULL DEFAULT 0,
+  bytes     BIGINT NOT NULL DEFAULT 0,
+  bytes_max BIGINT NOT NULL,
+  PRIMARY KEY (space_id, page_id)
+);
+CREATE TABLE guest_drafts (
+  space_id TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id  TEXT COLLATE "C" NOT NULL,
+  guest_id TEXT COLLATE "C" NOT NULL,
+  link_id  TEXT COLLATE "C" NOT NULL,
+  base_rev TEXT COLLATE "C" NOT NULL,
+  version  TEXT COLLATE "C" NOT NULL,
+  created  BIGINT NOT NULL,
+  updated  BIGINT NOT NULL,
+  held     BIGINT NOT NULL DEFAULT 0,
+  why      TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (why IN ('', 'conflict', 'access', 'content')),
+  due      BIGINT NOT NULL,
+  bytes    BIGINT NOT NULL,
+  body     TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (space_id, page_id, guest_id),
+  CHECK ((held = 0) = (why = ''))
+);
+CREATE INDEX guest_drafts_due ON guest_drafts(held, due);
+CREATE TABLE guest_log (
+  id        TEXT COLLATE "C" PRIMARY KEY,
+  tenant_id TEXT COLLATE "C" NOT NULL,
+  space_id  TEXT COLLATE "C" NOT NULL,
+  page_id   TEXT COLLATE "C" NOT NULL,
+  link_id   TEXT COLLATE "C" NOT NULL,
+  guest_id  TEXT COLLATE "C" NOT NULL,
+  rev       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  bytes     BIGINT NOT NULL DEFAULT 0,
+  ip        TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+CREATE INDEX guest_log_tenant ON guest_log(tenant_id, id);
 CREATE TABLE share_invites (
   id         TEXT COLLATE "C" PRIMARY KEY,
   space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,

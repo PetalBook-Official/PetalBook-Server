@@ -35,6 +35,8 @@ var keptTables = []string{
 	// Sharing and public pages.
 	"page_sharing", "share_links", "page_openers", "page_shares", "space_publish", "publish_takedowns", "public_pages",
 	"public_redirects", "pages_push", "pages_files", "pages_targets",
+	// Editing without an account: texts that wait for a person are only there.
+	"guest_pages", "guest_drafts", "guest_log",
 	// Remotes, storage and what is still owed to them.
 	"remotes", "assets_listing", "remote_attempts", "remote_hosts", "remote_pushes", "repo_leftovers", "storage_targets", "storage_target_repos",
 	"storage_target_shares", "site_bucket", "attachments", "missing_attachments", "assets_moves", "assets_move_files", "attachment_store", "attachment_sweep",

@@ -206,6 +206,19 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if err := store.PlaceSpaceBucket(ctx, q, info.ID); err != nil {
 		t.Fatal(err)
 	}
+	// A page guests changed, a text of theirs that waits for its turn and one for a person.
+	if err := store.NoteGuestWrite(ctx, q, info.ID, "01JGUESTPG", "r0", 5, f.clock()); err != nil {
+		f.t.Fatal(err)
+	}
+	for _, g := range []string{"GUESTWAITS", "GUESTSHELD"} {
+		d, err := store.PutGuestDraft(ctx, q, store.GuestDraft{SpaceID: info.ID, PageID: "01JGUESTPG", GuestID: g, LinkID: "L", BaseRev: "r0", Body: "typed by " + g, Updated: f.clock()}, "", time.Minute, time.Hour)
+		if err == nil && g == "GUESTSHELD" {
+			_, err = store.HoldGuestDraft(ctx, q, *d, store.GuestHeldConflict, f.clock())
+		}
+		if err != nil {
+			f.t.Fatal(err)
+		}
+	}
 	if _, err := q.Exec(ctx, `INSERT INTO space_autoclean(space_id, enabled, days) VALUES (?, 1, 14)`, info.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -484,6 +497,7 @@ func TestEveryTableOfASpaceIsRecycled(t *testing.T) {
 			"public_redirects":     "the retired slugs of public pages: gone with them",
 			"pages_targets":        "who a GitHub Pages target belongs to, kept on purpose past the space (no foreign key): the sweep removes the files a binned, purged or deleted space published, and then forgets the target",
 			"pages_push":           "the state of the pushes to GitHub Pages: its public row goes with the space's name (see space_publish), so the next sweep of the pushes removes the files it had pushed; a restored space is made public again by its owners",
+			"guest_log":            "who edited without an account, kept on purpose with no foreign key for its own number of days, also past the space",
 			"publish_traffic":      "what a public site sent each day, kept on purpose with no foreign key: deleting and restoring a space does not reset the day",
 			"reports":              "a report outlives the space it is about, its copy kept (no foreign key); it goes with its days",
 			"publish_takedowns":    "an administrator's takedown, kept on purpose with no foreign key and apart from space_publish: it survives the bin and a restore, and only the administrator lifts it",

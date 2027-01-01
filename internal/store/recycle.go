@@ -383,6 +383,8 @@ var recycledTables = []recycledTable{
 	{name: "share_links"},
 	{name: "page_openers", user: "user_id", outside: true},
 	{name: "page_shares", user: "user_id", outside: true},
+	{name: "guest_pages"},
+	{name: "guest_drafts"},
 	{name: "favorites", user: "user_id", own: true},
 	{name: "space_prefs", user: "user_id", own: true},
 	{name: "drafts", user: "user_id", text: true},
