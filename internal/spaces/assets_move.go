@@ -328,9 +328,38 @@ func (m *Manager) moveActive(ctx context.Context, row *store.Remote) bool {
 	return j != nil && !store.JobEnded(j.State)
 }
 
+// rowWithMove is the last move of row and the row as it is with it. A move writes the
+// row before it ends, so that the row is read once more after a move that has ended: what
+// was read before may be from before the move. store.ErrNotFound: the space has no
+// attachment repository any more.
+func (m *Manager) rowWithMove(ctx context.Context, row *store.Remote) (*store.Remote, *store.Job, error) {
+	m.at("row-with-move")
+	for {
+		j := m.moveJob(ctx, row)
+		if j == nil || !store.JobEnded(j.State) {
+			return row, j, nil
+		}
+		now, err := store.GetRemote(ctx, m.opt.Store.Q(), row.SpaceID, store.RoleAssets)
+		if err == nil && now.URL == "" {
+			err = store.ErrNotFound
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if now.JobID == row.JobID {
+			return now, j, nil
+		}
+		row = now // another move started since
+	}
+}
+
 // moveView is how far the last move has come, for the API.
 func (m *Manager) moveView(ctx context.Context, row *store.Remote) *MoveView {
-	j := m.moveJob(ctx, row)
+	return m.moveViewOf(row, m.moveJob(ctx, row))
+}
+
+// moveViewOf is moveView with the move j of row, nil when there is none.
+func (m *Manager) moveViewOf(row *store.Remote, j *store.Job) *MoveView {
 	if j == nil {
 		if row.Moved() {
 			return &MoveView{Direction: MoveIn, State: MoveDone} // its job was pruned
@@ -347,7 +376,7 @@ func (m *Manager) moveView(ctx context.Context, row *store.Remote) *MoveView {
 		landed = row.MovedBack()
 	case MoveAcross:
 		to := paramsOf(j).To
-		landed = to != nil && to.URL == row.URL
+		landed = to != nil && cameTo(row, to.row(row.SpaceID))
 	}
 	switch {
 	case !store.JobEnded(j.State):
