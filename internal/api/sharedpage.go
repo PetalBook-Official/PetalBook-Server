@@ -816,6 +816,8 @@ type sharedItemResp struct {
 	At     string `json:"at"`
 	Access string `json:"access"`
 	By     string `json:"by"`
+	// Of a space that has one: the caller can open it.
+	Icon *localapi.SpaceIcon `json:"icon,omitempty"`
 }
 
 func (s *server) listShared(c *call) {
@@ -848,7 +850,7 @@ func (s *server) listShared(c *call) {
 				return
 			}
 			if ok && in.ViaLink {
-				items = append(items, sharedItemResp{"space", r.SpaceID, "", in.Name, rfc3339(time.UnixMilli(r.Opened)), accessWord(in.Perms.Has(perm.Write)), ""})
+				items = append(items, sharedItemResp{"space", r.SpaceID, "", in.Name, rfc3339(time.UnixMilli(r.Opened)), accessWord(in.Perms.Has(perm.Write)), "", localapi.SpaceIconOf(in.ID, s.spaces.IconOf(ctx, in.ID))})
 			}
 			continue
 		}
@@ -860,7 +862,7 @@ func (s *server) listShared(c *call) {
 			s.fail(c.w, err)
 			return
 		}
-		items = append(items, sharedItemResp{"page", r.SpaceID, r.PageID, r.Title, rfc3339(time.UnixMilli(r.Opened)), accessWord(g.Edit || g.Write), r.By})
+		items = append(items, sharedItemResp{"page", r.SpaceID, r.PageID, r.Title, rfc3339(time.UnixMilli(r.Opened)), accessWord(g.Edit || g.Write), r.By, nil})
 	}
 	out := struct {
 		Items   []sharedItemResp  `json:"items"`
