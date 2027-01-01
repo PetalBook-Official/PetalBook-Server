@@ -37,15 +37,16 @@ const (
 	guestTurn     = 10 // texts written in one pass
 	guestPlaceFor = 5 * time.Minute
 
-	maxGuestText = 256 << 10
+	MaxGuestText = 256 << 10
 	maxGuestGrow = 64 << 10 // a text may be longer than the page by this
 
 	guestHeldOfPage  = 20
-	guestHeldInSpace = 100
+	guestHeldInSpace = 100 // with those that wait to be written, which may all become held
 	guestHeldAll     = 2000
 	guestHeldBytes   = 200 << 20
 	guestSpaceDay    = 20 << 20
 	guestSiteDay     = 200 << 20
+	guestCommits     = 30      // in a space and a minute
 	guestLogRows     = 200_000 // above it a guest's writes share a row
 
 	guestPlacesHour   = 120 // of one address
@@ -61,7 +62,8 @@ const (
 
 // Why there is no place for a guest, or nothing more is taken from one.
 const (
-	GuestsFullPage   = "page" // as many edit the page as may at once
+	GuestsFullPage   = "page" // as many edit the page as may at once, or have a text waiting
+	GuestsFullSpace  = "space"
 	GuestsFullSite   = "site"
 	GuestsPaused     = "full"  // texts wait for a person, or guests wrote as much as they may
 	GuestPausedHeld  = "held"  // too many of the page's texts are held
@@ -69,13 +71,14 @@ const (
 	GuestPausedSite  = "site"  // of the whole site's
 	GuestPausedSize  = "size"  // guests wrote as much into the page as they may
 	GuestPausedQuota = "quota"
+	guestsWaiting    = "waiting" // as many texts wait as may
 )
 
 // ErrGuestQuestion asks a guest for the answer to a picture question first.
 var ErrGuestQuestion = errors.New("a picture question has to be answered first")
 
 // GuestLimitError: there is no room for the guest. Reason is one of GuestsFull… and
-// Paused the cause of GuestsPaused.
+// Paused the cause of GuestsPaused, or guestsWaiting.
 type GuestLimitError struct{ Reason, Paused string }
 
 func (e *GuestLimitError) Error() string { return "no room for a guest: " + e.Reason + " " + e.Paused }
@@ -109,23 +112,28 @@ type guests struct {
 	mu      sync.Mutex
 	places  map[guestKey]*guestPlace
 	wrote   map[guestKey]guestWrote
-	told    map[pageKey]time.Time // when it was last logged that the page is paused
+	told    map[pageKey]time.Time // when it was last logged that the page is paused, or the site full
+	based   map[pageKey]string    // the version last committed for a guest to begin from
+	queued  map[guestKey]string   // whose texts wait, and from which address
+	closing map[string]int        // spaces that are being connected to a repository
 	logged  int                   // rows of the log, -1 until they are counted
 	took    *ratelimit.Bucket
 	drafts  *ratelimit.Bucket
 	byAddr  *ratelimit.Bucket
 	bytes   *ratelimit.Bucket
 	writes  *ratelimit.Bucket
+	commits *ratelimit.Bucket // for the versions guests begin from
 	dayByte *ratelimit.Bucket // a space's, and under "" the site's
 }
 
 func newGuests(now func() time.Time) *guests {
 	day := 24 * time.Hour
-	g := &guests{places: map[guestKey]*guestPlace{}, wrote: map[guestKey]guestWrote{}, told: map[pageKey]time.Time{}, logged: -1,
+	g := &guests{places: map[guestKey]*guestPlace{}, wrote: map[guestKey]guestWrote{}, told: map[pageKey]time.Time{}, closing: map[string]int{}, based: map[pageKey]string{}, queued: map[guestKey]string{}, logged: -1,
 		took:    ratelimit.NewBudget(maxGuestKeys, guestPlacesHour, time.Hour, now),
 		drafts:  ratelimit.NewBudget(maxGuestKeys, guestDraftsMinute, time.Minute, now),
 		byAddr:  ratelimit.NewBudget(maxGuestKeys, guestAddrDrafts, time.Minute, now),
 		bytes:   ratelimit.NewBudget(maxGuestKeys, guestAddrBytes, time.Minute, now),
+		commits: ratelimit.NewBudget(maxGuestKeys, guestCommits, time.Minute, now),
 		writes:  ratelimit.NewBudget(maxGuestKeys, 1, time.Hour, now),
 		dayByte: ratelimit.NewBudget(maxGuestKeys, guestSpaceDay, day, now)}
 	g.waiting.Store(true) // until a pass found none
@@ -144,6 +152,28 @@ func (g *guests) settle(spaceID string) {
 	l := g.lock(spaceID)
 	l.Lock()
 	l.Unlock() //nolint:staticcheck // waiting is all it is for
+}
+
+// keepOut keeps every write of a guest out of a space until it is undone; none is under
+// way when it returns. Their texts wait meanwhile.
+func (g *guests) keepOut(spaceID string) (undo func()) {
+	g.mu.Lock()
+	g.closing[spaceID]++
+	g.mu.Unlock()
+	g.settle(spaceID)
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.closing[spaceID]--; g.closing[spaceID] <= 0 {
+			delete(g.closing, spaceID)
+		}
+	}
+}
+
+func (g *guests) keptOut(spaceID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.closing[spaceID] > 0
 }
 
 // GuestsSettled is called after the commit of a change of the settings that may keep
@@ -185,6 +215,9 @@ func (m *Manager) guestEntry(ctx context.Context, sp *space.Space, link, spaceID
 	if !m.GuestMayEdit(g, sp, p) {
 		return g, p, ErrForbidden
 	}
+	if m.guests.keptOut(spaceID) {
+		return g, p, &GuestWaitError{guestTick}
+	}
 	return g, p, nil
 }
 
@@ -217,6 +250,12 @@ func (m *Manager) GuestsEditing(spaceID, pageID string) int {
 // they have. answered: they answered a picture question. Refused with a
 // *GuestLimitError, a *GuestWaitError or ErrGuestQuestion.
 func (m *Manager) TakeGuestPlace(ctx context.Context, pg PageGrounds, spaceID, pageID, guest, addr string, answered bool) error {
+	err := m.takeGuestPlace(ctx, pg, spaceID, pageID, guest, addr, answered)
+	m.tellFull(ctx, pg, spaceID, pageID, err)
+	return err
+}
+
+func (m *Manager) takeGuestPlace(ctx context.Context, pg PageGrounds, spaceID, pageID, guest, addr string, answered bool) error {
 	g, k, now := m.guests, guestKey{spaceID, pageID, guest}, m.opt.Now()
 	g.mu.Lock()
 	if p := g.places[k]; p != nil && now.Sub(p.used) < guestPlaceFor {
@@ -234,8 +273,13 @@ func (m *Manager) TakeGuestPlace(ctx context.Context, pg PageGrounds, spaceID, p
 		return err
 	}
 	if paused != "" {
-		m.tellPaused(ctx, pg.Tenant, k.pageKey(), paused)
 		return &GuestLimitError{GuestsPaused, paused}
+	}
+	if full := fullBy(room, pg.rule.GuestsPerPage, most); full != "" {
+		return &GuestLimitError{Reason: full, Paused: guestsWaiting}
+	}
+	if g.queuedFull(k, addr, pg.rule.GuestsPerPage) {
+		return &GuestLimitError{Reason: GuestsFullPage}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -271,7 +315,7 @@ func (m *Manager) TakeGuestPlace(ctx context.Context, pg PageGrounds, spaceID, p
 	if full != "" {
 		// Somebody new does not wait for an address that holds many.
 		var ok bool
-		if out, ok = g.givesWay(full, k.pageKey(), byAddr, ofAddr); !ok || room.Waiting >= most {
+		if out, ok = g.givesWay(full, k.pageKey(), byAddr, ofAddr); !ok {
 			return &GuestLimitError{Reason: full}
 		}
 	}
@@ -334,12 +378,76 @@ func pausedBy(r store.GuestRoom) string {
 	return ""
 }
 
+// queuedFull says whether the other texts from the address that wait on the page are all it
+// may have there: three quarters, so that somebody from elsewhere finds room.
+func (g *guests) queuedFull(k guestKey, addr string, perPage int) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for o, a := range g.queued {
+		if a == addr && o != k && o.pageKey() == k.pageKey() {
+			n++
+		}
+	}
+	return perPage > 1 && n >= max(1, perPage*3/4)
+}
+
+// queue keeps which address a text that waits is from, until it waits no more.
+func (g *guests) queue(k guestKey, addr string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.queued[k] = addr
+}
+
+// fullBy is where as many texts wait to be written as may, "" for nowhere. The page is full
+// before its space and the space before the site, and all that wait can become held
+// without stopping another page or space.
+func fullBy(r store.GuestRoom, perPage, most int) string {
+	switch {
+	case r.PageWaiting >= perPage:
+		return GuestsFullPage
+	case r.SpaceWaiting+r.HeldInSpace >= guestHeldInSpace:
+		return GuestsFullSpace
+	case r.Waiting >= most:
+		return GuestsFullSite
+	}
+	return ""
+}
+
+// tellFull logs the answer to a guest when it is one an administrator should know of.
+func (m *Manager) tellFull(ctx context.Context, pg PageGrounds, spaceID, pageID string, err error) {
+	var le *GuestLimitError
+	if !errors.As(err, &le) {
+		return
+	}
+	switch le.Reason {
+	case GuestsPaused:
+		k, tenant := pageKey{spaceID, pageID}, pg.Tenant
+		switch le.Paused {
+		case GuestPausedSpace:
+			k.page = ""
+		case GuestPausedSite:
+			k, tenant = pageKey{}, "-"
+		}
+		m.tellPaused(ctx, tenant, k, le.Paused)
+	case GuestsFullPage:
+		if le.Paused == guestsWaiting { // and not only as many at once as may
+			m.tellPaused(ctx, pg.Tenant, pageKey{spaceID, pageID}, guestsWaiting)
+		}
+	case GuestsFullSpace:
+		m.tellPaused(ctx, pg.Tenant, pageKey{spaceID, ""}, guestsWaiting)
+	case GuestsFullSite:
+		m.tellPaused(ctx, "-", pageKey{}, guestsWaiting)
+	}
+}
+
 // GuestPaused is why guests are paused on a page of the space now, "" when they are not.
 func (m *Manager) GuestPaused(ctx context.Context, tenant, spaceID, pageID string) (store.GuestRoom, string, error) {
 	return m.guestPaused(ctx, PageGrounds{Tenant: tenant}, spaceID, pageID)
 }
 
-// tellPaused puts into the audit log that guests are paused on a page, once a day.
+// tellPaused puts into the audit log that guests are paused on a page, or that no more of
+// their texts are taken in a space or on the site, once a day each.
 func (m *Manager) tellPaused(ctx context.Context, tenant string, k pageKey, why string) {
 	g, now := m.guests, m.opt.Now()
 	g.mu.Lock()
@@ -356,9 +464,16 @@ func (m *Manager) tellPaused(ctx context.Context, tenant string, k pageKey, why 
 	if known {
 		return
 	}
-	detail, _ := json.Marshal(map[string]any{"space": k.space, "page": k.page, "reason": why})
-	if err := store.InsertAudit(context.WithoutCancel(ctx), m.opt.Store.Q(), []store.AuditRow{{ID: store.NewAuditID(now), At: now.UTC(),
-		Kind: "guest_limit_reached", Detail: string(detail), TenantID: tenant}}); err != nil {
+	about := map[string]any{"reason": why}
+	if k.space != "" {
+		about["space"] = k.space
+	}
+	if k.page != "" {
+		about["page"] = k.page
+	}
+	detail, _ := json.Marshal(about)
+	row := store.AuditRow{ID: store.NewAuditID(now), At: now.UTC(), Kind: "guest_limit_reached", Detail: string(detail), TenantID: tenant}
+	if err := store.InsertAudit(context.WithoutCancel(ctx), m.opt.Store.Q(), []store.AuditRow{row}); err != nil {
 		m.log.Warn("could not log that guests are paused on a page", "space", k.space, "error", err)
 	}
 }
@@ -449,7 +564,49 @@ func (g *guests) setWrote(k guestKey, c drafts.Committed, now time.Time) {
 	g.wrote[k] = guestWrote{c, now}
 }
 
-// spend takes what a store of n bytes costs the guest and their address.
+// KeepGuestBase makes rev, which the page has now, a version that a text can be merged from, for a
+// guest who has a place and begins from it: the engine knows those that are committed.
+func (m *Manager) KeepGuestBase(sp *space.Space, spaceID, pageID, rev, guest string) {
+	g := m.guests
+	g.mu.Lock()
+	p := g.places[guestKey{spaceID, pageID, guest}]
+	here := p != nil && m.opt.Now().Sub(p.used) < guestPlaceFor
+	g.mu.Unlock()
+	if here {
+		m.keepBase(sp, pageKey{spaceID, pageID}, rev)
+	}
+}
+
+// keepBase commits the page at rev, which is the version it has, once.
+func (m *Manager) keepBase(sp *space.Space, k pageKey, rev string) {
+	g := m.guests
+	g.mu.Lock()
+	known := g.based[k] == rev
+	g.mu.Unlock()
+	if known {
+		return
+	}
+	if _, ok := g.commits.Take(k.space); !ok {
+		return // a text from an unknown version is held, not lost
+	}
+	if err := sp.Flush(); err != nil {
+		m.log.Warn("could not commit the version a guest begins from; their text may have to be looked at", "space", k.space, "error", err)
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.based) >= maxGuestKeys {
+		clear(g.based)
+	}
+	g.based[k] = rev
+}
+
+// SpendGuestStore takes what a store of n bytes costs the guest and their address, or
+// says with a *GuestWaitError how long they wait. To be asked before PutGuestText.
+func (m *Manager) SpendGuestStore(spaceID, pageID, guest, addr string, n int) error {
+	return m.guests.spend(guestKey{spaceID, pageID, guest}, addr, n)
+}
+
 func (g *guests) spend(k guestKey, addr string, n int) error {
 	one := k.space + "/" + k.page + "/" + k.guest
 	if wait, ok := g.drafts.Take(one); !ok {
@@ -473,9 +630,6 @@ func (g *guests) spend(k guestKey, addr string, n int) error {
 // *GuestWaitError and the engine's own for a text it would not save.
 func (m *Manager) PutGuestText(ctx context.Context, sp *space.Space, in GuestText) (*StoredGuestText, error) {
 	g, k, q := m.guests, guestKey{in.SpaceID, in.PageID, in.GuestID}, m.opt.Store.Q()
-	if err := g.spend(k, in.Addr, len(in.Body)); err != nil {
-		return nil, err
-	}
 	l := g.lock(in.SpaceID)
 	l.Lock()
 	defer l.Unlock()
@@ -483,8 +637,8 @@ func (m *Manager) PutGuestText(ctx context.Context, sp *space.Space, in GuestTex
 	if err != nil {
 		return nil, err
 	}
-	if n := len(in.Body); n > maxGuestText || n > len(p.Body)+maxGuestGrow {
-		return nil, &space.FileTooLargeError{Limit: min(maxGuestText, int64(len(p.Body)+maxGuestGrow)), Size: int64(n)}
+	if n := len(in.Body); n > MaxGuestText || n > len(p.Body)+maxGuestGrow {
+		return nil, &space.FileTooLargeError{Limit: min(MaxGuestText, int64(len(p.Body)+maxGuestGrow)), Size: int64(n)}
 	}
 	if _, err := sp.CheckDraft(in.PageID, p.Meta, in.Body); err != nil {
 		if errors.Is(err, space.ErrNotFound) {
@@ -501,12 +655,16 @@ func (m *Manager) PutGuestText(ctx context.Context, sp *space.Space, in GuestTex
 		if err != nil {
 			return nil, err
 		}
-		if paused != "" {
-			m.tellPaused(ctx, pg.Tenant, k.pageKey(), paused)
-			return nil, &GuestLimitError{GuestsPaused, paused}
+		full := &GuestLimitError{GuestsPaused, paused}
+		if paused == "" {
+			full.Reason, full.Paused = fullBy(room, pg.rule.GuestsPerPage, most), guestsWaiting
+			if full.Reason == "" && g.queuedFull(k, in.Addr, pg.rule.GuestsPerPage) {
+				full.Reason, full.Paused = GuestsFullPage, ""
+			}
 		}
-		if room.Waiting >= most {
-			return nil, &GuestLimitError{Reason: GuestsFullSite}
+		if full.Reason != "" {
+			m.tellFull(ctx, pg, in.SpaceID, in.PageID, full)
+			return nil, full
 		}
 	}
 	if in.Prev != "" {
@@ -522,6 +680,9 @@ func (m *Manager) PutGuestText(ctx context.Context, sp *space.Space, in GuestTex
 			}
 			return nil, &GuestConflict{draft, done}
 		}
+	}
+	if in.BaseRev == p.Rev {
+		m.keepBase(sp, k.pageKey(), p.Rev)
 	}
 	g.waiting.Store(true) // before the row is there, so that no pass misses it
 	d, err := store.PutGuestDraft(ctx, q, store.GuestDraft{SpaceID: in.SpaceID, PageID: in.PageID, GuestID: in.GuestID, LinkID: in.LinkID,
@@ -539,6 +700,7 @@ func (m *Manager) PutGuestText(ctx context.Context, sp *space.Space, in GuestTex
 	if err != nil {
 		return nil, err
 	}
+	g.queue(k, in.Addr)
 	if in.Prev == "" {
 		m.logGuest(ctx, store.GuestLogRow{TenantID: pg.Tenant, SpaceID: in.SpaceID, PageID: in.PageID, LinkID: in.LinkID, GuestID: in.GuestID, IP: in.Addr})
 	}
@@ -624,6 +786,7 @@ func (m *Manager) SweepGuestTexts(ctx context.Context) error {
 		return err
 	}
 	now := m.opt.Now()
+	g.stillQueued(l)
 	var order []string
 	of := map[string][]guestKey{}
 	for _, d := range l {
@@ -653,6 +816,22 @@ func (m *Manager) SweepGuestTexts(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// stillQueued forgets the addresses of texts that wait no more, of which l is all. One that
+// was stored since l was read counts again at its next store.
+func (g *guests) stillQueued(l []store.WaitingGuestDraft) {
+	here := make(map[guestKey]bool, len(l))
+	for _, d := range l {
+		here[guestKey{d.SpaceID, d.PageID, d.GuestID}] = true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for k := range g.queued {
+		if !here[k] {
+			delete(g.queued, k)
+		}
+	}
 }
 
 // writeGuestText writes one text into its page, holds it, or puts it off.
@@ -690,7 +869,7 @@ func (m *Manager) writeGuestText(ctx context.Context, k guestKey) {
 		}
 	}
 	later := func(wait time.Duration) {
-		if err := store.DelayGuestDraft(bk, q, *d, m.opt.Now().Add(wait)); err != nil {
+		if _, err := store.DelayGuestDraft(bk, q, *d, m.opt.Now().Add(wait)); err != nil {
 			m.log.Warn("could not put off a guest's text", "space", k.space, "page", k.page, "error", err)
 		}
 	}
@@ -703,9 +882,13 @@ func (m *Manager) writeGuestText(ctx context.Context, k guestKey) {
 		return
 	}
 	pg, p, err := m.guestEntry(ctx, sp, d.LinkID, k.space, k.page)
+	var we *GuestWaitError
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrForbidden):
 		hold(store.GuestHeldAccess)
+		return
+	case errors.As(err, &we):
+		later(we.Wait)
 		return
 	case err != nil:
 		if ctx.Err() == nil {
@@ -733,10 +916,11 @@ func (m *Manager) writeGuestText(ctx context.Context, k guestKey) {
 	if !known {
 		meta = p.Meta
 	}
-	if err := store.DelayGuestDraft(bk, q, *d, time.UnixMilli(0)); err != nil {
+	if marked, err := store.DelayGuestDraft(bk, q, *d, time.UnixMilli(0)); err != nil || !marked {
 		give()
-		return
+		return // somebody else has it, or replaced it
 	}
+	d.Due = time.UnixMilli(0)
 	id := GuestIdentity()
 	saved, err := sp.Save(space.Author{Name: id.Name, Email: id.Email, Via: viaLink}, k.page, d.BaseRev, meta, d.Body)
 	var (
@@ -755,7 +939,12 @@ func (m *Manager) writeGuestText(ctx context.Context, k guestKey) {
 	}
 	switch {
 	case err == nil:
-		m.guestTextDone(bk, k, d, saved, p.Rev, &pg)
+		// Two texts written one after the other would be one commit, and the guest of the
+		// first goes on from a version nobody has.
+		if err := sp.Flush(); err != nil {
+			m.log.Warn("could not commit a guest's text yet", "space", k.space, "error", err)
+		}
+		m.guestTextDone(bk, k, d, saved, p.Rev, pg.Tenant)
 	case errors.As(err, &ce):
 		hold(store.GuestHeldConflict)
 	case errors.Is(err, space.ErrNotFound):
@@ -775,7 +964,12 @@ func (m *Manager) writeGuestText(ctx context.Context, k guestKey) {
 func (m *Manager) endMarked(ctx context.Context, sp *space.Space, k guestKey, d *store.GuestDraft) {
 	if meta, _, ok := sp.TextAt(k.page, d.BaseRev); ok {
 		if p, has, err := sp.HasText(k.page, d.BaseRev, meta, d.Body); err == nil && has {
-			m.guestTextDone(ctx, k, d, p, "", nil)
+			tenant, err := store.SpaceTenantAny(ctx, m.opt.Store.Q(), k.space)
+			if err != nil {
+				m.log.Warn("could not note that a guest changed a page; it is tried again", "space", k.space, "error", err)
+				return
+			}
+			m.guestTextDone(ctx, k, d, p, d.BaseRev, tenant)
 			return
 		}
 	}
@@ -787,24 +981,31 @@ func (m *Manager) endMarked(ctx context.Context, sp *space.Space, k guestKey, d 
 // viaLink is the Via of a change by somebody who has a link and no account.
 const viaLink = "link"
 
-// guestTextDone keeps what follows from a text that is in its page, and removes it. pg is
-// nil when an earlier process wrote it.
-func (m *Manager) guestTextDone(ctx context.Context, k guestKey, d *store.GuestDraft, p *space.Page, before string, pg *PageGrounds) {
-	q, now := m.opt.Store.Q(), m.opt.Now()
+// guestTextDone keeps what follows from a text that is in its page, and removes it, both or
+// neither. tenant is the page's, and before the version it had.
+func (m *Manager) guestTextDone(ctx context.Context, k guestKey, d *store.GuestDraft, p *space.Page, before, tenant string) {
+	now := m.opt.Now()
 	textRev := p.TextRev
 	if textRev == "" {
 		textRev = p.Rev
 	}
-	m.guests.setWrote(k, drafts.Committed{Version: d.Version, Rev: p.Rev, TextRev: textRev, Merged: p.Merged, MergedFrom: p.MergedFrom}, now)
-	if pg != nil && p.Rev != before {
-		if err := store.NoteGuestWrite(ctx, q, k.space, k.page, before, len(d.Body), now); err != nil {
-			m.log.Warn("could not note that a guest changed a page", "space", k.space, "page", k.page, "error", err)
+	err := m.opt.Store.Tx(ctx, func(q store.Q) error {
+		if p.Rev != before {
+			if err := store.NoteGuestWrite(ctx, q, k.space, k.page, before, len(d.Body), now); err != nil {
+				return err
+			}
 		}
-		m.logGuest(ctx, store.GuestLogRow{TenantID: pg.Tenant, SpaceID: k.space, PageID: k.page, LinkID: d.LinkID, GuestID: k.guest, Rev: p.Rev, Bytes: len(d.Body), IP: m.guests.addrOf(k)})
-	}
-	if _, err := store.DeleteGuestDraft(ctx, q, k.space, k.page, k.guest, d.Version); err != nil {
+		_, err := store.DeleteGuestDraft(ctx, q, k.space, k.page, k.guest, d.Version)
+		return err
+	})
+	if err != nil {
 		// It has the mark: the next pass finds it in the page.
 		m.log.Warn("a guest's text is in its page and could not be removed; it is tried again", "space", k.space, "page", k.page, "error", err)
+		return
+	}
+	m.guests.setWrote(k, drafts.Committed{Version: d.Version, Rev: p.Rev, TextRev: textRev, Merged: p.Merged, MergedFrom: p.MergedFrom}, now)
+	if p.Rev != before {
+		m.logGuest(ctx, store.GuestLogRow{TenantID: tenant, SpaceID: k.space, PageID: k.page, LinkID: d.LinkID, GuestID: k.guest, Rev: p.Rev, Bytes: len(d.Body), IP: m.guests.addrOf(k)})
 	}
 }
 
@@ -821,7 +1022,7 @@ func (g *guests) addrOf(k guestKey) string {
 func (m *Manager) delayGuest(ctx context.Context, k guestKey, wait time.Duration) {
 	d, err := store.GetGuestDraft(ctx, m.opt.Store.Q(), k.space, k.page, k.guest)
 	if err == nil && d.Held.IsZero() && d.Due.UnixMilli() != 0 {
-		err = store.DelayGuestDraft(ctx, m.opt.Store.Q(), *d, m.opt.Now().Add(wait))
+		_, err = store.DelayGuestDraft(ctx, m.opt.Store.Q(), *d, m.opt.Now().Add(wait))
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		m.log.Warn("could not put off a guest's text", "space", k.space, "error", err)

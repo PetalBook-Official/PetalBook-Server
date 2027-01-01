@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"petalbook.app/server/internal/auth"
+	"petalbook.app/server/internal/settings"
 )
 
 // Re-verification for high-risk actions (docs/api.md, "Re-verification for
@@ -32,6 +33,7 @@ func init() { routeTable = append(routeTable, reverifyRoutes...) }
 // administration. TestHighRiskRoutesArePinned holds the list: a route joins it
 // on purpose.
 var highRiskRoutes = map[string]bool{
+	"DELETE /api/admin/guests/held": true, // texts of guests that are nowhere else
 	// A person's own account.
 	"POST /api/account/password":         true,
 	"POST /api/account/passkeys/begin":   true,
@@ -101,8 +103,8 @@ var highRiskInHandler = map[string]string{
 	"DELETE /api/users/{id}/passkeys/{passkey}":      "a site administrator deletes a passkey",
 	"DELETE /api/users/{id}":                         "a site administrator deletes an account",
 	"PATCH /api/users/{id}":                          "a site administrator changes how the person signs in: the username, the role, the address or its verification, the passkey rule, the state or the site administration",
-	"PUT /api/admin/tenants/{tenant}/settings/{key}": "the key is a rule of signing in or of who may join (signin.*, registration.*)",
-	"PUT /api/admin/settings/{key}":                  "the key is a rule of signing in or of who may join (signin.*, registration.*)",
+	"PUT /api/admin/tenants/{tenant}/settings/{key}": "the key is a rule of signing in or of who may join (signin.*, registration.*), or lets people without an account edit pages (sharing.guestEdit, but for turning it off)",
+	"PUT /api/admin/settings/{key}":                  "the key is a rule of signing in or of who may join (signin.*, registration.*), or lets people without an account edit pages (sharing.guestEdit, but for turning it off)",
 	"DELETE /api/users/{id}/sessions":                "a site administrator ends the person's sessions",
 	"DELETE /api/users/{id}/sessions/{session}":      "a site administrator ends a session of the person",
 	"DELETE /api/users/{id}/links/{link}":            "a site administrator removes a linked sign-in",
@@ -169,6 +171,12 @@ var orgHighRisk = map[string]bool{
 // site and in an organisation (a looser rule is a way in; a tighter one can shut people out).
 func signInRule(key string) bool {
 	return strings.HasPrefix(key, "signin.") || strings.HasPrefix(key, "registration.")
+}
+
+// opensToGuests says whether a change may turn on that people without an account edit pages:
+// a way in for everybody, so it is high-risk. Turning it off is not.
+func opensToGuests(key string, ch settings.Change) bool {
+	return key == settings.SharingGuestEdit && !(ch.HasValue && ch.Value == false && !ch.HasLower && !ch.HasSiteRule)
 }
 
 // reverifyBody is the 403 reverify_required: what the person can verify with.

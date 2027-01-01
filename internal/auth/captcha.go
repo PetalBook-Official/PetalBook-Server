@@ -201,6 +201,21 @@ func (s *Service) checkCaptcha(ctx context.Context, st *secState, tenant, ctxNam
 	return nil
 }
 
+// GuestQuestion is a picture question of the server's own, for somebody without an account
+// who wants to change a page that many change (api/guests.go): never another company's.
+func (s *Service) GuestQuestion() (*CaptchaChallenge, error) {
+	ch, err := s.capImg.Generate()
+	if err != nil {
+		return nil, err
+	}
+	return &CaptchaChallenge{Required: true, Provider: CaptchaImage, ID: ch.ID, Image: ch.Image}, nil
+}
+
+// GuestAnswered says whether ans answers one of them; each can be answered once.
+func (s *Service) GuestAnswered(ans *CaptchaAnswer) bool {
+	return ans != nil && ans.ID != "" && ans.Answer != "" && s.capImg.Verify(ans.ID, ans.Answer)
+}
+
 func captchaReason(err error) string {
 	switch {
 	case errors.Is(err, captcha.ErrNetwork):

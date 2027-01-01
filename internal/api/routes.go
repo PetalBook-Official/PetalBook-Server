@@ -481,6 +481,9 @@ var routeTable = []route{
 	{"DELETE", "/api/admin/groups/{group}/members/{user}", needs(authz.TenantGroupsManage).always(), true, false, false, (*server).adminRemoveGroupMember},
 	{"GET", "/api/admin/groups/{group}/spaces", needs(authz.TenantGroupsRead).always(), true, false, false, (*server).adminGroupSpaces},
 	{"GET", "/api/admin/audit", needs(authz.TenantAuditRead), true, false, false, (*server).adminAudit},
+	{"GET", "/api/admin/guests", needs(authz.TenantAuditRead), true, false, false, (*server).adminGuestLog},
+	{"GET", "/api/admin/guests/held", needs(authz.SiteStorageManage).always(), true, false, false, (*server).adminHeldGuests},
+	{"DELETE", "/api/admin/guests/held", needs(authz.SiteRecyclePurge).always(), true, false, false, (*server).adminDeleteHeldGuests},
 	{"GET", "/api/admin/audit/kinds", needs(authz.TenantAuditRead), true, false, false, (*server).adminAuditKinds},
 	{"GET", "/api/admin/audit/download", needs(authz.TenantAuditRead).and(settings.FeatureAuditDownload), true, false, false, (*server).adminAuditDownload},
 	{"POST", "/api/admin/audit/purge", needs(authz.SiteAuditPurge).always(), true, false, false, (*server).adminAuditPurge},
@@ -570,6 +573,12 @@ var routeTable = []route{
 	{"PATCH", "/api/spaces/{space}/pages/{id}/sharing/link", inSpace(perm.Manage).always(), true, false, false, (*server).patchPageLink},
 	{"POST", "/api/spaces/{space}/pages/{id}/sharing/link/renew", inSpace(perm.Manage).always(), true, false, false, (*server).renewPageLink},
 	{"GET", "/api/spaces/{space}/pages/{id}/sharing/opened", inSpace(perm.Manage).always(), true, false, false, (*server).listPageOpened},
+	// What people without an account wrote into a page, or typed and could not be written (guests.go).
+	{"GET", "/api/spaces/{space}/guests", inSpace(perm.Write).always(), true, false, false, (*server).getSpaceGuests},
+	{"GET", "/api/spaces/{space}/pages/{id}/guests", inSpace(perm.Write).always(), true, false, false, (*server).getPageGuests},
+	{"POST", "/api/spaces/{space}/pages/{id}/guests/checked", inSpace(perm.Write).always(), true, false, false, (*server).checkPageGuests},
+	{"POST", "/api/spaces/{space}/pages/{id}/guests/more", inSpace(perm.Write).always(), true, false, false, (*server).allowMoreGuests},
+	{"DELETE", "/api/spaces/{space}/pages/{id}/guests/held/{guest}", inSpace(perm.Write).always(), true, false, false, (*server).deleteHeldGuestText},
 	// People by name, and the addresses that were invited (pagepeople.go).
 	{"GET", "/api/spaces/{space}/pages/{id}/sharing/find", inSpace(perm.Members).always(), true, false, false, (*server).findPagePeople},
 	{"POST", "/api/spaces/{space}/pages/{id}/sharing/people", inSpace(perm.Members).always(), true, false, false, (*server).addPagePeople},
@@ -593,6 +602,7 @@ var routeTable = []route{
 	{"DELETE", "/api/shared/{space}/{id}/draft", public.always(), true, true, false, (*server).deleteSharedDraft},
 	{"POST", "/api/shared/{space}/{id}/commit", public.always(), true, true, false, (*server).commitSharedDraft},
 	{"POST", "/api/shared/{space}/{id}/assets", public.always(), true, true, true, (*server).postSharedAsset},
+	{"POST", "/api/shared/{space}/{id}/guest", public.always(), true, true, false, (*server).enterAsGuest},
 	{"POST", "/api/shared/{space}/{id}/accept", signedIn.always(), true, false, false, (*server).acceptPageInvite},
 	{"DELETE", "/api/shared/{space}/{id}/accept", signedIn.always(), true, false, false, (*server).declinePageInvite},
 	{"DELETE", "/api/shared/{space}/me", signedIn.always(), true, false, false, (*server).leaveSharedSpace},
@@ -1135,6 +1145,8 @@ var indexOnlyRoutes = map[string]bool{
 	// Who a page is open to, and who opened it: rows of the state database.
 	"GET /api/spaces/{space}/pages/{id}/sharing":        true,
 	"GET /api/spaces/{space}/pages/{id}/sharing/opened": true,
+	"GET /api/spaces/{space}/guests":                    true,
+	"GET /api/spaces/{space}/pages/{id}/guests":         true,
 	// The people search of a space's dialog of members reads no content.
 	"GET /api/spaces/{space}/people": true,
 }

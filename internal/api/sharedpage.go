@@ -66,6 +66,7 @@ var guestRoutes = map[string]bool{
 	"DELETE /api/shared/{space}/{id}/draft":        true,
 	"POST /api/shared/{space}/{id}/commit":         true,
 	"POST /api/shared/{space}/{id}/assets":         true,
+	"POST /api/shared/{space}/{id}/guest":          true,
 }
 
 func ofSharedPages(pattern string) bool {
@@ -289,14 +290,27 @@ func (s *server) openPageLink(c *call) {
 		s.failShared(c, err)
 		return
 	}
+	// edits: guests may change pages opened like this one; mayEdit: this one, as it is now.
+	edits, mayEdit := false, false
 	if l.Guest {
-		http.SetCookie(c.w, s.guestPass(l))
+		if g, err := s.spaces.PageAccess(c.r.Context(), s.readerOf(c), l.LinkID, l.SpaceID, l.PageID); err == nil && g.GuestEdit {
+			edits = true
+			if sp, p, release, err := s.spaces.SharedPage(c.r.Context(), g, l.SpaceID, l.PageID); err == nil {
+				mayEdit = s.spaces.GuestMayEdit(g, sp, p)
+				release()
+			}
+		}
+		for _, ck := range s.guestPass(c, l, edits) {
+			http.SetCookie(c.w, ck)
+		}
 	}
 	kind, access := "page", "read"
 	switch {
 	case l.PageID == "":
 		kind, access = "space", accessWord(l.Edit)
-	case !l.Guest:
+	case l.Guest:
+		access = accessWord(mayEdit)
+	default:
 		g, err := s.spaces.PageAccess(c.r.Context(), s.readerOf(c), "", l.SpaceID, l.PageID)
 		if err != nil {
 			s.failShared(c, err)
@@ -314,32 +328,58 @@ func (s *server) openPageLink(c *call) {
 }
 
 // A pass is what a browser without an account keeps of a link it opened: the
-// link's id and an end, with a MAC over them and the page. It says that the key
-// was right once; whether the link still opens the page is asked each time.
-func (s *server) passMAC(spaceID, pageID, link, end string) string {
+// link's id, an end, and where guests may change pages a random id for what they write
+// (guests.go), with a MAC over them and the page. It says that the key was right once; whether the link still opens
+// the page is asked each time.
+func (s *server) passMAC(spaceID, pageID string, parts ...string) string {
 	m := hmac.New(sha256.New, s.sharedPages.passKey)
-	m.Write([]byte(strings.Join([]string{spaceID, pageID, link, end}, "\x00")))
+	m.Write([]byte(strings.Join(append([]string{spaceID, pageID}, parts...), "\x00")))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
-func (s *server) guestPass(l spaces.OpenedLink) *http.Cookie {
-	end := strconv.FormatInt(s.now().Add(guestPassLifetime).Unix(), 10)
-	return s.auth.PathCookie(guestCookie, l.LinkID+"."+end+"."+s.passMAC(l.SpaceID, l.PageID, l.LinkID, end),
-		sharedPagePrefix+"/"+l.SpaceID+"/"+l.PageID, guestPassLifetime)
+// guestPass is the pass where the page is read. One with an id is given a second time where
+// the link is opened, so that who opens it again is who they were.
+func (s *server) guestPass(c *call, l spaces.OpenedLink, edits bool) []*http.Cookie {
+	parts := []string{l.LinkID, strconv.FormatInt(s.now().Add(guestPassLifetime).Unix(), 10)}
+	paths := []string{sharedPagePrefix + "/" + l.SpaceID + "/" + l.PageID}
+	_, guest := s.passOf(c, l.SpaceID, l.PageID)
+	if guest == "" && edits {
+		guest = rand.Text()
+	}
+	if guest != "" {
+		parts, paths = append(parts, guest), append(paths, "/api/links/"+l.LinkID)
+	}
+	v := strings.Join(append(parts, s.passMAC(l.SpaceID, l.PageID, parts...)), ".")
+	var out []*http.Cookie
+	for _, path := range paths {
+		out = append(out, s.auth.PathCookie(guestCookie, v, path, guestPassLifetime))
+	}
+	return out
 }
 
-// passOf is the link the request holds a pass of for the page, "" for none.
-func (s *server) passOf(c *call, spaceID, pageID string) string {
+// passOf is the link the request holds a pass of for the page, and the id of the guest;
+// "" for none. A pass without one only reads.
+func (s *server) passOf(c *call, spaceID, pageID string) (link, guest string) {
 	for _, ck := range c.r.CookiesNamed(guestCookie) {
 		parts := strings.Split(ck.Value, ".")
-		if len(parts) != 3 || !hmac.Equal([]byte(parts[2]), []byte(s.passMAC(spaceID, pageID, parts[0], parts[1]))) {
+		n := len(parts) - 1
+		if n != 2 && n != 3 || !hmac.Equal([]byte(parts[n]), []byte(s.passMAC(spaceID, pageID, parts[:n]...))) {
 			continue
 		}
 		if end, err := strconv.ParseInt(parts[1], 10, 64); err == nil && s.now().Unix() < end {
-			return parts[0]
+			if n == 3 {
+				guest = parts[2]
+			}
+			return parts[0], guest
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// namedIn says whether the request is somebody's in the organisation of the page.
+func (s *server) namedIn(c *call, g spaces.PageGrounds) bool {
+	id, _ := s.readerOf(c)(g.Tenant)
+	return id != ""
 }
 
 // --- the page -----------------------------------------------------------------------
@@ -359,7 +399,8 @@ func (s *server) sharedGrounds(c *call) (g spaces.PageGrounds, ok bool) {
 		noSuchShared(c.w)
 		return g, false
 	}
-	g, err := s.spaces.PageAccess(c.r.Context(), s.readerOf(c), s.passOf(c, spaceID, id), spaceID, id)
+	link, guest := s.passOf(c, spaceID, id)
+	g, err := s.spaces.PageAccess(c.r.Context(), s.readerOf(c), link, spaceID, id)
 	if err != nil {
 		s.failShared(c, err)
 		return g, false
@@ -373,6 +414,7 @@ func (s *server) sharedGrounds(c *call) (g spaces.PageGrounds, ok bool) {
 	if g.NeedsProof() && !s.enter(c, g.Tenant) {
 		return g, false
 	}
+	g.GuestEdit = g.GuestEdit && guest != ""
 	asOutsider(c)
 	return g, true
 }
@@ -402,6 +444,8 @@ type sharedPageResp struct {
 	Merged          bool                    `json:"merged,omitempty"`
 	// NewerFormat: the page is of a format this version does not know, and read only.
 	NewerFormat bool `json:"newerFormat,omitempty"`
+	// GuestEdit is for a guest: whether they may change the page (guests.go).
+	GuestEdit string `json:"guestEdit,omitempty"`
 }
 
 type sharedSpaceRef struct {
@@ -515,7 +559,8 @@ func (s *server) answerInvited(c *call) bool {
 		return false
 	}
 	ctx, spaceID, id := c.r.Context(), c.r.PathValue("space"), c.r.PathValue("id")
-	if _, err := s.spaces.PageAccess(ctx, s.readerOf(c), s.passOf(c, spaceID, id), spaceID, id); !errors.Is(err, spaces.ErrNotFound) {
+	link, _ := s.passOf(c, spaceID, id)
+	if _, err := s.spaces.PageAccess(ctx, s.readerOf(c), link, spaceID, id); !errors.Is(err, spaces.ErrNotFound) {
 		return false
 	}
 	i, err := s.spaces.InviteToPage(ctx, c.p.User.ID, spaceID, id)
@@ -565,6 +610,19 @@ func (s *server) accessNow(c *call, g spaces.PageGrounds, h *export.Hider, p *sp
 // edit it.
 func (s *server) sharedPageOf(c *call, g spaces.PageGrounds, sp *space.Space, p *space.Page, spaceID string) (sharedPageResp, error) {
 	out, err := s.sharedTextOf(c, g, sp, p, spaceID)
+	if err == nil && (out.GuestEdit == "on" || out.GuestEdit == "full") {
+		_, guest := s.passOf(c, spaceID, p.ID)
+		s.spaces.KeepGuestBase(sp, spaceID, p.ID, p.Rev, guest)
+		d, done, err := s.spaces.GuestTextOf(c.r.Context(), sp, p, spaceID, guest)
+		if err != nil {
+			return out, err
+		}
+		out.Committed = localapi.ToCommittedResp(done)
+		if d != nil {
+			out.Draft, err = s.guestDraftResp(c, sp, p, spaceID, guest, d)
+		}
+		return out, err
+	}
 	if err != nil || out.Access != "edit" {
 		return out, err
 	}
@@ -585,17 +643,26 @@ func (s *server) sharedTextOf(c *call, g spaces.PageGrounds, sp *space.Space, p 
 	if err != nil {
 		return sharedPageResp{}, err
 	}
-	access, why, err := s.accessNow(c, g, &t.hider, p, sp, spaceID)
+	var access, why, guests string
+	if g.Guest && !s.namedIn(c, g) {
+		access, guests, err = s.guestAccess(c, g, &t.hider, sp, p, spaceID)
+	} else {
+		access, why, err = s.accessNow(c, g, &t.hider, p, sp, spaceID)
+	}
 	if err != nil {
 		return sharedPageResp{}, err
 	}
 	out := sharedPageResp{ID: p.ID, Title: p.Meta.Title(), Body: t.body, Cover: t.cover, Updated: p.Updated.UTC().Format(time.RFC3339), Rev: p.Rev,
 		Access: access, ReadOnly: why, Guest: !g.Link && !g.Named && !(g.Org && g.Entered), OpenLinks: t.open,
-		CanExport: s.canExportPage(c.r.Context(), g), NewerFormat: p.Meta.Newer()}
+		CanExport: s.canExportPage(c.r.Context(), g), NewerFormat: p.Meta.Newer(), GuestEdit: guests}
 	if !g.Outside && g.Entered && !out.Guest {
 		out.Space = &sharedSpaceRef{spaceID, sp.Name()}
 	}
-	if access == "edit" {
+	if access == "edit" && guests != "" {
+		_, guest := s.passOf(c, spaceID, p.ID)
+		s.sharedPages.given.add(editorKey(guestKeyOf(guest), spaceID, p.ID), t.shown.Given())
+		out.EditTitle, out.StoreAfter = new(bool), s.guestGate.storeAfter()
+	} else if access == "edit" {
 		s.sharedPages.given.add(editorKey(c.user().ID, spaceID, p.ID), t.shown.Given())
 		out.EditTitle, out.StoreAfter = &g.Title, sharedStoreAfter
 		out.MaxUpload = s.pageFileLimit(c.r.Context(), g, &c.p.User)
@@ -737,7 +804,12 @@ func (s *server) getSharedPageState(c *call) {
 		s.failShared(c, err)
 		return
 	}
-	access, _, err := s.accessNow(c, g, nil, p, sp, spaceID)
+	var access, guests string
+	if g.Guest && !s.namedIn(c, g) {
+		access, guests, err = s.guestAccess(c, g, nil, sp, p, spaceID)
+	} else {
+		access, _, err = s.accessNow(c, g, nil, p, sp, spaceID)
+	}
 	release()
 	if err != nil {
 		s.failShared(c, err)
@@ -748,7 +820,9 @@ func (s *server) getSharedPageState(c *call) {
 		Access    string `json:"access"`
 		PollAfter int    `json:"pollAfter"`
 		CanExport bool   `json:"canExport"`
-	}{p.Rev, access, sharedPollSeconds, s.canExportPage(c.r.Context(), g)})
+		GuestEdit string `json:"guestEdit,omitempty"`
+		Guests    int    `json:"guests"`
+	}{p.Rev, access, sharedPollSeconds, s.canExportPage(c.r.Context(), g), guests, s.spaces.GuestsEditing(spaceID, p.ID)})
 }
 
 // getSharedFile sends a file the page's text or cover uses; any other path is

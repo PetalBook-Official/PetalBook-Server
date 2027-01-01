@@ -269,6 +269,21 @@ func (s *server) beforeOrgCreation(ctx context.Context, ch settings.Change) erro
 	return nil
 }
 
+// guestsSettled is called after a change of a setting is written.
+func (s *server) guestsSettled(key string) {
+	if strings.HasPrefix(key, "sharing.") {
+		s.rulesSettled()
+	}
+}
+
+// rulesSettled is called after the write of what may keep guests out of pages: once it is
+// answered, no text of somebody whom it keeps out is on its way into one.
+func (s *server) rulesSettled() {
+	if s.spaces != nil {
+		s.spaces.GuestsSettled()
+	}
+}
+
 // closedRegistration cancels the pending registrations of tenants that are not
 // open now, after a change that may have closed one.
 func (s *server) closedRegistration(ctx context.Context, key string) {
@@ -349,7 +364,7 @@ func (s *server) adminPutSetting(c *call) {
 		return
 	}
 	// A rule of signing in, or of who may join, is changed by a fresh session (stepup.go).
-	if signInRule(key) && !s.requireFresh(c) {
+	if (signInRule(key) || opensToGuests(key, ch)) && !s.requireFresh(c) {
 		return
 	}
 	if err := s.beforeOpening(ctx, key, ch, true); err != nil {
@@ -380,6 +395,7 @@ func (s *server) adminPutSetting(c *call) {
 		s.failSetting(c, err)
 		return
 	}
+	s.guestsSettled(key)
 	s.closedRegistration(ctx, key)
 	s.quotaSettingChanged(ctx, key, store.AllTenants())
 	after, err := s.settings.Get(ctx, "", key)
@@ -503,7 +519,7 @@ func (s *server) adminPutTenantSetting(c *call) {
 	// are asked before the write, which opens the gate.
 	// A rule of signing in, or of who may join, is changed by a fresh session, or a fresh single sign-on of the
 	// organisation itself: turning off the rule that holds everyone to single sign-on, and any other.
-	if signInRule(key) && !s.requireFreshIn(c, t.ID) {
+	if (signInRule(key) || opensToGuests(key, ch)) && !s.requireFreshIn(c, t.ID) {
 		return
 	}
 	done, err := s.beforeStorageRule(ctx, t.ID, key, ch)
@@ -522,6 +538,7 @@ func (s *server) adminPutTenantSetting(c *call) {
 		c.emergencyTold = true
 		s.auth.NoticeEmergencyAction(ctx, c.p, t.ID, auth.EmergencySSOOnlyOff, s.auth.ClientAddr(c.r), c.r.Header.Get("Accept-Language"))
 	}
+	s.guestsSettled(key)
 	s.closedRegistration(ctx, key)
 	s.quotaSettingChanged(ctx, key, store.InTenant(t.ID))
 	after, err := s.settings.Get(ctx, t.ID, key)

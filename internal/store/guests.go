@@ -128,10 +128,11 @@ func HoldGuestDraft(ctx context.Context, q Q, d GuestDraft, why string, now time
 		ms(now), why, d.SpaceID, d.PageID, d.GuestID, d.Version))
 }
 
-// DelayGuestDraft sets when that version is tried again.
-func DelayGuestDraft(ctx context.Context, q Q, d GuestDraft, due time.Time) error {
-	_, err := q.Exec(ctx, `UPDATE guest_drafts SET due = ? WHERE space_id = ? AND page_id = ? AND guest_id = ? AND version = ? AND held = 0`, ms(due), d.SpaceID, d.PageID, d.GuestID, d.Version)
-	return err
+// DelayGuestDraft sets when that version is tried again; false when it is not the stored
+// one any more, is held, or somebody else set that since d was read.
+func DelayGuestDraft(ctx context.Context, q Q, d GuestDraft, due time.Time) (bool, error) {
+	return didChange(q.Exec(ctx, `UPDATE guest_drafts SET due = ? WHERE space_id = ? AND page_id = ? AND guest_id = ? AND version = ? AND held = 0 AND due = ?`,
+		ms(due), d.SpaceID, d.PageID, d.GuestID, d.Version, ms(d.Due)))
 }
 
 // DeleteGuestDraft deletes that version of a guest's text, held or not; false when
@@ -140,9 +141,10 @@ func DeleteGuestDraft(ctx context.Context, q Q, spaceID, pageID, guestID, versio
 	return didChange(q.Exec(ctx, `DELETE FROM guest_drafts WHERE space_id = ? AND page_id = ? AND guest_id = ? AND version = ?`, spaceID, pageID, guestID, version))
 }
 
-// DeleteHeldGuestDraft deletes a held text of a page; false when there is none.
-func DeleteHeldGuestDraft(ctx context.Context, q Q, spaceID, pageID, guestID string) (bool, error) {
-	return didChange(q.Exec(ctx, `DELETE FROM guest_drafts WHERE space_id = ? AND page_id = ? AND guest_id = ? AND held <> 0`, spaceID, pageID, guestID))
+// DeleteHeldGuestDraft deletes that version of a held text; false when it is not there, or
+// not held any more.
+func DeleteHeldGuestDraft(ctx context.Context, q Q, spaceID, pageID, guestID, version string) (bool, error) {
+	return didChange(q.Exec(ctx, `DELETE FROM guest_drafts WHERE space_id = ? AND page_id = ? AND guest_id = ? AND version = ? AND held <> 0`, spaceID, pageID, guestID, version))
 }
 
 // HeldGuestDrafts are the held texts of a page, oldest first.
@@ -195,7 +197,7 @@ type GuestRoom struct {
 	Waiting                       int // texts to be written, on the whole server
 	Held, HeldInSpace, HeldOfPage int
 	HeldBytes                     int64
-	PageWaiting                   int
+	PageWaiting, SpaceWaiting     int
 	PageBytes, PageBytesMax       int64 // written into the page, and how much may be
 }
 
@@ -206,8 +208,9 @@ func GetGuestRoom(ctx context.Context, q Q, spaceID, pageID string) (GuestRoom, 
 			COALESCE(SUM(CASE WHEN held <> 0 THEN bytes ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN held <> 0 AND space_id = ? THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN held <> 0 AND space_id = ? AND page_id = ? THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN held = 0 AND space_id = ? AND page_id = ? THEN 1 ELSE 0 END), 0) FROM guest_drafts`,
-		spaceID, spaceID, pageID, spaceID, pageID).Scan(&r.Waiting, &r.Held, &r.HeldBytes, &r.HeldInSpace, &r.HeldOfPage, &r.PageWaiting)
+			COALESCE(SUM(CASE WHEN held = 0 AND space_id = ? AND page_id = ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN held = 0 AND space_id = ? THEN 1 ELSE 0 END), 0) FROM guest_drafts`,
+		spaceID, spaceID, pageID, spaceID, pageID, spaceID).Scan(&r.Waiting, &r.Held, &r.HeldBytes, &r.HeldInSpace, &r.HeldOfPage, &r.PageWaiting, &r.SpaceWaiting)
 	if err != nil {
 		return r, err
 	}

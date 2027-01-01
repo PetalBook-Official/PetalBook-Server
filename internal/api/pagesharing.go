@@ -30,7 +30,7 @@ const (
 	maxLinkYears   = 10
 )
 
-const badPageGeneral = `General access to a page is {"who": "members", "access": ""}, {"who": "organization" or "signedIn", "access": "read" or "edit"}, or {"who": "anyone", "access": "read"}.`
+const badPageGeneral = `General access to a page is {"who": "members", "access": ""}, {"who": "organization" or "signedIn", "access": "read" or "edit"}, or {"who": "anyone", "access": "read" or "edit"}.`
 
 func accessWord(edit bool) string {
 	if edit {
@@ -49,7 +49,7 @@ func generalOfPage(o spaces.PageOpen) generalAccess {
 func pageOfGeneral(g generalAccess) (spaces.PageOpen, bool) {
 	for s := settings.StepMembers; s <= settings.StepAnyone; s++ {
 		for _, edit := range []bool{false, true} {
-			if o := (spaces.PageOpen{Step: s, Edit: edit}); g == generalOfPage(o) && (!edit || s == settings.StepOrganization || s == settings.StepSignedIn) {
+			if o := (spaces.PageOpen{Step: s, Edit: edit}); g == generalOfPage(o) && (!edit || s != settings.StepMembers) {
 				return o, true
 			}
 		}
@@ -301,6 +301,17 @@ func (s *server) changePageSharing(c *call, id string, ch pageSharingChange) boo
 			return false
 		}
 		ch.want = &now.Stored
+	}
+	if ch.want.Step == settings.StepAnyone && ch.want.Edit {
+		// People without an account never change what is on the public site or in somebody's repository.
+		switch on := ch.site != nil && *ch.site || ch.site == nil && site.On; {
+		case on:
+			writeError(c.w, http.StatusConflict, "public_guest_edit", "A page on the public site cannot be one that anyone with the link edits.")
+			return false
+		case c.sp.Space.IsRemote():
+			writeError(c.w, http.StatusConflict, "remote_guest_edit", "The pages of a space that is connected to a repository cannot be edited without an account.")
+			return false
+		}
 	}
 	pc := spaces.PageChange{Page: id, Title: p.Meta.Title(), Want: *ch.want, Public: site.On}
 	switch {

@@ -825,6 +825,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 	if cfg.accounts {
 		run(mgr.Run)
 		run(mgr.RunPull)
+		runReleased(mgr.RunGuests)  // as the drafts
 		runReleased(linkTokens.Run) // a renewal ends the tokens another server on the same data holds
 		runReleased(dom.Run)        // until the names point at this machine again, a check would find them lost
 		if places != nil {

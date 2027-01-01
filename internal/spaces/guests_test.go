@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/gitstore"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
@@ -300,6 +301,33 @@ func TestTheTextOfAGuestOutlivesThePage(t *testing.T) {
 	})
 }
 
+// A repository is connected while a guest's text waits: it is held, and neither the page nor
+// the repository ever has it.
+func TestATextThatWaitsIsNotWrittenIntoARepository(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		f.mustPut("g1", "first\n\nsecond\n\nWAITED\n")
+		dir := bare(t)
+		f.m.opt.RemotePolicy, f.m.opt.RemoteRunner, f.m.opt.ownFiles = gitstore.Policy{Hosts: []string{"*"}, AllowUnsafe: true}, &runner{}, true
+		partialPolicy(t, f.st, "allow")
+		h := f.handle()
+		defer h.Release()
+		if _, err := f.m.Connect(ctx, h, fileTokenReq(dir)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.put("g2", "", f.page().Rev, "other\n"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("a text was taken: %v", err)
+		}
+		f.pass()
+		f.wantHeld("g1", store.GuestHeldAccess, "first\n\nsecond\n\nWAITED\n")
+		if err := h.Space.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if out := runGit(t, dir, "log", "--all", "-p"); !strings.Contains(out, "second") || strings.Contains(out, "WAITED") || strings.Contains(out, "Guest") {
+			t.Fatalf("the repository: %s", out)
+		}
+	})
+}
+
 // A change of the access waits for a write of a guest that has begun.
 func TestAChangeOfTheAccessWaitsForAGuestsWrite(t *testing.T) {
 	eachGuests(t, func(t *testing.T, f *guestFx) {
@@ -321,7 +349,7 @@ func TestAChangeOfTheAccessWaitsForAGuestsWrite(t *testing.T) {
 func TestAGuestsTextIsNotWrittenTwice(t *testing.T) {
 	eachGuests(t, func(t *testing.T, f *guestFx) {
 		mark := func(d *StoredGuestText) {
-			if err := store.DelayGuestDraft(ctx, f.st.Q(), d.GuestDraft, time.UnixMilli(0)); err != nil {
+			if ok, err := store.DelayGuestDraft(ctx, f.st.Q(), d.GuestDraft, time.UnixMilli(0)); !ok || err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -332,6 +360,13 @@ func TestAGuestsTextIsNotWrittenTwice(t *testing.T) {
 		f.pass()
 		if f.draft("g1") != nil {
 			t.Fatal("a text that is in the page is still there")
+		}
+		// That it was a guest is said all the same.
+		if mark, err := store.GetGuestMark(ctx, f.st.Q(), f.space, f.id); err != nil || mark.Before != base {
+			t.Fatalf("%+v %v", mark, err)
+		}
+		if l, err := store.ListGuestLog(ctx, f.st.Q(), store.AllTenants(), "", 10); err != nil || len(l) != 2 || l[0].Rev == "" || l[0].TenantID != orgA {
+			t.Fatalf("%+v %v", l, err)
 		}
 		// It went in, and a member took it out again before the server was back.
 		mark(f.mustPut("g2", text+"\nMORE\n"))
@@ -440,6 +475,235 @@ func TestPlacesOfGuests(t *testing.T) {
 		want(take("g7", "a", false), nil)
 		if n := f.m.GuestsEditing(f.space, f.id); n != 1 {
 			t.Fatalf("%d", n)
+		}
+	})
+}
+
+// A member types on while a guest does, and nothing is committed meanwhile but what the guest
+// began from: the two are merged.
+func TestAGuestBeginsFromAVersionThatCanBeMergedFrom(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		saves := func(body string) {
+			h := f.handle()
+			defer h.Release()
+			p := f.page()
+			if _, err := h.Space.Save(f.m.AuthorOf(f.owner), f.id, p.Rev, p.Meta, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		saves("member 0\n\nsecond\n\nthird\n")
+		h := f.handle()
+		defer h.Release()
+		g, err := f.m.PageAccess(ctx, asGuest, f.link, f.space, f.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.m.TakeGuestPlace(ctx, g, f.space, f.id, "g1", "a", false); err != nil {
+			t.Fatal(err)
+		}
+		// Reading the same version many times costs nothing.
+		for range 2 * guestCommits {
+			f.m.KeepGuestBase(h.Space, f.space, f.id, f.page().Rev, "g1")
+		}
+		saves("member 1\n\nsecond\n\nthird\n")
+		f.m.KeepGuestBase(h.Space, f.space, f.id, f.page().Rev, "g1")
+		base := f.page().Rev
+		saves("member 2\n\nsecond\n\nthird\n")
+		d, err := f.put("g1", "", base, "member 1\n\nsecond\n\nGUEST 1\n")
+		if err != nil || d.Stale {
+			t.Fatalf("%+v %v", d, err)
+		}
+		saves("member 3\n\nsecond\n\nthird\n")
+		f.pass()
+		if b := f.page().Body; b != "member 3\n\nsecond\n\nGUEST 1\n" {
+			t.Fatalf("%q %+v", b, f.draft("g1"))
+		}
+		// A store from the page as it is keeps that version too.
+		if _, err := f.put("g1", "", f.page().Rev, "member 3\n\nsecond\n\nGUEST 2\n"); err != nil {
+			t.Fatal(err)
+		}
+		saves("member 4\n\nsecond\n\nGUEST 1\n")
+		saves("member 5\n\nsecond\n\nGUEST 1\n")
+		f.pass()
+		if b := f.page().Body; b != "member 5\n\nsecond\n\nGUEST 2\n" {
+			t.Fatalf("%q %+v", b, f.draft("g1"))
+		}
+	})
+}
+
+// Two guests' texts go in one after the other, and each goes on from what it became.
+func TestTwoGuestsTypeOnAfterTheSamePass(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		f.mustPut("g1", "ONE\n\nsecond\n\nthird\n")
+		f.mustPut("g2", "first\n\nsecond\n\nTHREE\n")
+		f.pass()
+		if b := f.page().Body; b != "ONE\n\nsecond\n\nTHREE\n" {
+			t.Fatalf("%q", b)
+		}
+		for _, g := range []struct{ guest, body string }{{"g1", "ONE more\n\nsecond\n\nthird\n"}, {"g2", "ONE\n\nsecond\n\nTHREE more\n"}} {
+			w := f.m.guests.wroteOf(guestKey{f.space, f.id, g.guest}, f.now)
+			if w == nil {
+				t.Fatal("nothing is known of what was written")
+			}
+			if d, err := f.put(g.guest, "", w.Rev, g.body); err != nil || d.Stale {
+				t.Fatalf("%+v %v", d, err)
+			}
+		}
+		f.pass()
+		if b := f.page().Body; b != "ONE more\n\nsecond\n\nTHREE more\n" {
+			t.Fatalf("%q %+v %+v", b, f.draft("g1"), f.draft("g2"))
+		}
+	})
+}
+
+// One address does not fill a page with texts that wait.
+func TestAnAddressLeavesRoomForOthersTexts(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		f.setting(settings.SharingGuestPerPage, int64(4))
+		store := func(guest, addr string) error {
+			h := f.handle()
+			defer h.Release()
+			_, err := f.m.PutGuestText(ctx, h.Space, GuestText{SpaceID: f.space, PageID: f.id, GuestID: guest, LinkID: f.link, Addr: addr, BaseRev: f.page().Rev, Body: guest + "\n"})
+			return err
+		}
+		for _, g := range []string{"g1", "g2", "g3"} {
+			if err := store(g, "a"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var le *GuestLimitError
+		if err := store("g4", "a"); !errors.As(err, &le) || le.Reason != GuestsFullPage {
+			t.Fatal(err)
+		}
+		if err := store("g5", "b"); err != nil {
+			t.Fatal("somebody else finds no room:", err)
+		}
+		f.pass()
+		if len(f.m.guests.queued) != 0 {
+			f.pass()
+		}
+		if n := len(f.m.guests.queued); n != 0 {
+			t.Fatalf("%d addresses are kept of texts that wait no more", n)
+		}
+	})
+}
+
+// Two servers on one database: the one that read a text before the other wrote it does not
+// write it too.
+func TestATextAnotherServerHasIsLeftToIt(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		d := f.mustPut("g1", "first\n\nsecond\n\nthird\n\nADDED\n").GuestDraft
+		if ok, err := store.DelayGuestDraft(ctx, f.st.Q(), d, time.UnixMilli(0)); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		if ok, err := store.DelayGuestDraft(ctx, f.st.Q(), d, time.UnixMilli(0)); ok || err != nil {
+			t.Fatal("marked twice", err)
+		}
+	})
+}
+
+// While a space is being connected no text goes in, and one under way is waited for.
+func TestConnectingARepositoryWaitsForAGuestsWrite(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		f.mustPut("g1", "first\n\nsecond\n\nthird\n\nADDED\n")
+		l := f.m.guests.lock(f.space)
+		l.Lock()
+		got := make(chan func())
+		go func() { got <- f.m.guests.keepOut(f.space) }()
+		select {
+		case <-got:
+			t.Fatal("it did not wait for the write under way")
+		case <-time.After(50 * time.Millisecond):
+		}
+		l.Unlock()
+		undo := <-got
+		f.pass()
+		if b := f.page().Body; b != guestBody || f.draft("g1") == nil || !f.draft("g1").Held.IsZero() {
+			t.Fatalf("written or held while the space is being connected: %q", b)
+		}
+		var we *GuestWaitError
+		if _, err := f.put("g2", "", f.page().Rev, "x\n"); !errors.As(err, &we) {
+			t.Fatal(err)
+		}
+		undo() // the connecting failed
+		f.pass()
+		if b := f.page().Body; !strings.Contains(b, "ADDED") {
+			t.Fatalf("%q", b)
+		}
+	})
+}
+
+// The texts that wait on one page or in one space stop nobody elsewhere.
+func TestTextsThatWaitStopTheirOwnPageFirst(t *testing.T) {
+	for _, c := range []struct {
+		room store.GuestRoom
+		full string
+	}{
+		{store.GuestRoom{PageWaiting: 19, SpaceWaiting: 99, Waiting: 199}, ""},
+		{store.GuestRoom{PageWaiting: 20, SpaceWaiting: 100, Waiting: 200}, GuestsFullPage},
+		{store.GuestRoom{SpaceWaiting: 60, HeldInSpace: 40, Waiting: 200}, GuestsFullSpace},
+		{store.GuestRoom{Waiting: 200}, GuestsFullSite},
+	} {
+		if full := fullBy(c.room, 20, 200); full != c.full {
+			t.Errorf("%+v: %q", c.room, full)
+		}
+	}
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		f.setting(settings.SharingGuestPerPage, int64(2))
+		f.mustPut("g1", "1\n")
+		f.mustPut("g2", "2\n")
+		var le *GuestLimitError
+		if _, err := f.put("g3", "", f.page().Rev, "3\n"); !errors.As(err, &le) || le.Reason != GuestsFullPage {
+			t.Fatal(err)
+		}
+		f.m.tellFull(ctx, PageGrounds{Tenant: orgA}, f.space, f.id, &GuestLimitError{Reason: GuestsFullSite})
+		f.m.tellFull(ctx, PageGrounds{Tenant: orgA}, f.space, f.id, &GuestLimitError{Reason: GuestsFullSite})
+		var n int
+		if err := f.st.Q().QueryRow(ctx, `SELECT COUNT(*) FROM audit_log WHERE kind = 'guest_limit_reached' AND tenant_id = ''`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("a full site is logged %d times: %v", n, err)
+		}
+	})
+}
+
+// A space is not disabled while a guest's text is being written into it.
+func TestDisablingASpaceWaitsForAGuestsWrite(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		l := f.m.guests.lock(f.space)
+		l.Lock()
+		done := make(chan error)
+		go func() { done <- f.m.SetDisabled(ctx, store.AllTenants(), f.space, true, "site") }()
+		select {
+		case <-done:
+			t.Fatal("it was answered while a guest's text was being written")
+		case <-time.After(50 * time.Millisecond):
+		}
+		l.Unlock()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A text that waited when its space went to the recycle bin is written when it is back.
+func TestATextComesBackWithItsSpace(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		f.mustPut("g1", "first\n\nsecond\n\nthird\n\nADDED\n")
+		item, err := f.m.RecycleSpace(ctx, store.AllTenants(), f.space, RecycleOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.pass()
+		if f.m.guests.waiting.Load() {
+			t.Fatal("there is nothing to wait for")
+		}
+		if _, err := f.m.RestoreSpace(ctx, store.AllTenants(), item.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		f.pass()
+		if b := f.page().Body; !strings.Contains(b, "ADDED") {
+			if d := f.draft("g1"); d == nil || d.Held.IsZero() {
+				t.Fatalf("neither written nor held: %q %+v", b, d)
+			}
 		}
 	})
 }

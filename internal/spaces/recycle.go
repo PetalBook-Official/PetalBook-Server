@@ -587,6 +587,7 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 	os.RemoveAll(m.RecycleDir(it.ID))
 	m.allowRestores(it.SpaceID)
 	m.markDisabled(it.SpaceID, out.Disabled)
+	m.guests.waiting.Store(true) // a guest's text may have come back with it
 	// Those who had added it have it again: their lists are read again.
 	adders, err := store.SpaceAdders(context.WithoutCancel(ctx), m.opt.Store.Q(), it.SpaceID)
 	if err != nil {

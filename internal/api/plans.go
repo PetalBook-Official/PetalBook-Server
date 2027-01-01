@@ -272,6 +272,7 @@ func (s *server) adminPatchPlan(c *call) {
 		s.failSetting(c, err)
 		return
 	}
+	s.rulesSettled()
 	if req.Name != nil {
 		p.Name = name
 	}
@@ -401,6 +402,7 @@ func (s *server) adminPutTenantPlan(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	s.rulesSettled()
 	var from, to any
 	if before != nil {
 		from = before.Slug

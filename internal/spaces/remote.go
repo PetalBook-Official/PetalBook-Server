@@ -1006,6 +1006,8 @@ func (m *Manager) firstKey(ctx context.Context, id string, row *store.Remote, bo
 func (m *Manager) finishConnect(ctx context.Context, h *Handle, a *connectAttempt, uploaded string) (*RemoteView, error) {
 	id, row, old := h.Info.ID, a.row, a.old
 	defer m.unsettle(id)()
+	// From the switch on the space takes nothing of a guest, and none is half way in.
+	defer m.guests.keepOut(id)()
 	restoreHosts, dropOldHosts := func() {}, func() {}
 	kh := m.knownHosts(id)
 	moved := old == nil || old.URL != row.URL

@@ -51,11 +51,14 @@ func TestGuestTextsAreNeverReplacedUnseen(t *testing.T) {
 		if ok, err := store.DeleteGuestDraft(ctx, q, "S1", "P1", "G1", b.Version); ok || err != nil {
 			t.Fatal(ok, err)
 		}
-		if ok, err := store.DeleteHeldGuestDraft(ctx, q, "S1", "P1", "G1"); ok || err != nil {
+		if ok, err := store.DeleteHeldGuestDraft(ctx, q, "S1", "P1", "G1", c.Version); ok || err != nil {
 			t.Fatal("a text that is not held was deleted as one", err)
 		}
 		if ok, err := store.HoldGuestDraft(ctx, q, *c, store.GuestHeldConflict, t0.Add(3*time.Minute)); !ok || err != nil {
 			t.Fatal(ok, err)
+		}
+		if ok, err := store.DeleteHeldGuestDraft(ctx, q, "S1", "P1", "G1", b.Version); ok || err != nil {
+			t.Fatal("another text than the one that was seen was deleted", err)
 		}
 		if w, err := store.WaitingGuestDrafts(ctx, q, 10); err != nil || len(w) != 0 {
 			t.Fatalf("a held text waits to be written: %v %v", w, err)
@@ -93,7 +96,7 @@ func TestGuestRoomCountsEachOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		r, err := store.GetGuestRoom(ctx, q, "S1", "P1")
-		want := store.GuestRoom{Waiting: 2, Held: 4, HeldInSpace: 3, HeldOfPage: 2, HeldBytes: 20, PageWaiting: 1, PageBytes: 100, PageBytesMax: store.GuestPageBytes}
+		want := store.GuestRoom{Waiting: 2, Held: 4, HeldInSpace: 3, HeldOfPage: 2, HeldBytes: 20, PageWaiting: 1, SpaceWaiting: 1, PageBytes: 100, PageBytesMax: store.GuestPageBytes}
 		if err != nil || r != want {
 			t.Fatalf("%+v %v", r, err)
 		}

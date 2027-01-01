@@ -91,6 +91,29 @@ unused. See docs/api.md, "More than one email address".
   - Moving a space to another organisation ends its sharing. A space restored
     from the recycle bin has the same choice again, and those who had added it
     have it in their list again.
+- **A page that people without an account edit** (Core's docs/api.md, "Editing
+  without signing in"; `internal/spaces/guests.go`, `internal/api/guests.go`).
+  Off until `sharing.guestEdit` is turned on; while it is off it costs no row and
+  no query.
+  - A guest is the pass of a link with a random id in it. They change the text of
+    the page and nothing else, never one on the public site or in a space that
+    follows a repository, and each of the two ends it at once.
+  - What they type is stored first (`guest_drafts`) and written into the page by
+    `SweepGuestTexts`, through the save every other change goes through. The
+    access is asked under the space's lock right before, and every change of the
+    access takes that lock after its commit: once it is answered, nothing of a
+    guest is written any more.
+  - No text is dropped. One that cannot be merged, or whose writer may not write
+    any more, is held for 30 days for the people who can edit the page. A limit
+    refuses a new text, or lets a stored one wait; it never deletes one.
+  - A text is marked before it is written and deleted after. One found with the
+    mark after a crash is done when the page has it, and held otherwise; it is
+    never written a second time.
+  - A guest adds no picture of another host and adds or changes no diagram:
+    either can make every reader's browser ask another host
+    (`internal/api/guestimages.go`, which counts too many rather than too few).
+  - The limits stop a page before its space and a space before the site. A guest's
+    address is in `guest_log` and in no other place.
 - **A whole space by its link** (the contract is "A whole space by its link" in
   Core's docs/api.md): `spaces.open_to = 'signedIn'` lets in everyone with an
   account who opened the space's link (`share_links` and `page_openers` with
