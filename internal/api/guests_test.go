@@ -69,7 +69,11 @@ func TestAnyoneEditsOnlyWhenTheSiteSaysSo(t *testing.T) {
 		if r := f.mem.do("GET", f.sharing(f.id), nil).want(t, 200, ""); strings.Contains(r.raw, `"who":"anyone","access":["read","edit"]`) {
 			t.Fatalf("offered: %s", r.raw)
 		}
-		f.mem.do("PUT", f.sharing(f.id), anyoneEdits()).want(t, 409, "setting_restricted")
+		f.mem.do("PUT", f.sharing(f.id), anyoneEdits()).want(t, 400, "invalid")
+		// Off, nothing else is answered either.
+		if r := f.mem.do("GET", f.shared("/state"), nil).want(t, 200, ""); strings.Contains(r.raw, "guest") {
+			t.Fatalf("something of guests is told: %s", r.raw)
+		}
 		f.guestEdit(t, true)
 		if r := f.mem.do("GET", f.sharing(f.id), nil).want(t, 200, ""); !strings.Contains(r.raw, `"who":"anyone","access":["read","edit"]`) {
 			t.Fatalf("not offered: %s", r.raw)

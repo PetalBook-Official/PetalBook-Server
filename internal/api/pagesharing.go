@@ -32,6 +32,9 @@ const (
 
 const badPageGeneral = `General access to a page is {"who": "members", "access": ""}, {"who": "organization" or "signedIn", "access": "read" or "edit"}, or {"who": "anyone", "access": "read" or "edit"}.`
 
+// badPageGeneralOff is for a site where nobody may edit without an account.
+const badPageGeneralOff = `General access to a page is {"who": "members", "access": ""}, {"who": "organization" or "signedIn", "access": "read" or "edit"}, or {"who": "anyone", "access": "read"}.`
+
 func accessWord(edit bool) string {
 	if edit {
 		return "edit"
@@ -301,6 +304,22 @@ func (s *server) changePageSharing(c *call, id string, ch pageSharingChange) boo
 			return false
 		}
 		ch.want = &now.Stored
+	} else if ch.want.Step == settings.StepAnyone && ch.want.Edit {
+		// Where it is on for nobody there is no such choice, unless the page has it from before.
+		on, err := s.settings.MayBeOn(ctx, settings.SharingGuestEdit)
+		if err == nil && !on {
+			var now spaces.PageSharing
+			now, err = s.spaces.PageSharingOf(ctx, c.sp, id, false, false)
+			on = now.Stored == *ch.want
+		}
+		if err != nil {
+			s.fail(c.w, err)
+			return false
+		}
+		if !on {
+			writeError(c.w, http.StatusBadRequest, "invalid", badPageGeneralOff)
+			return false
+		}
 	}
 	if ch.want.Step == settings.StepAnyone && ch.want.Edit {
 		// People without an account never change what is on the public site or in somebody's repository.

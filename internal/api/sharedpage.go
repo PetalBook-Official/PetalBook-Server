@@ -821,7 +821,7 @@ func (s *server) getSharedPageState(c *call) {
 		PollAfter int    `json:"pollAfter"`
 		CanExport bool   `json:"canExport"`
 		GuestEdit string `json:"guestEdit,omitempty"`
-		Guests    int    `json:"guests"`
+		Guests    int    `json:"guests,omitempty"`
 	}{p.Rev, access, sharedPollSeconds, s.canExportPage(c.r.Context(), g), guests, s.spaces.GuestsEditing(spaceID, p.ID)})
 }
 
