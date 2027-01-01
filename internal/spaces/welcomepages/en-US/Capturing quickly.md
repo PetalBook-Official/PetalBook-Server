@@ -19,7 +19,7 @@ Type or paste a text, paste a picture, or drag files in. Each item can be copied
 
 ## Text of the day
 
-The top of Home can show a "Text of the day", picked each day from pages you choose. In Settings → Home, choose a source (a folder, a tag or a type). If you set none and the administrators set a default text, that one is shown.
+The top of Home can show a "Text of the day", picked each day from pages you choose. In Settings → General, choose a source (a folder, a tag or a type). If you set none and the administrators set a default text, that one is shown.
 
 ## Try it
 

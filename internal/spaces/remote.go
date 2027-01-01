@@ -578,12 +578,17 @@ func (m *Manager) SSHKey(ctx context.Context, h *Handle, rotate bool) (publicKey
 	return k.Public, k.Fingerprint, nil
 }
 
-// sameTenant refuses a via "user" credential of someone outside the space's
-// tenant: a person's GitHub connection syncs only spaces of their own tenant.
-// It can only come up for a site administrator, who may open a space of any
-// tenant; everyone else reaches only spaces of their own. Two lookups by key.
+// sameTenant refuses a via "user" credential of someone outside an
+// organization's space: a person's connection syncs only spaces of their own
+// tenant. A space of the personal home is anybody's who manages it, a member of
+// an organization too (whom the home's scope does not reach); that right is
+// asked by the callers, their routes or their jobs.
 func (m *Manager) sameTenant(ctx context.Context, provider, tenantID, userID string) error {
-	_, err := store.GetUser(ctx, m.opt.Store.Q(), store.InTenant(tenantID), userID)
+	scope := store.InTenant(tenantID)
+	if tenantID == store.DefaultTenantID {
+		scope = store.AllTenants()
+	}
+	_, err := store.GetUser(ctx, m.opt.Store.Q(), scope, userID)
 	if errors.Is(err, store.ErrNotFound) {
 		return &connections.Error{Provider: provider, Code: connections.CodeForbidden, Status: http.StatusForbidden,
 			Msg: "A connection syncs only spaces of its own tenant: use the App (via app), or let someone of the space's tenant connect it."}
