@@ -374,7 +374,7 @@ func (m *Manager) moveViewOf(row *store.Remote, j *store.Job) *MoveView {
 		landed = row.MovedBack()
 	case MoveAcross:
 		to := paramsOf(j).To
-		landed = to != nil && to.URL == row.URL
+		landed = to != nil && cameTo(row, to.row(row.SpaceID))
 	}
 	switch {
 	case !store.JobEnded(j.State):
