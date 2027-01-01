@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -200,6 +202,80 @@ func TestMovingToAnotherAttachmentRepository(t *testing.T) {
 		}
 		holds(t, other, map[string]string{as.Rel: "AFTER"})
 	})
+}
+
+// A move that ends while the answer is put together: the answer never says that it is
+// done beside the address the files have left.
+func TestTheAddressAndTheMoveAreOfOneMoment(t *testing.T) {
+	t.Parallel()
+	for _, disconnected := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disconnected=%v", disconnected), func(t *testing.T) {
+			storetest.Each(t, func(t *testing.T, st *store.Store) {
+				var holding, looking atomic.Bool
+				held := make(chan struct{})
+				goOn := sync.OnceFunc(func() { close(held) })
+				a, want, _ := acrossFixture(t, st, func(o *Options) {
+					o.AssetsHook = func(step string) error {
+						if step == "checked" && holding.Load() {
+							<-held
+						}
+						return nil
+					}
+				})
+				defer a.h.Release()
+				defer goOn()
+				holding.Store(true)
+				a.m.testHook = func(point string) {
+					if point != "row-with-move" || !looking.CompareAndSwap(true, false) {
+						return
+					}
+					// The row was read: the move ends now.
+					goOn()
+					for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+						row, err := store.GetRemote(ctx, a.m.opt.Store.Q(), a.in.ID, store.RoleAssets)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						if j := a.m.moveJob(ctx, row); j != nil && store.JobEnded(j.State) {
+							break
+						}
+						if time.Now().After(deadline) {
+							t.Error("the move did not end")
+							return
+						}
+					}
+					if disconnected {
+						if err := store.DeleteRemote(ctx, a.m.opt.Store.Q(), a.in.ID, store.RoleAssets); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+				other := filterBare(t)
+				if _, err := a.across(other, false); err != nil {
+					t.Fatal(err)
+				}
+				looking.Store(true)
+				v, err := a.m.AssetsRemote(ctx, a.h)
+				if looking.Load() {
+					t.Fatal("the answer was put together without a look at the move")
+				}
+				if disconnected {
+					if !errors.Is(err, ErrNoAssets) {
+						t.Fatalf("a repository that was disconnected: %+v %v", v, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if v.Move == nil || v.Move.State != MoveDone || !strings.Contains(v.URL, other) {
+					t.Fatalf("the address is %s, the move %+v", v.URL, v.Move)
+				}
+				holds(t, other, want)
+			})
+		})
+	}
 }
 
 // Uploads, removals and restores go on while the files are copied, and what was
