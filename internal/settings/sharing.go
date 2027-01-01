@@ -305,7 +305,11 @@ type PageRule struct {
 	// ShowEmails whether colleagues see each other's address.
 	PeoplePerPage, NewPeoplePerHour int
 	ShowEmails                      bool
-	openBy, editBy                  *SharingReason
+	// GuestEdit: a page open to anyone may be one that people without an account
+	// edit; GuestsPerPage at once, and GuestWrites into the space in an hour.
+	GuestEdit                  bool
+	GuestsPerPage, GuestWrites int
+	openBy, editBy             *SharingReason
 }
 
 // Opens says whether a person can be let into a page by name, and Edits whether
@@ -319,7 +323,7 @@ func withinStep(s Step, insider bool) bool {
 
 // EditAt says whether "edit" is offered for a step of the general access.
 func (r PageRule) EditAt(s Step) bool {
-	return s == StepOrganization && r.Edits(true) || s == StepSignedIn && r.Edits(false)
+	return s == StepOrganization && r.Edits(true) || s == StepSignedIn && r.Edits(false) || s == StepAnyone && r.Max == StepAnyone && r.GuestEdit
 }
 
 // Reason is the setting that leaves out a choice, nil when none does.
@@ -345,6 +349,15 @@ func (s *Service) PageRule(ctx context.Context, tenant string) (PageRule, error)
 	h, _ := hour.Value.(int64)
 	r.PeoplePerPage, r.NewPeoplePerHour = int(n), int(h)
 	r.ShowEmails, _ = show.Value.(bool)
+	guests, places, writes := m[SharingGuestEdit], m[SharingGuestPerPage], m[SharingGuestWritesPerHour]
+	if guests == nil || places == nil || writes == nil {
+		return PageRule{}, &Error{Code: CodeNotFound, Msg: "no such setting"}
+	}
+	on, _ := guests.Value.(bool)
+	r.GuestEdit = on && r.Edits(false)
+	n, _ = places.Value.(int64)
+	h, _ = writes.Value.(int64)
+	r.GuestsPerPage, r.GuestWrites = int(n), int(h)
 	if r.Max < StepAnyone {
 		r.openBy = limitReason(open)
 	}
@@ -372,4 +385,20 @@ func limitReason(e *Effective) *SharingReason {
 		}
 	}
 	return out
+}
+
+// GuestLimits are the limits of guests that are the same for the whole server: how many
+// edit at once, and how many days their log is kept.
+func (s *Service) GuestLimits(ctx context.Context) (editors, logDays int, err error) {
+	m, _, err := s.Site(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	e, d := m[SharingGuestEditors], m[SharingGuestLogDays]
+	if e == nil || d == nil {
+		return 0, 0, &Error{Code: CodeNotFound, Msg: "no such setting"}
+	}
+	n, _ := e.Value.(int64)
+	k, _ := d.Value.(int64)
+	return int(n), int(k), nil
 }
