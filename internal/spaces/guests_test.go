@@ -713,3 +713,169 @@ func TestATextComesBackWithItsSpace(t *testing.T) {
 		}
 	})
 }
+
+func TestWhereGuestsArePausedIsSaid(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		h        store.HeldGuestTexts
+		page, in string
+	}{
+		{store.HeldGuestTexts{Count: 19, MostOfPage: 19}, "", ""},
+		{store.HeldGuestTexts{Count: 20, MostOfPage: 20}, GuestPausedHeld, GuestPausedHeld},
+		{store.HeldGuestTexts{Written: true}, GuestPausedSize, GuestPausedSize},
+		{store.HeldGuestTexts{Count: 100, MostOfPage: 5}, "", GuestPausedSpace},
+		{store.HeldGuestTexts{Count: 120, MostOfPage: 20}, GuestPausedHeld, GuestPausedSpace},
+	} {
+		if p, in := GuestsPausedOn(c.h), GuestsPausedIn(c.h); p != c.page || in != c.in {
+			t.Errorf("%+v: %q, %q", c.h, p, in)
+		}
+	}
+}
+
+// A pass that looks between the note that a text may wait and the row itself must not
+// leave the row behind for good.
+func TestAPassBesideAStoreForgetsNoText(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		if f.st.Dialect() == store.Postgres {
+			t.Skip("the one writer of SQLite holds the insert back")
+		}
+		base := f.page().Rev
+		if err := f.m.SweepGuestTexts(ctx); err != nil {
+			t.Fatal(err)
+		}
+		in, out, done := make(chan struct{}), make(chan struct{}), make(chan error, 2)
+		go func() { // any other write of the server, which the insert waits for
+			done <- f.st.Tx(ctx, func(store.Q) error { close(in); <-out; return nil })
+		}()
+		<-in
+		go func() {
+			_, err := f.put("g1", "", base, "first\n\nsecond\n\nTYPED\n")
+			done <- err
+		}()
+		for i := 0; !f.m.guests.waiting.Load(); i++ {
+			if i > 2000 {
+				t.Fatal("the store did not begin")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if err := f.m.SweepGuestTexts(ctx); err != nil {
+			t.Fatal(err)
+		}
+		close(out)
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 5 {
+			f.pass()
+		}
+		if d := f.draft("g1"); d != nil {
+			t.Fatalf("the text is stored, due %v ago, and no pass looks for it: %+v", f.now().Sub(d.Due), d)
+		}
+	})
+}
+
+// A held text that was in the recycle bin with its space can still be looked at when the
+// space is back.
+func TestAHeldTextOutlivesTheRecycleBin(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		f.mustPut("g1", "first\n\nsecond\n\nTYPED\n")
+		f.open(PageOpen{})
+		f.pass()
+		f.wantHeld("g1", store.GuestHeldAccess, "first\n\nsecond\n\nTYPED\n")
+		f.later(24 * time.Hour)
+		item, err := f.m.RecycleSpace(ctx, store.AllTenants(), f.space, RecycleOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.later(29*24*time.Hour + time.Hour) // the bin keeps 30 days by default, up to 365 by the setting
+		if _, err := f.m.RestoreSpace(ctx, store.AllTenants(), item.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		if f.draft("g1") == nil {
+			t.Fatal("not restored")
+		}
+		if err := f.m.sweepGuests(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if f.draft("g1") == nil {
+			t.Fatal("the next daily sweep deleted the text, which somebody could look at for one day")
+		}
+	})
+}
+
+// A text that went in before a crash, and whose guest discards it before the next pass:
+// members are told all the same that a guest changed the page.
+func TestDiscardingAMarkedTextKeepsTheMark(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		text := "first\n\nsecond\n\nthird\n\nADDED\n"
+		d := f.mustPut("g1", text)
+		if ok, err := store.DelayGuestDraft(ctx, f.st.Q(), d.GuestDraft, time.UnixMilli(0)); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		f.memberSaves(d.BaseRev, text) // stands for the guest's save before the crash
+		if err := f.m.DropGuestText(ctx, f.space, f.id, "g1", d.Version); err != nil {
+			t.Log("discard:", err)
+		}
+		f.pass()
+		mark, err := store.GetGuestMark(ctx, f.st.Q(), f.space, f.id)
+		if err != nil || mark.Before == "" {
+			t.Fatalf("a guest's text is in the page and nothing says so: %+v %v", mark, err)
+		}
+	})
+}
+
+// What was written once is not doubled when the guest goes on from the old version.
+func TestGoingOnFromTheOldBaseDoublesNothing(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		base := f.page().Rev
+		f.mustPut("g1", guestBody+"\nADDED\n")
+		f.pass()
+		if _, err := f.put("g1", "", base, guestBody+"\nADDED\n\nMORE\n"); err != nil {
+			t.Fatal(err)
+		}
+		f.pass()
+		b := f.page().Body
+		t.Logf("%q %+v", b, f.draft("g1"))
+		if strings.Count(b, "ADDED") != 1 || !strings.Contains(b, "MORE") && f.draft("g1") == nil {
+			t.Fatalf("%q", b)
+		}
+	})
+}
+
+// A space that was in the recycle bin when it was asked whether there is anything of guests.
+func TestTextsThatComeBackFromTheRecycleBinAreKnown(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		f.mustPut("g1", "first\n\nsecond\n\nTYPED\n")
+		f.open(PageOpen{})
+		f.pass()
+		f.wantHeld("g1", store.GuestHeldAccess, "first\n\nsecond\n\nTYPED\n")
+		item, err := f.m.RecycleSpace(ctx, store.AllTenants(), f.space, RecycleOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.setting(settings.SharingGuestEdit, false)
+		f.m.guests.known.Store(false) // the server was started again
+		if on, err := f.m.GuestsKnown(ctx); on || err != nil {
+			t.Fatal(on, err)
+		}
+		if _, err := f.m.RestoreSpace(ctx, store.AllTenants(), item.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		if on, err := f.m.GuestsKnown(ctx); !on || err != nil {
+			t.Fatal("nobody is told of the text", on, err)
+		}
+	})
+}
+
+// A text that cannot be merged is held for that, whatever the page lost since.
+func TestATextThatConflictsIsHeldForThat(t *testing.T) {
+	eachGuests(t, func(t *testing.T, f *guestFx) {
+		f.m.SetGuestContent(func(body, had string) bool { return !strings.Contains(body, "first") || strings.Contains(had, "first") })
+		d := f.mustPut("g1", "first\n\nTYPED\n\nthird\n")
+		f.memberSaves(d.BaseRev, "gone\n\nanother\n\nthird\n")
+		f.pass()
+		f.wantHeld("g1", store.GuestHeldConflict, "first\n\nTYPED\n\nthird\n")
+	})
+}

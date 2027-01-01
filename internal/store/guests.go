@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -330,6 +331,24 @@ func ListGuestLog(ctx context.Context, q Q, sc Scope, before string, limit int) 
 	return out, rows.Err()
 }
 
+// GuestTextsOfSpace are the texts of all guests in a space, waiting and held.
+func GuestTextsOfSpace(ctx context.Context, q Q, spaceID string) ([]string, error) {
+	rows, err := q.Query(ctx, `SELECT body FROM guest_drafts WHERE space_id = ?`, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		out = append(out, body)
+	}
+	return out, rows.Err()
+}
+
 // SweepGuests deletes the log from before logBefore and the held texts whose time is over.
 func SweepGuests(ctx context.Context, q Q, logBefore, now time.Time) error {
 	if _, err := q.Exec(ctx, `DELETE FROM guest_log WHERE id < ?`, AuditIDBefore(logBefore)); err != nil {
@@ -344,19 +363,44 @@ type HeldGuestTexts struct {
 	SpaceID, PageID string // PageID is "" for a whole space
 	Count           int
 	Bytes           int64
-	Oldest          time.Time
+	Oldest          time.Time // zero for none
+	MostOfPage      int       // the most that one page has
+	Written         bool      // guests wrote as much into the page as they may
 }
 
-// HeldGuestPages are the pages of a space that have some, the most first.
+// HeldGuestPages are the pages of a space that have some, the most first, and then those
+// that guests wrote as much into as they may.
 func HeldGuestPages(ctx context.Context, q Q, spaceID string, limit int) ([]HeldGuestTexts, error) {
-	return heldGuestTexts(ctx, q, `SELECT space_id, page_id, COUNT(*) AS n, SUM(bytes), MIN(held) FROM guest_drafts
+	out, err := heldGuestTexts(ctx, q, `SELECT space_id, page_id, COUNT(*) AS n, SUM(bytes), MIN(held), COUNT(*) FROM guest_drafts
 		WHERE held <> 0 AND space_id = ? GROUP BY space_id, page_id ORDER BY n DESC, page_id LIMIT ?`, spaceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, `SELECT page_id FROM guest_pages WHERE space_id = ? AND bytes >= bytes_max ORDER BY page_id LIMIT ?`, spaceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var page string
+		if err := rows.Scan(&page); err != nil {
+			return nil, err
+		}
+		if i := slices.IndexFunc(out, func(h HeldGuestTexts) bool { return h.PageID == page }); i >= 0 {
+			out[i].Written = true
+		} else if len(out) < limit {
+			out = append(out, HeldGuestTexts{SpaceID: spaceID, PageID: page, Written: true})
+		}
+	}
+	return out, rows.Err()
 }
 
 // HeldGuestSpaces are the spaces that have some, the most bytes first.
 func HeldGuestSpaces(ctx context.Context, q Q, limit int) ([]HeldGuestTexts, error) {
-	return heldGuestTexts(ctx, q, `SELECT space_id, '', COUNT(*), SUM(bytes) AS b, MIN(held) FROM guest_drafts
-		WHERE held <> 0 GROUP BY space_id ORDER BY b DESC, space_id LIMIT ?`, limit)
+	return heldGuestTexts(ctx, q, `SELECT space_id, '', SUM(n), SUM(b) AS size, MIN(since), MAX(n) FROM (
+			SELECT space_id, COUNT(*) AS n, SUM(bytes) AS b, MIN(held) AS since FROM guest_drafts
+			WHERE held <> 0 GROUP BY space_id, page_id) AS pages
+		GROUP BY space_id ORDER BY size DESC, space_id LIMIT ?`, limit)
 }
 
 func heldGuestTexts(ctx context.Context, q Q, query string, args ...any) ([]HeldGuestTexts, error) {
@@ -369,13 +413,20 @@ func heldGuestTexts(ctx context.Context, q Q, query string, args ...any) ([]Held
 	for rows.Next() {
 		var h HeldGuestTexts
 		var at int64
-		if err := rows.Scan(&h.SpaceID, &h.PageID, &h.Count, &h.Bytes, &at); err != nil {
+		if err := rows.Scan(&h.SpaceID, &h.PageID, &h.Count, &h.Bytes, &at, &h.MostOfPage); err != nil {
 			return nil, err
 		}
 		h.Oldest = time.UnixMilli(at)
 		out = append(out, h)
 	}
 	return out, rows.Err()
+}
+
+// AnyGuestText says whether the site has a text of a guest, or a page guests wrote into.
+func AnyGuestText(ctx context.Context, q Q) (bool, error) {
+	var n int
+	err := q.QueryRow(ctx, `SELECT CASE WHEN EXISTS (SELECT 1 FROM guest_drafts) OR EXISTS (SELECT 1 FROM guest_pages) THEN 1 ELSE 0 END`).Scan(&n)
+	return n != 0, err
 }
 
 // DeleteHeldGuestTexts deletes the held texts of a space that were put aside until then,

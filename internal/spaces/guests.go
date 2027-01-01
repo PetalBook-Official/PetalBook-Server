@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"petalbook.app/core/client/drafts"
+	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/ratelimit"
 	"petalbook.app/server/internal/settings"
@@ -28,7 +29,7 @@ import (
 //     right before a store and a write, and whatever changes it waits for that lock
 //     (PageSharingChanged), so that after its answer nothing of a guest goes in.
 //
-// While nobody uses it, it costs no query: waiting says whether there can be a text.
+// While nobody uses it, neither a save nor a pass costs a query: waiting says whether there can be a text.
 
 const (
 	guestIdle     = 30 * time.Second
@@ -108,6 +109,9 @@ type guestWrote struct {
 type guests struct {
 	locks   [64]sync.Mutex // by space: held through the last check and the write
 	waiting atomic.Bool    // a stored text may be waiting
+	known   atomic.Bool    // GuestsKnown, once it is so
+	looked  atomic.Bool    // whether the database was asked for it
+	content atomic.Pointer[GuestContent]
 
 	mu      sync.Mutex
 	places  map[guestKey]*guestPlace
@@ -376,6 +380,56 @@ func pausedBy(r store.GuestRoom) string {
 		return GuestPausedSite
 	}
 	return ""
+}
+
+// GuestsPausedOn is why guests are paused on a page with so many held texts, "" for not.
+func GuestsPausedOn(h store.HeldGuestTexts) string {
+	r := store.GuestRoom{HeldOfPage: h.MostOfPage, PageBytesMax: 1}
+	if h.Written {
+		r.PageBytes = 1
+	}
+	return pausedBy(r)
+}
+
+// GuestsPausedIn is why no more texts of guests are kept in a space: GuestPausedSpace, or
+// GuestPausedHeld while it is so on a page of it, "" for neither.
+func GuestsPausedIn(h store.HeldGuestTexts) string {
+	if h.Count >= guestHeldInSpace {
+		return GuestPausedSpace
+	}
+	return GuestsPausedOn(h)
+}
+
+// GuestsPausedAll says whether no more texts of guests are kept on the site.
+func (m *Manager) GuestsPausedAll(ctx context.Context) (bool, error) {
+	r, err := store.GetGuestRoom(ctx, m.opt.Store.Q(), "", "")
+	return err == nil && pausedBy(r) == GuestPausedSite, err
+}
+
+// GuestsKnown says whether a guest may change a page somewhere, or what guests wrote is
+// still here. It asks the database once, and again after a space came back.
+func (m *Manager) GuestsKnown(ctx context.Context) (bool, error) {
+	g := m.guests
+	if m.single != nil {
+		return false, nil
+	}
+	if g.known.Load() {
+		return true, nil
+	}
+	on, err := settings.Of(m.opt.Store).MayBeOn(ctx, settings.SharingGuestEdit)
+	if err != nil {
+		return false, err
+	}
+	if !on && g.looked.CompareAndSwap(false, true) { // before the look: a space may come back beside it
+		if on, err = store.AnyGuestText(ctx, m.opt.Store.Q()); err != nil {
+			g.looked.Store(false)
+			return false, err
+		}
+	}
+	if on {
+		g.known.Store(true)
+	}
+	return on, nil
 }
 
 // queuedFull says whether the other texts from the address that wait on the page are all it
@@ -684,9 +738,13 @@ func (m *Manager) PutGuestText(ctx context.Context, sp *space.Space, in GuestTex
 	if in.BaseRev == p.Rev {
 		m.keepBase(sp, k.pageKey(), p.Rev)
 	}
-	g.waiting.Store(true) // before the row is there, so that no pass misses it
+	g.waiting.Store(true)
 	d, err := store.PutGuestDraft(ctx, q, store.GuestDraft{SpaceID: in.SpaceID, PageID: in.PageID, GuestID: in.GuestID, LinkID: in.LinkID,
 		BaseRev: in.BaseRev, Body: in.Body, Updated: m.opt.Now().UTC().Truncate(time.Millisecond)}, in.Prev, guestIdle, guestMax)
+	// Once more, whatever came of it: a pass may have looked before the row was there, and the
+	// row may be there although the answer says otherwise.
+	g.waiting.Store(true)
+	g.known.Store(true)
 	var dc *store.GuestDraftConflict
 	if errors.As(err, &dc) {
 		out := &GuestConflict{}
@@ -713,6 +771,17 @@ func (m *Manager) DropGuestText(ctx context.Context, spaceID, pageID, guest, ver
 	l := m.guests.lock(spaceID)
 	l.Lock()
 	defer l.Unlock()
+	d, err := store.GetGuestDraft(ctx, m.opt.Store.Q(), spaceID, pageID, guest)
+	switch {
+	case err != nil: // also none at all
+		if errors.Is(err, store.ErrNotFound) {
+			err = ErrNotFound
+		}
+		return err
+	case d.Held.IsZero() && d.Due.UnixMilli() == 0:
+		// It may be in the page already: the next pass finds out, and keeps what follows from it.
+		return &GuestWaitError{guestTick}
+	}
 	ok, err := store.DeleteGuestDraft(ctx, m.opt.Store.Q(), spaceID, pageID, guest, version)
 	if err == nil && !ok {
 		err = ErrNotFound
@@ -916,6 +985,20 @@ func (m *Manager) writeGuestText(ctx context.Context, k guestKey) {
 	if !known {
 		meta = p.Meta
 	}
+	switch m.guestMayAdd(sp, k.page, d, meta, p) {
+	case guestTextRefused:
+		give()
+		hold(store.GuestHeldContent)
+		return
+	case guestTextUnmerged:
+		give()
+		hold(store.GuestHeldConflict)
+		return
+	case guestPageMoved:
+		give()
+		later(guestTick)
+		return
+	}
 	if marked, err := store.DelayGuestDraft(bk, q, *d, time.UnixMilli(0)); err != nil || !marked {
 		give()
 		return // somebody else has it, or replaced it
@@ -957,6 +1040,50 @@ func (m *Manager) writeGuestText(ctx context.Context, k guestKey) {
 		m.log.Warn("could not write a guest's text into its page; it is tried again", "space", k.space, "page", k.page, "error", err)
 		later(guestRetry)
 	}
+}
+
+// GuestContent says whether a guest may make a page that has the text had into one with body.
+type GuestContent func(body, had string) bool
+
+// SetGuestContent gives the manager the rule on what guests may add. A text was judged when it
+// was stored, on its own; what it makes of the page is judged when it is written.
+func (m *Manager) SetGuestContent(f GuestContent) { m.guests.content.Store(&f) }
+
+const (
+	guestTextFine     = iota
+	guestTextRefused  // it adds what a guest may not add
+	guestTextUnmerged // what it would make of the page is not known
+	guestPageMoved    // somebody saved the page meanwhile: it is looked at again
+)
+
+// guestMayAdd judges what a guest's text makes of the page p, as the save would make it.
+func (m *Manager) guestMayAdd(sp *space.Space, pageID string, d *store.GuestDraft, meta page.Meta, p *space.Page) int {
+	rule := m.guests.content.Load()
+	if rule == nil {
+		return guestTextFine
+	}
+	rev, becomes := p.Rev, d.Body
+	if d.BaseRev != p.Rev {
+		if at, _, body, ok := sp.Rebase(pageID, d.BaseRev, meta, d.Body); ok {
+			rev, becomes = at, body
+		} else if merged := sp.MergeDraft(pageID, d.BaseRev, meta, d.Body, false); merged != nil {
+			rev, becomes = merged.Rev, merged.Body
+		} else {
+			// The save would refuse it too and say why. But where the merge only took too long now,
+			// the save may succeed: then nobody would have judged the text.
+			if !(*rule)(d.Body, p.Body) {
+				return guestTextUnmerged
+			}
+			return guestTextFine
+		}
+	}
+	switch {
+	case rev != p.Rev:
+		return guestPageMoved
+	case !(*rule)(becomes, p.Body):
+		return guestTextRefused
+	}
+	return guestTextFine
 }
 
 // endMarked ends a text that has the mark (writeGuestText). Whether the page has it is asked
@@ -1015,7 +1142,7 @@ func (g *guests) addrOf(k guestKey) string {
 	if p := g.places[k]; p != nil {
 		return p.addr
 	}
-	return ""
+	return g.queued[k] // a text that waited for longer than its guest had the place
 }
 
 // delayGuest puts a text off that could not even be looked at.

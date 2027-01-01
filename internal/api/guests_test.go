@@ -70,11 +70,20 @@ func TestAnyoneEditsOnlyWhenTheSiteSaysSo(t *testing.T) {
 			t.Fatalf("offered: %s", r.raw)
 		}
 		f.mem.do("PUT", f.sharing(f.id), anyoneEdits()).want(t, 400, "invalid")
+		if r := f.mem.do("GET", "/api/meta", nil).want(t, 200, ""); r.body["guests"] != nil {
+			t.Fatalf("the app is told to ask: %s", r.raw)
+		}
 		// Off, nothing else is answered either.
 		if r := f.mem.do("GET", f.shared("/state"), nil).want(t, 200, ""); strings.Contains(r.raw, "guest") {
 			t.Fatalf("something of guests is told: %s", r.raw)
 		}
 		f.guestEdit(t, true)
+		if r := f.mem.do("GET", "/api/meta", nil).want(t, 200, ""); r.body["guests"] != true || r.body["spaces"] == nil {
+			t.Fatalf("%s", r.raw)
+		}
+		if r := a.newClient("203.0.113.49").do("GET", "/api/meta", nil); strings.Contains(r.raw, "guests") {
+			t.Fatalf("told to somebody without an account: %s", r.raw)
+		}
 		if r := f.mem.do("GET", f.sharing(f.id), nil).want(t, 200, ""); !strings.Contains(r.raw, `"who":"anyone","access":["read","edit"]`) {
 			t.Fatalf("not offered: %s", r.raw)
 		}
@@ -220,11 +229,21 @@ func TestGuestsAreOutAtOnce(t *testing.T) {
 				}
 				f.adm.do("GET", "/api/admin/guests/held", nil).want(t, 403, "")
 				held := r.body["held"].([]any)[0].(map[string]any)
+				// With what they started from, to show what they changed.
+				if base, _ := held["base"].(string); name != "deleted" && (base == "" || strings.Contains(base, "kept words")) {
+					t.Fatalf("%s", r.raw)
+				}
+				if r := f.mem.do("GET", "/api/meta", nil).want(t, 200, ""); r.body["guests"] != true {
+					t.Fatalf("the app does not ask for what is held: %s", r.raw)
+				}
 				path := f.path("/pages/" + f.id + "/guests/held/" + held["id"].(string))
 				f.mem.do("DELETE", path, nil).want(t, 400, "invalid")
 				f.mem.do("DELETE", path+"?version=another", nil).want(t, 404, "not_found")
 				f.mem.do("DELETE", path+"?version="+held["version"].(string), nil).want(t, 204, "")
 				f.mem.do("DELETE", path+"?version="+held["version"].(string), nil).want(t, 404, "not_found")
+				if d := lastAudit(t, f.root, "guest_texts_deleted")["detail"].(map[string]any); d["page"] != f.id || d["space"] != f.sid {
+					t.Fatalf("%v", d)
+				}
 			})
 		})
 	}
@@ -272,5 +291,103 @@ func TestTurningGuestsOnAsksForAFreshSession(t *testing.T) {
 		a.clock.Advance(20 * time.Minute)
 		f.root.do("PUT", "/api/admin/settings/sharing.guestEdit", map[string]any{"value": true}).want(t, 403, "reverify_required")
 		f.root.do("PUT", "/api/admin/settings/sharing.guestEdit", map[string]any{"value": false}).want(t, 200, "")
+	})
+}
+
+// A picture of another host in two halves, each of which shows none: they are merged.
+func TestAGuestAddsNoFarPictureInTwoHalves(t *testing.T) {
+	t.Parallel()
+	for name, two := range map[string][2]string{
+		"reference": {"\n![x][r]\n", "[r]: https://spy.example/a.png\n\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+				f := newGuestsFx(t, a)
+				f.write(t, f.id, "one\n\ntwo\n\nthree\n", map[string]any{"title": "Plan"})
+				g := f.guest(t, "203.0.113.90")
+				rev, body := f.text(t, g)
+				f.types(t, g, "", rev, body+two[0]).want(t, 200, "")
+				f.due(t)
+				if !strings.Contains(f.now(t), two[0]) {
+					t.Fatalf("the first half: %q", f.now(t))
+				}
+				// The same guest, from the version before.
+				r := f.types(t, g, "", rev, two[1]+body)
+				if r.code == 400 {
+					return
+				}
+				r.want(t, 200, "")
+				f.due(t)
+				if now := f.now(t); strings.Contains(now, two[0]) && strings.Contains(now, two[1]) {
+					t.Fatalf("every reader's browser asks spy.example now: %q", now)
+				}
+			})
+		})
+	}
+}
+
+// A picture of another host that a member took out is not put back by naming an old version.
+func TestAGuestBringsNoRemovedPictureBack(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newGuestsFx(t, a)
+		f.write(t, f.id, "![x](https://spy.example/a.png)\n\none\n\ntwo\n\nthree\n", map[string]any{"title": "Plan"})
+		g := f.guest(t, "203.0.113.91")
+		g.do("POST", f.shared("/guest"), nil).want(t, 200, "")
+		rev, body := f.text(t, g)
+		f.write(t, f.id, "one\n\ntwo\n\nthree\n", map[string]any{"title": "Plan"})
+		r := f.types(t, g, "", rev, body+"\n![again](https://spy.example/a.png)\n")
+		if r.code == 400 {
+			return
+		}
+		r.want(t, 200, "")
+		f.due(t)
+		if now := f.now(t); strings.Contains(now, "spy.example") {
+			t.Fatalf("back: %q", now)
+		}
+	})
+}
+
+// A file of the space that the page does not show is not opened to guests by two halves.
+func TestAGuestOpensNoFileInTwoHalves(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newGuestsFx(t, a)
+		f.write(t, f.id, "one\n\ntwo\n\nthree\n", map[string]any{"title": "Plan"})
+		g := f.guest(t, "203.0.113.92")
+		rev, body := f.text(t, g)
+		f.types(t, g, "", rev, body+"\n![x][r]\n").want(t, 200, "")
+		f.due(t)
+		r := f.types(t, g, "", rev, "[r]: "+f.unused+"\n\n"+body)
+		t.Logf("%d %s", r.code, r.raw)
+		if r.code == 409 {
+			return
+		}
+		f.due(t)
+		t.Fatalf("%q %s", f.now(t), g.do("GET", f.shared(""), nil).raw)
+	})
+}
+
+// A definition alone shows nothing; the picture that takes its address from it afterwards
+// is as new as any other.
+func TestAGuestAddsNoFarPictureInTwoSteps(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newGuestsFx(t, a)
+		f.write(t, f.id, "one\n\ntwo\n\nthree\n", map[string]any{"title": "Plan"})
+		g := f.guest(t, "203.0.113.94")
+		rev, body := f.text(t, g)
+		if f.types(t, g, "", rev, body+"\n[r]: https://spy.example/a.png\n").code == 400 {
+			return
+		}
+		f.due(t)
+		rev, body = f.text(t, g) // the page as it is now
+		if r := f.types(t, g, "", rev, "![x][r]\n\n"+body); r.code == 400 {
+			return
+		}
+		f.due(t)
+		if now := f.now(t); strings.Contains(now, "![x][r]") && strings.Contains(now, "[r]: https://spy.example") {
+			t.Fatalf("every reader's browser asks spy.example now: %q", now)
+		}
 	})
 }

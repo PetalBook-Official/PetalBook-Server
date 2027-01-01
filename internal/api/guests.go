@@ -384,6 +384,8 @@ type heldTextResp struct {
 	Why     string `json:"why"`
 	BaseRev string `json:"baseRev"`
 	Body    string `json:"body"`
+	// Base is the text the guest started from; nil when it is not known any more.
+	Base *string `json:"base,omitempty"`
 }
 
 type guestMarkResp struct {
@@ -425,7 +427,11 @@ func (s *server) getPageGuests(c *call) {
 		out.Mark = &guestMarkResp{mark.Before, rfc3339(mark.Since), rfc3339(mark.Last)}
 	}
 	for _, d := range held {
-		out.Held = append(out.Held, heldTextResp{d.GuestID, d.Version, rfc3339(d.Held), rfc3339(d.Held.Add(store.GuestHeldKeep)), d.Why, d.BaseRev, d.Body})
+		h := heldTextResp{ID: d.GuestID, Version: d.Version, At: rfc3339(d.Held), Until: rfc3339(d.Held.Add(store.GuestHeldKeep)), Why: d.Why, BaseRev: d.BaseRev, Body: d.Body}
+		if _, base, ok := c.sp.Space.TextAt(id, d.BaseRev); ok {
+			h.Base = &base
+		}
+		out.Held = append(out.Held, h)
 	}
 	writeJSON(c.w, http.StatusOK, out)
 }
@@ -509,6 +515,7 @@ func (s *server) deleteHeldGuestText(c *call) {
 		writeError(c.w, http.StatusNotFound, "not_found", "There is no such text.")
 		return
 	}
+	s.auditPage(c, id, "guest_texts_deleted", map[string]any{"count": 1})
 	c.w.WriteHeader(http.StatusNoContent)
 }
 
@@ -517,29 +524,37 @@ type heldPlaceResp struct {
 	Page   string `json:"page,omitempty"`
 	Count  int    `json:"count"`
 	Bytes  int64  `json:"bytes"`
-	Oldest string `json:"oldest"`
+	Oldest string `json:"oldest,omitempty"`
+	// Paused is where no more of them are kept, "" for nowhere.
+	Paused string `json:"paused,omitempty"`
 }
 
-func heldPlaces(l []store.HeldGuestTexts) map[string]any {
+func heldPlaces(l []store.HeldGuestTexts) []heldPlaceResp {
 	out := []heldPlaceResp{}
 	for _, h := range l {
-		r := heldPlaceResp{Page: h.PageID, Count: h.Count, Bytes: h.Bytes, Oldest: rfc3339(h.Oldest)}
+		r := heldPlaceResp{Page: h.PageID, Count: h.Count, Bytes: h.Bytes}
+		if !h.Oldest.IsZero() {
+			r.Oldest = rfc3339(h.Oldest)
+		}
 		if h.PageID == "" {
-			r.Space = h.SpaceID
+			r.Space, r.Paused = h.SpaceID, spaces.GuestsPausedIn(h)
+		} else {
+			r.Paused = spaces.GuestsPausedOn(h)
 		}
 		out = append(out, r)
 	}
-	return map[string]any{"items": out}
+	return out
 }
 
-// getSpaceGuests is the pages of the space that have held texts, also deleted ones.
+// getSpaceGuests is the pages of the space that have held texts, also deleted ones, and
+// those that guests wrote as much into as they may.
 func (s *server) getSpaceGuests(c *call) {
 	l, err := store.HeldGuestPages(c.r.Context(), s.opt.Store.Q(), c.sp.Info.ID, guestPagesShown)
 	if err != nil {
 		s.fail(c.w, err)
 		return
 	}
-	writeJSON(c.w, http.StatusOK, heldPlaces(l))
+	writeJSON(c.w, http.StatusOK, map[string]any{"items": heldPlaces(l)})
 }
 
 // --- for administrators -----------------------------------------------------------------
@@ -552,7 +567,12 @@ func (s *server) adminHeldGuests(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	writeJSON(c.w, http.StatusOK, heldPlaces(l))
+	full, err := s.spaces.GuestsPausedAll(c.r.Context())
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	writeJSON(c.w, http.StatusOK, map[string]any{"items": heldPlaces(l), "full": full})
 }
 
 // adminDeleteHeldGuests deletes the held texts of a space up to a time the caller saw.

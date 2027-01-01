@@ -567,6 +567,9 @@ func New(opt Options) *Handler {
 	s.copies = newCopyLimits(now)
 	s.signIns = newAppAttempts(now)
 	s.sharedPages, s.guestGate = newSharedPages(opt, now), newGuestGate(now)
+	if opt.Spaces != nil {
+		opt.Spaces.SetGuestContent(func(body, had string) bool { return !addsFarPicture(body, had) })
+	}
 	if !s.single && opt.Spaces != nil && opt.Drafts != nil {
 		opt.Drafts.SetGuard(s.guardDraft)
 	}

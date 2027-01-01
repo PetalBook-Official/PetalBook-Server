@@ -840,6 +840,12 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 			}
 		}
 	}
+	// The days in the bin are none of those a guest's text is kept for: nobody could look at it.
+	if away := ms(now) - ms(item.DeletedAt); away > 0 {
+		if _, err := q.Exec(ctx, `UPDATE guest_drafts SET held = held + ? WHERE space_id = ? AND held <> 0`, away, item.SpaceID); err != nil {
+			return out, err
+		}
+	}
 	// A custom space role that was deleted while the space was in the bin comes back as viewer: an id nothing
 	// resolves would give nothing, and the person should still read what they could.
 	if err := DropDanglingSpaceRoles(ctx, q, item.SpaceID); err != nil {

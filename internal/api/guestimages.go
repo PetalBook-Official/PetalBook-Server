@@ -81,11 +81,7 @@ func farPictures(body string, every bool) map[string]bool {
 	diagrams(body, out)
 	// What the public site would show, by the engine's own parse, as a second look.
 	shown := publish.Body(body, publish.Options{}).HTML
-	for _, m := range shownImage.FindAllStringSubmatch(shown, -1) {
-		if u := farOf(m[1]); u != "" {
-			out[u[:min(len(u), maxPictureAddress)]] = true
-		}
-	}
+	shownFar(shown, out)
 	for _, m := range shownCode.FindAllStringSubmatch(shown, -1) {
 		if diagramName.MatchString(html.UnescapeString(m[1])) {
 			out[diagramOf(html.UnescapeString(m[2]))] = true
@@ -173,6 +169,15 @@ func scanPictures(body string, every bool) map[string]bool {
 	return out
 }
 
+// shownFar adds the pictures of other hosts that a page shows, from its HTML.
+func shownFar(page string, out map[string]bool) {
+	for _, m := range shownImage.FindAllStringSubmatch(page, -1) {
+		if u := farOf(m[1]); u != "" {
+			out[u[:min(len(u), maxPictureAddress)]] = true
+		}
+	}
+}
+
 // diagramOf is a diagram's text as two of them are compared: how deep in a list or a quote
 // it stands is no part of it.
 func diagramOf(text string) string {
@@ -213,6 +218,21 @@ func diagrams(body string, out map[string]bool) {
 // addsFarPicture says whether a text shows a picture from another host, or has a diagram,
 // that none of the texts it is made from has.
 func addsFarPicture(body string, had ...string) bool {
+	// An address that the page names for a link is no picture yet: one that is shown now was
+	// shown before.
+	shown := map[string]bool{}
+	shownFar(publish.Body(lineEnds.Replace(body), publish.Options{}).HTML, shown)
+	for _, h := range had {
+		if len(shown) == 0 {
+			break
+		}
+		for u := range farPictures(h, false) {
+			delete(shown, u)
+		}
+	}
+	if len(shown) > 0 {
+		return true
+	}
 	now := farPictures(body, false)
 	for _, h := range had {
 		if len(now) == 0 {

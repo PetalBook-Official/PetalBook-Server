@@ -105,8 +105,18 @@ func TestGuestRoomCountsEachOnce(t *testing.T) {
 			t.Fatalf("%+v %v", pages, err)
 		}
 		spaces, err := store.HeldGuestSpaces(ctx, q, 10)
-		if err != nil || len(spaces) != 2 || spaces[0].SpaceID != "S1" || spaces[0].Count != 3 {
+		if err != nil || len(spaces) != 2 || spaces[0].SpaceID != "S1" || spaces[0].Count != 3 || spaces[0].MostOfPage != 2 || spaces[0].Bytes != 15 {
 			t.Fatalf("%+v %v", spaces, err)
+		}
+		// A page that guests wrote as much into as they may is listed without a held text too.
+		for _, p := range []string{"P2", "P7"} {
+			if err := store.NoteGuestWrite(ctx, q, "S1", p, "r0", store.GuestPageBytes, t0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pages, err = store.HeldGuestPages(ctx, q, "S1", 10)
+		if err != nil || len(pages) != 3 || pages[0].Written || !pages[1].Written || pages[1].Count != 1 || pages[2].PageID != "P7" || !pages[2].Written || pages[2].Count != 0 || !pages[2].Oldest.IsZero() {
+			t.Fatalf("%+v %v", pages, err)
 		}
 		// Clearing a space takes the held ones that were there, and nothing that waits.
 		if n, err := store.DeleteHeldGuestTexts(ctx, q, "S1", t0.Add(-time.Second)); n != 0 || err != nil {
