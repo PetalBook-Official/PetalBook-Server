@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 // guestFx is a page that whoever has its link may edit.
 type guestFx struct {
 	*shareFx
-	now      time.Time
+	clock    atomic.Int64 // the connecting of a repository reads it beside the test
 	id, link string
 }
 
@@ -33,8 +34,9 @@ func (f *shareFx) setting(key string, v any) {
 
 func guestFixture(t *testing.T, st *store.Store) *guestFx {
 	t.Helper()
-	f := &guestFx{shareFx: shareFixture(t, st), now: time.Now()}
-	f.m.opt.Now = func() time.Time { return f.now }
+	f := &guestFx{shareFx: shareFixture(t, st)}
+	f.clock.Store(time.Now().UnixNano())
+	f.m.opt.Now = f.now
 	f.m.guests = newGuests(f.m.opt.Now)
 	f.setting(settings.SharingGuestEdit, true)
 	f.id = f.newPage("Plan")
@@ -42,6 +44,10 @@ func guestFixture(t *testing.T, st *store.Store) *guestFx {
 	f.open(PageOpen{settings.StepAnyone, true})
 	return f
 }
+
+func (f *guestFx) now() time.Time { return time.Unix(0, f.clock.Load()) }
+
+func (f *guestFx) later(d time.Duration) { f.clock.Add(int64(d)) }
 
 func (f *guestFx) open(o PageOpen) {
 	f.t.Helper()
@@ -118,7 +124,7 @@ func (f *guestFx) mustPut(guest, body string) *StoredGuestText {
 // pass lets every text come due and writes what may be written.
 func (f *guestFx) pass() {
 	f.t.Helper()
-	f.now = f.now.Add(guestMax + time.Second)
+	f.later(guestMax + time.Second)
 	if err := f.m.SweepGuestTexts(ctx); err != nil {
 		f.t.Fatal(err)
 	}
@@ -243,10 +249,10 @@ func TestWhenGuestsMayNoLongerEdit(t *testing.T) {
 		"ended": func(f *guestFx) {
 			h := f.handle()
 			defer h.Release()
-			if _, _, err := f.m.SetPageLinkEnds(ctx, h, f.id, f.now.Add(time.Second).UnixMilli()); err != nil {
+			if _, _, err := f.m.SetPageLinkEnds(ctx, h, f.id, f.now().Add(time.Second).UnixMilli()); err != nil {
 				f.t.Fatal(err)
 			}
-			f.now = f.now.Add(2 * time.Second)
+			f.later(2 * time.Second)
 		},
 		"setting":  func(f *guestFx) { f.setting(settings.SharingGuestEdit, false) },
 		"max edit": func(f *guestFx) { f.setting(settings.SharingMaxEdit, settings.SharingOrganization) },
@@ -393,7 +399,7 @@ func TestTheLimitsOfGuestsDeleteNothing(t *testing.T) {
 		if d := f.draft("g3"); d == nil || !d.Held.IsZero() {
 			t.Fatalf("the third waits: %+v", d)
 		}
-		f.now = f.now.Add(time.Hour)
+		f.later(time.Hour)
 		f.pass()
 		if f.draft("g3") != nil && f.draft("g3").Held.IsZero() {
 			t.Fatal("it waits still")
@@ -401,7 +407,7 @@ func TestTheLimitsOfGuestsDeleteNothing(t *testing.T) {
 
 		for i := range guestHeldOfPage {
 			if _, err := f.st.Q().Exec(ctx, `INSERT INTO guest_drafts(space_id, page_id, guest_id, link_id, base_rev, version, created, updated, held, why, due, bytes, body)
-				VALUES (?, ?, ?, 'l', 'r', 'v', 1, 1, ?, 'conflict', 1, 1, 'x')`, f.space, f.id, "h"+string(rune('a'+i)), f.now.UnixMilli()); err != nil {
+				VALUES (?, ?, ?, 'l', 'r', 'v', 1, 1, ?, 'conflict', 1, 1, 'x')`, f.space, f.id, "h"+string(rune('a'+i)), f.now().UnixMilli()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -459,7 +465,7 @@ func TestPlacesOfGuests(t *testing.T) {
 		want(take("g2", "a", false), nil)
 		want(take("g3", "a", false), ErrGuestQuestion)
 		want(take("g1", "a", false), nil) // theirs already
-		f.now = f.now.Add(time.Second)
+		f.later(time.Second)
 		want(take("g3", "a", true), nil)
 		want(take("g4", "a", true), nil)
 		var le *GuestLimitError
@@ -471,7 +477,7 @@ func TestPlacesOfGuests(t *testing.T) {
 		if n := f.m.GuestsEditing(f.space, f.id); n != 4 {
 			t.Fatalf("%d", n)
 		}
-		f.now = f.now.Add(guestPlaceFor)
+		f.later(guestPlaceFor)
 		want(take("g7", "a", false), nil)
 		if n := f.m.GuestsEditing(f.space, f.id); n != 1 {
 			t.Fatalf("%d", n)
@@ -541,7 +547,7 @@ func TestTwoGuestsTypeOnAfterTheSamePass(t *testing.T) {
 			t.Fatalf("%q", b)
 		}
 		for _, g := range []struct{ guest, body string }{{"g1", "ONE more\n\nsecond\n\nthird\n"}, {"g2", "ONE\n\nsecond\n\nTHREE more\n"}} {
-			w := f.m.guests.wroteOf(guestKey{f.space, f.id, g.guest}, f.now)
+			w := f.m.guests.wroteOf(guestKey{f.space, f.id, g.guest}, f.now())
 			if w == nil {
 				t.Fatal("nothing is known of what was written")
 			}
