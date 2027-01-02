@@ -25,10 +25,12 @@ import (
 // DefaultRecountEvery is how often the usage table is recounted.
 const DefaultRecountEvery = 24 * time.Hour
 
-// SpaceLimits are how many spaces a person may own and a tenant may have; 0 is
-// no limit.
+// SpaceLimits are how many spaces a person may own (0 is no limit, as
+// --max-spaces has it) and a tenant may have (nil is no limit, and 0 is none at
+// all, as for every total of a tenant).
 type SpaceLimits struct {
-	Person, Tenant int64
+	Person int64
+	Tenant *int64
 }
 
 // UsageEvent says whose usage changed in the background: the people and tenants
@@ -242,13 +244,13 @@ func (m *Manager) checkSpaceQuota(ctx context.Context, u store.User, tenant stri
 			return &QuotaError{Quota: "spaces", Limit: lim.Person, Used: used}
 		}
 	}
-	if lim.Tenant > 0 {
+	if lim.Tenant != nil {
 		row, err := store.GetUsage(ctx, q, store.UsageTenant, tenant)
 		if err != nil {
 			return err
 		}
-		if used := row.Spaces + int64(m.reservedT[tenant]); used >= lim.Tenant {
-			return &QuotaError{Quota: "spaces", Limit: lim.Tenant, Used: used, Tenant: true}
+		if used := row.Spaces + int64(m.reservedT[tenant]); used >= *lim.Tenant {
+			return &QuotaError{Quota: "spaces", Limit: *lim.Tenant, Used: used, Tenant: true}
 		}
 	}
 	return nil

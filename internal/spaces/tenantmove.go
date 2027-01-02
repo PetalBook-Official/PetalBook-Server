@@ -393,7 +393,7 @@ const mergeLook = 200
 
 // TenantRoom refuses (a QuotaError that is Incoming) what a move would add to a
 // tenant over its totals: spaces, bytes or pages. Nothing is counted for a total
-// that has no limit. The usage row of the tenant is one read.
+// that has no limit; a total of 0 lets nothing in. The usage row of the tenant is one read.
 func (m *Manager) TenantRoom(ctx context.Context, tenant string, spaces, bytes, pages int64) *QuotaError {
 	m.initStorage(ctx)
 	u, err := store.GetUsage(ctx, m.opt.Store.Q(), store.UsageTenant, tenant)
@@ -405,7 +405,7 @@ func (m *Manager) TenantRoom(ctx context.Context, tenant string, spaces, bytes, 
 		used, delta int64
 	}{{settings.QuotaSpaces, "spaces", u.Spaces, spaces}, {settings.QuotaBytes, "bytes", u.Bytes, bytes}, {settings.QuotaPages, "pages", u.Pages, pages}} {
 		lim, ok := m.st.set.LimitOf(ctx, tenant, c.key)
-		if ok && lim > 0 && c.delta > 0 && c.used+c.delta > lim {
+		if ok && c.delta > 0 && c.used+c.delta > lim {
 			return &QuotaError{Quota: c.name, Limit: lim, Used: c.used, Tenant: true, Incoming: true}
 		}
 	}

@@ -192,7 +192,7 @@ func TestSpaceLimitsAreThePersonsAndTheTenants(t *testing.T) {
 		if _, err := svc.set.SetSite(ctx, settings.QuotaSpaces, settings.Change{HasValue: true, Value: int64(9)}); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := svc.SpaceLimits(ctx, u, store.DefaultTenantID); err != nil || got != (spaces.SpaceLimits{Person: 4, Tenant: 9}) {
+		if got, err := svc.SpaceLimits(ctx, u, store.DefaultTenantID); err != nil || got.Person != 4 || got.Tenant == nil || *got.Tenant != 9 {
 			t.Fatalf("%+v %v", got, err)
 		}
 	})
