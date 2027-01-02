@@ -71,6 +71,11 @@ func init() {
 // routeAccessAdded are the routes added after the golden file was written,
 // with their decision for each caller.
 var routeAccessAdded = map[string][4]string{
+	// Crash reports: anyone sends one, the site's administrators read and delete them (crashreports_test.go).
+	"POST /api/crash-reports":              {"ok", "ok", "ok", "403 token_scope"},
+	"GET /api/admin/crash-reports":         {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"GET /api/admin/crash-reports/{id}":    {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"DELETE /api/admin/crash-reports/{id}": {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	// Third-party apps and tokens: who disconnects them (thirdpartygrants_test.go, thirdpartyadmin_test.go, thirdpartyspace_test.go).
 	"GET /api/spaces/{space}/third-party":                {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},
 	"PUT /api/spaces/{space}/third-party/access":         {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},

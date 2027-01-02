@@ -1812,5 +1812,18 @@ CREATE TABLE announcement_failures (
   PRIMARY KEY (announcement_id, user_id)
 );
 CREATE INDEX announcement_failures_again ON announcement_failures(announcement_id, again_at) WHERE again_at IS NOT NULL;
+CREATE TABLE crash_reports (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  signature  TEXT COLLATE "C" NOT NULL UNIQUE,
+  app        TEXT COLLATE "C" NOT NULL,
+  version    TEXT COLLATE "C" NOT NULL,
+  kind       TEXT COLLATE "C" NOT NULL,
+  message    TEXT COLLATE "C" NOT NULL,
+  report     TEXT COLLATE "C" NOT NULL,
+  times      BIGINT NOT NULL DEFAULT 1,
+  first_seen BIGINT NOT NULL,
+  last_seen  BIGINT NOT NULL
+);
+CREATE INDEX crash_reports_seen ON crash_reports(last_seen, id);
 -- dialect: postgres
 ALTER TABLE announcement_mail SET (fillfactor = 85);

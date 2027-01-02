@@ -1,0 +1,23 @@
+[
+  {"name": "nothing to take", "in": "panic: runtime error: index out of range [3] with length 2", "out": "panic: runtime error: index out of range [3] with length 2"},
+  {"name": "a function of a module at a version", "in": "petalbook.app/core@v0.4.0-rc.6/engine/page.(*Index).Get", "out": "petalbook.app/core@v0.4.0-rc.6/engine/page.(*Index).Get"},
+  {"name": "linux home", "in": "open /home/ada/notes: permission denied", "out": "open <home>/notes: permission denied"},
+  {"name": "mac home", "in": "at /Users/ada/Library/x", "out": "at <home>/Library/x"},
+  {"name": "root home", "in": "stat /root/data", "out": "stat <home>/data"},
+  {"name": "windows home with a space in the name", "in": "open C:\\Users\\Ada Lovelace\\AppData\\x", "out": "open <home>\\AppData\\x"},
+  {"name": "windows home as a quoted log writes it", "in": "path=C:\\\\Users\\\\ada\\\\x", "out": "path=<home>\\\\x"},
+  {"name": "an e-mail address", "in": "no account for ada.lovelace+x@example.co.uk here", "out": "no account for <email> here"},
+  {"name": "an e-mail address in a query's encoding", "in": "to ada%40example.com", "out": "to <email>"},
+  {"name": "a URL", "in": "get https://notes.example.com/s/abc/p/Diary?x=1#h failed", "out": "get <url> failed"},
+  {"name": "a URL with userinfo, then punctuation", "in": "remote ssh://git:pw@example.com/a.git: timeout", "out": "remote <url>: timeout"},
+  {"name": "a URL of a script keeps line and column", "in": "at f (https://example.com/assets/index-abc.js?v=2:10:52)", "out": "at f (<url>:10:52)"},
+  {"name": "a query without an address", "in": "GET /api/search?q=diary&n=1 500", "out": "GET /api/search 500"},
+  {"name": "a bearer token", "in": "Authorization: Bearer abc.def", "out": "Authorization: Bearer <token>"},
+  {"name": "a named secret", "in": "password=hunter2 token=abc", "out": "password=<token> token=<token>"},
+  {"name": "a long opaque string", "in": "got 9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a", "out": "got <token>"},
+  {"name": "a prefixed token", "in": "bad ghp_abcdEFGH1234", "out": "bad <token>"},
+  {"name": "a long name of code stays", "in": "localapi.handlePreferencesOfTheSignedInAccountHolder", "out": "localapi.handlePreferencesOfTheSignedInAccountHolder"},
+  {"name": "an IPv4 address with a port", "in": "dial tcp 192.168.1.20:5432: refused", "out": "dial tcp <address>: refused"},
+  {"name": "an IPv6 address", "in": "dial [2001:db8::1]:443 and fe80::1ff:fe23:4567:890a", "out": "dial <address> and <address>"},
+  {"name": "a time is no address", "in": "time=2027-01-02T10:11:12.000Z level=ERROR", "out": "time=2027-01-02T10:11:12.000Z level=ERROR"}
+]

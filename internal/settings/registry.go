@@ -250,6 +250,10 @@ const (
 	// FeedbackPublicURL is the address of the project's public discussion site,
 	// which the feedback dialog offers for ideas and votes ("" for none).
 	FeedbackPublicURL = "feedback.publicUrl"
+	// CrashReportsAccept is whether the server takes the crash reports that people send from an app or a crash view,
+	// without an account (POST /api/crash-reports). Off unless an administrator turns it on, or the server was
+	// started with --accept-crash-reports.
+	CrashReportsAccept = "crashReports.accept"
 	// ModerationRespondHours is the time in which reports are to be closed: shown to
 	// who reports, and what makes a report overdue. ModerationKeepDays is how long a
 	// closed report is kept.
@@ -607,6 +611,8 @@ func baseDefinitions() []*Def {
 		{Key: FeatureOffline, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: FeedbackPublicURL, Kind: Text, Layers: []Layer{Site}, Default: "", Lower: Lower{Mode: Allow}, Check: checkHTTPS,
 			ServerWide: "the project's discussion site is the server's"},
+		{Key: CrashReportsAccept, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
+			ServerWide: "a crash report is sent without an account, so no organization is its reader"},
 		{Key: ModerationRespondHours, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(72), Min: 1, Max: 720, Lower: Lower{Mode: Allow}},
 		{Key: ModerationKeepDays, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(180), Min: 30, Max: 3650, Lower: Lower{Mode: Allow}},
 		{Key: ModerationFilter, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "refuse", Choices: []string{"off", "flag", "refuse"}, Lower: Lower{Mode: Tighten}, Strict: StrictOrder},

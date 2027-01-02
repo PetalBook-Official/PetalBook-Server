@@ -16,7 +16,9 @@ import (
 // what is kept there can be read; signing out; what a copy that has to go is told and
 // tells; and reading a page that was shared.
 var oldAppRoutes = map[string]bool{
-	"GET /api/meta":                                true,
+	"GET /api/meta": true,
+	// A crash of an old version is worth as much.
+	"POST /api/crash-reports":                      true,
 	"GET /api/ping":                                true,
 	"GET /api/session":                             true,
 	"POST /api/app/session":                        true,

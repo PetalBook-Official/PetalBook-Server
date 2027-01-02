@@ -2952,5 +2952,24 @@ CREATE TABLE announcement_failures (
 );
 CREATE INDEX announcement_failures_again ON announcement_failures(announcement_id, again_at) WHERE again_at IS NOT NULL;
 
+-- Reports of crashes that people sent from an app or a crash view (Core's
+-- docs/design/apps.md §13). Nothing says who sent one or from where. Equal
+-- crashes are one row (signature: app, version, kind and top frames, hashed)
+-- with their count and the newest report, scrubbed, as JSON in report. Deleted
+-- 90 days after last_seen; at most store.CrashReportRows rows.
+CREATE TABLE crash_reports (
+  id         TEXT COLLATE "C" PRIMARY KEY,
+  signature  TEXT COLLATE "C" NOT NULL UNIQUE,
+  app        TEXT COLLATE "C" NOT NULL,
+  version    TEXT COLLATE "C" NOT NULL,
+  kind       TEXT COLLATE "C" NOT NULL,
+  message    TEXT COLLATE "C" NOT NULL,
+  report     TEXT COLLATE "C" NOT NULL,
+  times      BIGINT NOT NULL DEFAULT 1,
+  first_seen BIGINT NOT NULL,
+  last_seen  BIGINT NOT NULL
+);
+CREATE INDEX crash_reports_seen ON crash_reports(last_seen, id);
+
 -- dialect: postgres
 ALTER TABLE announcement_mail SET (fillfactor = 85);

@@ -62,6 +62,9 @@ const authBodyLimit = 64 << 10
 
 // Options configures the handler.
 type Options struct {
+	// AcceptCrashReports makes crashReports.accept on by default (--accept-crash-reports); an administrator may
+	// still switch it off.
+	AcceptCrashReports bool
 	// Todos is the scheduler of to-do reminders, woken when a write brings a firing forward (nil: none).
 	Todos *todos.Scheduler
 	// Push sends to closed apps and browsers (accounts mode). The caller runs its Run; one
@@ -317,6 +320,8 @@ type server struct {
 	nameGate *ratelimit.Bucket
 	// avatarGate limits the changes of pictures and logos per person (avatars.go).
 	avatarGate *ratelimit.Bucket
+	// crashGate limits the crash reports of one address, crashDay those of everybody (crashreports.go).
+	crashGate, crashDay *ratelimit.Window
 	// todoWrites limits the changes of to-dos per person (todos.go).
 	todoWrites *ratelimit.Bucket
 	// hookGate limits the deliveries of the webhooks of spaces' remotes per address (hooks.go).
@@ -647,6 +652,11 @@ func New(opt Options) *Handler {
 		}
 	}
 	s.settings.SetDefault(settings.FilesMaxBytes, opt.MaxUpload)
+	if opt.AcceptCrashReports {
+		s.settings.SetDefault(settings.CrashReportsAccept, true)
+	}
+	s.crashGate = ratelimit.NewWindow(maxGateKeys, time.Hour, ratelimit.EvictFree, now)
+	s.crashDay = ratelimit.NewWindow(1, 24*time.Hour, ratelimit.KeepLive, now)
 	s.bindRecycle()
 	s.bindDraftFileLimit()
 	s.jobs = jobs.New(jobs.Options{Store: opt.Store, Logger: s.log, Now: now, WriteFault: jobWriteFault,

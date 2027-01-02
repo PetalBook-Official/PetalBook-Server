@@ -1047,6 +1047,7 @@ var publicElsewhere = map[string]bool{
 	"POST /api/invites/code/begin":                    true,
 	"POST /api/invites/code/finish":                   true,
 	"POST /api/login":                                 true,
+	"POST /api/crash-reports":                         true,
 	"POST /api/mail/stop":                             true,
 	"POST /api/logout":                                true,
 	"POST /api/password/forgot":                       true,

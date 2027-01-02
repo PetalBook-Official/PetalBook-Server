@@ -344,6 +344,7 @@ var isolationRoutes = map[string]isoEntry{
 	"GET /api/admin/scopes":                     {kind: isoExempt, reason: "lists the caller's own subject: the tenants they hold tenant.settings.read in, never another's"},
 	"GET /api/admin/permissions":                {kind: isoExempt, reason: "the registry of permission keys: the same for every tenant"},
 	"POST /api/setup":                           {kind: isoExempt, reason: "public: nothing of a tenant"},
+	"POST /api/crash-reports":                   {kind: isoExempt, reason: "public: no account and no tenant; it adds to the site's own list, which only site.feedback.read reads (crashreports_test.go)"},
 	"POST /api/login":                           {kind: isoExempt, reason: "public: the account that signs in decides the tenant"},
 	"POST /api/logout":                          {kind: isoExempt, reason: "the caller's own session"},
 	"POST /api/invites/check":                   {kind: isoExempt, reason: "the secret token of an invite is the capability, in any tenant"},

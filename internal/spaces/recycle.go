@@ -1168,6 +1168,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	if _, err := store.PruneClientUsage(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the old days of the usage overview", "error", err)
 	}
+	if _, err := store.PruneCrashReports(ctx, m.opt.Store.Q(), m.opt.Now().Add(-store.CrashReportKeep)); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not delete the old crash reports", "error", err)
+	}
 	if err := m.SweepFeedback(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up feedback", "error", err)
 	}
