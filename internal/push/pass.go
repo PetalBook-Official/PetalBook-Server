@@ -423,7 +423,7 @@ func (s *Service) announcement(id string) maker {
 		who := announce.Person{ID: p.id, Created: t.p.User.Created, Only: auth.ScopedTo(t.p), Members: map[string]announce.Membership{},
 			Lang: p.lang, Device: announce.DeviceOf(t.device)}
 		for tenant, m := range t.p.Access.Members {
-			who.Members[tenant] = announce.Membership{Active: m.State == authz.MemberActive, Admin: m.Administers(), Joined: m.Joined}
+			who.Members[tenant] = announce.Membership{Active: m.State == authz.MemberActive && !s.cfg.Store.TenantDisabled(tenant), Admin: m.Administers(), Joined: m.Joined}
 		}
 		who.OrgAdmin = announce.AdministersOne(who.Members, who.Only)
 		if !announce.Applies(item, who, now) || !item.Conditions.Meet(who) {

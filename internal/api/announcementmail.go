@@ -189,7 +189,7 @@ func (s *server) adminAnnouncementFailures(c *call) {
 		if name == "" {
 			name = f.Username
 		}
-		items = append(items, failure{namedID{f.UserID, name, f.Email}, f.Reason, f.Detail, rfc3339(f.At)})
+		items = append(items, failure{namedID{ID: f.UserID, Name: name, Email: f.Email}, f.Reason, f.Detail, rfc3339(f.At)})
 	}
 	writeJSON(c.w, http.StatusOK, struct {
 		Items []failure `json:"items"`
@@ -318,12 +318,16 @@ func (s *server) unsubscribeAllowed(c *call) bool {
 	return ok
 }
 
+// switchNewsOff answers the same whatever the token is. A good one is never held
+// back: mail providers ask from few addresses for many people. Wrong ones are
+// counted by address.
 func (s *server) switchNewsOff(c *call, token string) {
-	if !s.unsubscribeAllowed(c) {
+	ok, err := s.auth.Unsubscribe(c.r.Context(), token)
+	if err != nil {
+		s.fail(c.w, err)
 		return
 	}
-	if err := s.auth.Unsubscribe(c.r.Context(), token); err != nil {
-		s.fail(c.w, err)
+	if !ok && !s.unsubscribeAllowed(c) {
 		return
 	}
 	c.w.WriteHeader(http.StatusNoContent)

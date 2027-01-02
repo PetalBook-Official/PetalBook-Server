@@ -71,55 +71,46 @@ func (m Mailing) judge(kind string, w *Conditions, r store.AnnouncementRecipient
 type Tally struct {
 	Audience
 	Mails, NoAddress, NewsOff int64
+	// Push are the people a push notice goes to (urgent ones alone are pushed).
+	Push int64
 }
 
-// tallyStep is how many accounts a count reads at once.
-const tallyStep = 500
-
-// Count walks the audience of a as a sending does and counts: a number that
-// may have moved by the time it is sent.
+// Count counts the audience of a as a sending would find it: a number that may
+// have moved by the time it is sent.
 func (m Mailing) Count(ctx context.Context, q store.Q, a store.Announcement, w *Conditions, now time.Time) (Tally, error) {
 	var out Tally
 	langs := map[string]int64{}
-	since := now.AddDate(0, 0, -store.AudienceDays)
-	for after := ""; ; {
-		ids, err := store.AudienceIDs(ctx, q, a, now, after, tallyStep)
-		if err != nil || len(ids) == 0 {
-			for l, n := range langs {
-				out.Langs = append(out.Langs, LangCount{l, n})
-			}
-			slices.SortFunc(out.Langs, func(a, b LangCount) int { return strings.Compare(a.Lang, b.Lang) })
-			return out, err
+	err := store.EachInAudience(ctx, q, a, now, now.AddDate(0, 0, -store.AudienceDays), func(r store.AnnouncementRecipient) {
+		v := m.judge(a.Kind, w, r)
+		if v == outside {
+			return
 		}
-		after = ids[len(ids)-1]
-		people, err := store.AnnouncementRecipients(ctx, q, ids, since)
-		if err != nil {
-			return out, err
+		if v == disabled {
+			out.Disabled++
+			return
 		}
-		for _, r := range people {
-			v := m.judge(a.Kind, w, r)
-			if v == outside {
-				continue
-			}
-			if v == disabled {
-				out.Disabled++
-				continue
-			}
-			out.People++
-			if w.Any() && len(w.Platforms) > 0 {
-				out.Devices += w.devicesMeeting(r)
-			} else {
-				out.Devices += int64(len(r.Devices))
-			}
-			langs[r.Lang]++
-			switch v {
-			case mails:
-				out.Mails++
-			case noAddress:
-				out.NoAddress++
-			case newsOff:
-				out.NewsOff++
-			}
+		out.People++
+		if r.Push && a.Kind == store.AnnouncementUrgent {
+			out.Push++
 		}
+		if w.Any() && len(w.Platforms) > 0 {
+			out.Devices += w.devicesMeeting(r)
+		} else {
+			out.Devices += int64(len(r.Devices))
+		}
+		langs[r.Lang]++
+		switch v {
+		case mails:
+			out.Mails++
+		case noAddress:
+			out.NoAddress++
+		case newsOff:
+			out.NewsOff++
+		}
+	})
+	for l, n := range langs {
+		out.Langs = append(out.Langs, LangCount{l, n})
 	}
+	slices.SortFunc(out.Langs, func(a, b LangCount) int { return strings.Compare(a.Lang, b.Lang) })
+	return out, err
 }

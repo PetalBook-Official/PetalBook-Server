@@ -153,24 +153,24 @@ func (s *Service) unsubscribeToken(userID string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(userID + "\n" + string(sum)))
 }
 
-// Unsubscribe switches product news off for the account of the token. It does
-// the same and says nothing for a wrong token, a deleted account and one that
-// had it off already.
-func (s *Service) Unsubscribe(ctx context.Context, token string) error {
+// Unsubscribe switches product news off for the account of the token. ok is
+// false for a token this server did not make; a deleted account and one that
+// had it off already are not told apart from others.
+func (s *Service) Unsubscribe(ctx context.Context, token string) (bool, error) {
 	if len(token) > 200 {
-		return nil
+		return false, nil
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil {
-		return nil
+		return false, nil
 	}
 	userID, sum, ok := strings.Cut(string(raw), "\n")
 	if !ok || userID == "" {
-		return nil
+		return false, nil
 	}
 	want := s.unsubscribeMAC(userID)
 	if want == nil || !hmac.Equal([]byte(sum), want) {
-		return nil
+		return false, nil
 	}
-	return store.SetNewsMail(ctx, s.st.Q(), userID, false, s.now())
+	return true, store.SetNewsMail(ctx, s.st.Q(), userID, false, s.now())
 }

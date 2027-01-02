@@ -124,7 +124,7 @@ func (s *server) announcementsFor(c *call) ([]announce.Entry, error) {
 	}
 	p := announce.Person{ID: u.ID, Created: u.Created, Only: auth.ScopedTo(c.self), Members: map[string]announce.Membership{}}
 	for t, m := range c.self.Access.Members {
-		p.Members[t] = announce.Membership{Active: m.State == authz.MemberActive, Admin: m.Administers(), Joined: m.Joined}
+		p.Members[t] = announce.Membership{Active: m.State == authz.MemberActive && !s.opt.Store.TenantDisabled(t), Admin: m.Administers(), Joined: m.Joined}
 	}
 	marks, err := s.auth.AnnouncementMarks(ctx, u.ID)
 	if err != nil {
@@ -484,6 +484,8 @@ type namedID struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Email string `json:"email,omitempty"`
+	// Username is said in place of the address of a chosen person without one.
+	Username string `json:"username,omitempty"`
 }
 
 // announcementMailing is where the e-mail of a sent one stands.
@@ -508,10 +510,11 @@ func (s *server) mailingOf(ctx context.Context, m store.AnnouncementMail) *annou
 	out := &announcementMailing{State: m.State, Reason: m.Reason, Total: m.Total, Sent: m.Sent, Failed: m.Failed, Skipped: m.Skipped,
 		PerHour: s.auth.AnnouncementPost().PerHour(ctx), Continues: m.State == store.MailStopped && now.Sub(m.Ended) < store.MailContinueWithin}
 	if m.State == store.MailSending {
-		left := max(m.Total-m.Sent-m.Failed-m.Skipped, 0)
+		// Total counts those to be mailed; the skipped were never among them.
+		left := max(m.Total-m.Sent-m.Failed, 0)
 		done := rfc3339(now.Add(time.Duration(left) * time.Hour / time.Duration(max(out.PerHour, 1))))
 		out.Done = &done
-		if at := s.mailer.RetryAt(); m.Reason == store.MailWaitsServer && at.After(now) {
+		if at := s.mailer.RetryAt(); (m.Reason == store.MailWaitsServer || m.Reason == store.MailWaitsRefusing) && at.After(now) {
 			out.RetryAt = optionalTime(at)
 		}
 	}
@@ -628,10 +631,10 @@ func (s *server) answerAnnouncement(c *call, status int, id string) {
 		return
 	}
 	for _, t := range orgs {
-		out.Tenants = append(out.Tenants, namedID{t.ID, t.Name, ""})
+		out.Tenants = append(out.Tenants, namedID{ID: t.ID, Name: t.Name})
 	}
 	for _, p := range people {
-		out.People = append(out.People, namedID{p.ID, p.Name, p.Email})
+		out.People = append(out.People, namedID{ID: p.ID, Name: p.Name, Email: p.Email, Username: p.Username})
 	}
 	for l, t := range a.Texts {
 		out.Texts[l] = announcementText{t.Title, t.Body}
@@ -1029,7 +1032,7 @@ func (s *server) planAnnouncement(c *call, req confirmRequest) (confirmPlan, boo
 	line := map[string]any{"people": count, "devices": reach.Devices, "estimate": conditions.Any(),
 		// Only what interrupts everyone asks for the number to be typed.
 		"typeCount": a.Kind == store.AnnouncementUrgent && !conditions.Any() && a.Audience == store.AudienceAll,
-		"mails":     reach.Mails, "noAddress": reach.NoAddress, "newsOff": reach.NewsOff, "disabled": reach.Disabled,
+		"push":      reach.Push, "mails": reach.Mails, "noAddress": reach.NoAddress, "newsOff": reach.NewsOff, "disabled": reach.Disabled,
 		"languages": languages, "hosts": announce.Hosts(a.Texts), "minutes": 0}
 	if reach.Mails > 0 {
 		perHour := int64(max(s.auth.AnnouncementPost().PerHour(c.r.Context()), 1))
@@ -1045,7 +1048,14 @@ func (s *server) reachOf(ctx context.Context, a store.Announcement, mail bool) (
 	mail = mail && a.Mail && s.auth != nil
 	if a.Audience == store.AudienceAll && !mail {
 		reach, err := s.census.Audience(ctx, w)
-		return announce.Tally{Audience: reach}, err
+		out := announce.Tally{Audience: reach}
+		if err == nil && a.Kind == store.AnnouncementUrgent && s.push != nil {
+			// Who has an address for a push notice is found by walking the accounts.
+			var walked announce.Tally
+			walked, err = announce.Mailing{Mailable: func(string) bool { return false }}.Count(ctx, s.opt.Store.Q(), a, w, s.now())
+			out.Push = walked.Push
+		}
+		return out, err
 	}
 	m := announce.Mailing{Mailable: func(string) bool { return true }}
 	if s.auth != nil {

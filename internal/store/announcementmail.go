@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"petalbook.app/core/client/push"
 	"petalbook.app/server/internal/clientinfo"
 )
 
@@ -22,6 +23,8 @@ const (
 
 	MailWaitsOff    = "mail_off"
 	MailWaitsServer = "mail_server"
+	// MailWaitsRefusing: message after message was refused or not answered.
+	MailWaitsRefusing = "mail_refusing"
 
 	FailureRefused = "refused"
 	FailureBusy    = "busy"
@@ -152,9 +155,10 @@ func ClaimAnnouncementRetry(ctx context.Context, q Q, id, user string, now time.
 // ReleaseAnnouncementMail takes a claim back whose mail certainly did not go:
 // the sending stands at cursor again. again, when set, is when a failure that
 // was taken up is due.
-func ReleaseAnnouncementMail(ctx context.Context, q Q, id, user, cursor string, again, now time.Time) error {
-	ok, err := oneMailRow(q.Exec(ctx, `UPDATE announcement_mail SET inflight = '', cursor = ?, updated = ? WHERE announcement_id = ? AND inflight = ?`,
-		cursor, ms(now), id, user))
+// skipped are those the claim counted on the way to them: they are come to again.
+func ReleaseAnnouncementMail(ctx context.Context, q Q, id, user, cursor string, skipped int64, again, now time.Time) error {
+	ok, err := oneMailRow(q.Exec(ctx, `UPDATE announcement_mail SET inflight = '', cursor = ?, skipped = skipped - ?, updated = ? WHERE announcement_id = ? AND inflight = ?`,
+		cursor, skipped, ms(now), id, user))
 	if err != nil || !ok || again.IsZero() {
 		return err
 	}
@@ -197,6 +201,14 @@ func RecordAnnouncementMail(ctx context.Context, q Q, id, user string, r Announc
 		return err
 	}
 	_, err = q.Exec(ctx, `UPDATE announcement_mail SET failed = failed + ? WHERE announcement_id = ?`, 1-had, id)
+	return err
+}
+
+// ReviveAnnouncementFailure makes a failure of a sending under way due at again
+// and takes back the try it used: it was the mail server's doing.
+func ReviveAnnouncementFailure(ctx context.Context, q Q, id, user string, again time.Time) error {
+	_, err := q.Exec(ctx, `UPDATE announcement_failures SET again_at = ?, tries = tries - 1 WHERE announcement_id = ? AND user_id = ? AND tries > 0
+		AND EXISTS (SELECT 1 FROM announcement_mail m WHERE m.announcement_id = ? AND m.state = ?)`, ms(again), id, user, id, MailSending)
 	return err
 }
 
@@ -306,13 +318,16 @@ type AnnouncementRecipient struct {
 	Deleting bool
 	// News is what they chose of product news; nil follows the site.
 	News *bool
+	// Push: a phone or browser of theirs takes announcements as push notices.
+	Push bool
 	// Devices are what their sign-ins of late said (only when asked for).
 	Devices []clientinfo.Client
 }
 
 // AudienceIDs are the next ids, at most limit, after after of whom a is sent
-// to: the accounts made, or the memberships begun, by the time before. It walks
-// an index, so a step costs the same for the first person as for the last.
+// to: the accounts made, or the memberships begun, by the time before. A
+// disabled organization's members are not among them for it. It walks an index,
+// so a step costs the same for the first person as for the last.
 func AudienceIDs(ctx context.Context, q Q, a Announcement, before time.Time, after string, limit int) ([]string, error) {
 	var out []string
 	add := func(query string, args ...any) error {
@@ -336,8 +351,8 @@ func AudienceIDs(ctx context.Context, q Q, a Announcement, before time.Time, aft
 		return out, err
 	case AudienceTenants:
 		for _, t := range a.Tenants {
-			if err := add(`SELECT m.user_id FROM tenant_members m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = ? AND m.user_id > ?
-				AND m.state = 'active' AND m.joined <= ? AND u.deleted_at IS NULL AND u.created <= ? ORDER BY m.user_id LIMIT ?`,
+			if err := add(`SELECT m.user_id FROM tenant_members m JOIN users u ON u.id = m.user_id JOIN tenants t ON t.id = m.tenant_id
+				WHERE m.tenant_id = ? AND m.user_id > ? AND t.disabled = 0 AND m.state = 'active' AND m.joined <= ? AND u.deleted_at IS NULL AND u.created <= ? ORDER BY m.user_id LIMIT ?`,
 				t, after, ms(before), ms(before), limit); err != nil {
 				return nil, err
 			}
@@ -356,6 +371,106 @@ func AudienceIDs(ctx context.Context, q Q, a Announcement, before time.Time, aft
 	return out[:min(len(out), limit)], nil
 }
 
+// StillInAudience says whether the person is still among those a was sent to.
+func StillInAudience(ctx context.Context, q Q, a Announcement, before time.Time, user string) (bool, error) {
+	where, args := audienceWhere(a, before)
+	var n int64
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM users u WHERE u.id = ? AND `+where, append([]any{user}, args...)...).Scan(&n)
+	return n > 0, err
+}
+
+// audienceWhere is what of the users a is sent to, as a condition on them (u).
+func audienceWhere(a Announcement, before time.Time) (string, []any) {
+	where, args := `u.deleted_at IS NULL AND u.created <= ?`, []any{ms(before)}
+	switch a.Audience {
+	case AudienceTenants:
+		if len(a.Tenants) == 0 {
+			return `1 = 0`, nil
+		}
+		in, ids := idList(a.Tenants)
+		where += ` AND u.id IN (SELECT m.user_id FROM tenant_members m JOIN tenants t ON t.id = m.tenant_id
+			WHERE m.tenant_id IN ` + in + ` AND t.disabled = 0 AND m.state = 'active' AND m.joined <= ?)`
+		args = append(append(args, ids...), ms(before))
+	case AudiencePeople:
+		if len(a.Users) == 0 {
+			return `1 = 0`, nil
+		}
+		in, ids := idList(a.Users)
+		where += ` AND u.id IN ` + in
+		args = append(args, ids...)
+	}
+	return where, args
+}
+
+// recipientRows reads the people of where (on u), one by one.
+func recipientRows(ctx context.Context, q Q, where string, args []any, each func(AnnouncementRecipient)) error {
+	rows, err := q.Query(ctx, `SELECT u.id, u.lang, u.name, COALESCE(e.email, ''), u.disabled, u.news_mail, u.push,
+		CASE WHEN EXISTS (SELECT 1 FROM push_targets t WHERE t.user_id = u.id) THEN 1 ELSE 0 END,
+		CASE WHEN EXISTS (SELECT 1 FROM account_deletions d WHERE d.user_id = u.id) THEN 1 ELSE 0 END,
+		CASE WHEN EXISTS (SELECT 1 FROM tenant_members m JOIN tenants o ON o.id = m.tenant_id
+			WHERE m.user_id = u.id AND m.role = 'admin' AND m.state = 'active' AND m.tenant_id <> '`+DefaultTenantID+`' AND o.disabled = 0) THEN 1 ELSE 0 END
+		FROM users u LEFT JOIN user_emails e ON e.user_id = u.id AND e.is_primary = 1 AND e.verified = 1
+		WHERE `+where, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r AnnouncementRecipient
+		var disabled, deleting, admin, choice, addressed int64
+		var news sql.NullInt64
+		if err := rows.Scan(&r.ID, &r.Lang, &r.Name, &r.Email, &disabled, &news, &choice, &addressed, &deleting, &admin); err != nil {
+			return err
+		}
+		r.Disabled, r.Deleting, r.OrgAdmin = disabled != 0, deleting != 0, admin != 0
+		r.Push = addressed != 0 && PushChoice(choice).On(push.Announcements)
+		if news.Valid {
+			on := news.Int64 != 0
+			r.News = &on
+		}
+		each(r)
+	}
+	return rows.Err()
+}
+
+// recipientDevices are what the sign-ins used since then of the people of where
+// (on u) said, by person.
+func recipientDevices(ctx context.Context, q Q, where string, args []any, since time.Time) (map[string][]clientinfo.Client, error) {
+	rows, err := q.Query(ctx, `SELECT s.user_id, s.platform, s.os, s.app_version FROM sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.last_used >= ? AND s.method NOT LIKE 'restricted:%' AND `+where, append([]any{ms(since)}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]clientinfo.Client{}
+	for rows.Next() {
+		var id string
+		var c clientinfo.Client
+		if err := rows.Scan(&id, &c.Platform, &c.OS, &c.Version); err != nil {
+			return nil, err
+		}
+		if !c.App() {
+			c.OS, c.Version = "", ""
+		}
+		out[id] = append(out[id], c)
+	}
+	return out, rows.Err()
+}
+
+// EachInAudience gives every person a is sent to, with their devices used since
+// then, in no order and in two reads whatever their number: for counting them.
+func EachInAudience(ctx context.Context, q Q, a Announcement, before, since time.Time, each func(AnnouncementRecipient)) error {
+	where, args := audienceWhere(a, before)
+	devices, err := recipientDevices(ctx, q, where, args, since)
+	if err != nil {
+		return err
+	}
+	return recipientRows(ctx, q, where, args, func(r AnnouncementRecipient) {
+		r.Devices = devices[r.ID]
+		each(r)
+	})
+}
+
 // AnnouncementRecipients are those of ids that are still accounts, by id. With
 // since set, their devices used since then are read too.
 func AnnouncementRecipients(ctx context.Context, q Q, ids []string, since time.Time) ([]AnnouncementRecipient, error) {
@@ -363,54 +478,20 @@ func AnnouncementRecipients(ctx context.Context, q Q, ids []string, since time.T
 		return nil, nil
 	}
 	in, args := idList(ids)
-	rows, err := q.Query(ctx, `SELECT u.id, u.lang, u.name, COALESCE(e.email, ''), u.disabled, u.news_mail,
-		CASE WHEN EXISTS (SELECT 1 FROM account_deletions d WHERE d.user_id = u.id) THEN 1 ELSE 0 END,
-		CASE WHEN EXISTS (SELECT 1 FROM tenant_members m WHERE m.user_id = u.id AND m.role = 'admin' AND m.state = 'active' AND m.tenant_id <> '`+DefaultTenantID+`') THEN 1 ELSE 0 END
-		FROM users u LEFT JOIN user_emails e ON e.user_id = u.id AND e.is_primary = 1 AND e.verified = 1
-		WHERE u.id IN `+in+` AND u.deleted_at IS NULL ORDER BY u.id`, args...)
-	if err != nil {
-		return nil, err
+	where := `u.id IN ` + in + ` AND u.deleted_at IS NULL`
+	var devices map[string][]clientinfo.Client
+	if !since.IsZero() {
+		var err error
+		if devices, err = recipientDevices(ctx, q, where, args, since); err != nil {
+			return nil, err
+		}
 	}
-	defer rows.Close()
 	var out []AnnouncementRecipient
-	at := map[string]int{}
-	for rows.Next() {
-		var r AnnouncementRecipient
-		var disabled, deleting, admin int64
-		var news sql.NullInt64
-		if err := rows.Scan(&r.ID, &r.Lang, &r.Name, &r.Email, &disabled, &news, &deleting, &admin); err != nil {
-			return nil, err
-		}
-		r.Disabled, r.Deleting, r.OrgAdmin = disabled != 0, deleting != 0, admin != 0
-		if news.Valid {
-			on := news.Int64 != 0
-			r.News = &on
-		}
-		at[r.ID], out = len(out), append(out, r)
-	}
-	if err := rows.Err(); err != nil || since.IsZero() {
-		return out, err
-	}
-	devices, err := q.Query(ctx, `SELECT user_id, platform, os, app_version FROM sessions WHERE user_id IN `+in+` AND last_used >= ? AND method NOT LIKE 'restricted:%'`,
-		append(args, ms(since))...)
-	if err != nil {
-		return nil, err
-	}
-	defer devices.Close()
-	for devices.Next() {
-		var id string
-		var c clientinfo.Client
-		if err := devices.Scan(&id, &c.Platform, &c.OS, &c.Version); err != nil {
-			return nil, err
-		}
-		if i, ok := at[id]; ok {
-			if !c.App() {
-				c.OS, c.Version = "", ""
-			}
-			out[i].Devices = append(out[i].Devices, c)
-		}
-	}
-	return out, devices.Err()
+	err := recipientRows(ctx, q, where+` ORDER BY u.id`, args, func(r AnnouncementRecipient) {
+		r.Devices = devices[r.ID]
+		out = append(out, r)
+	})
+	return out, err
 }
 
 // SetNewsMail records what a person chose of product news.
@@ -446,6 +527,8 @@ func HoldAnnouncements(ctx context.Context, q Q, now time.Time) error {
 // AnnouncementTarget is a chosen organisation or person as the console names it.
 type AnnouncementTarget struct {
 	ID, Name, Email string
+	// Username is said of a person without an address alone.
+	Username string
 }
 
 // AnnouncementTargets names the chosen organisations and people that are still
@@ -464,16 +547,17 @@ func AnnouncementTargets(ctx context.Context, q Q, tenants, users []string) (org
 		defer rows.Close()
 		for rows.Next() {
 			var t AnnouncementTarget
-			if err := rows.Scan(&t.ID, &t.Name, &t.Email); err != nil {
+			if err := rows.Scan(&t.ID, &t.Name, &t.Email, &t.Username); err != nil {
 				return nil, err
 			}
 			out = append(out, t)
 		}
 		return out, rows.Err()
 	}
-	if orgs, err = read(`SELECT id, name, '' FROM tenants WHERE id <> '`+DefaultTenantID+`' AND id IN `, tenants); err != nil {
+	if orgs, err = read(`SELECT id, name, '', '' FROM tenants WHERE id <> '`+DefaultTenantID+`' AND id IN `, tenants); err != nil {
 		return nil, nil, err
 	}
-	people, err = read(`SELECT id, CASE WHEN name = '' THEN username ELSE name END, email FROM users WHERE deleted_at IS NULL AND id IN `, users)
+	people, err = read(`SELECT id, CASE WHEN name = '' THEN username ELSE name END, email,
+		CASE WHEN email = '' THEN username ELSE '' END FROM users WHERE deleted_at IS NULL AND id IN `, users)
 	return orgs, people, err
 }

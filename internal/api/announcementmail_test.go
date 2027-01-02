@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"petalbook.app/core/client/push"
 	"slices"
 	"strings"
 	"testing"
@@ -492,5 +493,32 @@ func TestAnnouncementTemplates(t *testing.T) {
 		// A draft with e-mail is not confirmed while mail is off.
 		confirmAnnouncement(t, root, id).want(t, 409, "mail_not_configured")
 		root.do("DELETE", "/api/admin/announcements/"+tpl, nil).want(t, 204, "")
+	})
+}
+
+// The confirmation says how many people a push notice goes to: those of an
+// urgent one with an address for it who have not switched announcements off.
+func TestAnnouncementPlanCountsPushNotices(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		f := newMailingFx(t, a)
+		for _, who := range []string{"amy", "ben", "eve"} {
+			if _, err := a.st.Q().Exec(context.Background(), `INSERT INTO push_targets (id, user_id, kind, address, keys, created) VALUES (?, ?, 'webpush', ?, '', 1)`,
+				who, f.id[who], who); err != nil {
+				t.Fatal(err)
+			}
+		}
+		off := int64(store.PushChoice(0).Set(push.Announcements, false))
+		if _, err := a.st.Q().Exec(context.Background(), `UPDATE users SET push = ? WHERE id = ?`, off, f.id["ben"]); err != nil {
+			t.Fatal(err)
+		}
+		for kind, want := range map[string]float64{"urgent": 1, "warning": 0} {
+			draft := announceDraft(t, f.root, kind, "Maintenance", nil)
+			line := confirmAnnouncement(t, f.root, draft).want(t, 200, "").body["plan"].([]any)[0].(map[string]any)
+			// eve is disabled and ben switched them off.
+			if line["push"] != want {
+				t.Errorf("%s: %v", kind, line)
+			}
+		}
 	})
 }

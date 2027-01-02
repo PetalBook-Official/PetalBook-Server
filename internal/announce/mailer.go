@@ -38,17 +38,25 @@ const (
 	// mail that was refused for now is tried.
 	busyTries = 3
 	busyAfter = 30 * time.Minute
-	// refusalsInARow make a sending wait: a provider that has had enough often
-	// refuses each recipient.
-	refusalsInARow = 20
-	mailOffWait    = 30 * time.Second
-	idleWait       = time.Minute
-	dbWait         = 5 * time.Second
+	// So many messages in a row that were refused, deferred or not answered make
+	// a sending wait, and after a wait the next one makes it wait again, until
+	// one is delivered: a provider that has had enough, or a sick server, often
+	// answers that way to each recipient.
+	failuresInARow = 20
+	// While that lasts a person's tries are not used up, for so long at most.
+	streakHeld  = 72 * time.Hour
+	mailOffWait = 30 * time.Second
+	idleWait    = time.Minute
+	dbWait      = 5 * time.Second
 )
 
 // outages are the waits after the mail server could not be used, the last one
 // repeated.
 var outages = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
+
+// streakWaits are the waits between the messages of a sending that keeps
+// failing, the last one repeated.
+var streakWaits = []time.Duration{5 * time.Minute, 15 * time.Minute, time.Hour}
 
 // Mailer sends. One goroutine calls Step (Run).
 type Mailer struct {
@@ -64,14 +72,21 @@ type Mailer struct {
 	// pending writes down the result of a delivery, when that failed.
 	pending func(context.Context) error
 	// next is when the pace lets the next message go.
-	next     time.Time
-	refusals int
+	next time.Time
+	// streak is how many messages in a row were not delivered, since when, and
+	// holds how many waits that made. early are those of it whose try is given
+	// back when it turns out to be one.
+	streak, holds int
+	since         time.Time
+	early         []streaked
 
 	mu sync.Mutex
 	// waits until when the mail server is left alone, after failed attempts.
 	until  time.Time
 	failed int
 }
+
+type streaked struct{ id, user string }
 
 // NewMailer makes one; nothing is read until its first step.
 func NewMailer(st *store.Store, post Post, now func() time.Time, log *slog.Logger) *Mailer {
@@ -150,7 +165,11 @@ func (m *Mailer) do(ctx context.Context) (time.Duration, error) {
 		return mailOffWait, store.SetAnnouncementMailReason(ctx, m.st.Q(), rows[0].ID, store.MailWaitsOff, now)
 	}
 	if until := m.RetryAt(); now.Before(until) {
-		return until.Sub(now), store.SetAnnouncementMailReason(ctx, m.st.Q(), rows[0].ID, store.MailWaitsServer, now)
+		reason := store.MailWaitsServer
+		if m.streak >= failuresInARow {
+			reason = store.MailWaitsRefusing
+		}
+		return until.Sub(now), store.SetAnnouncementMailReason(ctx, m.st.Q(), rows[0].ID, reason, now)
 	}
 	if now.Before(m.next) {
 		return m.next.Sub(now), nil
@@ -172,8 +191,17 @@ func (m *Mailer) do(ctx context.Context) (time.Duration, error) {
 }
 
 // recover records as unknown whoever was being handed over when the server
-// stopped.
+// stopped, and goes on waiting if it was.
 func (m *Mailer) recover(ctx context.Context) error {
+	sending, err := store.SendingAnnouncementMails(ctx, m.st.Q())
+	if err != nil {
+		return err
+	}
+	for _, row := range sending {
+		if row.Reason == store.MailWaitsRefusing {
+			m.streak, m.since = failuresInARow, m.now()
+		}
+	}
 	rows, err := store.InflightAnnouncementMails(ctx, m.st.Q())
 	if err != nil {
 		return err
@@ -233,7 +261,7 @@ func (m *Mailer) one(ctx context.Context, row store.AnnouncementMail) (did bool,
 					return true, 0, err // stopped meanwhile
 				}
 				return true, m.deliver(ctx, a, r, 0, func(ctx context.Context) error {
-					return store.ReleaseAnnouncementMail(ctx, m.st.Q(), a.ID, r.ID, row.Cursor, time.Time{}, m.now())
+					return store.ReleaseAnnouncementMail(ctx, m.st.Q(), a.ID, r.ID, row.Cursor, skipped, time.Time{}, m.now())
 				}), nil
 			default:
 				skipped++
@@ -257,7 +285,12 @@ func (m *Mailer) one(ctx context.Context, row store.AnnouncementMail) (did bool,
 	if err != nil {
 		return false, 0, err
 	}
-	if len(people) == 0 || mailing.judge(a.Kind, w, people[0]) != mails {
+	// Who has left since is not sent to.
+	in, err := store.StillInAudience(ctx, q, a, a.Published, user)
+	if err != nil {
+		return false, 0, err
+	}
+	if !in || len(people) == 0 || mailing.judge(a.Kind, w, people[0]) != mails {
 		return true, 0, store.DropAnnouncementRetry(ctx, q, a.ID, user)
 	}
 	claimed := false
@@ -269,7 +302,7 @@ func (m *Mailer) one(ctx context.Context, row store.AnnouncementMail) (did bool,
 		return true, 0, err
 	}
 	return true, m.deliver(ctx, a, people[0], tries, func(ctx context.Context) error {
-		return store.ReleaseAnnouncementMail(ctx, m.st.Q(), a.ID, user, row.Cursor, m.now(), m.now())
+		return store.ReleaseAnnouncementMail(ctx, m.st.Q(), a.ID, user, row.Cursor, 0, m.now(), m.now())
 	}), nil
 }
 
@@ -292,11 +325,10 @@ func (m *Mailer) deliver(ctx context.Context, a store.Announcement, to store.Ann
 	result := store.AnnouncementResult{Detail: out.Detail, Tries: tries + 1}
 	switch out.Result {
 	case mail.BulkDelivered:
-		m.refusals = 0
 		result.Detail = ""
+		m.streak, m.holds, m.early = 0, 0, nil
 	case mail.BulkRefused:
 		result.Reason = store.FailureRefused
-		m.refusals++
 	case mail.BulkBusy:
 		result.Reason = store.FailureBusy
 		if result.Tries < busyTries {
@@ -316,23 +348,49 @@ func (m *Mailer) deliver(ctx context.Context, a store.Announcement, to store.Ann
 		})
 		return 0
 	}
+	var revive []streaked
+	if result.Reason != "" {
+		if m.streak == 0 {
+			m.since = m.now()
+		}
+		m.streak++
+		theirs := result.Reason != store.FailureUnknown
+		switch {
+		case m.streak < failuresInARow:
+			if theirs {
+				m.early = append(m.early, streaked{a.ID, to.ID})
+			}
+		case theirs && m.now().Sub(m.since) < streakHeld:
+			result.Tries, result.Again = tries, m.now().Add(busyAfter)
+			revive, m.early = m.early, nil
+		}
+	}
+	reason := ""
+	if m.streak >= failuresInARow {
+		reason = store.MailWaitsRefusing
+	}
+	again := m.now().Add(busyAfter)
 	m.write(ctx, func(ctx context.Context) error {
 		if err := m.record(ctx, a.ID, to.ID, result); err != nil {
 			return err
 		}
-		return store.SetAnnouncementMailReason(ctx, m.st.Q(), a.ID, "", m.now())
+		for _, s := range revive {
+			if err := store.ReviveAnnouncementFailure(ctx, m.st.Q(), s.id, s.user, again); err != nil {
+				return err
+			}
+		}
+		return store.SetAnnouncementMailReason(ctx, m.st.Q(), a.ID, reason, m.now())
 	})
 	if out.Result == mail.BulkDelivered {
 		m.mu.Lock()
 		m.failed = 0
 		m.mu.Unlock()
 	}
-	if m.refusals >= refusalsInARow {
-		m.refusals = 0
-		m.hold()
-		m.write(ctx, func(ctx context.Context) error {
-			return store.SetAnnouncementMailReason(ctx, m.st.Q(), a.ID, store.MailWaitsServer, m.now())
-		})
+	if reason != "" {
+		m.mu.Lock()
+		m.until = m.now().Add(streakWaits[min(m.holds, len(streakWaits)-1)])
+		m.mu.Unlock()
+		m.holds++
 	}
 	return 0
 }
