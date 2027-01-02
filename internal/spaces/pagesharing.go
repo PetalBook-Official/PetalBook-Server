@@ -201,7 +201,11 @@ func (c *pageCache) dropUser(id string) {
 // PageSharingChanged forgets what is kept of a space's pages: after the commit
 // of anything that changes who they are open to, the space's organisation or an
 // administrator's takedown.
-func (m *Manager) PageSharingChanged(spaceID string) { m.pages.dropSpace(spaceID) }
+// When it returns, no text of a guest whom the change keeps out is on its way into a page any more.
+func (m *Manager) PageSharingChanged(spaceID string) {
+	m.pages.dropSpace(spaceID)
+	m.guests.settle(spaceID)
+}
 
 func (m *Manager) pageStanding(ctx context.Context, k pageKey) (store.PageStanding, error) {
 	st, gen, ok := m.pages.page(k)
@@ -310,6 +314,10 @@ type PageGrounds struct {
 	Outside, Budget bool
 	// LinkWrite: Write is by the link of the whole space and by nothing else.
 	LinkWrite bool
+	// GuestEdit: they are nobody in particular, and the page lets such people change its text.
+	// What the page itself says against it is asked beside this (guestsKeptOut).
+	GuestEdit bool
+	rule      settings.PageRule
 	st        store.PageStanding
 }
 
@@ -382,6 +390,8 @@ func (m *Manager) PageAccess(ctx context.Context, who Reader, passLink, spaceID,
 		guest = false // suspended there: nothing while signed in
 	}
 	out.Guest = guest && byLink && step == settings.StepAnyone && passLink != "" && passLink == st.LinkID
+	out.GuestEdit = out.Guest && userID == "" && st.Edit && rule.EditAt(settings.StepAnyone)
+	out.rule = rule
 	if !out.Space && !out.Named && !out.Org && !out.Link && !out.Guest {
 		return PageGrounds{}, ErrNotFound
 	}
@@ -599,6 +609,9 @@ func (m *Manager) PageSharingOf(ctx context.Context, h *Handle, pageID string, p
 	out.Rule, out.Reason = rule, rule.Reason()
 	out.InEffect.Step = clampStep(out.Stored.Step, rule.Max, st)
 	out.InEffect.Edit = out.Stored.Edit && out.InEffect.Step > settings.StepMembers && rule.Edits(hasOrg(st))
+	if out.InEffect.Step == settings.StepAnyone && !rule.EditAt(settings.StepAnyone) {
+		out.InEffect.Edit = false
+	}
 	for s := settings.StepMembers; s <= rule.Max; s++ {
 		if s == settings.StepOrganization && !hasOrg(st) {
 			continue

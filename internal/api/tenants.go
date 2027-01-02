@@ -370,6 +370,7 @@ func (s *server) adminPatchTenant(c *call) {
 			s.fail(c.w, err)
 			return
 		}
+		s.rulesSettled()
 		changed["tenant"], changed["slug"] = t.ID, t.Slug
 		s.audit(c, auth.AuditEvent{Kind: "tenant_changed", Actor: c.user().ID, Tenant: t.ID, Detail: changed})
 	}

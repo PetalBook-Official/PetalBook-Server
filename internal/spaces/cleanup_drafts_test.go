@@ -55,6 +55,23 @@ func unreferenced(t *testing.T, sp *space.Space) []string {
 	return out
 }
 
+// What a guest typed, and what is held of it, names files as a draft does.
+func TestAFileOnlyAGuestsTextNamesIsKept(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		f := newShared(t, st, monthAgo)
+		h := f.open(f.owner)
+		defer h.Release()
+		used, loose := put(t, h, "shown.png"), put(t, h, "loose.png")
+		d := store.GuestDraft{SpaceID: f.space, PageID: f.page, GuestID: "g1", LinkID: "L1", Body: "text ![x](/" + used + ")\n", Updated: time.Now()}
+		if _, err := store.PutGuestDraft(ctx, st.Q(), d, "", time.Minute, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if got := unreferenced(t, h.Space); strings.Join(got, ",") != loose {
+			t.Fatalf("listed %v, want only %s", got, loose)
+		}
+	})
+}
+
 func TestAFileOnlyADraftNamesIsKeptInTheListingAndAtCleanup(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		f := newShared(t, st, monthAgo)

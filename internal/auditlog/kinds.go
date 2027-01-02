@@ -301,6 +301,12 @@ var registered = []Kind{
 	{Name: "page_published", Category: Data},
 	{Name: "page_unpublished", Category: Data},
 	{Name: "publishing_changed", Category: Admin},
+	// People without an account edited a page (5.11): somebody looked at what they
+	// wrote, they were paused for a limit (the page, the reason), and an
+	// administrator deleted their held texts of a space (how many).
+	{Name: "guest_changes_checked", Category: Data},
+	{Name: "guest_limit_reached", Category: Data},
+	{Name: "guest_texts_deleted", Sensitive: true, Category: Data},
 	{Name: "publishing_taken_down", Sensitive: true, Category: Admin},
 	{Name: "publishing_takedown_lifted", Category: Admin},
 	{Name: "publishing_failed", Category: Admin},

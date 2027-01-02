@@ -393,6 +393,10 @@ func (s *server) editShared(c *call) *sharedEdit {
 	if !ok {
 		return nil
 	}
+	return s.editSharedBy(c, g)
+}
+
+func (s *server) editSharedBy(c *call, g spaces.PageGrounds) *sharedEdit {
 	refuse := func() {
 		writeError(c.w, http.StatusForbidden, "no_permission", "This page is shared with you to read.")
 	}
@@ -537,7 +541,15 @@ func (s *server) answerSaved(c *call, e *sharedEdit, p *space.Page, err error) {
 }
 
 func (s *server) putSharedDraft(c *call) {
-	e := s.editShared(c)
+	g, ok := s.sharedGrounds(c)
+	if !ok {
+		return
+	}
+	if g.GuestEdit {
+		s.putGuestDraft(c, g)
+		return
+	}
+	e := s.editSharedBy(c, g)
 	if e == nil {
 		return
 	}
@@ -572,7 +584,15 @@ func (s *server) deleteSharedDraft(c *call) {
 	if s.endKeptDraft(c) {
 		return
 	}
-	e := s.editShared(c)
+	g, ok := s.sharedGrounds(c)
+	if !ok {
+		return
+	}
+	if g.GuestEdit {
+		s.deleteGuestDraft(c)
+		return
+	}
+	e := s.editSharedBy(c, g)
 	if e == nil {
 		return
 	}
@@ -721,6 +741,9 @@ func (s *server) sharedDraft(c *call, sp *space.Space, p *space.Page, spaceID st
 // ownFile is a file that only the caller's own text of the page uses: one they
 // uploaded, or one their draft names.
 func (s *server) ownFile(c *call, g spaces.PageGrounds, sp *space.Space, p *space.Page, spaceID, addr string) (string, error) {
+	if g.GuestEdit {
+		return s.guestFile(c, sp, p, spaceID, addr)
+	}
 	if !g.Edit {
 		return "", nil
 	}

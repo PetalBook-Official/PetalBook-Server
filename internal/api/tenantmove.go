@@ -812,6 +812,7 @@ func (s *server) runMerge(ctx context.Context, j *store.Job, p *jobs.Progress) e
 	if err := st.SetTenantDisabled(ctx, src, true, now); err != nil {
 		return err
 	}
+	s.rulesSettled()
 	if err := step("merge:opened"); err != nil {
 		return err
 	}

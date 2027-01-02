@@ -23,7 +23,15 @@ func (s *server) meta(c *call) {
 	full := s.auth == nil || (c.p != nil && c.p.Access.Can(authz.SiteStatusRead, ""))
 	public := s.publicURL(c.r.Context())
 	lowest := s.lowestVersions(c.r)
-	if full && public == "" && lowest == nil {
+	guests := false
+	if s.auth != nil && c.p != nil {
+		var err error
+		if guests, err = s.spaces.GuestsKnown(c.r.Context()); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
+	if full && public == "" && lowest == nil && !guests {
 		s.shared.Meta(s.localCall(c))
 		return
 	}
@@ -45,6 +53,9 @@ func (s *server) meta(c *call) {
 	}
 	if err == nil && lowest != nil {
 		body, err = metaWithClients(body, lowest)
+	}
+	if err == nil && guests {
+		body, err = metaWithGuests(body)
 	}
 	if err != nil {
 		// Fail closed: an answer that cannot be read could carry the version.
@@ -73,6 +84,17 @@ func (s *server) publicURL(ctx context.Context) string {
 		return s.hosts.URLFor(t)
 	}
 	return strings.TrimRight(s.opt.PublicURL, "/")
+}
+
+// metaWithGuests is the answer with `guests` added: a page may be changed without an
+// account, or what was typed that way is still here (spaces.GuestsKnown).
+func metaWithGuests(raw []byte) ([]byte, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	m["guests"] = json.RawMessage("true")
+	return json.Marshal(m)
 }
 
 // metaWithPublicURL is the answer with `publicUrl` added.

@@ -70,8 +70,8 @@ var highRisk = map[string]string{
 	"DELETE /api/users/{id}/passkeys/{passkey}":                              "a site administrator deletes a passkey",
 	"DELETE /api/users/{id}":                                                 "a site administrator deletes an account",
 	"PATCH /api/users/{id}":                                                  "a site administrator changes how the person signs in: the username, the role, the address or its verification, the passkey rule, the state or the site administration",
-	"PUT /api/admin/tenants/{tenant}/settings/{key}":                         "the key is a rule of signing in or of who may join (signin.*, registration.*)",
-	"PUT /api/admin/settings/{key}":                                          "the key is a rule of signing in or of who may join (signin.*, registration.*)",
+	"PUT /api/admin/tenants/{tenant}/settings/{key}":                         "the key is a rule of signing in or of who may join (signin.*, registration.*), or lets people without an account edit pages (sharing.guestEdit, but for turning it off)",
+	"PUT /api/admin/settings/{key}":                                          "the key is a rule of signing in or of who may join (signin.*, registration.*), or lets people without an account edit pages (sharing.guestEdit, but for turning it off)",
 	"DELETE /api/users/{id}/sessions":                                        "a site administrator ends the person's sessions",
 	"DELETE /api/users/{id}/sessions/{session}":                              "a site administrator ends a session of the person",
 	"DELETE /api/users/{id}/links/{link}":                                    "a site administrator removes a linked sign-in",
@@ -81,6 +81,7 @@ var highRisk = map[string]string{
 	"PATCH /api/admin/tenants/{tenant}/members/{id}":                         "the member becomes an active administrator",
 	"POST /api/admin/offline-copies/remove":                                  "what a device has not sent yet is lost with the copy",
 	"POST /api/admin/bulk":                                                   "the confirmed action's single twin asks (bulkTwins)",
+	"DELETE /api/admin/guests/held":                                          "always",
 	"POST /api/admin/announcements/{id}/send":                                "always",
 }
 

@@ -85,6 +85,16 @@ const (
 	SharingNewPeoplePerHour = "sharing.newPeoplePerHour"
 	SharingPeoplePerPage    = "sharing.peoplePerPage"
 	PeopleShowEmails        = "people.showEmails"
+	// SharingGuestEdit is whether a page may be opened to anyone to edit, without an
+	// account (Core's docs/api.md, "Editing without signing in"): off, and on only where the site and
+	// the organisation both allow it. The others are its limits: the guests who edit a page
+	// at once, the writes into a space's pages in an hour, the guests and waiting texts of
+	// the whole site, and the days the log of guests is kept.
+	SharingGuestEdit          = "sharing.guestEdit"
+	SharingGuestPerPage       = "sharing.guest.perPage"
+	SharingGuestWritesPerHour = "sharing.guest.writesPerHour"
+	SharingGuestEditors       = "sharing.guest.editors"
+	SharingGuestLogDays       = "sharing.guest.logDays"
 	// PeopleHomeSearch is whom the people search of the personal home lists: all, or
 	// only those one shares a space with. A whole username or address finds its person
 	// either way.
@@ -516,6 +526,13 @@ func baseDefinitions() []*Def {
 		{Key: SharingSpaceDefault, Kind: Choice, Layers: []Layer{Site, Tenant, Space}, Default: SharingMembers, Choices: []string{SharingOrganizationEdit, SharingOrganizationRead, SharingMembers}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
 		{Key: SharingNewPeoplePerHour, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(50), Min: 1, Max: 1000, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: SharingPeoplePerPage, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(100), Min: 1, Max: 1000, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: SharingGuestEdit, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: false, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: SharingGuestPerPage, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(20), Min: 1, Max: 100, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: SharingGuestWritesPerHour, Kind: Limit, Layers: []Layer{Site, Tenant}, Default: int64(60), Min: 1, Max: 1000, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
+		{Key: SharingGuestEditors, Kind: Limit, Layers: []Layer{Site}, Default: int64(200), Min: 1, Max: 200, Lower: Lower{Mode: Allow},
+			ServerWide: "the guests who edit at once share the one server"},
+		{Key: SharingGuestLogDays, Kind: Limit, Layers: []Layer{Site}, Default: int64(30), Min: 1, Max: 180, Lower: Lower{Mode: Allow},
+			ServerWide: "one sweep deletes the log of the whole server"},
 		{Key: PeopleShowEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Tighten}, Strict: StrictLower},
 		{Key: PeopleHomeSearch, Kind: Choice, Layers: []Layer{Site}, Default: PeopleKnown, Choices: []string{PeopleAll, PeopleKnown}, Lower: Lower{Mode: Allow}, Strict: StrictOrder,
 			ServerWide: "the personal home is the site’s own"},

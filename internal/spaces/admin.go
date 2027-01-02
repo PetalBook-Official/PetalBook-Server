@@ -158,6 +158,7 @@ func (m *Manager) SetDisabled(ctx context.Context, sc store.Scope, id string, di
 	}
 	m.markDisabled(id, disabled)
 	if disabled {
+		m.guests.settle(id)
 		m.cancelConnect(ctx, id, false)
 		m.cancelWaitingMove(ctx, id)
 		if err := m.evict(ctx, id); err != nil {

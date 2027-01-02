@@ -1062,6 +1062,59 @@ CREATE TABLE page_shares (
 );
 CREATE INDEX page_shares_user ON page_shares(user_id, created);
 
+-- Editing without an account (Core's docs/api.md, "Editing without signing in"). These three are empty while
+-- nobody may.
+-- A page guests have changed. before is the version before their first change since somebody last looked ('' when
+-- nothing is to be looked at), since and last when that and their latest change were. bytes is what they wrote
+-- into it in all, and bytes_max how much they may.
+CREATE TABLE guest_pages (
+  space_id  TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id   TEXT COLLATE "C" NOT NULL,
+  before    TEXT COLLATE "C" NOT NULL DEFAULT '',
+  since     BIGINT NOT NULL DEFAULT 0,
+  last      BIGINT NOT NULL DEFAULT 0,
+  bytes     BIGINT NOT NULL DEFAULT 0,
+  bytes_max BIGINT NOT NULL,
+  PRIMARY KEY (space_id, page_id)
+);
+
+-- Texts of guests on their way into a page. held is when one was put aside for a person to look at, and why what
+-- for (0 and '': it is written into the page once it is due). bytes is the length of body.
+CREATE TABLE guest_drafts (
+  space_id TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  page_id  TEXT COLLATE "C" NOT NULL,
+  guest_id TEXT COLLATE "C" NOT NULL,
+  link_id  TEXT COLLATE "C" NOT NULL,
+  base_rev TEXT COLLATE "C" NOT NULL,
+  version  TEXT COLLATE "C" NOT NULL,
+  created  BIGINT NOT NULL,
+  updated  BIGINT NOT NULL,
+  held     BIGINT NOT NULL DEFAULT 0,
+  why      TEXT COLLATE "C" NOT NULL DEFAULT '' CHECK (why IN ('', 'conflict', 'access', 'content')),
+  due      BIGINT NOT NULL,
+  bytes    BIGINT NOT NULL,
+  body     TEXT COLLATE "C" NOT NULL,
+  PRIMARY KEY (space_id, page_id, guest_id),
+  CHECK ((held = 0) = (why = ''))
+);
+CREATE INDEX guest_drafts_due ON guest_drafts(held, due);
+
+-- Who edited without an account: a row when a guest begins (rev '') and one for each text written into a page. The
+-- id begins with the time, as in notifications, so the daily sweep deletes by the primary key. No foreign key: a
+-- row outlives the space. ip is for site administrators only.
+CREATE TABLE guest_log (
+  id        TEXT COLLATE "C" PRIMARY KEY,
+  tenant_id TEXT COLLATE "C" NOT NULL,
+  space_id  TEXT COLLATE "C" NOT NULL,
+  page_id   TEXT COLLATE "C" NOT NULL,
+  link_id   TEXT COLLATE "C" NOT NULL,
+  guest_id  TEXT COLLATE "C" NOT NULL,
+  rev       TEXT COLLATE "C" NOT NULL DEFAULT '',
+  bytes     BIGINT NOT NULL DEFAULT 0,
+  ip        TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+CREATE INDEX guest_log_tenant ON guest_log(tenant_id, id);
+
 -- The addresses that were invited to a page and have not accepted: the right is made for the account that holds the
 -- address when it accepts, never before. An ended row stays for as long again and is then deleted. page_id '' is
 -- an invitation to the space, of the personal home. declined hides it from the invited person and from nobody else. sent and sends are of

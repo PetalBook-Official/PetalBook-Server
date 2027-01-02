@@ -44,6 +44,10 @@ var scopeAllowlist = map[string]string{
 	"EmailHolder":      "who holds an invited address, only to notify them after the answer: nobody is told whether there is one",
 	"InviteMailHelps":  "whether the mail of an invitation would help, asked after the answer and after everything was counted: nobody is told",
 	"GetOpenSpace":     "one space by id; the answer carries its tenant, which the manager compares with the person's",
+	// --- editing without an account (guests.go) ---
+	"LogGuest":      "the row names its tenant, that of the page's space, which the manager found",
+	"CountGuestLog": "how long the log of the whole server is, for its limit: one number",
+	"SweepGuests":   "background job: the log of every tenant by its days",
 	// --- reports: the handler's scope is ReportViewer (who handles, and which organisation) ---
 	"AnyPublicSpace": "whether any space of the server is served publicly, for the site's administrators: one row, no content",
 	"ReportPeople":   "the names of the people a report the caller may read already names, by their ids",
@@ -413,7 +417,7 @@ func TestEveryStoreMethodThatTouchesTenantTablesTakesAScope(t *testing.T) {
 	sort.Strings(missing)
 	sort.Strings(stale)
 	for _, m := range missing {
-		t.Errorf("%s touches users, spaces, groups, invites, audit_log or a GitHub table (providers, repo_leftovers, remotes) or space_measure and takes no Scope: give it one, or put it on the allowlist with the reason", m)
+		t.Errorf("%s touches users, spaces, groups, invites, audit_log or a GitHub table (providers, repo_leftovers, remotes), space_measure or guest_log and takes no Scope: give it one, or put it on the allowlist with the reason", m)
 	}
 	for _, s := range stale {
 		t.Error(s)
@@ -453,11 +457,12 @@ func touches(body *ast.BlockStmt) bool {
 	return found
 }
 
+// guest_log is a tenant's, with addresses that only site administrators see;
 // space_measure (the queue of the background measurement) is a tenant's too:
 // each row carries the space's tenant_id.
 // The tables of 2.7 count as well: a GitHub connection is a user's and a remote
 // a space's, so a function that reaches them across users needs a reason.
-var sqlTable = regexp.MustCompile(`(?is)\b(FROM|JOIN|INTO|UPDATE)\s+(users|spaces|groups|invites|audit_log|github_authorizations|github_installations|github_installation_tenants|github_leftovers|providers|repo_leftovers|remotes|space_measure)\b`)
+var sqlTable = regexp.MustCompile(`(?is)\b(FROM|JOIN|INTO|UPDATE)\s+(users|spaces|groups|invites|audit_log|github_authorizations|github_installations|github_installation_tenants|github_leftovers|providers|repo_leftovers|remotes|space_measure|guest_log)\b`)
 
 // A function that reads people leaves out the ones in the recycle bin
 // (docs/api.md, "Deleting a user": a deleted person is invisible). A query on the
@@ -584,6 +589,7 @@ func TestScopeTestSeesTenantTables(t *testing.T) {
 		{`SELECT 1 FROM spaces WHERE id = ?`, true},
 		{`UPDATE space_measure SET size_at = 1`, true},
 		{`INSERT INTO space_measure(space_id) VALUES (1)`, true},
+		{`DELETE FROM guest_log WHERE id < 'a'`, true},
 		{`SELECT 1 FROM site_records`, false},
 	} {
 		if got := touchesSrc(t, "_ = `"+c.src+"`"); got != c.want {

@@ -151,7 +151,7 @@ func TestPageSharingSteps(t *testing.T) {
 		if got.General.Who != "members" || len(got.Choices) != 4 || got.Link != nil || !got.Can.People || !got.Can.Link || got.Space.Members != 1 || got.Organization.ID != f.id0() {
 			t.Fatalf("%s", r.raw)
 		}
-		for _, bad := range []map[string]any{{"who": "anyone"}, {"who": "anyone", "access": "edit"}, {"who": "members", "access": "read"}, {"who": "members", "access": "", "site": true},
+		for _, bad := range []map[string]any{{"who": "anyone"}, {"who": "members", "access": "edit"}, {"who": "members", "access": "read"}, {"who": "members", "access": "", "site": true},
 			{"who": "anyone", "access": "read", "slug": "x"}, {"who": "anyone", "access": "read", "site": true, "slug": "a/b"}, {"who": "people", "access": "read"}} {
 			f.mem.do("PUT", p, bad).want(t, 400, "invalid")
 		}
@@ -929,6 +929,7 @@ var sharedRoutes = map[string][2]int{
 	"DELETE /api/shared/{space}/{id}/draft":        {403, 403},
 	"POST /api/shared/{space}/{id}/commit":         {403, 403},
 	"POST /api/shared/{space}/{id}/assets":         {403, 403},
+	"POST /api/shared/{space}/{id}/guest":          {403, 403},
 	"POST /api/shared/{space}/{id}/accept":         {404, 401},
 	"DELETE /api/shared/{space}/{id}/accept":       {204, 401},
 	"GET /api/shared":                              {200, 401},
@@ -1152,7 +1153,7 @@ func TestTheSharingAfterAPullAndARestore(t *testing.T) {
 // guestRoutes are the routes at which a session that is not full counts as nobody's.
 var guestRoutes = map[string]bool{
 	"POST /api/links/{link}/open": true, "GET /api/shared/{space}/{id}": true, "GET /api/shared/{space}/{id}/state": true, "GET /api/shared/{space}/{id}/files/{path...}": true,
-	"PUT /api/shared/{space}/{id}": true, "PUT /api/shared/{space}/{id}/draft": true, "DELETE /api/shared/{space}/{id}/draft": true, "POST /api/shared/{space}/{id}/commit": true, "POST /api/shared/{space}/{id}/assets": true,
+	"PUT /api/shared/{space}/{id}": true, "PUT /api/shared/{space}/{id}/draft": true, "DELETE /api/shared/{space}/{id}/draft": true, "POST /api/shared/{space}/{id}/commit": true, "POST /api/shared/{space}/{id}/assets": true, "POST /api/shared/{space}/{id}/guest": true,
 }
 
 // The address of a link on an organisation's own host leads to the app's.

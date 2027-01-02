@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 
+	"petalbook.app/core/engine/index"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/store"
 )
 
 // Files that saved drafts name (Core's docs/api.md, "Attachments no page
@@ -43,6 +45,18 @@ func (m *Manager) bindDraftRefs(id string, sp *space.Space) {
 		if p == nil {
 			return nil, errNoDraftSource
 		}
-		return (*p)(ctx, id)
+		out, err := (*p)(ctx, id)
+		if err != nil || m.single != nil {
+			return out, err
+		}
+		// What somebody without an account typed, and what is held of it, names files too.
+		texts, err := store.GuestTextsOfSpace(ctx, m.opt.Store.Q(), id)
+		if err != nil {
+			return nil, err
+		}
+		for _, body := range texts {
+			out = append(out, index.AssetRefs(body, "", "")...)
+		}
+		return out, nil
 	})
 }

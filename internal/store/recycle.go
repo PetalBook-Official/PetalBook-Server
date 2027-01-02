@@ -383,6 +383,8 @@ var recycledTables = []recycledTable{
 	{name: "share_links"},
 	{name: "page_openers", user: "user_id", outside: true},
 	{name: "page_shares", user: "user_id", outside: true},
+	{name: "guest_pages"},
+	{name: "guest_drafts"},
 	{name: "favorites", user: "user_id", own: true},
 	{name: "space_prefs", user: "user_id", own: true},
 	{name: "drafts", user: "user_id", text: true},
@@ -836,6 +838,12 @@ func RestoreSpaceRows(ctx context.Context, q Q, item *RecycleItem, owner string,
 					out.Skipped = append(out.Skipped, RestoreSkipped{Group: fmt.Sprint(jsonValue(r[groupCol])), Name: rec.Groups[fmt.Sprint(jsonValue(r[groupCol]))], Reason: "deleted"})
 				}
 			}
+		}
+	}
+	// The days in the bin are none of those a guest's text is kept for: nobody could look at it.
+	if away := ms(now) - ms(item.DeletedAt); away > 0 {
+		if _, err := q.Exec(ctx, `UPDATE guest_drafts SET held = held + ? WHERE space_id = ? AND held <> 0`, away, item.SpaceID); err != nil {
+			return out, err
 		}
 	}
 	// A custom space role that was deleted while the space was in the bin comes back as viewer: an id nothing

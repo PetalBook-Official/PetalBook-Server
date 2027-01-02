@@ -266,6 +266,7 @@ type server struct {
 	shared *localapi.Handlers
 	// sharedPages is what reading a page by its sharing needs (sharedpage.go), sharing the locks of changing it.
 	sharedPages *sharedPages
+	guestGate   *guestGate // storing what people without an account type (guests.go)
 	sharing     sharingLocks
 	// identity marks every answer under /api/, writes makes a write once however often it is sent (unanswered.go).
 	identity *localapi.Identity
@@ -565,7 +566,10 @@ func New(opt Options) *Handler {
 	s.device = newDeviceState(now)
 	s.copies = newCopyLimits(now)
 	s.signIns = newAppAttempts(now)
-	s.sharedPages = newSharedPages(opt, now)
+	s.sharedPages, s.guestGate = newSharedPages(opt, now), newGuestGate(now)
+	if opt.Spaces != nil {
+		opt.Spaces.SetGuestContent(func(body, had string) bool { return !addsFarPicture(body, had) })
+	}
 	if !s.single && opt.Spaces != nil && opt.Drafts != nil {
 		opt.Drafts.SetGuard(s.guardDraft)
 	}

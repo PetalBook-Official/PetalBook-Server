@@ -668,6 +668,7 @@ func deleteTenantRows(ctx context.Context, q Q, id string) error {
 	for _, st := range []string{
 		`UPDATE jobs SET tenant_id = '` + DefaultTenantID + `', site_only = 1 WHERE tenant_id = ?`,
 		`DELETE FROM notifications WHERE tenant_id = ?`,
+		`DELETE FROM guest_log WHERE tenant_id = ?`,
 		FeedbackDeleteTenantSQL,
 		ReportDeleteTenantSQL,
 		`DELETE FROM usage WHERE tenant_id = ?`,

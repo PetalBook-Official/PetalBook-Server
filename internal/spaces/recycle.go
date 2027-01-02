@@ -587,6 +587,8 @@ func (m *Manager) recycleRestoreRun(ctx context.Context, j *store.Job, p *jobs.P
 	os.RemoveAll(m.RecycleDir(it.ID))
 	m.allowRestores(it.SpaceID)
 	m.markDisabled(it.SpaceID, out.Disabled)
+	m.guests.waiting.Store(true) // a guest's text may have come back with it
+	m.guests.looked.Store(false)
 	// Those who had added it have it again: their lists are read again.
 	adders, err := store.SpaceAdders(context.WithoutCancel(ctx), m.opt.Store.Q(), it.SpaceID)
 	if err != nil {
@@ -1159,6 +1161,9 @@ func (m *Manager) sweepTombstonesDaily(ctx context.Context) {
 	}
 	if err := m.sweepPageSharing(ctx); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not clean up the sharing of pages", "error", err)
+	}
+	if err := m.sweepGuests(ctx); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not clean up after the guests of pages", "error", err)
 	}
 	if _, err := store.PruneClientUsage(ctx, m.opt.Store.Q(), m.opt.Now()); err != nil && ctx.Err() == nil {
 		m.log.Warn("could not delete the old days of the usage overview", "error", err)

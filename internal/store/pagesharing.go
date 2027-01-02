@@ -120,6 +120,9 @@ func EndGonePage(ctx context.Context, q Q, spaceID, pageID string, before time.T
 		if _, err := q.Exec(ctx, `DELETE FROM share_invites WHERE space_id = ? AND page_id = ? AND EXISTS (SELECT 1 FROM page_sharing p WHERE p.space_id = share_invites.space_id AND p.page_id = share_invites.page_id AND p.gone_at < ?)`, spaceID, pageID, ms(before)); err != nil {
 			return err
 		}
+		if _, err := q.Exec(ctx, `DELETE FROM guest_pages WHERE space_id = ? AND page_id = ? AND EXISTS (SELECT 1 FROM page_sharing p WHERE p.space_id = guest_pages.space_id AND p.page_id = guest_pages.page_id AND p.gone_at < ?)`, spaceID, pageID, ms(before)); err != nil {
+			return err
+		}
 		_, err := q.Exec(ctx, `DELETE FROM page_sharing WHERE space_id = ? AND page_id = ? AND gone_at < ?`, spaceID, pageID, ms(before))
 		return err
 	})
