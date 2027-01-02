@@ -72,6 +72,7 @@ var guestRoutes = map[string]bool{
 	"PUT /api/shared/{space}/{id}/draft":           true,
 	"DELETE /api/shared/{space}/{id}/draft":        true,
 	"POST /api/shared/{space}/{id}/commit":         true,
+	"PUT /api/shared/{space}/{id}/lock":            true,
 	"POST /api/shared/{space}/{id}/assets":         true,
 	"POST /api/shared/{space}/{id}/guest":          true,
 }
@@ -518,6 +519,7 @@ type sharedPageResp struct {
 	// Of somebody who may edit it (sharededit.go).
 	ReadOnly   string `json:"readOnly,omitempty"`
 	EditTitle  *bool  `json:"editTitle,omitempty"`
+	Locked     bool   `json:"locked,omitempty"`
 	StoreAfter int    `json:"storeAfter,omitempty"`
 	MaxUpload  int64  `json:"maxUpload,omitempty"`
 	// AttachmentTypes is what somebody who may edit may attach here.
@@ -747,6 +749,7 @@ func (s *server) sharedTextOf(c *call, g spaces.PageGrounds, sp *space.Space, p 
 	if !g.Outside && g.Entered && !out.Guest {
 		out.Space = &sharedSpaceRef{spaceID, sp.Name()}
 	}
+	out.Locked = access == "edit" && locked(p.Meta)
 	if access == "edit" && guests != "" {
 		_, guest := s.passOf(c, spaceID, p.ID)
 		s.sharedPages.given.add(editorKey(guestKeyOf(guest), spaceID, p.ID), t.shown.Given())

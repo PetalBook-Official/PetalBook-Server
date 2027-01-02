@@ -601,6 +601,7 @@ var routeTable = []route{
 	{"PUT", "/api/shared/{space}/{id}/draft", public.always(), true, true, false, (*server).putSharedDraft},
 	{"DELETE", "/api/shared/{space}/{id}/draft", public.always(), true, true, false, (*server).deleteSharedDraft},
 	{"POST", "/api/shared/{space}/{id}/commit", public.always(), true, true, false, (*server).commitSharedDraft},
+	{"PUT", "/api/shared/{space}/{id}/lock", public.always(), true, true, false, (*server).lockSharedPage},
 	{"POST", "/api/shared/{space}/{id}/assets", public.always(), true, true, true, (*server).postSharedAsset},
 	{"POST", "/api/shared/{space}/{id}/guest", public.always(), true, true, false, (*server).enterAsGuest},
 	{"POST", "/api/shared/{space}/{id}/accept", signedIn.always(), true, false, false, (*server).acceptPageInvite},
