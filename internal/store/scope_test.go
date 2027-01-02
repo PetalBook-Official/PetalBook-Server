@@ -23,9 +23,9 @@ import (
 // the list cannot grow stale.
 var scopeAllowlist = map[string]string{
 	"AnnouncementFailures":   "the site's administrators: whom one announcement's mail did not reach, across the site",
-	"AnnouncementRecipients": "the sender of announcements: accounts by id, as AudienceIDs found them",
 	"AnnouncementTargets":    "the site's administrators: the names of the chosen organisations and accounts",
 	"AudienceIDs":            "the sender of announcements: the accounts of the audience the site's administrator chose",
+	"StillInAudience":        "the sender of announcements: whether one account is still of that audience",
 	"GetNewsMail":            "the caller's own, by their id",
 	"RecordAnnouncementMail": "the sender of announcements: the failure of one account, by its id",
 	"SetNewsMail":            "the caller's own, by their id or by the token of a mail sent to them",
@@ -475,6 +475,8 @@ var sqlTable = regexp.MustCompile(`(?is)\b(FROM|JOIN|INTO|UPDATE)\s+(users|space
 // (docs/api.md, "Deleting a user": a deleted person is invisible). A query on the
 // users table that does not say deleted_at is on this list with the reason.
 var deletedAllowlist = map[string]string{
+	"StillInAudience":         "its condition is audienceWhere, which leaves out the deleted",
+	"recipientDevices":        "its callers' condition (audienceWhere, AnnouncementRecipients) leaves out the deleted",
 	"GetNewsMail":             "the caller's own, by their id: a deleted person has no session",
 	"spaceGrantsCond":         "the grants that name a space, by their owners' ids: a deleted person's are revoked",
 	"where":                   "the condition of the lists of grants, by the owners of grants: a deleted person's are revoked",
