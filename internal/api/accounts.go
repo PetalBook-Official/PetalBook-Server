@@ -563,6 +563,15 @@ func (s *server) getAccount(c *call) {
 		s.fail(c.w, err)
 		return
 	}
+	news, err := store.GetNewsMail(c.r.Context(), s.opt.Store.Q(), c.user().ID)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	if news == nil {
+		on := s.auth.NewsByDefault(c.r.Context())
+		news = &on
+	}
 	writeJSON(c.w, http.StatusOK, struct {
 		User          userResp                `json:"user"`
 		HasPassword   bool                    `json:"hasPassword"`
@@ -573,7 +582,10 @@ func (s *server) getAccount(c *call) {
 		CanUnlink     bool                    `json:"canUnlink"`
 		LastEmergency []store.UncoveredTenant `json:"lastEmergency"`
 		EmailPending  string                  `json:"emailPending,omitempty"`
-	}{s.toUser(v.User), v.HasPassword, toPasskeys(v.Passkeys), s.accountGroups(c, groups), withClaims(toEmails(emails), claims), toMethods(v.Methods), v.CanUnlink, last, pending})
+		// NewsMail is whether product news comes by e-mail: what the person
+		// chose, else the site's default.
+		NewsMail bool `json:"newsMail"`
+	}{s.toUser(v.User), v.HasPassword, toPasskeys(v.Passkeys), s.accountGroups(c, groups), withClaims(toEmails(emails), claims), toMethods(v.Methods), v.CanUnlink, last, pending, *news})
 }
 
 func (s *server) patchAccount(c *call) {
@@ -582,6 +594,7 @@ func (s *server) patchAccount(c *call) {
 		Username *string `json:"username"`
 		Email    *string `json:"email"`
 		Lang     *string `json:"lang"`
+		NewsMail *bool   `json:"newsMail"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
@@ -595,6 +608,19 @@ func (s *server) patchAccount(c *call) {
 	// Changing the address people sign in with and notices go to asks for a fresh session.
 	if req.Email != nil && strings.TrimSpace(*req.Email) != old.Email && !s.requireFresh(c) {
 		return
+	}
+	// Only whether product news comes: nothing of the profile is touched.
+	if req.NewsMail != nil {
+		if err := store.SetNewsMail(c.r.Context(), s.opt.Store.Q(), old.ID, *req.NewsMail, s.now()); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+		if req.Name == nil && req.Username == nil && req.Email == nil && req.Lang == nil {
+			writeJSON(c.w, http.StatusOK, struct {
+				User userResp `json:"user"`
+			}{s.toUser(old)})
+			return
+		}
 	}
 	u, pending, err := s.auth.UpdateProfile(c.r.Context(), old, req.Name, req.Username, req.Email, req.Lang, langOf(c, ""), s.auth.ClientAddr(c.r))
 	if u != nil {

@@ -360,6 +360,10 @@ var registered = []Kind{
 
 	// The site's announcements (Core's docs/api.md, "Announcements"): one sent to everyone, and one withdrawn.
 	{Name: "announcement_bar_changed", Category: Admin, Visibility: Site},
+	{Name: "announcement_canceled", Category: Admin, Visibility: Site},
+	{Name: "announcement_mail_resumed", Sensitive: true, Category: Admin, Visibility: Site},
+	{Name: "announcement_mail_stopped", Category: Admin, Visibility: Site},
+	{Name: "announcement_scheduled", Sensitive: true, Category: Admin, Visibility: Site},
 	{Name: "announcement_sent", Sensitive: true, Category: Admin, Visibility: Site},
 	{Name: "announcement_withdrawn", Category: Admin, Visibility: Site},
 }

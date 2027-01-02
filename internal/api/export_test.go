@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
 	"petalbook.app/core/client/localapi"
 	"petalbook.app/server/internal/settings"
@@ -124,3 +125,10 @@ func CostlyRoutes() []string { return slices.Collect(maps.Keys(costlyRoutes)) }
 func LinkCostOf(route string) (cost, free bool) {
 	return linkCosts[route] != nil, linkFree[route]
 }
+
+// AnnouncementStep takes the next step of the e-mail of announcements, as the
+// serving process's loop does, and says how long it would wait.
+func (h *Handler) AnnouncementStep() time.Duration { return h.s.mailer.Step(context.Background()) }
+
+// SendDueAnnouncements is the scheduler's look.
+func (h *Handler) SendDueAnnouncements() { h.s.sendDue(context.Background()) }

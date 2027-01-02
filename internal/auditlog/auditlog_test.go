@@ -32,7 +32,7 @@ func TestRegistryIsConsistent(t *testing.T) {
 	if got := auditlog.CategoryOf("nobody-knows"); got != auditlog.Admin {
 		t.Errorf("an unregistered kind is filed under %s", got)
 	}
-	want := []string{"announcement_bar_changed", "announcement_sent", "announcement_withdrawn", "audit_purged", "connection_provider_changed", "dropped", "ip_details_viewed", "ip_places_changed", "ip_places_tested", "links_changed", "lockout", "mail_changed", "mail_test", "plan_changed", "plan_created", "plan_deleted", "provider_changed", "provider_created", "provider_deleted", "provider_saml_key", "push_keys_changed", "rate_limited", "sessions_viewed", "site_storage_target_changed", "storage_band_changed", "storage_bucket_changed", "storage_deadline_extended", "storage_reclaimed", "storage_settings_changed", "storage_waits_high"}
+	want := []string{"announcement_bar_changed", "announcement_canceled", "announcement_mail_resumed", "announcement_mail_stopped", "announcement_scheduled", "announcement_sent", "announcement_withdrawn", "audit_purged", "connection_provider_changed", "dropped", "ip_details_viewed", "ip_places_changed", "ip_places_tested", "links_changed", "lockout", "mail_changed", "mail_test", "plan_changed", "plan_created", "plan_deleted", "provider_changed", "provider_created", "provider_deleted", "provider_saml_key", "push_keys_changed", "rate_limited", "sessions_viewed", "site_storage_target_changed", "storage_band_changed", "storage_bucket_changed", "storage_deadline_extended", "storage_reclaimed", "storage_settings_changed", "storage_waits_high"}
 	if got := auditlog.SiteOnlyKinds(); !slices.Equal(got, want) {
 		t.Errorf("site-only kinds %v, want %v", got, want)
 	}

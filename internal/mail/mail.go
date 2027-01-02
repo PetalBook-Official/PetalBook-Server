@@ -119,6 +119,9 @@ type Message struct {
 	FromName                string
 	// Urgency is the lane it is delivered in.
 	Urgency Urgency
+	// ListUnsubscribe, when set, is the https address that switches this kind of
+	// mail off with one press in a mail program (RFC 8058).
+	ListUnsubscribe string
 	// ID, when set, says the message is kept elsewhere (a row in the database)
 	// until the queue is finished with it: the function given to SetEnded is
 	// called with it once, when the message has been delivered, given up or
@@ -884,7 +887,7 @@ func (s *Service) send(ctx context.Context, c Settings, m Message, claim func() 
 	}
 	to, err := address(m.To)
 	if err != nil {
-		return fmt.Errorf("bad recipient: %w", err)
+		return errMessage{&textproto.Error{Code: 501, Msg: "bad recipient"}}
 	}
 	from, err := address(c.From)
 	if err != nil {
@@ -972,11 +975,11 @@ func (s *Service) send(ctx context.Context, c Settings, m Message, claim func() 
 		return err
 	}
 	if err := cl.Rcpt(to); err != nil {
-		return err
+		return errMessage{err}
 	}
 	w, err := cl.Data()
 	if err != nil {
-		return err
+		return errMessage{err}
 	}
 	if claim != nil {
 		if err := claim(); err != nil {
@@ -994,7 +997,10 @@ func (s *Service) send(ctx context.Context, c Settings, m Message, claim func() 
 		return err // without its end the server cannot have taken it
 	}
 	if err := accepted(w.Close()); err != nil {
-		return err
+		if errors.As(err, new(errUnheard)) {
+			return err
+		}
+		return errMessage{err}
 	}
 	// It is accepted: how the goodbye goes changes nothing, and is not waited for long.
 	stop()
@@ -1069,6 +1075,10 @@ func (s *Service) build(c Settings, to string, m Message) ([]byte, error) {
 	hdr("Message-ID", "<"+hex.EncodeToString(id[:])+"@"+domain+">")
 	hdr("MIME-Version", "1.0")
 	hdr("Auto-Submitted", "auto-generated")
+	if strings.HasPrefix(m.ListUnsubscribe, "https://") && !strings.ContainsAny(m.ListUnsubscribe, "<> \r\n") {
+		hdr("List-Unsubscribe", "<"+m.ListUnsubscribe+">")
+		hdr("List-Unsubscribe-Post", "List-Unsubscribe=One-Click")
+	}
 	boundary := "pb" + hex.EncodeToString(id[:])
 	hdr("Content-Type", "multipart/alternative; boundary="+boundary)
 	b.WriteString("\r\n")

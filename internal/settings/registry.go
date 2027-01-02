@@ -456,6 +456,12 @@ const (
 	// UsageOverview is whether use by platform and version is counted (store/clientusage.go).
 	UsageOverview = "usage.overview"
 
+	// AnnouncementsMailPerHour is the most e-mails of announcements sent in an
+	// hour, spread evenly; AnnouncementsNewsDefault whether people who never
+	// chose get product news by e-mail. Site only.
+	AnnouncementsMailPerHour = "announcements.mailPerHour"
+	AnnouncementsNewsDefault = "announcements.newsDefault"
+
 	QuotaSpacesPerPerson = "quota.spacesPerPerson"
 	QuotaBytesPerPerson  = "quota.bytesPerPerson"
 	QuotaPagesPerPerson  = "quota.pagesPerPerson"
@@ -727,6 +733,12 @@ func baseDefinitions() []*Def {
 		{Key: DailyUseSiteAPIs, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: ConnectionsUseSiteApps, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: StoragePartialUnsupported, Kind: Choice, Layers: []Layer{Site, Tenant}, Default: "refuse", Choices: []string{"allow", "refuse"}, Lower: Lower{Mode: Allow}, Strict: StrictOrder},
+
+		// The e-mail of the site's announcements (internal/announce).
+		{Key: AnnouncementsMailPerHour, Kind: Limit, Layers: []Layer{Site}, Default: int64(2000), Min: 60, Max: 20000, Lower: Lower{Mode: Allow},
+			ServerWide: "one sender and its reputation serve the whole server"},
+		{Key: AnnouncementsNewsDefault, Kind: Bool, Layers: []Layer{Site}, Default: false, Lower: Lower{Mode: Allow},
+			ServerWide: "product news are the site's own"},
 
 		// The outgoing calls made for tenants' configuration (reserved).
 		{Key: OutboundPerMinute, Kind: Limit, Layers: []Layer{Site}, Default: int64(600), Min: 1, Max: 1 << 30, Lower: Lower{Mode: Allow},

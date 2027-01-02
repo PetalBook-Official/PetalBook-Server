@@ -432,6 +432,12 @@
     "paragraph": "{email} 现在是你在 {site} 上账号的主邮箱：用它登录，通知也发到这里。",
     "footer": "如果不是你本人操作，请告知管理员。"
   },
+  "announcement": {
+      "service": "你收到这封邮件，是因为你在 {site} 有账号。这是与服务有关的邮件，无法关闭。",
+      "news": "你收到这封邮件，是因为你接收 {site} 的产品动态。",
+      "unsubscribe": "退订",
+      "test": "[测试]"
+  },
   "test": {
     "subject": "测试邮件",
     "title": "发信正常",

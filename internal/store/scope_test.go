@@ -22,16 +22,23 @@ import (
 // that gains a Scope, or is removed, must leave the list (the test says so), so
 // the list cannot grow stale.
 var scopeAllowlist = map[string]string{
-	"GetPushChoice":    "one person's own choice, by their id",
-	"ChangePushChoice": "one person's own choice, by their id",
-	"AddSpaceToList":   "one person's own list, under a lock on their row; the manager has checked that the space is open to them",
-	"ListOpenSpaces":   "the open spaces of every organisation, kept by the manager, which answers each person only for the organisations they stand in",
-	"ListOrgSpaces":    "the open spaces of the one organisation named in its filter, which the caller stands in",
-	"SetSpaceOpen":     "a space already opened by the caller, by id",
-	"GetPageStanding":  "one page of one space by id; the answer carries the space's tenant, which the manager compares with the person's",
-	"ListOpeners":      "the people who opened one page by its link, for those who manage the page's space, which the caller has opened",
-	"ListPageShares":   "the people one page is shared with by name, for those who manage the page's space, which the caller has opened",
-	"ListSharedWith":   "one person's own rows, by their user id: the pages shared with them, which the manager checks one by one",
+	"AnnouncementFailures":   "the site's administrators: whom one announcement's mail did not reach, across the site",
+	"AnnouncementRecipients": "the sender of announcements: accounts by id, as AudienceIDs found them",
+	"AnnouncementTargets":    "the site's administrators: the names of the chosen organisations and accounts",
+	"AudienceIDs":            "the sender of announcements: the accounts of the audience the site's administrator chose",
+	"GetNewsMail":            "the caller's own, by their id",
+	"RecordAnnouncementMail": "the sender of announcements: the failure of one account, by its id",
+	"SetNewsMail":            "the caller's own, by their id or by the token of a mail sent to them",
+	"GetPushChoice":          "one person's own choice, by their id",
+	"ChangePushChoice":       "one person's own choice, by their id",
+	"AddSpaceToList":         "one person's own list, under a lock on their row; the manager has checked that the space is open to them",
+	"ListOpenSpaces":         "the open spaces of every organisation, kept by the manager, which answers each person only for the organisations they stand in",
+	"ListOrgSpaces":          "the open spaces of the one organisation named in its filter, which the caller stands in",
+	"SetSpaceOpen":           "a space already opened by the caller, by id",
+	"GetPageStanding":        "one page of one space by id; the answer carries the space's tenant, which the manager compares with the person's",
+	"ListOpeners":            "the people who opened one page by its link, for those who manage the page's space, which the caller has opened",
+	"ListPageShares":         "the people one page is shared with by name, for those who manage the page's space, which the caller has opened",
+	"ListSharedWith":         "one person's own rows, by their user id: the pages shared with them, which the manager checks one by one",
 	// --- blocks and invitations: a person's own rows, or a space's they opened (blocks.go, spaceinvites.go) ---
 	"BlockPerson":      "one person's own block of an account anywhere on the server; it answers the name their own list shows",
 	"LockPeopleShared": "locks the rows of people already found, by id, for the transaction that reaches them",
@@ -468,6 +475,7 @@ var sqlTable = regexp.MustCompile(`(?is)\b(FROM|JOIN|INTO|UPDATE)\s+(users|space
 // (docs/api.md, "Deleting a user": a deleted person is invisible). A query on the
 // users table that does not say deleted_at is on this list with the reason.
 var deletedAllowlist = map[string]string{
+	"GetNewsMail":             "the caller's own, by their id: a deleted person has no session",
 	"spaceGrantsCond":         "the grants that name a space, by their owners' ids: a deleted person's are revoked",
 	"where":                   "the condition of the lists of grants, by the owners of grants: a deleted person's are revoked",
 	"GetPushChoice":           "the caller's own, by their id: a deleted person has no session",

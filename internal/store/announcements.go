@@ -16,8 +16,7 @@ import (
 // apply to a person is internal/announce's). One row however many people see
 // it: a row for a person is written only when they read or close one.
 
-// The states of an announcement. Scheduled and template are of the schema and
-// made by nothing yet.
+// The states of an announcement.
 const (
 	AnnouncementDraft     = "draft"
 	AnnouncementScheduled = "scheduled"
@@ -71,12 +70,17 @@ type Announcement struct {
 	Starts, Ends                   time.Time
 	Zone                           string
 	Published, BarUntil, Withdrawn time.Time
-	NoticeID                       string
-	Rev                            int64
-	MadeBy, SentBy                 string
-	Created, Updated               time.Time
-	Texts                          map[string]AnnouncementText
-	Tenants, Users                 []string
+	// PublishAt is when a scheduled one is sent; a draft keeps it when it was
+	// not sent then.
+	PublishAt time.Time
+	// Name is a template's, "" otherwise.
+	Name             string
+	NoticeID         string
+	Rev              int64
+	MadeBy, SentBy   string
+	Created, Updated time.Time
+	Texts            map[string]AnnouncementText
+	Tenants, Users   []string
 	// Conditions are JSON as it is kept (internal/announce reads it): "" is
 	// not "none" but unreadable, which nobody meets.
 	Conditions string
@@ -111,20 +115,21 @@ func (a Announcement) ShowsUntil() time.Time {
 	return end
 }
 
-const announcementCols = `id, tenant_id, state, kind, color, audience, bar, mail, bar_days, lang, starts, ends, zone, published, bar_until, withdrawn, notice_id, rev, made_by, sent_by, created, updated, conditions, reach_people, reach_devices`
+const announcementCols = `id, tenant_id, state, kind, color, audience, bar, mail, bar_days, lang, starts, ends, zone, published, bar_until, withdrawn, notice_id, rev, made_by, sent_by, created, updated, conditions, reach_people, reach_devices, publish_at, name`
 
 func scanAnnouncement(sc interface{ Scan(...any) error }) (Announcement, error) {
 	var a Announcement
 	var bar, mail, days, created, updated int64
-	var starts, ends, published, barUntil, withdrawn, people, devices sql.NullInt64
+	var starts, ends, published, barUntil, withdrawn, people, devices, publishAt sql.NullInt64
 	err := sc.Scan(&a.ID, &a.Tenant, &a.State, &a.Kind, &a.Color, &a.Audience, &bar, &mail, &days, &a.Lang, &starts, &ends, &a.Zone,
-		&published, &barUntil, &withdrawn, &a.NoticeID, &a.Rev, &a.MadeBy, &a.SentBy, &created, &updated, &a.Conditions, &people, &devices)
+		&published, &barUntil, &withdrawn, &a.NoticeID, &a.Rev, &a.MadeBy, &a.SentBy, &created, &updated, &a.Conditions, &people, &devices, &publishAt, &a.Name)
+
 	if err != nil {
 		return a, mapNoRows(err)
 	}
 	a.Bar, a.Mail, a.BarDays = bar != 0, mail != 0, int(days)
 	a.Starts, a.Ends, a.Published, a.BarUntil, a.Withdrawn = nullTime(starts), nullTime(ends), nullTime(published), nullTime(barUntil), nullTime(withdrawn)
-	a.Created, a.Updated = fromMS(created), fromMS(updated)
+	a.Created, a.Updated, a.PublishAt = fromMS(created), fromMS(updated), nullTime(publishAt)
 	if people.Valid {
 		a.Reach = &AnnouncementReach{people.Int64, devices.Int64}
 	}
@@ -133,10 +138,15 @@ func scanAnnouncement(sc interface{ Scan(...any) error }) (Announcement, error) 
 
 // InsertAnnouncement adds a draft with its texts and targets. Call it inside Tx.
 func InsertAnnouncement(ctx context.Context, q Q, a Announcement) error {
-	if _, err := q.Exec(ctx, `INSERT INTO announcements (`+announcementCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', ?, ?, '', ?, ?, ?, NULL, NULL)`,
+	if _, err := q.Exec(ctx, `INSERT INTO announcements (`+announcementCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', ?, ?, '', ?, ?, ?, NULL, NULL, NULL, ?)`,
 		a.ID, a.Tenant, a.State, a.Kind, a.Color, a.Audience, b2i(a.Bar), b2i(a.Mail), a.BarDays, a.Lang, nullMS(a.Starts), nullMS(a.Ends), a.Zone,
-		a.Rev, a.MadeBy, ms(a.Created), ms(a.Updated), a.Conditions); err != nil {
+		a.Rev, a.MadeBy, ms(a.Created), ms(a.Updated), a.Conditions, a.Name); err != nil {
 		return err
+	}
+	if a.State == AnnouncementTemplate {
+		if _, err := q.Exec(ctx, `UPDATE announcements SET name_key = ? WHERE id = ?`, TemplateKey(a.Name), a.ID); err != nil {
+			return err
+		}
 	}
 	return putAnnouncementParts(ctx, q, a)
 }
@@ -162,7 +172,7 @@ func putAnnouncementParts(ctx context.Context, q Q, a Announcement) error {
 // otherwise. Call it inside Tx.
 func SaveAnnouncementDraft(ctx context.Context, q Q, a Announcement) error {
 	res, err := q.Exec(ctx, `UPDATE announcements SET kind = ?, color = ?, audience = ?, bar = ?, mail = ?, bar_days = ?, lang = ?, starts = ?, ends = ?, zone = ?, conditions = ?,
-		rev = rev + 1, updated = ? WHERE id = ? AND state = ? AND rev = ?`,
+		publish_at = NULL, rev = rev + 1, updated = ? WHERE id = ? AND state = ? AND rev = ?`,
 		a.Kind, a.Color, a.Audience, b2i(a.Bar), b2i(a.Mail), a.BarDays, a.Lang, nullMS(a.Starts), nullMS(a.Ends), a.Zone, a.Conditions, ms(a.Updated), a.ID, AnnouncementDraft, a.Rev)
 	if err != nil {
 		return err
@@ -239,7 +249,7 @@ const (
 var announcementGroups = []string{GroupShowing, GroupDraft, GroupEnded}
 
 // groupCol works out the place of the group of a row "a"; it takes showingArgs.
-const groupCol = `CASE WHEN ` + showingWhere + ` THEN 0 WHEN a.state = 'draft' THEN 1 ELSE 2 END`
+const groupCol = `CASE WHEN ` + showingWhere + ` THEN 0 WHEN a.state IN ('draft', 'scheduled') THEN 1 ELSE 2 END`
 
 // AnnouncementPlace is where a row stands in the administration's list.
 type AnnouncementPlace struct {
@@ -253,7 +263,7 @@ func (a Announcement) PlaceAt(now time.Time) AnnouncementPlace {
 	switch {
 	case a.State == AnnouncementLive && now.Before(a.ShowsUntil()):
 		return AnnouncementPlace{0, a.Published, a.ID}
-	case a.State == AnnouncementDraft:
+	case a.State == AnnouncementDraft || a.State == AnnouncementScheduled:
 		return AnnouncementPlace{1, a.Updated, a.ID}
 	}
 	return AnnouncementPlace{2, a.Updated, a.ID}
@@ -398,10 +408,10 @@ func announcementRows(ctx context.Context, q Q, query string, args []any, all bo
 	return out, targets.Err()
 }
 
-// DeleteAnnouncementDraft deletes a draft: ErrAnnouncementChanged for one that
-// is not a draft.
+// DeleteAnnouncementDraft deletes a draft or a template:
+// ErrAnnouncementChanged for any other.
 func DeleteAnnouncementDraft(ctx context.Context, q Q, id string) error {
-	res, err := q.Exec(ctx, `DELETE FROM announcements WHERE id = ? AND state = ?`, id, AnnouncementDraft)
+	res, err := q.Exec(ctx, `DELETE FROM announcements WHERE id = ? AND state IN (?, ?)`, id, AnnouncementDraft, AnnouncementTemplate)
 	if err != nil {
 		return err
 	}
@@ -415,16 +425,16 @@ func CountLiveAnnouncements(ctx context.Context, q Q, since time.Time) (int, err
 	return n, err
 }
 
-// PublishAnnouncement makes the draft of revision a.Rev live, as a's
+// PublishAnnouncement makes the draft, or the scheduled one, of revision a.Rev live, as a's
 // Published, BarUntil, NoticeID, SentBy and Reach say.
 func PublishAnnouncement(ctx context.Context, q Q, a Announcement) error {
 	var people, devices any
 	if a.Reach != nil {
 		people, devices = a.Reach.People, a.Reach.Devices
 	}
-	res, err := q.Exec(ctx, `UPDATE announcements SET state = ?, published = ?, bar_until = ?, notice_id = ?, sent_by = ?, updated = ?, reach_people = ?, reach_devices = ?
-		WHERE id = ? AND state = ? AND rev = ?`,
-		AnnouncementLive, ms(a.Published), nullMS(a.BarUntil), a.NoticeID, a.SentBy, ms(a.Published), people, devices, a.ID, AnnouncementDraft, a.Rev)
+	res, err := q.Exec(ctx, `UPDATE announcements SET state = ?, published = ?, bar_until = ?, notice_id = ?, sent_by = ?, updated = ?, reach_people = ?, reach_devices = ?,
+		publish_at = NULL WHERE id = ? AND state = ? AND rev = ?`,
+		AnnouncementLive, ms(a.Published), nullMS(a.BarUntil), a.NoticeID, a.SentBy, ms(a.Published), people, devices, a.ID, a.State, a.Rev)
 	if err != nil {
 		return err
 	}
@@ -638,6 +648,8 @@ func TrimAnnouncements(ctx context.Context, q Q, now time.Time) (int64, error) {
 		query string
 		bound time.Time
 	}{
+		{`DELETE FROM announcement_failures WHERE (announcement_id, user_id) IN (SELECT f.announcement_id, f.user_id FROM announcement_failures f
+			JOIN announcement_mail m ON m.announcement_id = f.announcement_id WHERE m.ended < ? LIMIT ?)`, now.Add(-MailFailuresKept)},
 		{`DELETE FROM announcement_reads WHERE (user_id, announcement_id) IN (SELECT r.user_id, r.announcement_id FROM announcement_reads r
 			JOIN announcements a ON a.id = r.announcement_id WHERE a.published < ? LIMIT ?)`, now.Add(-AnnouncementShown)},
 		{`DELETE FROM announcements WHERE id IN (SELECT id FROM announcements WHERE published < ? LIMIT ?)`, now.Add(-AnnouncementKeep)},
@@ -655,4 +667,63 @@ func TrimAnnouncements(ctx context.Context, q Q, now time.Time) (int64, error) {
 		}
 	}
 	return total, ctx.Err()
+}
+
+// TemplateKey is what tells two template names apart.
+func TemplateKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+
+// CountAnnouncementTemplates counts the site's templates, and those of a name.
+func CountAnnouncementTemplates(ctx context.Context, q Q, name string) (all, named int, err error) {
+	err = q.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN name_key = ? THEN 1 ELSE 0 END), 0) FROM announcements
+		WHERE tenant_id = '' AND state = 'template'`, TemplateKey(name)).Scan(&all, &named)
+	return all, named, err
+}
+
+// ScheduleAnnouncement sets the draft of revision a.Rev to be sent at
+// a.PublishAt by a.SentBy.
+func ScheduleAnnouncement(ctx context.Context, q Q, a Announcement, now time.Time) error {
+	res, err := q.Exec(ctx, `UPDATE announcements SET state = ?, publish_at = ?, sent_by = ?, updated = ? WHERE id = ? AND state = ? AND rev = ?`,
+		AnnouncementScheduled, ms(a.PublishAt), a.SentBy, ms(now), a.ID, AnnouncementDraft, a.Rev)
+	if err != nil {
+		return err
+	}
+	return changedOne(res)
+}
+
+// UnscheduleAnnouncement makes a scheduled one a draft again, of the next
+// revision. missed keeps the time it was to be sent at, which says so.
+func UnscheduleAnnouncement(ctx context.Context, q Q, id string, missed bool, now time.Time) error {
+	keep := 0
+	if missed {
+		keep = 1
+	}
+	res, err := q.Exec(ctx, `UPDATE announcements SET state = ?, publish_at = CASE WHEN ? = 1 THEN publish_at END, sent_by = '', rev = rev + 1, updated = ?
+		WHERE id = ? AND state = ?`, AnnouncementDraft, keep, ms(now), id, AnnouncementScheduled)
+	if err != nil {
+		return err
+	}
+	return changedOne(res)
+}
+
+// ScheduledAnnouncements are the ids of those due at now, and when the next
+// after them is (zero: none).
+func ScheduledAnnouncements(ctx context.Context, q Q, now time.Time) (due []string, next time.Time, err error) {
+	rows, err := q.Query(ctx, `SELECT id, publish_at FROM announcements WHERE state = 'scheduled' ORDER BY publish_at, id LIMIT 100`)
+	if err != nil {
+		return nil, next, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var at int64
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, next, err
+		}
+		if t := fromMS(at); t.After(now) {
+			next = t
+			break
+		}
+		due = append(due, id)
+	}
+	return due, next, rows.Err()
 }

@@ -83,6 +83,9 @@ func TestAnnouncementsAreTheSiteAdministratorsAlone(t *testing.T) {
 			{"GET", "/api/admin/announcements"}, {"POST", "/api/admin/announcements"}, {"POST", "/api/admin/announcements/preview"},
 			{"GET", "/api/admin/announcements/devices"}, {"POST", "/api/admin/announcements/audience"}, {"POST", "/api/admin/announcements/" + id + "/show-me"},
 			{"GET", "/api/admin/announcements/" + id}, {"PUT", "/api/admin/announcements/" + id}, {"DELETE", "/api/admin/announcements/" + id},
+			{"POST", "/api/admin/announcements/" + id + "/test"}, {"POST", "/api/admin/announcements/" + id + "/cancel"},
+			{"POST", "/api/admin/announcements/" + id + "/mail/stop"}, {"POST", "/api/admin/announcements/" + id + "/mail/resume"},
+			{"POST", "/api/admin/announcements/" + id + "/mail/retry"}, {"GET", "/api/admin/announcements/" + id + "/failures"},
 			{"POST", "/api/admin/announcements/" + id + "/send"}, {"PATCH", "/api/admin/announcements/" + id + "/bar"}, {"POST", "/api/admin/announcements/" + id + "/withdraw"},
 		}
 		anonymous := a.newClient("")
@@ -318,9 +321,9 @@ func TestADraftOfAnAnnouncement(t *testing.T) {
 		root := a.setup("root", pw)
 		create := func(body map[string]any) result { return root.do("POST", "/api/admin/announcements", body) }
 		for name, body := range map[string]map[string]any{
-			"an audience":         {"audience": "tenants"},
+			"an audience":         {"audience": "nobody"},
 			"recipients":          {"people": []any{"x"}},
-			"mail":                {"mail": true},
+			"a person not there":  {"audience": "people", "people": []any{"x"}},
 			"a template":          {"kind": "template"},
 			"the old important":   {"kind": "important"},
 			"the old critical":    {"kind": "critical"},

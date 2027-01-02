@@ -308,9 +308,9 @@ func TestSamplesOpenAndRestore(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer back.Close()
-					// What a restore changes: finished exports expire, the site is held; and
-					// what a backup leaves out.
-					sameTables(t, st, back, "jobs", "site_records", "daily_cache")
+					// What a restore changes: finished exports expire, the site is held and
+					// no announcement mail goes on by itself; and what a backup leaves out.
+					sameTables(t, st, back, "jobs", "site_records", "daily_cache", "announcement_mail")
 					fresh := storetest.Target(t, backend, false)
 					made, err := c.Open(ctx, fresh, nil)
 					if err != nil {

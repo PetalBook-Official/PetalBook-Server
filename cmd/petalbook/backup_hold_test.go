@@ -152,7 +152,8 @@ func TestARestoredServerWaitsForTheRelease(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, n := range tables {
-				if n == "daily_cache" || n == "site_records" { // left out; the hold is a row of the other
+				// Left out; the hold is a row of the other; a restore makes what was scheduled a draft.
+				if n == "daily_cache" || n == "site_records" || n == "announcements" {
 					continue
 				}
 				if a, b := tableText(t, src, n), tableText(t, dst, n); !slices.Equal(a, b) {
@@ -175,6 +176,9 @@ func TestARestoredServerWaitsForTheRelease(t *testing.T) {
 					t.Fatal(err)
 				}
 				return n
+			}
+			if count(`SELECT COUNT(*) FROM announcements WHERE id = 'AN1' AND state = 'draft' AND sent_by = ''`) != 1 {
+				t.Error("what was scheduled is not a draft after the restore")
 			}
 			waits := func(when string) {
 				t.Helper()
