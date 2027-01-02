@@ -97,6 +97,8 @@ type serveConfig struct {
 	// maxUpload is the largest file accepted as an upload, in bytes; inbox is
 	// the folder quick notes go to in single-user mode.
 	maxUpload int64
+	// acceptCrashReports makes crashReports.accept on by default.
+	acceptCrashReports bool
 	// maxImport is the largest body of an import, in bytes.
 	maxImport int64
 	inbox     string
@@ -226,6 +228,7 @@ a newer version is refused and left as it is.`,
 	f.MarkHidden("github-api-url")
 	f.MarkHidden("github-url")
 	f.Int64Var(&c.maxUpload, "max-upload", api.DefaultMaxUpload, "largest file accepted as an upload, in bytes (0: the default, 10 MiB)")
+	f.BoolVar(&c.acceptCrashReports, "accept-crash-reports", false, "accounts mode: take the crash reports people send from the apps and from a page's crash view (the site's crashReports.accept is on unless an administrator switches it off); behind a proxy it needs --trusted-proxy, or everybody shares the limits of one address")
 	f.Int64Var(&c.maxImport, "max-import", api.DefaultMaxImport, "largest Markdown file or zip accepted as an import, in bytes (0: the default, 100 MiB)")
 	f.BoolVar(&mcpOn, "mcp", true, "single-user mode: serve /mcp for MCP clients with an API token (false: it answers 404); in accounts mode an administrator decides, in the app")
 	f.StringVar(&c.inbox, "inbox", store.DefaultInbox, "single-user mode: the folder quick notes go to")
@@ -727,7 +730,7 @@ func runServe(ctx context.Context, c serveConfig) error {
 			places = nil
 		}
 	}
-	handler := api.New(api.Options{Places: places, RemoteUnsafe: c.remoteUnsafe, Todos: todoSched, Push: pusher, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, Apps: cfg.apps, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport,
+	handler := api.New(api.Options{Places: places, RemoteUnsafe: c.remoteUnsafe, Todos: todoSched, Push: pusher, Store: st, Spaces: mgr, Drafts: drf, Auth: svc, Tokens: tokenSvc, OAuth: oauthSvc, Connections: conns, PublicURL: cfg.publicURL, Apps: cfg.apps, PublishURL: cfg.publishURL, Hosts: hosts, MaxSpaces: c.maxSpacesFlag(), NoMCP: c.noMCP, Version: version, BuildTime: buildTime, MaxUpload: c.maxUpload, MaxImport: c.maxImport, AcceptCrashReports: c.acceptCrashReports,
 		RestrictHost: loopback, AllowOrigins: cfg.origins, Logger: log, Domains: dom, Avatars: avatar.NewFetcher(c.remoteUnsafe)})
 	var webOpts []webui.Option
 	if svc != nil {

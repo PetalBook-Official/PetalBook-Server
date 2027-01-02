@@ -28,7 +28,7 @@ var (
 	// administrator's alone: no custom role holds it.
 	SiteSpacesPersonalContent = BuiltInOnly(Register("site.spaces.personal.content", ScopeSite, "", "Open an audited view of a person's personal space and export it; held by the built-in site administrator only"))
 	// The feedback people send to the site's administrators (item 7): read, closed and answered by whoever holds it.
-	SiteFeedbackRead = Register("site.feedback.read", ScopeSite, "", "Read the feedback sent to the site's administrators, close it and answer it")
+	SiteFeedbackRead = Register("site.feedback.read", ScopeSite, "", "Read the feedback sent to the site's administrators, close it and answer it; read the crash reports, mark them solved and delete them")
 	// The reports sent to the site's administrators (Core's docs/api.md, "Reports and content rules").
 	SiteReportsManage = Register("site.reports.manage", ScopeSite, "", "Read the reports sent to the site's administrators and close them")
 

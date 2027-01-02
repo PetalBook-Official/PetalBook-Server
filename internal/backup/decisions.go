@@ -41,7 +41,7 @@ var keptTables = []string{
 	"remotes", "assets_listing", "remote_attempts", "remote_hosts", "remote_pushes", "repo_leftovers", "storage_targets", "storage_target_repos",
 	"storage_target_shares", "site_bucket", "attachments", "missing_attachments", "assets_moves", "assets_move_files", "attachment_store", "attachment_sweep",
 	// Safety: blocks, reports with their copies, the audit log, feedback.
-	"person_blocks", "reports", "report_owners", "report_entries", "report_copies", "audit_log", "feedback", "feedback_uploads",
+	"person_blocks", "reports", "report_owners", "report_entries", "report_copies", "audit_log", "feedback", "feedback_uploads", "crash_reports",
 	// Announcements, and who has read them.
 	"announcements", "announcement_texts", "announcement_targets", "announcement_reads", "announcement_mail", "announcement_failures",
 	// Work under way. A restored site does none of it by itself (store.Hold).

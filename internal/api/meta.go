@@ -31,7 +31,8 @@ func (s *server) meta(c *call) {
 			return
 		}
 	}
-	if full && public == "" && lowest == nil && !guests {
+	crashes := s.acceptsCrashReports(c.r.Context())
+	if full && public == "" && lowest == nil && !guests && !crashes {
 		s.shared.Meta(s.localCall(c))
 		return
 	}
@@ -55,7 +56,10 @@ func (s *server) meta(c *call) {
 		body, err = metaWithClients(body, lowest)
 	}
 	if err == nil && guests {
-		body, err = metaWithGuests(body)
+		body, err = metaWith(body, "guests")
+	}
+	if err == nil && crashes {
+		body, err = metaWith(body, "crashReports")
 	}
 	if err != nil {
 		// Fail closed: an answer that cannot be read could carry the version.
@@ -86,14 +90,14 @@ func (s *server) publicURL(ctx context.Context) string {
 	return strings.TrimRight(s.opt.PublicURL, "/")
 }
 
-// metaWithGuests is the answer with `guests` added: a page may be changed without an
-// account, or what was typed that way is still here (spaces.GuestsKnown).
-func metaWithGuests(raw []byte) ([]byte, error) {
+// metaWith is the answer with `name` added, as true: "guests" says a page may be changed without an account, or what
+// was typed that way is still here (spaces.GuestsKnown); "crashReports" that the server takes crash reports.
+func metaWith(raw []byte, name string) ([]byte, error) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, err
 	}
-	m["guests"] = json.RawMessage("true")
+	m[name] = json.RawMessage("true")
 	return json.Marshal(m)
 }
 
