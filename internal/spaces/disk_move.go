@@ -690,6 +690,9 @@ type madeFile struct{ rel, id string }
 // moveTrailer names, in each commit of a move, the space whose files it adds.
 const moveTrailer = "PetalBook-Moved-From"
 
+// addedTrailer names, in each commit of an upload, the space whose files it adds.
+const addedTrailer = "PetalBook-Added-By"
+
 // byServer reads which files, with which contents, the moves of this space put into the
 // repository (mine). A file that somebody else put there or changed, or that came from
 // another space, is none of them.
@@ -698,25 +701,33 @@ func (d *diskMove) byServer(ctx context.Context) error {
 	if d.mine != nil && d.tip == tip {
 		return nil
 	}
-	mine, id := map[madeFile]bool{}, ""
-	clone := gitstore.New(gitstore.Options{Dir: d.repo.Dir(), Runner: d.m.gitRunner()})
-	if tip != "" {
-		args := []string{"log", "--no-renames", "--raw", "--no-abbrev", "-z", "--no-color", "--grep=^" + moveTrailer + ": " + d.id + "$", "--format=", tip, "--"}
-		err := d.m.eachRecord(ctx, clone, gitstore.Cmd{Args: args}, 0, func(t string) {
-			t = strings.TrimLeft(t, "\n")
-			if id != "" { // the path of the record before
-				mine[madeFile{t, id}] = true
-				id = ""
-			} else if f := strings.Fields(t); len(f) == 5 && strings.HasPrefix(f[0], ":") {
-				id = f[3] // zeros for a removal, the id of nothing
-			}
-		})
-		if err != nil {
-			return err
-		}
+	mine, err := d.committedWith(ctx, moveTrailer)
+	if err != nil {
+		return err
 	}
 	d.mine, d.tip = mine, tip
 	return nil
+}
+
+// committedWith reads which files, with which contents, the commits of the repository
+// that name this space in the trailer put there.
+func (d *diskMove) committedWith(ctx context.Context, trailer string) (map[madeFile]bool, error) {
+	files, id, tip := map[madeFile]bool{}, "", d.repo.Tip()
+	if tip == "" {
+		return files, nil
+	}
+	clone := gitstore.New(gitstore.Options{Dir: d.repo.Dir(), Runner: d.m.gitRunner()})
+	args := []string{"log", "--no-renames", "--raw", "--no-abbrev", "-z", "--no-color", "--grep=^" + trailer + ": " + d.id + "$", "--format=", tip, "--"}
+	err := d.m.eachRecord(ctx, clone, gitstore.Cmd{Args: args}, 0, func(t string) {
+		t = strings.TrimLeft(t, "\n")
+		if id != "" { // the path of the record before
+			files[madeFile{t, id}] = true
+			id = ""
+		} else if f := strings.Fields(t); len(f) == 5 && strings.HasPrefix(f[0], ":") {
+			id = f[3] // zeros for a removal, the id of nothing
+		}
+	})
+	return files, err
 }
 
 // leave is the switch: errDiskChanged when the space's files changed under it.

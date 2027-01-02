@@ -272,6 +272,19 @@ func TestMovingASpaceTakesAwayWhatTheTargetDoesNotHave(t *testing.T) {
 	})
 }
 
+// A total of 0 is a limit too: an organization that may have no space takes none.
+func TestATotalOfZeroRefusesAMove(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, mvOpts(&moveProbe{}), func(t *testing.T, a *acc) {
+		f := newMvFx(t, a)
+		f.root.do("PUT", "/api/admin/tenants/"+f.tenB+"/settings/quota.spaces", map[string]any{"value": 0}).want(t, 200, "")
+		r := f.move(f.root, f.spaceX, f.tenB, map[string]any{"owner": f.userDual}).want(t, 507, "quota_exceeded")
+		if r.body["quota"] != "spaces" || r.body["limit"] != float64(0) {
+			t.Fatalf("%s", r.raw)
+		}
+	})
+}
+
 // A quota the target is over refuses the move with 507 quota_exceeded, and the
 // dry run reports it.
 func TestAMoveOverTheTargetsQuotaIs507(t *testing.T) {

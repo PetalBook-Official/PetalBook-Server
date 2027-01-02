@@ -222,8 +222,8 @@ func TestSessionSaysThatAttachmentsAreDue(t *testing.T) {
 	})
 }
 
-// The field is there exactly when the list has a space with a day: none for notes that are in a repository of
-// one's own on another platform than the one required, with their attachments.
+// The field is there exactly when the list has a space with a day, which one in a repository of one's own on
+// another platform than the one required has too.
 func TestSessionDueIsWhatTheListKeeps(t *testing.T) {
 	t.Parallel()
 	o := ghOpts
@@ -236,10 +236,10 @@ func TestSessionDueIsWhatTheListKeeps(t *testing.T) {
 		admin.do("POST", "/api/admin/providers", fgBody("gitea", a.gt, nil)).want(t, 201, "")
 		askAll(t, admin, "gitea")
 		r := tang.do("GET", "/api/account/storage/spaces?due=1", nil).want(t, 200, "")
-		if due := r.body["summary"].(map[string]any)["due"]; due != float64(0) {
+		if due := r.body["summary"].(map[string]any)["due"]; due != float64(1) {
 			t.Fatalf("%s", r.raw)
 		}
-		wantNotDue(t, tang)
+		wantDue(t, tang, "gitea")
 	})
 }
 

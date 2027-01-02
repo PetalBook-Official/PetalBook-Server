@@ -608,6 +608,7 @@ func (b backend) Put(ctx context.Context, files []space.AssetFile, author, commi
 	if len(files) > 1 {
 		msg = fmt.Sprintf("Add %d attachments", len(files))
 	}
+	msg += "\n\n" + addedTrailer + ": " + b.id
 	r := b.repo()
 	if r == nil {
 		return b.none()
@@ -731,6 +732,7 @@ func (b backend) Restore(ctx context.Context, files []space.AssetRestore, messag
 	if r == nil {
 		return "", b.none()
 	}
+	message += "\n\n" + addedTrailer + ": " + b.id
 	// What was removed while the space was on the server's disk has no commit, and is
 	// there still. It goes first: the network can stop either, and of the other the
 	// repository keeps the contents.
@@ -1260,7 +1262,8 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 		}
 	}
 	// A new credential for the repository the attachments came back from: they stay.
-	cameBack := apart && old != nil && old.URL == row.URL && old.MovedBack()
+	// One made again at its address is another repository, and they go to it.
+	cameBack := apart && old != nil && old.URL == row.URL && !replacedBy(old, row) && old.MovedBack()
 	if cameBack {
 		// What it has does not matter.
 	} else if apart {
@@ -1326,7 +1329,9 @@ func (m *Manager) finishConnectAssets(ctx context.Context, h *Handle, old *store
 		return nil, errors.Join(err, errors.New("the attachment repository could not be opened"))
 	}
 	// The row is the new one now.
-	if err := store.SetAssetsFoundEmpty(ctx, m.opt.Store.Q(), id, repo.Count() == 0); err != nil {
+	// An upload that landed after the trial looked is in it all the same.
+	landed := arow.Used == store.AssetsUsed && (old == nil || old.Used == store.AssetsUnused)
+	if err := store.SetAssetsFoundEmpty(ctx, m.opt.Store.Q(), id, repo.Count() == 0 && !landed); err != nil {
 		m.log.Warn("could not record what an attachment repository holds", "space", id, "error", err)
 	}
 	if cameBack {
@@ -1374,7 +1379,7 @@ func (m *Manager) refuseReplaced(ctx context.Context, h *Handle, lost []store.Mi
 	var away *placeAway
 	switch {
 	case errors.As(err, &away):
-		return &AssetsUnreachableError{-1, -1}
+		return &AssetsUnreachableError{Files: -1, Bytes: -1}
 	case err != nil:
 		return err
 	}

@@ -104,6 +104,10 @@ func (srv *server) toSpaces(ctx context.Context, in []spaces.Info) []spaceResp {
 				assets = "space"
 			}
 			st := &spaceStorageResp{Cache: s.Cache, Assets: assets, Remote: toNote(s.RemoteNotice), AssetsRemote: toNote(s.AssetsRemoteNotice)}
+			// Those who can connect one.
+			if s.Perms.Has(perm.Manage) {
+				st.AssetsRequired = s.AssetsRequired
+			}
 			if s.SizeBytes != nil && s.Perms.Has(perm.Manage) {
 				st.Bytes = s.SizeBytes
 			}

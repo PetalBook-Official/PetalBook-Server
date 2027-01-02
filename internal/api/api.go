@@ -908,6 +908,9 @@ func (s *server) failServer(w http.ResponseWriter, err error) bool {
 		if gone.Bytes >= 0 {
 			body["bytes"] = gone.Bytes
 		}
+		if gone.Replaced {
+			body["replaced"] = true
+		}
 		writeJSON(w, http.StatusConflict, body)
 	case errors.As(err, &notHere):
 		body := map[string]any{"error": notHere.Code(), "message": notHere.Error(), "spaces": notHere.Spaces}

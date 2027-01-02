@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,15 +51,16 @@ type OwnSpace struct {
 	ID, Name string
 	Personal bool
 	Tenant   string
-	// NotesMissing and AssetsMissing say what is not in a repository of one's own,
-	// whether it is asked or not.
+	// NotesMissing and AssetsMissing say what has yet to go to a repository of one's
+	// own (store.RemotePolicy.LacksNotes): what has a last day always does.
 	NotesMissing, AssetsMissing bool
 	// Notes and Assets are the days of each, nil where nothing is asked.
 	Notes, Assets                 *RemoteNotice
 	Bytes, AssetFiles, AssetBytes int64
 	// RepoName and AssetsName are proposed for the repositories.
 	RepoName, AssetsName string
-	// ownAssets: the space has an attachment repository of its own.
+	// ownAssets: the space has an attachment repository of its own, which will do, also
+	// for the first attachment.
 	ownAssets bool
 }
 
@@ -131,10 +133,17 @@ type ownResult struct {
 	Connect    connectCheckpoint `json:"connect"`
 	NotesDone  bool              `json:"notesDone,omitempty"`
 	AssetsDone bool              `json:"assetsDone,omitempty"`
-	// Moving is "git" or "disk" while the attachments are moved, and Landing is
-	// attachmentsCheckpoint's.
+	// Moving is where the attachments are moved from while they are: "git", "disk" or,
+	// for another attachment repository, "across". Landing is attachmentsCheckpoint's.
 	Moving  string `json:"moving,omitempty"`
 	Landing *bool  `json:"landing,omitempty"`
+	// Across is the move from one attachment repository to another, once it is begun.
+	Across *assetMoveParams `json:"across,omitempty"`
+	// PartDone is how many files the move named by Moving has done, over its runs.
+	PartDone int64 `json:"partDone,omitempty"`
+	// Reconnect: the space stays in the attachment repository it has, AssetsRepo, and
+	// signs in to it through the person of this move from now on.
+	Reconnect bool `json:"reconnect,omitempty"`
 	// What there is to send, measured before anything is, and what has been.
 	Measured    bool  `json:"measured,omitempty"`
 	NotesBytes  int64 `json:"notesBytes,omitempty"`
@@ -249,15 +258,17 @@ func (m *Manager) OwnSpaces(ctx context.Context, userID string) ([]OwnSpace, err
 	if err := m.readPlaces(ctx, ids); err != nil {
 		return nil, err
 	}
+	content, attachments := m.remotePolicy(), m.attachmentsPolicy()
 	var out []OwnSpace
 	named := map[string]bool{}
 	for _, id := range ids {
 		row := rows[id]
-		notes, assets, ownAssets := ownLacks(row.PolicyFacts())
+		f := row.PolicyFacts()
+		assets := attachments.LacksAssets(f)
 		s := OwnSpace{ID: id, Name: row.Name, Personal: row.Personal, Tenant: row.TenantID,
-			NotesMissing: notes, AssetsMissing: assets,
+			NotesMissing: content.LacksNotes(f), AssetsMissing: assets,
 			Notes: m.NoticeOfRow(row), Assets: m.AssetsNoticeOfRow(row),
-			ownAssets: ownAssets}
+			ownAssets: f.Assets.Repo && !f.Assets.Site && !assets && (attachments.RequiresOfAssets(f) == "" || attachments.MeetsAssets(f))}
 		if s.ownAssets {
 			// Given its own repository, and not all of its attachments are in it.
 			pending, err := m.ownAssetsPending(ctx, id, userID, assetRemotes[id], lastMoves[id])
@@ -308,16 +319,9 @@ func (m *Manager) ownRows(ctx context.Context, userID string) ([]string, map[str
 	return ids, rows, nil
 }
 
-// ownLacks says what of a space is not in a repository of one's own, whether it is
-// asked or not, and whether the space has an attachment repository of its own.
-func ownLacks(f store.PolicyFacts) (notes, assets, ownAssets bool) {
-	own := store.RemotePolicy{Require: "any"}
-	return !own.Meets(f.Mode, f.CredType, f.Provider), !own.MeetsAssets(f), f.Assets.Repo && !f.Assets.Site
-}
-
 // OwnDue is the platform required, "any" or a provider's id, while one of the
-// spaces OwnSpaces lists as due has a last day, and "" while none has. Without a
-// rule that asks, nothing is read.
+// spaces OwnSpaces lists has a last day, and "" while none has. Without a rule that
+// asks, nothing is read.
 func (m *Manager) OwnDue(ctx context.Context, userID string) (string, error) {
 	if m.single != nil || !m.remotePolicy().Active() && !m.attachmentsPolicy().Active() {
 		return "", nil
@@ -327,41 +331,15 @@ func (m *Manager) OwnDue(ctx context.Context, userID string) (string, error) {
 		return "", err
 	}
 	for _, id := range ids {
-		row := rows[id]
-		n := m.NoticeOfRow(row)
-		if n == nil {
-			n = m.AssetsNoticeOfRow(row)
+		// Every notice names the same platform: that of the rule.
+		if n := m.NoticeOfRow(rows[id]); n != nil {
+			return n.Required, nil
 		}
-		if n == nil {
-			continue
-		}
-		// A space that lacks nothing is not listed, though the platform required is
-		// another one. Every notice names the same platform: that of the rule.
-		notes, assets, ownAssets := ownLacks(row.PolicyFacts())
-		if !notes && !assets && ownAssets {
-			if assets, err = m.ownAssetsPendingOf(ctx, id, userID); err != nil {
-				return "", err
-			}
-		}
-		if notes || assets {
+		if n := m.AssetsNoticeOfRow(rows[id]); n != nil {
 			return n.Required, nil
 		}
 	}
 	return "", nil
-}
-
-// ownAssetsPendingOf is ownAssetsPending of one space, which it reads.
-func (m *Manager) ownAssetsPendingOf(ctx context.Context, id, userID string) (bool, error) {
-	q := m.opt.Store.Q()
-	remotes, err := store.AssetRemotesOf(ctx, q, []string{id})
-	if err != nil {
-		return false, err
-	}
-	moves, err := store.LastJobsOf(ctx, q, store.JobStorageOwn, []string{id})
-	if err != nil {
-		return false, err
-	}
-	return m.ownAssetsPending(ctx, id, userID, remotes[id], moves[id])
 }
 
 // ownAssetsPending reports that the space has an attachment repository which its
@@ -678,6 +656,9 @@ func (k ownKind) EndedInQueue(ctx context.Context, j *store.Job) {
 
 func (k ownKind) over(ctx context.Context, j *store.Job) {
 	p, r := ownOf(j)
+	if r.Across != nil {
+		k.m.forgetAcross(ctx, j)
+	}
 	if r.Prepared != nil && !r.NotesDone {
 		k.m.settleHostKeys(ctx, j.Subject, *r.Prepared, false)
 		os.Remove(k.m.knownHosts(j.Subject) + ".new")
@@ -851,6 +832,7 @@ func (k ownKind) Run(ctx context.Context, j *store.Job, p *jobs.Progress) error 
 // failure is what a job says of an error, and keeps what goes with it.
 func (r *ownRun) failure(err error) *ConnectError {
 	var big *AttachmentsTooLargeError
+	var gone *AssetsUnreachableError
 	var ce *connections.Error
 	switch {
 	case errors.As(err, &big):
@@ -858,6 +840,10 @@ func (r *ownRun) failure(err error) *ConnectError {
 		return &ConnectError{Code: SkipTooLarge, Message: big.Error(), Err: err}
 	case errors.Is(err, ErrAttachmentsFull), noRoom(err):
 		return &ConnectError{Code: codeNoRoom, Message: noRoomMessage, Err: err}
+	case errors.As(err, &gone) && gone.Replaced:
+		return &ConnectError{Code: gone.Code(), Message: "Another repository is at the address of the space's attachment repository. Files only the earlier one has come back when the repositories are renamed back, if it still exists, best before starting again in the space's settings. The attachments stay where they are.", Err: err}
+	case errors.As(err, &gone):
+		return &ConnectError{Code: gone.Code(), Message: "The attachment repository the space has is gone or refuses its credential, or files are lacking in it. The attachments stay where they are.", Err: err}
 	case errors.Is(err, errMoverGone):
 		return &ConnectError{Code: codeNoRight, Message: errMoverGone.Error(), Err: err}
 	case errors.As(err, &ce) && ce.Code == connections.CodeNameTaken:
@@ -962,6 +948,17 @@ func (r *ownRun) measure(ctx context.Context, h *Handle) error {
 			files++
 			bytes += f.Size
 		}
+		repo, row, err := r.m.assetRepo(ctx, r.id)
+		if err != nil {
+			return err
+		}
+		if repo != nil && !row.MovedBack() {
+			for rel := range repo.Files() {
+				info, _ := repo.Lookup(rel)
+				files++
+				bytes += info.Size
+			}
+		}
 	}
 	if r.params.Notes {
 		n, err := notesWeight(h.Space.Root())
@@ -1036,25 +1033,12 @@ func (r *ownRun) create(ctx context.Context, h *Handle) error {
 	if err := r.stillThere(ctx, sp); err != nil {
 		return err
 	}
-	if makeAssets {
-		// A repository the space has already, which did not get them all: it is used.
-		row, err := store.GetRemote(ctx, m.opt.Store.Q(), id, store.RoleAssets)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
+	// Not while the notes are on their way: attachments() looks again after them.
+	if r.params.Assets && !r.res.AssetsDone && r.res.Moving == "" && (r.res.Prepared == nil || r.res.NotesDone) {
+		if err := r.looksAtOld(ctx, h, sp); err != nil {
 			return err
 		}
-		if err == nil && row.URL != "" && !row.MovedBack() {
-			p, err := m.provider(r.params.Provider)
-			if err != nil {
-				return err
-			}
-			if owner, name, ok := p.ParseRepoURL(row.URL); ok && row.Provider == r.params.Provider {
-				r.res.AssetsRepo = &ownRepo{URL: row.URL, Owner: owner, Name: name, FullName: owner + "/" + name, ID: row.RepoID, Provider: row.Provider}
-				makeAssets = false
-				if err := r.checkpoint(); err != nil {
-					return err
-				}
-			}
-		}
+		makeAssets = r.res.AssetsRepo == nil
 	}
 	if makeNotes {
 		req := ConnectRequest{CredType: CredConnection, Provider: r.params.Provider, UserID: r.j.MadeBy, attachmentsLater: true,
@@ -1087,6 +1071,88 @@ func (r *ownRun) create(ctx context.Context, h *Handle) error {
 		r.p.Advanced()
 	}
 	return nil
+}
+
+// looksAtOld looks at the attachment repository the space has, before anything is made:
+// it stays when it can, or can be left.
+func (r *ownRun) looksAtOld(ctx context.Context, h *Handle, sp *store.SpaceInfo) error {
+	row, err := store.GetRemote(ctx, r.m.opt.Store.Q(), r.id, store.RoleAssets)
+	if errors.Is(err, store.ErrNotFound) || err == nil && (row.URL == "" || row.MovedBack()) {
+		r.res.Reconnect = false
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	r.res.Reconnect = false
+	if has, err := r.hasRepository(ctx, sp, row); err != nil || has {
+		return err
+	}
+	// One an earlier move made, and the space does not have yet, is where they go.
+	if made := r.res.AssetsRepo; made != nil && store.NormRepoURL(made.URL) == store.NormRepoURL(row.URL) {
+		r.res.AssetsRepo = nil
+	}
+	if _, err := r.leaves(ctx, row); err != nil {
+		return err
+	}
+	return r.m.beforeAnotherAssets(ctx, h, false)
+}
+
+// hasRepository reports whether row, the attachment repository the space has, is on the
+// platform and can stay, and has the job use it: one that did not get all the
+// attachments, or one whose connection can no longer be used while this move's person
+// reaches it. One in the site's organization is nobody's own. The job's repository
+// carries the id of what is at the address now: where that was made again, it is not
+// the one the space has (replacedBy), and the space comes to it as to any other.
+func (r *ownRun) hasRepository(ctx context.Context, sp *store.SpaceInfo, row *store.Remote) (bool, error) {
+	m := r.m
+	if row.Provider != r.params.Provider {
+		return false, nil
+	}
+	f, err := m.policyFacts(ctx, r.id)
+	if err != nil {
+		return false, err
+	}
+	if f.Assets.Repo && f.Assets.Site {
+		return false, nil
+	}
+	p, err := m.provider(r.params.Provider)
+	if err != nil {
+		return false, err
+	}
+	owner, name, ok := p.ParseRepoURL(row.URL)
+	if !ok {
+		return false, nil
+	}
+	have := &ownRepo{URL: row.URL, Owner: owner, Name: name, FullName: owner + "/" + name, ID: row.RepoID, Provider: row.Provider}
+	if made := r.res.AssetsRepo; made != nil && store.NormRepoURL(made.URL) == store.NormRepoURL(row.URL) {
+		c := *made // with what the platform said of it
+		have = &c
+	}
+	if f.Assets.Repo && f.Assets.CredType == "" {
+		cred, _, err := resolveExisting(ctx, p, connections.ScopeOfSpace(sp.TenantID, sp.Personal), r.j.MadeBy, owner, name, "")
+		var ce *connections.Error
+		if errors.As(err, &ce) && (ce.Code == connections.CodeNotFound || ce.Code == connections.CodeOwnerNotAllowed || ce.Code == connections.CodeRepoNotInInstall) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		have.Via, have.ID = cred.Via, cred.RepoID
+		r.res.Reconnect = !replacedBy(row, store.Remote{URL: row.URL, RepoID: cred.RepoID})
+	} else if row.RepoID != 0 {
+		// Asked by its id first: where that has the repository at this address, it is
+		// the one the space has.
+		if _, _, to, lerr := m.locate(ctx, row); !errors.Is(lerr, errNoLocator) && (lerr != nil || to != "") {
+			cred, _, err := resolveExisting(ctx, p, connections.ScopeOfSpace(sp.TenantID, sp.Personal), r.j.MadeBy, owner, name, "")
+			if err != nil {
+				return false, err // which repository is there is not known
+			}
+			have.ID = cred.RepoID
+		}
+	}
+	r.res.AssetsRepo = have
+	return true, r.checkpoint()
 }
 
 // stillThere looks at the repositories an earlier move made and this one is to use. One
@@ -1260,21 +1326,34 @@ func (r *ownRun) attachments(ctx context.Context, h *Handle) error {
 		return err
 	}
 	to := r.res.AssetsRepo
-	if row.URL == "" || store.NormRepoURL(row.URL) != store.NormRepoURL(to.URL) {
-		// Leaving a repository the space uses is a move of its own, which this is not.
-		if row.URL != "" && row.HasAssets() {
-			if apart, err := m.keptApart(ctx, id); err != nil {
+	if r.res.Moving != MoveAcross && (row.URL == "" || r.res.Reconnect || store.NormRepoURL(row.URL) != store.NormRepoURL(to.URL) ||
+		replacedBy(row, store.Remote{URL: row.URL, RepoID: to.ID})) {
+		leaves, err := r.leaves(ctx, row)
+		if err != nil {
+			return err
+		}
+		if leaves {
+			if err := r.startsAcross(ctx, h, row); err != nil {
 				return err
-			} else if !apart {
-				return assetsConflict("Attachments are in the attachment repository already; it cannot be replaced by another one.")
+			}
+		} else {
+			if _, err := m.ConnectAssetsSync(ctx, h, r.j.MadeBy, to.Via, SyncCreate{Provider: r.params.Provider, Owner: to.Owner, Name: to.Name, Private: !r.params.Public}); err != nil {
+				return err
+			}
+			r.res.Reconnect = false
+			if err := r.checkpoint(); err != nil {
+				return err
 			}
 		}
-		if _, err := m.ConnectAssetsSync(ctx, h, r.j.MadeBy, to.Via, SyncCreate{Provider: r.params.Provider, Owner: to.Owner, Name: to.Name, Private: !r.params.Public}); err != nil {
+	}
+	if r.res.Moving == MoveAcross {
+		// An earlier run may have begun it, and a stop have cut it short anywhere.
+		if err := r.across(ctx); err != nil {
 			return err
 		}
-		if row, err = store.GetRemote(ctx, q, id, store.RoleAssets); err != nil {
-			return err
-		}
+	}
+	if row, err = store.GetRemote(ctx, q, id, store.RoleAssets); err != nil {
+		return err
 	}
 	if err := m.moveHook(ctx, id, "own:attachments"); err != nil {
 		return err
@@ -1301,21 +1380,126 @@ func (r *ownRun) attachments(ctx context.Context, h *Handle) error {
 	return r.checkpoint()
 }
 
+// leaves reports whether the space uses another attachment repository than the one of
+// this move, or may refer to files there: they have to be moved out of it.
+func (r *ownRun) leaves(ctx context.Context, row *store.Remote) (bool, error) {
+	if row.URL == "" || row.MovedBack() || r.res.Reconnect {
+		return false, nil
+	}
+	if apart, err := r.m.keptApart(ctx, r.id); err != nil || apart {
+		return false, err
+	}
+	if row.HasAssets() {
+		return true, nil
+	}
+	repo, err := r.m.assetsToLetGo(ctx, r.id, row)
+	return err == nil && repo != nil && repo.Count() > 0, err
+}
+
+// startsAcross writes down the move out of the attachment repository the space has, old,
+// into the one made for the attachments.
+func (r *ownRun) startsAcross(ctx context.Context, h *Handle, old *store.Remote) error {
+	params, held, err := r.prepareAcross(ctx, h, old)
+	if err != nil {
+		return err
+	}
+	if err := store.PutAssetsMove(ctx, r.m.opt.Store.Q(), r.id, r.j.ID, "{}", r.m.opt.Now(), held); err != nil {
+		return err
+	}
+	r.res.Moving, r.res.Across, r.res.PartDone = MoveAcross, params, 0
+	return r.checkpoint()
+}
+
+// across moves the attachments from one attachment repository to the other as a part of
+// this job: the space goes on with the old one until the new one takes its place. Those
+// in the space's own files are not among them, and follow.
+func (r *ownRun) across(ctx context.Context) error {
+	if err := r.m.moveHook(ctx, r.id, "own:attachments"); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(r.res.Across)
+	if err != nil {
+		return err
+	}
+	sub := *r.j
+	sub.Kind, sub.Params, sub.Result, sub.Done, sub.BytesDone = MoveKind, raw, nil, r.res.PartDone, 0
+	if err := r.part(ctx, &sub); err != nil {
+		return err
+	}
+	r.res.Moving, r.res.PartDone = "", 0
+	return r.checkpoint()
+}
+
+// part runs a move of attachments as a part of this job.
+func (r *ownRun) part(ctx context.Context, sub *store.Job) error {
+	err := (moveKind{r.m}).run(ctx, sub, &ownSink{r: r})
+	var later jobs.Later
+	if errors.As(err, &later) {
+		if err := r.checkpoint(); err != nil {
+			r.m.log.Warn("could not record how far a move of attachments is", "space", r.id, "error", err)
+		}
+		return later
+	}
+	return err
+}
+
+// prepareAcross looks at the repository the space has and says what the move out of it
+// is, with the files it has to account for. One that is not all there is not left: the
+// person is asked about that where they connect another one themselves.
+func (r *ownRun) prepareAcross(ctx context.Context, h *Handle, old *store.Remote) (*assetMoveParams, []store.MissingAttachment, error) {
+	m, id, made := r.m, r.id, r.res.AssetsRepo
+	remote, cred, err := m.resolveConnection(ctx, connections.ScopeOfSpace(h.Info.TenantID, h.Info.Personal),
+		ConnectRequest{URL: made.URL, CredType: CredConnection, Provider: r.params.Provider, Via: made.Via, UserID: r.j.MadeBy})
+	if err != nil {
+		return nil, nil, err
+	}
+	notes, err := m.spaceRemote(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if notes.TargetID != "" {
+		return nil, nil, ErrTargetBound
+	}
+	to := store.Remote{SpaceID: id, URL: remote.URL, Branch: "main", CredType: CredConnection, Provider: r.params.Provider,
+		Via: cred.Via, InstallationID: cred.InstallationID, RepoID: cred.RepoID, CredUserID: cred.UserID}
+	lk := m.remoteLock(id)
+	if err := lk.LockContext(ctx); err != nil {
+		return nil, nil, err
+	}
+	defer lk.Unlock()
+	l, err := m.lookAcross(ctx, h, replacedBy(old, to))
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := m.refuseAcross(ctx, h, l, false); err != nil {
+		return nil, nil, err
+	}
+	_ = m.settleMove(ctx, h.Space, l.row)
+	if m.endedLanding(ctx, l.row) && !l.row.Moved() {
+		return nil, nil, assetsConflict("The move of the space's attachments into its repository has not ended; start it again first.")
+	}
+	held := slices.Collect(maps.Values(l.held))
+	// The look may have followed it to another address.
+	return &assetMoveParams{Direction: MoveAcross, From: l.row.URL, FromRepoID: l.row.RepoID, To: toAcross(to), Replaced: l.replaced, Part: true}, held, nil
+}
+
 // move runs the move of the attachments as a part of this job: it reads of the
 // job what a move's job has, and reports to this one.
 func (r *ownRun) move(ctx context.Context, row *store.Remote, apart bool) error {
 	m, id := r.m, r.id
-	params := assetMoveParams{Direction: MoveIn}
-	r.res.Moving = "git"
+	params, from := assetMoveParams{Direction: MoveIn}, "git"
 	if apart {
-		params.Via, r.res.Moving = ViaDisk, "disk"
+		params.Via, from = ViaDisk, "disk"
+	}
+	if r.res.Moving != from {
+		r.res.Moving, r.res.PartDone = from, 0
 	}
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return err
 	}
 	sub := *r.j
-	sub.Kind, sub.Params, sub.Done, sub.BytesDone = MoveKind, raw, 0, 0
+	sub.Kind, sub.Params, sub.Done, sub.BytesDone = MoveKind, raw, r.res.PartDone, 0
 	if sub.Result, err = json.Marshal(attachmentsCheckpoint{Landing: r.res.Landing}); err != nil {
 		return err
 	}
@@ -1329,12 +1513,7 @@ func (r *ownRun) move(ctx context.Context, row *store.Remote, apart bool) error 
 	if !apart {
 		m.setMoving(id, phaseOfLanding(landingOf(&sub)))
 	}
-	err = (moveKind{m}).run(ctx, &sub, &ownSink{r: r})
-	var later jobs.Later
-	if errors.As(err, &later) {
-		return later
-	}
-	return err
+	return r.part(ctx, &sub)
 }
 
 // ownSink is the progress of the move of attachments inside a job: its bytes are
@@ -1350,12 +1529,17 @@ func (s *ownSink) sent(n int64) {
 }
 
 func (s *ownSink) SetTotal(int64, int64) {}
-func (s *ownSink) Step(_, bytes int64) {
+func (s *ownSink) Step(files, bytes int64) {
+	s.r.res.PartDone += files
 	s.bytes += bytes
 	s.sent(s.bytes)
 }
 func (s *ownSink) Advanced() {
 	s.r.advanced = true
+	// What the next run knows of, also after a stop: PartDone is not progress twice.
+	if err := s.r.checkpoint(); err != nil {
+		s.r.m.log.Warn("could not record how far a move of attachments is", "space", s.r.id, "error", err)
+	}
 	s.r.p.Advanced()
 }
 func (s *ownSink) Checkpoint(v any) error {

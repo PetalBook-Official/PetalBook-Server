@@ -85,12 +85,19 @@ type acrossSecret struct {
 // AssetsUnreachableError refuses to move the attachments of a space whose attachment
 // repository is gone, or refuses its credential, without startAgain. Files is how many
 // files the server has no copy of and Bytes their size; -1 is not known.
-type AssetsUnreachableError struct{ Files, Bytes int64 }
+type AssetsUnreachableError struct {
+	Files, Bytes int64
+	// Replaced: another repository is at the address of the one the space has.
+	Replaced bool
+}
 
 // Code is what the refusal is called.
 func (e *AssetsUnreachableError) Code() string { return codeAttachmentsUnreachable }
 
 func (e *AssetsUnreachableError) Error() string {
+	if e.Replaced {
+		return "Another repository is at the address of the space's attachment repository. Files only the earlier one has come back when the repositories are renamed back, if it still exists, best before starting again. Send startAgain to take the new one with the files it and the server have; only files the server knows of are counted."
+	}
 	return "The attachment repository the space has is gone or refuses its credential, or its history was replaced and files are lacking. Send startAgain to take the new one with the files the server has a copy of."
 }
 
@@ -553,7 +560,7 @@ func asListed(files map[string]store.MissingAttachment, r *assetrepo.Repo, rel, 
 // caller holds the space's remote lock.
 func (m *Manager) lookAcross(ctx context.Context, h *Handle, replaced bool) (*oldLook, error) {
 	id := h.Info.ID
-	r, row, err := m.assetRepo(ctx, id)
+	r, _, err := m.assetRepo(ctx, id)
 	if err != nil {
 		return nil, oldAway(err)
 	}
@@ -563,19 +570,9 @@ func (m *Manager) lookAcross(ctx context.Context, h *Handle, replaced bool) (*ol
 	if err := m.nameBaseline(ctx, id, h.Space); err != nil {
 		return nil, oldAway(err)
 	}
-	l := &oldLook{replaced: replaced, held: map[string]store.MissingAttachment{}, cur: map[string]string{}, listed: true}
-	if replaced {
-		// Asking at the address would ask the other one.
-		p, repo, to, lerr := m.locate(ctx, row)
-		if lerr == nil && to != "" {
-			if err := m.followAssets(ctx, id, p, row, repo, to); err != nil {
-				return nil, oldAway(err)
-			}
-			l.replaced = false
-		} else if l.gone, err = m.whereOld(ctx, id, row, lerr); err != nil {
-			return nil, err
-		}
-	}
+	// Another repository at its address is what the address gives from now on, and
+	// where the space's uploads go: the one it was is not followed, read or written.
+	l := &oldLook{replaced: replaced, gone: replaced, held: map[string]store.MissingAttachment{}, cur: map[string]string{}, listed: true}
 	if !l.gone {
 		if l.gone, err = m.lookOld(ctx, id); err != nil {
 			return nil, err
@@ -636,12 +633,13 @@ func (m *Manager) refuseAcross(ctx context.Context, h *Handle, l *oldLook, start
 		// A place that cannot be asked may have what would be left out.
 		return &space.UnavailableError{Msg: "The server cannot reach " + away.place + " now; nothing was changed. Try again.", Err: err}
 	case errors.As(err, &away):
-		return &AssetsUnreachableError{-1, -1}
+		return &AssetsUnreachableError{Files: -1, Bytes: -1, Replaced: l.replaced}
 	case err != nil:
 		return err
 	case startAgain:
 		return nil
 	}
+	e.Replaced = l.replaced
 	return e
 }
 
@@ -700,7 +698,11 @@ func (m *Manager) sweepAcross(ctx context.Context) error {
 		return err
 	}
 	under := map[string]bool{}
-	for _, j := range jobs {
+	own, err := store.JobsUnderWay(ctx, m.opt.Store.Q(), store.JobStorageOwn)
+	if err != nil {
+		return err
+	}
+	for _, j := range append(jobs, own...) {
 		under[m.acrossDir(j.Subject)] = true
 	}
 	for _, dir := range dirs {
@@ -735,7 +737,8 @@ func (m *Manager) openAcross(ctx context.Context, id string, row store.Remote) (
 }
 
 // emptyForAcross refuses a repository that has files, other than those an earlier try
-// of the space's move put there.
+// of the space's move put there and those uploaded to the space: uploads went there
+// when it was at the address of the space's repository, or was that repository.
 func (m *Manager) emptyForAcross(ctx context.Context, id string, repo *assetrepo.Repo) error {
 	have := repo.Files()
 	if len(have) == 0 {
@@ -745,8 +748,12 @@ func (m *Manager) emptyForAcross(ctx context.Context, id string, repo *assetrepo
 	if err := d.byServer(ctx); err != nil {
 		return err
 	}
+	added, err := d.committedWith(ctx, addedTrailer)
+	if err != nil {
+		return err
+	}
 	for rel, blob := range have {
-		if !d.mine[madeFile{rel, blob}] {
+		if f := (madeFile{rel, blob}); !d.mine[f] && !added[f] {
 			return assetsConflict("That repository has files. The attachments can only be moved to an empty one.")
 		}
 	}
@@ -1032,7 +1039,12 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 	if err := allowed(); err != nil {
 		return err
 	}
-	to.Used, to.JobID = max(row.Used, store.AssetsUsed), j.ID
+	if err := m.stillThere(ctx, to); err != nil {
+		return err
+	}
+	if to.Used = max(row.Used, store.AssetsUsed); !p.Part {
+		to.JobID = j.ID
+	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assetsRecordTime)
 	defer cancel()
 	// The new repository's listing is the record from now on.
@@ -1072,6 +1084,22 @@ func (m *Manager) doAcross(ctx context.Context, id string, j *store.Job, prog *m
 	m.cameAcross(ctx, id, sp)
 	prog.add(prog.files-prog.filesDone, prog.bytes-prog.bytesDone)
 	return nil
+}
+
+// stillThere refuses to switch to a repository that is not there any more, where
+// its platform can be asked for it by its id. At which address it is does not matter.
+func (m *Manager) stillThere(ctx context.Context, to store.Remote) error {
+	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	_, _, _, err := m.locate(lctx, &to)
+	var ce *connections.Error
+	switch {
+	case err == nil, errors.Is(err, errNoLocator):
+		return nil
+	case networkAway(err) || errors.As(err, &ce) && ce.Code == connections.CodeNotConfigured:
+		return &space.UnavailableError{Msg: "The repository the attachments are to be moved to cannot be reached now; nothing was changed. Try again.", Err: err}
+	}
+	return said(codeSpaceChanged, err, "The repository the attachments were to be moved to is not there any more; start the move again.")
 }
 
 // cameTo reports that row names the repository a move across goes to. The address alone
@@ -1438,7 +1466,9 @@ func (a *across) carry(ctx context.Context) error {
 	var want []space.AssetRestore
 	since := a.m.opt.Now().Add(-space.AttachmentRemovedFor)
 	for _, x := range rs {
-		if _, there := old[x.Rel]; !there && !seen[x.Rel] && x.Time.After(since) {
+		// One the move accounts for is not removed again: it is to be there.
+		_, held := a.held[x.Rel]
+		if _, there := old[x.Rel]; !there && !held && !seen[x.Rel] && x.Time.After(since) {
 			want = append(want, space.AssetRestore{Rel: x.Rel, Commit: x.Commit})
 		}
 		seen[x.Rel] = true // of each path only the last removal

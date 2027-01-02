@@ -19,12 +19,17 @@ func TestTheRefusalForAGoneAttachmentRepository(t *testing.T) {
 	}{
 		{&spaces.AssetsUnreachableError{Files: 2, Bytes: 9}, `"bytes":9,"error":"attachments_unreachable","files":2`},
 		{&spaces.AssetsUnreachableError{Files: 2, Bytes: -1}, `"bytes":null,"error":"attachments_unreachable","files":2`},
+		{&spaces.AssetsUnreachableError{Files: 0, Bytes: 0, Replaced: true}, `"bytes":0,"error":"attachments_unreachable","files":0`},
 	} {
 		w := httptest.NewRecorder()
 		s.fail(w, c.err)
 		got := w.Body.String()
 		if w.Code != 409 || !strings.Contains(got, `"attachments_unreachable"`) || !strings.Contains(got, strings.Split(c.want, `,"error"`)[0]) {
 			t.Fatal(w.Code, got)
+		}
+		// Said only where another repository is at the address.
+		if strings.Contains(got, `"replaced":true`) != c.err.Replaced || strings.Contains(got, `"replaced":false`) {
+			t.Fatal(got)
 		}
 	}
 }

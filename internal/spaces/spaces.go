@@ -131,6 +131,9 @@ type Info struct {
 	RemoteNotice *RemoteNotice
 	// AssetsRemoteNotice is RemoteNotice for the attachments.
 	AssetsRemoteNotice *RemoteNotice
+	// AssetsRequired is what an attachment repository of the space has to be
+	// (store.RemotePolicy.RequiresOfAssets).
+	AssetsRequired string
 	// ArchivedAt is when the space was archived (zero when it is not, and while it
 	// has no time recorded); Restore is where a restore that runs for it stands.
 	ArchivedAt time.Time

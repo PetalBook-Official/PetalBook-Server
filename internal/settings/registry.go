@@ -589,8 +589,9 @@ func baseDefinitions() []*Def {
 		{Key: AccountsMultipleEmails, Kind: Bool, Layers: []Layer{Site, Tenant}, Default: true, Lower: Lower{Mode: Allow}},
 		{Key: AccountsDisabledData, Kind: Bool, Layers: []Layer{Site}, Default: true, Lower: Lower{Mode: Allow},
 			ServerWide: "an account is disabled by the site's administrator, not by an organisation"},
-		// What one person may use. Only the number of spaces is refused (0 is no
-		// limit, as --max-spaces 0 was); bytes and pages warn. null is no limit.
+		// What one person may use. Over the number of spaces no more are made (0 is no
+		// limit, as --max-spaces 0 was); over bytes or pages their spaces are read
+		// only. null is no limit.
 		{Key: QuotaSpacesPerPerson, Kind: Limit, Layers: []Layer{Site, Tenant, Person}, Default: int64(3), Min: 0, Max: 10000, Lower: Lower{Mode: Allow}},
 		{Key: QuotaBytesPerPerson, Kind: Limit, Layers: []Layer{Site, Tenant, Person}, Default: nil, Min: 1, Max: 1 << 50, Nullable: true, Lower: Lower{Mode: Allow}},
 		{Key: QuotaPagesPerPerson, Kind: Limit, Layers: []Layer{Site, Tenant, Person}, Default: nil, Min: 1, Max: 1 << 40, Nullable: true, Lower: Lower{Mode: Allow}},
