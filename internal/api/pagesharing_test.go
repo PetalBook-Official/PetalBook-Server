@@ -749,7 +749,7 @@ func TestTheKeyOfALinkIsWrittenNowhere(t *testing.T) {
 func dumpTables(t *testing.T, st *store.Store) string {
 	t.Helper()
 	var b strings.Builder
-	for _, q := range []string{`SELECT kind || ' ' || detail FROM audit_log`, `SELECT id || ' ' || key_hash || ' ' || key_sealed FROM share_links`, `SELECT page_id || ' ' || user_id || ' ' || link_id FROM page_openers`, `SELECT title || ' ' || page_id FROM page_sharing`} {
+	for _, q := range []string{`SELECT kind || ' ' || detail FROM audit_log`, `SELECT id || ' ' || key_hash || ' ' || key_sealed || ' ' || pass_hash || ' ' || pass_rev FROM share_links`, `SELECT page_id || ' ' || user_id || ' ' || link_id FROM page_openers`, `SELECT title || ' ' || page_id FROM page_sharing`} {
 		rows, err := st.Q().Query(ctxBG, q)
 		if err != nil {
 			t.Fatal(err)
@@ -863,7 +863,7 @@ func TestLeavingTheOrganisationEndsWhatALinkGave(t *testing.T) {
 			t.Fatal("a person of the organisation was noted")
 		}
 		// As if they had opened it before they joined.
-		if ok, err := store.NoteOpener(ctxBG, a.st.Q(), f.sid, f.id, mateID, link, a.clock.Now()); err != nil || !ok {
+		if ok, err := store.NoteOpener(ctxBG, a.st.Q(), f.sid, f.id, mateID, link, "", a.clock.Now()); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		plan := f.adm.do("GET", member+"/removal", nil).want(t, 200, "")

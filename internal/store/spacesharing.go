@@ -31,12 +31,13 @@ type OpenSpaceRow struct {
 	Open         SpaceOpen
 	TakenDown    bool
 	LinkID       string // "" for none
+	PassRev      string // of the link's password
 	Ends         int64  // ms; 0 for none
 }
 
 // openSpaces reads the rows of from, which has the spaces as s and their links as l.
 func openSpaces(ctx context.Context, q Q, from string, args ...any) ([]OpenSpaceRow, error) {
-	rows, err := q.Query(ctx, `SELECT s.id, s.tenant_id, s.open_to, s.open_role, EXISTS (SELECT 1 FROM publish_takedowns d WHERE d.space_id = s.id), COALESCE(l.id, ''), COALESCE(l.ends, 0) `+from, args...)
+	rows, err := q.Query(ctx, `SELECT s.id, s.tenant_id, s.open_to, s.open_role, EXISTS (SELECT 1 FROM publish_takedowns d WHERE d.space_id = s.id), COALESCE(l.id, ''), COALESCE(l.pass_rev, ''), COALESCE(l.ends, 0) `+from, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +45,7 @@ func openSpaces(ctx context.Context, q Q, from string, args ...any) ([]OpenSpace
 	var out []OpenSpaceRow
 	for rows.Next() {
 		var r OpenSpaceRow
-		if err := rows.Scan(&r.ID, &r.TenantID, &r.Open.To, &r.Open.Role, &r.TakenDown, &r.LinkID, &r.Ends); err != nil {
+		if err := rows.Scan(&r.ID, &r.TenantID, &r.Open.To, &r.Open.Role, &r.TakenDown, &r.LinkID, &r.PassRev, &r.Ends); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -124,23 +125,24 @@ func stringColumn(ctx context.Context, q Q, query string, args ...any) ([]string
 	return out, rows.Err()
 }
 
-// SpaceOpening is a link by which a person opened a whole space.
+// SpaceOpening is a link by which a person opened a whole space, and the PassRev of
+// its password then.
 type SpaceOpening struct {
-	SpaceID, LinkID string
+	SpaceID, LinkID, PassRev string
 }
 
 // UserOwnSpaces are the spaces a person put in their list, and those they opened
 // by a link and are not blocked from (the link may be another one by now).
 func UserOwnSpaces(ctx context.Context, q Q, userID string) (added []string, opened []SpaceOpening, err error) {
-	rows, err := q.Query(ctx, `SELECT space_id, '' FROM space_prefs WHERE user_id = ? AND added_at IS NOT NULL
-		UNION ALL SELECT space_id, link_id FROM page_openers WHERE user_id = ? AND page_id = '' AND blocked = 0`, userID, userID)
+	rows, err := q.Query(ctx, `SELECT space_id, '', '' FROM space_prefs WHERE user_id = ? AND added_at IS NOT NULL
+		UNION ALL SELECT space_id, link_id, pass_rev FROM page_openers WHERE user_id = ? AND page_id = '' AND blocked = 0`, userID, userID)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var o SpaceOpening
-		if err := rows.Scan(&o.SpaceID, &o.LinkID); err != nil {
+		if err := rows.Scan(&o.SpaceID, &o.LinkID, &o.PassRev); err != nil {
 			return nil, nil, err
 		}
 		if o.LinkID == "" {
@@ -154,11 +156,11 @@ func UserOwnSpaces(ctx context.Context, q Q, userID string) (added []string, ope
 
 // NoteSpaceOpener records that the person opened the whole space by the link. It
 // reports false, and changes nothing, for one who is blocked. Call it inside Tx.
-func NoteSpaceOpener(ctx context.Context, q Q, spaceID, userID, linkID string, now time.Time) (bool, error) {
+func NoteSpaceOpener(ctx context.Context, q Q, spaceID, userID, linkID, passRev string, now time.Time) (bool, error) {
 	if _, err := q.Exec(ctx, `INSERT INTO page_sharing(space_id, page_id, updated) VALUES (?, '', ?) ON CONFLICT (space_id, page_id) DO NOTHING`, spaceID, ms(now)); err != nil {
 		return false, err
 	}
-	return NoteOpener(ctx, q, spaceID, "", userID, linkID, now)
+	return NoteOpener(ctx, q, spaceID, "", userID, linkID, passRev, now)
 }
 
 // SpaceAdders are the people who have the space in their list by adding it, or

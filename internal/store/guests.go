@@ -32,7 +32,7 @@ const (
 // GuestDraft is a text a guest typed and that is not in the page.
 type GuestDraft struct {
 	SpaceID, PageID, GuestID string
-	LinkID                   string
+	Pass                     string // LinkPass
 	BaseRev, Version         string
 	Created, Updated         time.Time
 	Held                     time.Time // zero: it waits for Due
@@ -60,7 +60,7 @@ const guestDraftCols = `space_id, page_id, guest_id, link_id, base_rev, version,
 func scanGuestDraft(row interface{ Scan(...any) error }) (*GuestDraft, error) {
 	var d GuestDraft
 	var created, updated, held, due int64
-	if err := row.Scan(&d.SpaceID, &d.PageID, &d.GuestID, &d.LinkID, &d.BaseRev, &d.Version, &created, &updated, &held, &d.Why, &due, &d.Body); err != nil {
+	if err := row.Scan(&d.SpaceID, &d.PageID, &d.GuestID, &d.Pass, &d.BaseRev, &d.Version, &created, &updated, &held, &d.Why, &due, &d.Body); err != nil {
 		return nil, mapNoRows(err)
 	}
 	d.Created, d.Updated, d.Due = time.UnixMilli(created), time.UnixMilli(updated), time.UnixMilli(due)
@@ -87,7 +87,7 @@ func PutGuestDraft(ctx context.Context, q Q, in GuestDraft, prev string, idle, m
 		in.Created = in.Updated
 		res, err := q.Exec(ctx, `INSERT INTO guest_drafts(space_id, page_id, guest_id, link_id, base_rev, version, created, updated, due, bytes, body)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (space_id, page_id, guest_id) DO NOTHING`,
-			in.SpaceID, in.PageID, in.GuestID, in.LinkID, in.BaseRev, in.Version, now, now, min(ms(in.Due), latest), len(in.Body), in.Body)
+			in.SpaceID, in.PageID, in.GuestID, in.Pass, in.BaseRev, in.Version, now, now, min(ms(in.Due), latest), len(in.Body), in.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -100,7 +100,7 @@ func PutGuestDraft(ctx context.Context, q Q, in GuestDraft, prev string, idle, m
 				created = CASE WHEN held <> 0 THEN ? ELSE created END,
 				due = CASE WHEN held <> 0 OR created + ? > ? THEN ? ELSE created + ? END, held = 0, why = ''
 			WHERE space_id = ? AND page_id = ? AND guest_id = ? AND version = ?`,
-			in.LinkID, in.BaseRev, in.Version, now, len(in.Body), in.Body, now, max.Milliseconds(), ms(in.Due), ms(in.Due), max.Milliseconds(),
+			in.Pass, in.BaseRev, in.Version, now, len(in.Body), in.Body, now, max.Milliseconds(), ms(in.Due), ms(in.Due), max.Milliseconds(),
 			in.SpaceID, in.PageID, in.GuestID, prev)
 		if err != nil {
 			return nil, err

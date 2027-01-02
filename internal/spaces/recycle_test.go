@@ -175,7 +175,7 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 	if err := store.InsertShareLink(ctx, q, store.ShareLink{ID: pg.ID, SpaceID: info.ID, PageID: pg.ID, KeyHash: "hash", KeySealed: "sealed", CreatedBy: editor}, f.clock()); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := store.NoteOpener(ctx, q, info.ID, pg.ID, editor, pg.ID, f.clock()); err != nil || !ok {
+	if ok, err := store.NoteOpener(ctx, q, info.ID, pg.ID, editor, pg.ID, "", f.clock()); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if err := store.PutPageShare(ctx, q, info.ID, pg.ID, editor, true, owner, f.clock()); err != nil {
@@ -211,7 +211,7 @@ func (f *rbFix) fullSpace(owner, editor, member string) Info {
 		f.t.Fatal(err)
 	}
 	for _, g := range []string{"GUESTWAITS", "GUESTSHELD"} {
-		d, err := store.PutGuestDraft(ctx, q, store.GuestDraft{SpaceID: info.ID, PageID: "01JGUESTPG", GuestID: g, LinkID: "L", BaseRev: "r0", Body: "typed by " + g, Updated: f.clock()}, "", time.Minute, time.Hour)
+		d, err := store.PutGuestDraft(ctx, q, store.GuestDraft{SpaceID: info.ID, PageID: "01JGUESTPG", GuestID: g, Pass: "L", BaseRev: "r0", Body: "typed by " + g, Updated: f.clock()}, "", time.Minute, time.Hour)
 		if err == nil && g == "GUESTSHELD" {
 			_, err = store.HoldGuestDraft(ctx, q, *d, store.GuestHeldConflict, f.clock())
 		}

@@ -1021,6 +1021,9 @@ CREATE INDEX page_sharing_gone ON page_sharing(gone_at) WHERE gone_at IS NOT NUL
 -- The link of a page, or of a whole space (page_id ''). key_hash is the SHA-256 (hex) of the key and
 -- key_sealed the key itself sealed with the server's secret box, to show the link again. ends is NULL for a link
 -- without an end. used is when it was last opened, written at most once a day: it keeps the space on the server.
+-- pass_hash is the slow hash of the password asked of who opens it ('' for none), which nobody can read again, and
+-- pass_rev a random word that every change of the password writes anew, its removal too ('' until the first one):
+-- who came by the link did so at one pass_rev and is let in only while it is the same.
 CREATE TABLE share_links (
   id         TEXT COLLATE "C" PRIMARY KEY,
   space_id   TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
@@ -1031,11 +1034,14 @@ CREATE TABLE share_links (
   used       BIGINT NOT NULL DEFAULT 0,
   created    BIGINT NOT NULL,
   created_by TEXT COLLATE "C" NOT NULL DEFAULT '',
-  UNIQUE (space_id, page_id)
+  pass_hash  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  pass_rev   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  UNIQUE (space_id, page_id),
+  CHECK (pass_hash = '' OR pass_rev <> '')
 );
 
 -- Who with an account opened a page, or a whole space (page_id ''), by a link. The row opens it while link_id is its
--- link; blocked keeps the person from every link of it.
+-- link and pass_rev that link's; blocked keeps the person from every link of it.
 CREATE TABLE page_openers (
   space_id TEXT COLLATE "C" NOT NULL,
   page_id  TEXT COLLATE "C" NOT NULL,
@@ -1043,6 +1049,7 @@ CREATE TABLE page_openers (
   link_id  TEXT COLLATE "C" NOT NULL,
   opened   BIGINT NOT NULL,
   blocked  BIGINT NOT NULL DEFAULT 0,
+  pass_rev TEXT COLLATE "C" NOT NULL DEFAULT '',
   PRIMARY KEY (space_id, page_id, user_id),
   FOREIGN KEY (space_id, page_id) REFERENCES page_sharing(space_id, page_id) ON DELETE CASCADE
 );
@@ -1079,7 +1086,8 @@ CREATE TABLE guest_pages (
 );
 
 -- Texts of guests on their way into a page. held is when one was put aside for a person to look at, and why what
--- for (0 and '': it is written into the page once it is due). bytes is the length of body.
+-- for (0 and '': it is written into the page once it is due). bytes is the length of body. link_id is the pass it was
+-- typed with: the link's id, and after a "-" its pass_rev when it has one.
 CREATE TABLE guest_drafts (
   space_id TEXT COLLATE "C" NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
   page_id  TEXT COLLATE "C" NOT NULL,

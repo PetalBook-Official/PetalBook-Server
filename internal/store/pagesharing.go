@@ -37,7 +37,24 @@ type PageStanding struct {
 	Invited   bool   // an address waits
 	LinkID    string // "" for none
 	KeyHash   string
-	Ends      int64 // ms; 0 for none
+	PassRev   string // of the link's password, "" while it never had one
+	Password  bool   // and it has one
+	Ends      int64  // ms; 0 for none
+}
+
+// LinkPass is what somebody without an account holds of a link they opened: its id
+// and the PassRev of its password then. It opens the page while it is the link's.
+func LinkPass(linkID, passRev string) string {
+	if linkID == "" || passRev == "" {
+		return linkID
+	}
+	return linkID + "-" + passRev
+}
+
+// LinkOfPass is the id of the link of a pass.
+func LinkOfPass(pass string) string {
+	id, _, _ := strings.Cut(pass, "-")
+	return id
 }
 
 // GetPageStanding reads it in one query by primary keys; ErrNotFound for a
@@ -47,12 +64,12 @@ func GetPageStanding(ctx context.Context, q Q, spaceID, pageID string) (PageStan
 	var down int64
 	var role string
 	err := q.QueryRow(ctx, `SELECT s.tenant_id, s.personal_of IS NOT NULL, (SELECT COUNT(*) FROM publish_takedowns d WHERE d.space_id = s.id),
-			p.page_id IS NOT NULL, p.gone_at IS NOT NULL, COALESCE(p.title, ''), COALESCE(p.open_to, ''), COALESCE(l.id, ''), COALESCE(l.key_hash, ''), COALESCE(l.ends, 0), COALESCE(p.open_role, ''),
+			p.page_id IS NOT NULL, p.gone_at IS NOT NULL, COALESCE(p.title, ''), COALESCE(p.open_to, ''), COALESCE(l.id, ''), COALESCE(l.key_hash, ''), COALESCE(l.pass_rev, ''), COALESCE(l.pass_hash, '') <> '', COALESCE(l.ends, 0), COALESCE(p.open_role, ''),
 			EXISTS (SELECT 1 FROM page_shares n WHERE n.space_id = s.id AND n.page_id = ?), EXISTS (SELECT 1 FROM share_invites i WHERE i.space_id = s.id AND i.page_id = ?)
 		FROM spaces s
 		LEFT JOIN page_sharing p ON p.space_id = s.id AND p.page_id = ?
 		LEFT JOIN share_links l ON l.space_id = s.id AND l.page_id = ?
-		WHERE s.id = ?`, pageID, pageID, pageID, pageID, spaceID).Scan(&out.TenantID, &out.Personal, &down, &out.Kept, &out.Gone, &out.Title, &out.OpenTo, &out.LinkID, &out.KeyHash, &out.Ends, &role, &out.Named, &out.Invited)
+		WHERE s.id = ?`, pageID, pageID, pageID, pageID, spaceID).Scan(&out.TenantID, &out.Personal, &down, &out.Kept, &out.Gone, &out.Title, &out.OpenTo, &out.LinkID, &out.KeyHash, &out.PassRev, &out.Password, &out.Ends, &role, &out.Named, &out.Invited)
 	out.TakenDown, out.Edit = down > 0, role == OpenRoleEditor
 	return out, mapNoRows(err)
 }
@@ -246,13 +263,16 @@ type ShareLink struct {
 	KeyHash, KeySealed  string
 	Ends, Used          int64 // ms; 0 for none
 	CreatedBy           string
+	// PassHash is the hash of the password the link asks for, "" for none; PassRev is
+	// another one after every change of it.
+	PassHash, PassRev string
 }
 
-const shareLinkCols = `id, space_id, page_id, key_hash, key_sealed, COALESCE(ends, 0), used, created_by`
+const shareLinkCols = `id, space_id, page_id, key_hash, key_sealed, COALESCE(ends, 0), used, created_by, pass_hash, pass_rev`
 
 func scanShareLink(row *sql.Row) (ShareLink, error) {
 	var l ShareLink
-	err := row.Scan(&l.ID, &l.SpaceID, &l.PageID, &l.KeyHash, &l.KeySealed, &l.Ends, &l.Used, &l.CreatedBy)
+	err := row.Scan(&l.ID, &l.SpaceID, &l.PageID, &l.KeyHash, &l.KeySealed, &l.Ends, &l.Used, &l.CreatedBy, &l.PassHash, &l.PassRev)
 	return l, mapNoRows(err)
 }
 
@@ -268,8 +288,8 @@ func PageLink(ctx context.Context, q Q, spaceID, pageID string) (ShareLink, erro
 
 // InsertShareLink stores a new link.
 func InsertShareLink(ctx context.Context, q Q, l ShareLink, now time.Time) error {
-	_, err := q.Exec(ctx, `INSERT INTO share_links(id, space_id, page_id, key_hash, key_sealed, ends, used, created, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		l.ID, l.SpaceID, l.PageID, l.KeyHash, l.KeySealed, nullZero(l.Ends), l.Used, ms(now), l.CreatedBy)
+	_, err := q.Exec(ctx, `INSERT INTO share_links(id, space_id, page_id, key_hash, key_sealed, ends, used, created, created_by, pass_hash, pass_rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.ID, l.SpaceID, l.PageID, l.KeyHash, l.KeySealed, nullZero(l.Ends), l.Used, ms(now), l.CreatedBy, l.PassHash, l.PassRev)
 	return err
 }
 
@@ -290,6 +310,13 @@ func DeletePageLink(ctx context.Context, q Q, spaceID, pageID string) error {
 // SetLinkEnds sets when a link ends (0: never); ErrNotFound when it is gone.
 func SetLinkEnds(ctx context.Context, q Q, id string, ends int64) error {
 	res, err := q.Exec(ctx, `UPDATE share_links SET ends = ? WHERE id = ?`, nullZero(ends), id)
+	return oneRow(res, err)
+}
+
+// SetLinkPassword stores the hash of a link's password ("" takes it away) with its
+// new rev, which lets in nobody who came before; ErrNotFound when the link is gone.
+func SetLinkPassword(ctx context.Context, q Q, id, hash, rev string) error {
+	res, err := q.Exec(ctx, `UPDATE share_links SET pass_hash = ?, pass_rev = ? WHERE id = ?`, hash, rev, id)
 	return oneRow(res, err)
 }
 
@@ -319,12 +346,12 @@ type Opener struct {
 	Blocked                bool
 }
 
-// NoteOpener records that the person opened the page by the link. It reports
-// false, and changes nothing, for one who is blocked.
-func NoteOpener(ctx context.Context, q Q, spaceID, pageID, userID, linkID string, now time.Time) (bool, error) {
-	res, err := q.Exec(ctx, `INSERT INTO page_openers(space_id, page_id, user_id, link_id, opened) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (space_id, page_id, user_id) DO UPDATE SET link_id = excluded.link_id, opened = excluded.opened WHERE page_openers.blocked = 0`,
-		spaceID, pageID, userID, linkID, ms(now))
+// NoteOpener records that the person opened the page by the link, as it was when
+// they did (passRev). It reports false, and changes nothing, for one who is blocked.
+func NoteOpener(ctx context.Context, q Q, spaceID, pageID, userID, linkID, passRev string, now time.Time) (bool, error) {
+	res, err := q.Exec(ctx, `INSERT INTO page_openers(space_id, page_id, user_id, link_id, pass_rev, opened) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (space_id, page_id, user_id) DO UPDATE SET link_id = excluded.link_id, pass_rev = excluded.pass_rev, opened = excluded.opened WHERE page_openers.blocked = 0`,
+		spaceID, pageID, userID, linkID, passRev, ms(now))
 	if err != nil {
 		return false, err
 	}
@@ -332,15 +359,16 @@ func NoteOpener(ctx context.Context, q Q, spaceID, pageID, userID, linkID string
 	return n == 1, err
 }
 
-// GetOpener is the link by which the person opened the page ("" for none) and
-// whether they are blocked.
-func GetOpener(ctx context.Context, q Q, spaceID, pageID, userID string) (linkID string, blocked bool, err error) {
+// GetOpener is the pass (LinkPass) by which the person opened the page ("" for none)
+// and whether they are blocked.
+func GetOpener(ctx context.Context, q Q, spaceID, pageID, userID string) (pass string, blocked bool, err error) {
 	var b int64
-	err = q.QueryRow(ctx, `SELECT link_id, blocked FROM page_openers WHERE space_id = ? AND page_id = ? AND user_id = ?`, spaceID, pageID, userID).Scan(&linkID, &b)
+	var link, rev string
+	err = q.QueryRow(ctx, `SELECT link_id, pass_rev, blocked FROM page_openers WHERE space_id = ? AND page_id = ? AND user_id = ?`, spaceID, pageID, userID).Scan(&link, &rev, &b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
-	return linkID, b != 0, err
+	return LinkPass(link, rev), b != 0, err
 }
 
 // BlockOpener blocks a person of the page's list, or ends the block; it reports
@@ -364,24 +392,24 @@ func DropOpener(ctx context.Context, q Q, spaceID, pageID, userID string) error 
 	return oneRow(res, err)
 }
 
-// CountOpeners is how many people opened the page by this link, at most max.
-func CountOpeners(ctx context.Context, q Q, spaceID, pageID, linkID string, max int) (int, error) {
+// CountOpeners is how many people have the page by this link as it is now, at most max.
+func CountOpeners(ctx context.Context, q Q, spaceID, pageID, linkID, passRev string, max int) (int, error) {
 	var n int
-	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 AS one FROM page_openers WHERE space_id = ? AND page_id = ? AND link_id = ? AND blocked = 0 LIMIT ?) t`, spaceID, pageID, linkID, max).Scan(&n)
+	err := q.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 AS one FROM page_openers WHERE space_id = ? AND page_id = ? AND link_id = ? AND pass_rev = ? AND blocked = 0 LIMIT ?) t`, spaceID, pageID, linkID, passRev, max).Scan(&n)
 	return n, err
 }
 
-// ListOpeners are the people who opened the page by this link and those who are
+// ListOpeners are the people who have the page by this link as it is now and those who are
 // blocked, the last to open it first, after the place (at, user) of the last
 // one listed (0 for the start).
-func ListOpeners(ctx context.Context, q Q, spaceID, pageID, linkID string, at int64, user string, limit int) ([]Opener, error) {
-	where, args := ``, []any{spaceID, pageID, linkID}
+func ListOpeners(ctx context.Context, q Q, spaceID, pageID, linkID, passRev string, at int64, user string, limit int) ([]Opener, error) {
+	where, args := ``, []any{spaceID, pageID, linkID, passRev}
 	if at != 0 {
 		where = ` AND (o.opened < ? OR o.opened = ? AND o.user_id < ?)`
 		args = append(args, at, at, user)
 	}
 	rows, err := q.Query(ctx, `SELECT o.user_id, u.username, u.name, o.link_id, o.opened, o.blocked FROM page_openers o JOIN users u ON u.id = o.user_id
-		WHERE o.space_id = ? AND o.page_id = ? AND (o.link_id = ? OR o.blocked = 1) AND u.deleted_at IS NULL`+where+`
+		WHERE o.space_id = ? AND o.page_id = ? AND (o.link_id = ? AND o.pass_rev = ? OR o.blocked = 1) AND u.deleted_at IS NULL`+where+`
 		ORDER BY o.opened DESC, o.user_id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
@@ -425,7 +453,7 @@ func openedPages(ctx context.Context, q Q, query string, args ...any) ([]OpenedP
 }
 
 const openedFrom = ` FROM page_openers o JOIN page_sharing p ON p.space_id = o.space_id AND p.page_id = o.page_id
-	JOIN share_links l ON l.id = o.link_id JOIN spaces s ON s.id = o.space_id
+	JOIN share_links l ON l.id = o.link_id AND l.pass_rev = o.pass_rev JOIN spaces s ON s.id = o.space_id
 	WHERE o.user_id = ? AND o.blocked = 0 AND p.gone_at IS NULL`
 
 // OpenedInTenant are the pages of the organisation's spaces the person opened
@@ -448,11 +476,11 @@ func dropOpenedIn(ctx context.Context, q Q, tenant, userID string) error {
 }
 
 // SweepPageSharing deletes what nothing uses any more: the record of who opened
-// a link that is gone (not a block), invitations that ended InviteEndedKeep ago,
+// a link that is gone or has another password since (not a block), invitations that ended InviteEndedKeep ago,
 // and rows that say nothing.
 func SweepPageSharing(ctx context.Context, q Q, now time.Time) error {
 	return Atomically(ctx, q, func(q Q) error {
-		if _, err := q.Exec(ctx, `DELETE FROM page_openers WHERE blocked = 0 AND NOT EXISTS (SELECT 1 FROM share_links l WHERE l.id = page_openers.link_id)`); err != nil {
+		if _, err := q.Exec(ctx, `DELETE FROM page_openers WHERE blocked = 0 AND NOT EXISTS (SELECT 1 FROM share_links l WHERE l.id = page_openers.link_id AND l.pass_rev = page_openers.pass_rev)`); err != nil {
 			return err
 		}
 		if _, err := q.Exec(ctx, `DELETE FROM share_invites WHERE expires < ?`, ms(now.Add(-InviteEndedKeep))); err != nil {

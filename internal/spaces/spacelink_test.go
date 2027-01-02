@@ -64,7 +64,7 @@ func TestALinkOfAWholeSpaceOpensItUntilSomethingEndsIt(t *testing.T) {
 		open := func() {
 			t.Helper()
 			id, key := f.linkOfSpace()
-			if _, err := f.m.OpenLink(ctx, reads(otto), id, key); err != nil {
+			if _, err := f.m.OpenLink(ctx, reads(otto), id, LinkTry{Key: key}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -83,10 +83,10 @@ func TestALinkOfAWholeSpaceOpensItUntilSomethingEndsIt(t *testing.T) {
 		f.set(f.space, settings.AccessLinkRead)
 		want("not opened yet", 0)
 		id, key := f.linkOfSpace()
-		if _, err := f.m.OpenLink(ctx, nobody, id, key); !errors.Is(err, ErrSignInRequired) {
+		if _, err := f.m.OpenLink(ctx, nobody, id, LinkTry{Key: key}); !errors.Is(err, ErrSignInRequired) {
 			t.Fatalf("nobody signed in: %v", err)
 		}
-		if _, err := f.m.OpenLink(ctx, reads(otto), id, key+"x"); !errors.Is(err, ErrNotFound) {
+		if _, err := f.m.OpenLink(ctx, reads(otto), id, LinkTry{Key: key + "x"}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("a wrong key: %v", err)
 		}
 		open()
@@ -100,7 +100,7 @@ func TestALinkOfAWholeSpaceOpensItUntilSomethingEndsIt(t *testing.T) {
 		// A new link, and an end.
 		as(func(h *Handle) error { _, _, err := f.m.RenewPageLink(ctx, f.owner.ID, h, ""); return err })
 		want("another link", 0)
-		if _, err := f.m.OpenLink(ctx, reads(otto), id, key); !errors.Is(err, ErrNotFound) {
+		if _, err := f.m.OpenLink(ctx, reads(otto), id, LinkTry{Key: key}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("the old link: %v", err)
 		}
 		open()
@@ -114,7 +114,7 @@ func TestALinkOfAWholeSpaceOpensItUntilSomethingEndsIt(t *testing.T) {
 		as(func(h *Handle) error { _, err := f.m.BlockPageOpener(ctx, h, "", otto.ID, true); return err })
 		want("blocked", 0)
 		id, key = f.linkOfSpace()
-		if _, err := f.m.OpenLink(ctx, reads(otto), id, key); !errors.Is(err, ErrNotFound) {
+		if _, err := f.m.OpenLink(ctx, reads(otto), id, LinkTry{Key: key}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("blocked, opening: %v", err)
 		}
 		if err := f.m.LeaveSpaceLink(ctx, otto.ID, f.space); !errors.Is(err, ErrNotFound) {
@@ -214,7 +214,7 @@ func TestTheLinkOfASpaceAndItsOrganisationsPeople(t *testing.T) {
 		f := shareFixture(t, st)
 		f.set(f.space, settings.AccessLinkRead)
 		id, key := f.linkOfSpace()
-		if _, err := f.m.OpenLink(ctx, reads(f.mate), id, key); err != nil {
+		if _, err := f.m.OpenLink(ctx, reads(f.mate), id, LinkTry{Key: key}); err != nil {
 			t.Fatal(err)
 		}
 		in, ok, err := f.m.infoOf(WithLink(ctx), f.mate.ID, f.space)
@@ -231,7 +231,7 @@ func TestTheLinkOfASpaceAndItsOrganisationsPeople(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.m.MembershipChanged(f.mate.ID)
-		if _, err := f.m.OpenLink(ctx, reads(f.mate), id, key); !errors.Is(err, ErrNotFound) {
+		if _, err := f.m.OpenLink(ctx, reads(f.mate), id, LinkTry{Key: key}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("suspended: %v", err)
 		}
 		if got := f.byLink(f.mate); got != 0 {
@@ -248,7 +248,7 @@ func TestAMoveEndsTheLinkOfASpace(t *testing.T) {
 		otto := addUser(t, st, "U-otto", "otto")
 		f.set(f.space, settings.AccessLinkEdit)
 		id, key := f.linkOfSpace()
-		if _, err := f.m.OpenLink(ctx, reads(otto), id, key); err != nil {
+		if _, err := f.m.OpenLink(ctx, reads(otto), id, LinkTry{Key: key}); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.m.AddToList(ctx, otto.ID, f.space); err != nil {
@@ -263,7 +263,7 @@ func TestAMoveEndsTheLinkOfASpace(t *testing.T) {
 		if got := f.byLink(otto); got != 0 {
 			t.Fatalf("after the move: %v", got.Names())
 		}
-		if _, err := f.m.OpenLink(ctx, reads(otto), id, key); !errors.Is(err, ErrNotFound) {
+		if _, err := f.m.OpenLink(ctx, reads(otto), id, LinkTry{Key: key}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("the link: %v", err)
 		}
 		added, opened, err := store.UserOwnSpaces(ctx, st.Q(), otto.ID)
@@ -297,7 +297,7 @@ func TestTheLinkOfASpaceOfThePersonalHome(t *testing.T) {
 			t.Fatalf("before: %v", got.Names())
 		}
 		for _, u := range []store.User{otto, vera} {
-			if o, err := f.m.OpenLink(ctx, reads(u), id, key); err != nil || !o.Edit {
+			if o, err := f.m.OpenLink(ctx, reads(u), id, LinkTry{Key: key}); err != nil || !o.Edit {
 				t.Fatalf("%s: %+v %v", u.Username, o, err)
 			}
 		}
@@ -367,7 +367,7 @@ func TestAWarmCheckByTheLinkRunsNoQuery(t *testing.T) {
 		otto := personIn(t, st, "U-otto", "otto", orgB, "member")
 		f.set(f.space, settings.AccessLinkRead)
 		id, key := f.linkOfSpace()
-		if _, err := f.m.OpenLink(ctx, reads(otto), id, key); err != nil {
+		if _, err := f.m.OpenLink(ctx, reads(otto), id, LinkTry{Key: key}); err != nil {
 			t.Fatal(err)
 		}
 		f.byLink(otto)
@@ -389,7 +389,7 @@ func TestWhoIsSuspendedHasNothingByALinkOpenedBefore(t *testing.T) {
 		otto := personIn(t, st, "U-otto", "otto", store.DefaultTenantID, "member")
 		f.set(f.space, settings.AccessLinkEdit)
 		id, key := f.linkOfSpace()
-		if _, err := f.m.OpenLink(ctx, reads(otto), id, key); err != nil {
+		if _, err := f.m.OpenLink(ctx, reads(otto), id, LinkTry{Key: key}); err != nil {
 			t.Fatal(err)
 		}
 		if got := f.byLink(otto); got != editPerms {
@@ -415,7 +415,7 @@ func TestARefusedWayInIsNotFollowedByTheLink(t *testing.T) {
 		boss := personIn(t, st, "U-boss", "boss", store.DefaultTenantID, "admin")
 		f.set(f.space, settings.AccessLinkRead)
 		id, key := f.linkOfSpace()
-		if _, err := f.m.OpenLink(ctx, reads(boss), id, key); err != nil {
+		if _, err := f.m.OpenLink(ctx, reads(boss), id, LinkTry{Key: key}); err != nil {
 			t.Fatal(err)
 		}
 		keys, _ := authz.RoleSet(authz.RoleSiteAdmin)
@@ -452,7 +452,7 @@ func TestARestoredSpaceHasEverybodysUnsavedText(t *testing.T) {
 		names := []string{"has", "blocked", "left", "swept", "gone"}
 		for _, name := range names {
 			u := personIn(t, st, "U-"+name, name, store.DefaultTenantID, "member")
-			if _, err := f.m.OpenLink(ctx, reads(u), id, key); err != nil {
+			if _, err := f.m.OpenLink(ctx, reads(u), id, LinkTry{Key: key}); err != nil {
 				t.Fatal(err)
 			}
 			exec(`INSERT INTO drafts (space_id, page_id, user_id, base_rev, created, updated, due, meta, body) VALUES (?, 'P', ?, '', 1, 1, 1, '{}', ?)`, f.space, u.ID, "text of "+name)

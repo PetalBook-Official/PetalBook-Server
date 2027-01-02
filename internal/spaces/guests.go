@@ -537,8 +537,9 @@ func (m *Manager) tellPaused(ctx context.Context, tenant string, k pageKey, why 
 // GuestText is a text a guest sends: with every target as it is in the space.
 type GuestText struct {
 	SpaceID, PageID, GuestID string
-	LinkID, Addr             string
-	Prev, BaseRev, Body      string
+	// Pass is the pass it was typed with (store.LinkPass).
+	Pass, Addr          string
+	Prev, BaseRev, Body string
 }
 
 // StoredGuestText is the text of a guest as it is stored, and for a page that somebody
@@ -687,7 +688,7 @@ func (m *Manager) PutGuestText(ctx context.Context, sp *space.Space, in GuestTex
 	l := g.lock(in.SpaceID)
 	l.Lock()
 	defer l.Unlock()
-	pg, p, err := m.guestEntry(ctx, sp, in.LinkID, in.SpaceID, in.PageID)
+	pg, p, err := m.guestEntry(ctx, sp, in.Pass, in.SpaceID, in.PageID)
 	if err != nil {
 		return nil, err
 	}
@@ -739,7 +740,7 @@ func (m *Manager) PutGuestText(ctx context.Context, sp *space.Space, in GuestTex
 		m.keepBase(sp, k.pageKey(), p.Rev)
 	}
 	g.waiting.Store(true)
-	d, err := store.PutGuestDraft(ctx, q, store.GuestDraft{SpaceID: in.SpaceID, PageID: in.PageID, GuestID: in.GuestID, LinkID: in.LinkID,
+	d, err := store.PutGuestDraft(ctx, q, store.GuestDraft{SpaceID: in.SpaceID, PageID: in.PageID, GuestID: in.GuestID, Pass: in.Pass,
 		BaseRev: in.BaseRev, Body: in.Body, Updated: m.opt.Now().UTC().Truncate(time.Millisecond)}, in.Prev, guestIdle, guestMax)
 	// Once more, whatever came of it: a pass may have looked before the row was there, and the
 	// row may be there although the answer says otherwise.
@@ -760,7 +761,7 @@ func (m *Manager) PutGuestText(ctx context.Context, sp *space.Space, in GuestTex
 	}
 	g.queue(k, in.Addr)
 	if in.Prev == "" {
-		m.logGuest(ctx, store.GuestLogRow{TenantID: pg.Tenant, SpaceID: in.SpaceID, PageID: in.PageID, LinkID: in.LinkID, GuestID: in.GuestID, IP: in.Addr})
+		m.logGuest(ctx, store.GuestLogRow{TenantID: pg.Tenant, SpaceID: in.SpaceID, PageID: in.PageID, LinkID: store.LinkOfPass(in.Pass), GuestID: in.GuestID, IP: in.Addr})
 	}
 	return m.shownGuestText(sp, p, d, false), nil
 }
@@ -950,7 +951,7 @@ func (m *Manager) writeGuestText(ctx context.Context, k guestKey) {
 		m.endMarked(bk, sp, k, d)
 		return
 	}
-	pg, p, err := m.guestEntry(ctx, sp, d.LinkID, k.space, k.page)
+	pg, p, err := m.guestEntry(ctx, sp, d.Pass, k.space, k.page)
 	var we *GuestWaitError
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrForbidden):
@@ -1129,7 +1130,7 @@ func (m *Manager) guestTextDone(ctx context.Context, k guestKey, d *store.GuestD
 	}
 	m.guests.setWrote(k, drafts.Committed{Version: d.Version, Rev: p.Rev, TextRev: textRev, Merged: p.Merged, MergedFrom: p.MergedFrom}, now)
 	if p.Rev != before {
-		m.logGuest(ctx, store.GuestLogRow{TenantID: tenant, SpaceID: k.space, PageID: k.page, LinkID: d.LinkID, GuestID: k.guest, Rev: p.Rev, Bytes: len(d.Body), IP: m.guests.addrOf(k)})
+		m.logGuest(ctx, store.GuestLogRow{TenantID: tenant, SpaceID: k.space, PageID: k.page, LinkID: store.LinkOfPass(d.Pass), GuestID: k.guest, Rev: p.Rev, Bytes: len(d.Body), IP: m.guests.addrOf(k)})
 	}
 }
 

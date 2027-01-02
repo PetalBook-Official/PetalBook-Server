@@ -63,7 +63,7 @@ type openSpace struct {
 func openSpaceOf(r store.OpenSpaceRow) openSpace {
 	e := openSpace{tenant: r.TenantID, access: accessOf(r.Open)}
 	if e.access.ByLink() {
-		e.link = &openLink{id: r.LinkID, ends: r.Ends, down: r.TakenDown}
+		e.link = &openLink{id: r.LinkID, rev: r.PassRev, ends: r.Ends, down: r.TakenDown}
 	}
 	return e
 }
@@ -364,7 +364,7 @@ func (m *Manager) SharingOf(ctx context.Context, h *Handle) (Sharing, error) {
 	}
 	out.Link, out.LinkKey = &l, key
 	if h.Info.Perms.Has(perm.Manage) {
-		out.Opened, err = store.CountOpeners(ctx, q, l.SpaceID, "", l.ID, MaxOpenersCounted)
+		out.Opened, err = store.CountOpeners(ctx, q, l.SpaceID, "", l.ID, l.PassRev, MaxOpenersCounted)
 	}
 	return out, err
 }

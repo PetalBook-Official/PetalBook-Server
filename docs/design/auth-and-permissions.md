@@ -155,6 +155,19 @@ unused. See docs/api.md, "More than one email address".
   - A person without an account holds a pass: a cookie for the one page's path,
     with the link's id and a MAC. It is no session, and it is asked again whether
     the link still opens.
+  - A link, of a page or of a space, may have a password. `share_links.pass_hash`
+    is argon2id as an account's password is, and nobody can read it again.
+    `pass_rev` is drawn anew when the password is set, changed or removed; it is
+    part of a guest's pass and of the row in `page_openers`, so an earlier
+    opening ends with it, as with a new link. Only who has the page by the link
+    alone is asked: not members, not people added by name, not the
+    organisation's people where the page is open to them.
+    - Wrong and missing have one answer, and nothing of the page is in it. A wrong
+      key is answered as before, without a look at the password.
+    - Tries are counted for the link with the address, for the address and for
+      the link. These passwords have a hasher of their own, two at a time, so
+      guesses at a link neither fill the memory nor hold up signing in.
+    - A page on the public site has no password: each refuses the other.
   - What such a reader gets is written anew: no destination in the text names
     anything of the space, and a file is sent only when the page's text uses it.
   - The public site is a switch of the step "anyone", not a second access. When

@@ -50,6 +50,10 @@ const (
 var (
 	// ErrSignInRequired: the link is right and needs an account.
 	ErrSignInRequired = errors.New("the link needs an account")
+	// ErrLinkPassword: the link is right, asks for a password, and this was not it, or none.
+	ErrLinkPassword = errors.New("the link needs its password")
+	// ErrLinkPublic: a page on the public site and a password on its link exclude each other.
+	ErrLinkPublic = errors.New("the page is on the public site")
 	// ErrNoPermission: the change needs `manage` in the space.
 	ErrNoPermission = errors.New("not allowed for this role")
 )
@@ -67,7 +71,7 @@ type pageEntry struct {
 // standing it was read beside is the one that is kept (at): whatever drops that
 // drops it too, for everybody.
 type opener struct {
-	link        string
+	pass        string // store.LinkPass
 	blocked     bool
 	named, edit bool
 	at          uint64
@@ -230,11 +234,11 @@ func (m *Manager) openerOf(ctx context.Context, userID string, k pageKey) (opene
 	if ok {
 		return o, nil
 	}
-	link, blocked, err := store.GetOpener(ctx, m.opt.Store.Q(), k.space, k.page, userID)
+	pass, blocked, err := store.GetOpener(ctx, m.opt.Store.Q(), k.space, k.page, userID)
 	if err != nil {
 		return opener{}, err
 	}
-	o = opener{link: link, blocked: blocked}
+	o = opener{pass: pass, blocked: blocked}
 	if o.named, o.edit, err = store.GetPageShare(ctx, m.opt.Store.Q(), k.space, k.page, userID); err != nil {
 		return opener{}, err
 	}
@@ -326,9 +330,9 @@ type PageGrounds struct {
 func (g PageGrounds) NeedsProof() bool { return !g.Space && !g.Link && !g.Guest && !g.Outside }
 
 // PageAccess says why the reader or the holder
-// of a pass for the link passLink ("" for none) may read a page, ErrNotFound
+// of the pass (store.LinkPass, "" for none) may read a page, ErrNotFound
 // when nothing lets them. Warm it makes no query.
-func (m *Manager) PageAccess(ctx context.Context, who Reader, passLink, spaceID, pageID string) (PageGrounds, error) {
+func (m *Manager) PageAccess(ctx context.Context, who Reader, pass, spaceID, pageID string) (PageGrounds, error) {
 	if m.single != nil || !page.ValidID(spaceID) || !page.ValidID(pageID) {
 		return PageGrounds{}, ErrNotFound
 	}
@@ -362,6 +366,7 @@ func (m *Manager) PageAccess(ctx context.Context, who Reader, passLink, spaceID,
 		return PageGrounds{}, err
 	}
 	byLink := step >= settings.StepSignedIn && m.linkOpen(st)
+	now := store.LinkPass(st.LinkID, st.PassRev)
 	guest := true
 	if u != nil && !slices.Contains(u.suspended, st.TenantID) {
 		at, in := u.standing(st.TenantID)
@@ -376,7 +381,7 @@ func (m *Manager) PageAccess(ctx context.Context, who Reader, passLink, spaceID,
 		}
 		if byLink {
 			guest = !o.blocked
-			out.Link = !o.blocked && o.link == st.LinkID
+			out.Link = !o.blocked && o.pass == now
 		}
 		out.Named = o.named && rule.Opens(insider)
 		if rule.Edits(insider) && (!insider || at.ceiling.Has(perm.Write)) {
@@ -389,7 +394,7 @@ func (m *Manager) PageAccess(ctx context.Context, who Reader, passLink, spaceID,
 	} else if u != nil {
 		guest = false // suspended there: nothing while signed in
 	}
-	out.Guest = guest && byLink && step == settings.StepAnyone && passLink != "" && passLink == st.LinkID
+	out.Guest = guest && byLink && step == settings.StepAnyone && pass != "" && pass == now
 	out.GuestEdit = out.Guest && userID == "" && st.Edit && rule.EditAt(settings.StepAnyone)
 	out.rule = rule
 	if !out.Space && !out.Named && !out.Org && !out.Link && !out.Guest {
@@ -470,14 +475,36 @@ type OpenedLink struct {
 	// Guest: nobody is signed in; the caller gives a pass.
 	Guest  bool
 	Tenant string
+	// Pass is what the guest's pass says of the link (store.LinkPass). Password: it has one.
+	Pass     string
+	Password bool
+}
+
+// LinkTry is what somebody opens a link with.
+type LinkTry struct {
+	Key string
+	// Pass is the pass (store.LinkPass) the request already has for a page, "" for none.
+	Pass func(spaceID, pageID string) string
+	// Password checks what was typed against the hash of the link's password: nil
+	// when it is right, ErrLinkPassword when not, or why it cannot be tried now. It is
+	// asked only of who has neither the page by something else than the link, nor
+	// opened it with the password it has now.
+	Password func(ctx context.Context, linkID, hash string) error
+}
+
+func (t LinkTry) password(ctx context.Context, l store.ShareLink) error {
+	if t.Password == nil {
+		return ErrLinkPassword
+	}
+	return t.Password(ctx, l.ID, l.PassHash)
 }
 
 // OpenLink opens a link with its key, and keeps that the person did; one whose
 // session has not proved itself to the organisation comes as an outsider does.
 // ErrNotFound for every link that does not open,
-// whatever the reason, and ErrSignInRequired for the right key of a link that
-// needs an account.
-func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (OpenedLink, error) {
+// whatever the reason, ErrSignInRequired for the right key of a link that
+// needs an account, and what try.Password says for one that asks for a password.
+func (m *Manager) OpenLink(ctx context.Context, who Reader, id string, try LinkTry) (OpenedLink, error) {
 	if m.single != nil || !page.ValidID(id) {
 		return OpenedLink{}, ErrNotFound
 	}
@@ -487,12 +514,12 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 		return OpenedLink{}, err
 	}
 	// The same work for a link that is not there and for a wrong key.
-	right := subtle.ConstantTimeCompare([]byte(hashKey(key)), []byte(l.KeyHash)) == 1
+	right := subtle.ConstantTimeCompare([]byte(hashKey(try.Key)), []byte(l.KeyHash)) == 1
 	if err != nil || !right {
 		return OpenedLink{}, ErrNotFound
 	}
 	if l.PageID == "" {
-		return m.openSpaceLink(ctx, who, l)
+		return m.openSpaceLink(ctx, who, l, try)
 	}
 	k := pageKey{l.SpaceID, l.PageID}
 	st, err := m.pageStanding(ctx, k)
@@ -507,12 +534,13 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 	if step < settings.StepSignedIn || st.LinkID != id || !m.linkOpen(st) {
 		return OpenedLink{}, ErrNotFound
 	}
-	out := OpenedLink{SpaceID: l.SpaceID, PageID: l.PageID, LinkID: id, Guest: userID == "", Tenant: st.TenantID}
-	note := false
+	out := OpenedLink{SpaceID: l.SpaceID, PageID: l.PageID, LinkID: id, Guest: userID == "", Tenant: st.TenantID, Pass: store.LinkPass(id, l.PassRev), Password: l.PassHash != ""}
+	note, ask := false, false
 	if userID == "" {
 		if step != settings.StepAnyone {
 			return OpenedLink{}, ErrSignInRequired
 		}
+		ask = try.Pass == nil || try.Pass(l.SpaceID, l.PageID) != out.Pass
 	} else {
 		u, err := m.userOf(ctx, userID)
 		if err != nil {
@@ -529,15 +557,35 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 		case slices.Contains(u.suspended, st.TenantID):
 			return OpenedLink{}, ErrNotFound
 		default:
-			note = true
+			note, ask = true, true
+			if out.Password && ps.Has(perm.Read) {
+				note, ask = false, false // they have the page; what the link gives beside takes its password
+			}
 		}
 	}
 	if note {
 		// Asked before the page is, so that a blocked person restores no space.
-		if o, err := m.openerOf(ctx, userID, k); err != nil {
+		o, err := m.openerOf(ctx, userID, k)
+		if err != nil {
 			return OpenedLink{}, err
-		} else if o.blocked {
+		}
+		if o.blocked {
 			return OpenedLink{}, ErrNotFound
+		}
+		ask = o.pass != out.Pass
+		if out.Password && ask && o.named {
+			g, err := m.PageAccess(ctx, who, "", l.SpaceID, l.PageID)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return OpenedLink{}, err
+			}
+			if g.Named { // as above
+				note, ask = false, false
+			}
+		}
+	}
+	if out.Password && ask {
+		if err := try.password(ctx, l); err != nil {
+			return OpenedLink{}, err
 		}
 	}
 	_, _, release, err := m.SharedPage(ctx, PageGrounds{st: st}, l.SpaceID, l.PageID)
@@ -546,7 +594,7 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id, key string) (Ope
 	}
 	release()
 	if note {
-		ok, err := store.NoteOpener(ctx, q, l.SpaceID, l.PageID, userID, id, m.opt.Now())
+		ok, err := store.NoteOpener(ctx, q, l.SpaceID, l.PageID, userID, id, l.PassRev, m.opt.Now())
 		m.pages.dropUser(userID)
 		if err != nil {
 			return OpenedLink{}, err
@@ -635,7 +683,7 @@ func (m *Manager) PageSharingOf(ctx context.Context, h *Handle, pageID string, p
 		return PageSharing{}, err
 	}
 	out.Link, out.LinkKey = &l, key
-	out.Opened, err = store.CountOpeners(ctx, q, l.SpaceID, pageID, l.ID, MaxOpenersCounted)
+	out.Opened, err = store.CountOpeners(ctx, q, l.SpaceID, pageID, l.ID, l.PassRev, MaxOpenersCounted)
 	return out, err
 }
 
@@ -733,6 +781,8 @@ func (m *Manager) SetPageSharing(ctx context.Context, actorID string, h *Handle,
 			return ErrTakeover
 		case (linked || c.SiteOn || c.SiteOff) && !h.Info.Perms.Has(perm.Manage):
 			return ErrNoPermission
+		case c.SiteOn && c.Want.Step >= settings.StepSignedIn && st.Password:
+			return ErrLinkPublic
 		case (c.Want.Step > rule.Max || c.Want.Edit && !rule.EditAt(c.Want.Step)) && (c.Want != out.was || c.SiteOn):
 			return ErrSharingRestricted
 		}
@@ -794,7 +844,7 @@ func (m *Manager) UndoPageSharing(ctx context.Context, h *Handle, c PageChange, 
 }
 
 // RenewPageLink replaces the link of a page, or of the whole space (page ""): the old one, and who came by it, is
-// out. It keeps an end that is still to come. ErrTakeover for an administrator
+// out. It keeps an end that is still to come, and the password. ErrTakeover for an administrator
 // who is not a member; store.ErrNotFound for a page without a link.
 func (m *Manager) RenewPageLink(ctx context.Context, actorID string, h *Handle, pageID string) (old, now string, err error) {
 	if h.Info.ViaAdmin {
@@ -816,6 +866,7 @@ func (m *Manager) RenewPageLink(ctx context.Context, actorID string, h *Handle, 
 		if l.Ends > m.opt.Now().UnixMilli() {
 			link.Ends = l.Ends
 		}
+		link.PassHash, link.PassRev = l.PassHash, l.PassRev
 		if err := store.DeletePageLink(ctx, q, h.Info.ID, pageID); err != nil {
 			return err
 		}
@@ -854,6 +905,38 @@ func (m *Manager) SetPageLinkEnds(ctx context.Context, h *Handle, pageID string,
 	}
 	m.linkChanged(ctx, h.Info.ID, pageID)
 	return id, changed, nil
+}
+
+// SetPageLinkPassword gives the link of a page, or of the whole space (page ""), a password by its hash, or takes
+// it away (""). Everybody who came by the link is out until they open it again. It reports whether there was one
+// before. ErrTakeover for an administrator who is not a member and would take it away; store.ErrNotFound for a page
+// without a link. public says that the page is on the public site, where a password would keep nobody out:
+// ErrLinkPublic.
+func (m *Manager) SetPageLinkPassword(ctx context.Context, h *Handle, pageID, hash string, public bool) (id string, had bool, err error) {
+	err = m.opt.Store.Tx(ctx, func(q store.Q) error {
+		if err := store.LockSpace(ctx, q, h.Info.ID); err != nil {
+			return err
+		}
+		l, err := store.PageLink(ctx, q, h.Info.ID, pageID)
+		if err != nil {
+			return err
+		}
+		id, had = l.ID, l.PassHash != ""
+		switch {
+		case hash == "" && !had:
+			return nil
+		case hash == "" && h.Info.ViaAdmin:
+			return ErrTakeover
+		case hash != "" && public:
+			return ErrLinkPublic
+		}
+		return store.SetLinkPassword(ctx, q, l.ID, hash, rand.Text())
+	})
+	if err != nil {
+		return "", false, err
+	}
+	m.linkChanged(ctx, h.Info.ID, pageID)
+	return id, had, nil
 }
 
 // BlockPageOpener keeps a person who opened the page, or the whole space (page
