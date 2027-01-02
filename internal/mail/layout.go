@@ -104,8 +104,14 @@ func htmlPart(b body, set templateSet, lang, site string) string {
 	afterRows := len(b.after) > 0 || b.link != "" || len(notes) > 0
 	afterCode := len(b.details) > 0 || len(b.rows) > 0 || afterRows
 	afterParas := b.code != "" || afterCode
-	for i, p := range b.paras {
-		para(p, i < len(b.paras)-1 || afterParas)
+	if b.raw != "" {
+		// An announcement's own HTML (publish.Notice: p, br, h2, h3, strong, em, ul, ol, li, code, a).
+		w(`<div class="t" style="font-size:16px;line-height:26px;color:#171717;`, wrap, `">`,
+			strings.ReplaceAll(b.raw, `<a href=`, `<a class="l" style="color:#ba1f5a;text-decoration:underline" href=`), "</div>\n")
+	} else {
+		for i, p := range b.paras {
+			para(p, i < len(b.paras)-1 || afterParas)
+		}
 	}
 	if b.code != "" {
 		w(`<div class="box t" style="margin:8px 0 `, below(afterCode, "20px"), `;padding:18px 12px;border-radius:12px;background:#f7f2f4;text-align:center;font-family:`, monoFamily,

@@ -83,6 +83,8 @@ var highRisk = map[string]string{
 	"POST /api/admin/bulk":                                                   "the confirmed action's single twin asks (bulkTwins)",
 	"DELETE /api/admin/guests/held":                                          "always",
 	"POST /api/admin/announcements/{id}/send":                                "always",
+	"POST /api/admin/announcements/{id}/mail/resume":                         "always",
+	"POST /api/admin/announcements/{id}/mail/retry":                          "always",
 }
 
 func TestHighRiskRoutesArePinned(t *testing.T) {

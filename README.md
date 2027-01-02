@@ -195,7 +195,8 @@ new process waits for the old one to stop, which is a few seconds of 503 for
 requests; with a container orchestrator, stop the old container before starting
 the new one (do not run two `docker run` on the same volume at once). With
 PostgreSQL the state database is shared, but the spaces are in the data
-directory, so the lock is still one per directory. The `user`, `security reset`,
+directory, so the lock is still one per directory. Two servers on one state
+database are not supported, PostgreSQL included. The `user`, `security reset`,
 `token` and `draft` commands use only the state database and are meant to run
 beside the server, so they do not take it; nor does `backup create` (below),
 unless you give it `--offline`.

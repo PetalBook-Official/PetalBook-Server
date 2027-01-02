@@ -52,6 +52,16 @@ const (
 	// A draft may be saved with a title or a body that is too long to send, up
 	// to this many times the limit.
 	draftSlack = 4
+	// The most organizations and people one announcement names, and the most
+	// templates.
+	maxTargetTenants = 100
+	maxTargetPeople  = 500
+	maxTemplates     = 100
+	maxTemplateName  = 80
+	// A scheduled one is set this far ahead, and one this late is not sent.
+	scheduleAtLeast = 5 * time.Minute
+	scheduleAtMost  = 90 * 24 * time.Hour
+	scheduleMissed  = 6 * time.Hour
 )
 
 func init() {
@@ -72,6 +82,10 @@ func (s *server) initAnnouncements() {
 	}
 	live := announce.NewLive(s.opt.Store, s.now, s.log)
 	s.announced, s.census = live, announce.NewCensus(s.opt.Store, s.now)
+	s.scheduled = make(chan struct{}, 1)
+	if s.auth != nil {
+		s.mailer = announce.NewMailer(s.opt.Store, s.auth.AnnouncementPost(), s.now, s.log)
+	}
 	if s.auth != nil {
 		st := s.opt.Store
 		s.auth.SetAnnouncementMarks(func(ctx context.Context, userID string) (map[string]bool, error) {
@@ -110,7 +124,7 @@ func (s *server) announcementsFor(c *call) ([]announce.Entry, error) {
 	}
 	p := announce.Person{ID: u.ID, Created: u.Created, Only: auth.ScopedTo(c.self), Members: map[string]announce.Membership{}}
 	for t, m := range c.self.Access.Members {
-		p.Members[t] = announce.Membership{Active: m.State == authz.MemberActive, Admin: m.Administers(), Joined: m.Joined}
+		p.Members[t] = announce.Membership{Active: m.State == authz.MemberActive && !s.opt.Store.TenantDisabled(t), Admin: m.Administers(), Joined: m.Joined}
 	}
 	marks, err := s.auth.AnnouncementMarks(ctx, u.ID)
 	if err != nil {
@@ -269,8 +283,8 @@ type announcementBody struct {
 	Kind     string                      `json:"kind"`
 	Color    string                      `json:"color"`
 	Audience string                      `json:"audience"`
-	Tenants  []json.RawMessage           `json:"tenants"`
-	People   []json.RawMessage           `json:"people"`
+	Tenants  []string                    `json:"tenants"`
+	People   []string                    `json:"people"`
 	Bar      *bool                       `json:"bar"`
 	BarDays  *int                        `json:"barDays"`
 	Mail     bool                        `json:"mail"`
@@ -320,13 +334,20 @@ func (b announcementBody) draft(a *store.Announcement) string {
 	if !slices.Contains(colors, color) {
 		return "A general announcement is blue or white; a warning is amber and an urgent one red."
 	}
-	if b.Audience != "" && b.Audience != store.AudienceAll || len(b.Tenants) > 0 || len(b.People) > 0 {
-		return "Choosing recipients is not available yet: an announcement goes to everyone."
+	audience := cmp.Or(b.Audience, store.AudienceAll)
+	tenants, people := distinct(b.Tenants), distinct(b.People)
+	switch {
+	case audience != store.AudienceAll && audience != store.AudienceTenants && audience != store.AudiencePeople:
+		return "The audience is all, tenants or people."
+	case audience != store.AudienceTenants && len(tenants) > 0 || audience != store.AudiencePeople && len(people) > 0:
+		return "Only what the audience names is chosen."
+	case len(tenants) > maxTargetTenants:
+		return "At most 100 organizations are chosen."
+	case len(people) > maxTargetPeople:
+		return "At most 500 people are chosen."
 	}
-	if b.Mail {
-		return "E-mail is not available for announcements yet."
-	}
-	a.Kind, a.Color, a.Audience, a.Mail = b.Kind, color, store.AudienceAll, false
+	a.Kind, a.Color, a.Audience, a.Mail = b.Kind, color, audience, b.Mail
+	a.Tenants, a.Users = tenants, people
 
 	a.Bar = b.Kind != store.AnnouncementGeneral
 	if b.Bar != nil {
@@ -397,6 +418,31 @@ func (b announcementBody) draft(a *store.Announcement) string {
 
 const badConditions = "The conditions cannot be read."
 
+// distinct are the ids without repeats, sorted.
+func distinct(ids []string) []string {
+	out := slices.Clone(ids)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// targetsExist says whether everything a draft names is there to be chosen; it
+// answers and returns false otherwise.
+func (s *server) targetsExist(c *call, a store.Announcement) bool {
+	if len(a.Tenants) == 0 && len(a.Users) == 0 {
+		return true
+	}
+	orgs, people, err := store.AnnouncementTargets(c.r.Context(), s.opt.Store.Q(), a.Tenants, a.Users)
+	if err != nil {
+		s.fail(c.w, err)
+		return false
+	}
+	if len(orgs) != len(a.Tenants) || len(people) != len(a.Users) {
+		writeError(c.w, http.StatusBadRequest, "invalid", "An organization or a person that was chosen is not there to be chosen.")
+		return false
+	}
+	return true
+}
+
 // conditionsOf are those of a, nil when they cannot be read.
 func conditionsOf(a store.Announcement) *announce.Conditions {
 	w, _ := announce.ParseConditions([]byte(a.Conditions))
@@ -404,12 +450,17 @@ func conditionsOf(a store.Announcement) *announce.Conditions {
 }
 
 func problemsOf(a store.Announcement) []announce.Problem {
-	return announce.Check(a.Texts, a.Lang, conditionsOf(a))
+	p := announce.Check(a.Texts, a.Lang, conditionsOf(a))
+	if a.Audience == store.AudienceTenants && len(a.Tenants) == 0 || a.Audience == store.AudiencePeople && len(a.Users) == 0 {
+		p = append(p, announce.NoRecipients())
+	}
+	return p
 }
 
 // bodyOf is a draft as a request would write it, to be copied from.
 func bodyOf(a store.Announcement) announcementBody {
-	b := announcementBody{Kind: a.Kind, Color: a.Color, Lang: a.Lang, Zone: a.Zone, Texts: map[string]announcementText{}, Starts: optionalTime(a.Starts), Ends: optionalTime(a.Ends)}
+	b := announcementBody{Kind: a.Kind, Color: a.Color, Audience: a.Audience, Tenants: a.Tenants, People: a.Users, Mail: a.Mail,
+		Lang: a.Lang, Zone: a.Zone, Texts: map[string]announcementText{}, Starts: optionalTime(a.Starts), Ends: optionalTime(a.Ends)}
 	bar, days := a.Bar, a.BarDays
 	b.Bar = &bar
 	if days > 0 {
@@ -430,8 +481,44 @@ func optionalTime(t time.Time) *string {
 }
 
 type namedID struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email,omitempty"`
+	// Username is said in place of the address of a chosen person without one.
+	Username string `json:"username,omitempty"`
+}
+
+// announcementMailing is where the e-mail of a sent one stands.
+type announcementMailing struct {
+	State   string `json:"state"`
+	Reason  string `json:"reason"`
+	Total   int64  `json:"total"`
+	Sent    int64  `json:"sent"`
+	Failed  int64  `json:"failed"`
+	Skipped int64  `json:"skipped"`
+	PerHour int    `json:"perHour"`
+	// Done is when it will be, at this pace; null when it is not under way.
+	Done *string `json:"done"`
+	// RetryAt is when a mail server that could not be used is tried again.
+	RetryAt *string `json:"retryAt"`
+	// Continues says whether a stopped one can be continued.
+	Continues bool `json:"continues"`
+}
+
+func (s *server) mailingOf(ctx context.Context, m store.AnnouncementMail) *announcementMailing {
+	now := s.now()
+	out := &announcementMailing{State: m.State, Reason: m.Reason, Total: m.Total, Sent: m.Sent, Failed: m.Failed, Skipped: m.Skipped,
+		PerHour: s.auth.AnnouncementPost().PerHour(ctx), Continues: m.State == store.MailStopped && now.Sub(m.Ended) < store.MailContinueWithin}
+	if m.State == store.MailSending {
+		// Total counts those to be mailed; the skipped were never among them.
+		left := max(m.Total-m.Sent-m.Failed, 0)
+		done := rfc3339(now.Add(time.Duration(left) * time.Hour / time.Duration(max(out.PerHour, 1))))
+		out.Done = &done
+		if at := s.mailer.RetryAt(); (m.Reason == store.MailWaitsServer || m.Reason == store.MailWaitsRefusing) && at.After(now) {
+			out.RetryAt = optionalTime(at)
+		}
+	}
+	return out
 }
 
 type announcementHead struct {
@@ -454,6 +541,12 @@ type announcementHead struct {
 	SentBy    *namedID `json:"sentBy"`
 	Created   string   `json:"created"`
 	Updated   string   `json:"updated"`
+	// At is when a scheduled one is sent; on a draft, when it was to be sent
+	// and was not.
+	At *string `json:"at"`
+	// Name is a template's.
+	Name    string               `json:"name,omitempty"`
+	Mailing *announcementMailing `json:"mailing"`
 	// Conditions are null when they cannot be read.
 	Conditions *announce.Conditions     `json:"conditions"`
 	Reach      *store.AnnouncementReach `json:"reach"`
@@ -471,6 +564,8 @@ type announcementResp struct {
 	Tenants []namedID                   `json:"tenants"`
 	People  []namedID                   `json:"people"`
 	Texts   map[string]announcementText `json:"texts"`
+	// MailReady says whether mail can be sent now.
+	MailReady bool `json:"mailReady"`
 }
 
 // announcementHeads are rows as the console gives them, with one read for who
@@ -491,18 +586,25 @@ func (s *server) announcementHeads(ctx context.Context, rows []store.Announcemen
 	if err != nil {
 		return nil, err
 	}
+	mailings, err := store.AnnouncementMails(ctx, s.opt.Store.Q(), sent...)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]announcementHead, len(rows))
 	for i, a := range rows {
 		h := announcementHead{ID: a.ID, State: a.State, Kind: a.Kind, Color: a.Color, Audience: a.Audience, Bar: a.Bar, BarDays: a.BarDays, BarUntil: optionalTime(a.BarUntil),
 			Mail: a.Mail, Lang: a.Lang, Starts: optionalTime(a.Starts), Ends: optionalTime(a.Ends), Zone: a.Zone, Rev: a.Rev,
 			Published: optionalTime(a.Published), Withdrawn: optionalTime(a.Withdrawn), Created: rfc3339(a.Created), Updated: rfc3339(a.Updated),
-			Conditions: conditionsOf(a), Reach: a.Reach, Reads: reads[a.ID], ShowsUntil: optionalTime(a.ShowsUntil())}
+			Conditions: conditionsOf(a), Reach: a.Reach, Reads: reads[a.ID], ShowsUntil: optionalTime(a.ShowsUntil()), At: optionalTime(a.PublishAt), Name: a.Name}
+		if m, ok := mailings[a.ID]; ok && s.auth != nil {
+			h.Mailing = s.mailingOf(ctx, m)
+		}
 		if p, ok := people[a.SentBy]; ok {
 			name := p.Name
 			if name == "" {
 				name = p.Username
 			}
-			h.SentBy = &namedID{p.ID, name}
+			h.SentBy = &namedID{ID: p.ID, Name: name}
 		}
 		out[i] = h
 	}
@@ -521,7 +623,19 @@ func (s *server) answerAnnouncement(c *call, status int, id string) {
 		s.fail(c.w, err)
 		return
 	}
-	out := announcementResp{announcementHead: heads[0], Tenants: []namedID{}, People: []namedID{}, Texts: map[string]announcementText{}}
+	out := announcementResp{announcementHead: heads[0], Tenants: []namedID{}, People: []namedID{}, Texts: map[string]announcementText{},
+		MailReady: s.auth != nil && s.auth.MailEnabled()}
+	orgs, people, err := store.AnnouncementTargets(ctx, s.opt.Store.Q(), a.Tenants, a.Users)
+	if err != nil {
+		s.fail(c.w, err)
+		return
+	}
+	for _, t := range orgs {
+		out.Tenants = append(out.Tenants, namedID{ID: t.ID, Name: t.Name})
+	}
+	for _, p := range people {
+		out.People = append(out.People, namedID{ID: p.ID, Name: p.Name, Email: p.Email, Username: p.Username})
+	}
 	for l, t := range a.Texts {
 		out.Texts[l] = announcementText{t.Title, t.Body}
 	}
@@ -648,6 +762,8 @@ func creatorLanguage(c *call) string {
 func (s *server) adminCreateAnnouncement(c *call) {
 	var req struct {
 		From string `json:"from"`
+		// Template, when set, is the name of a template to make instead of a draft.
+		Template *string `json:"template"`
 		announcementBody
 	}
 	if !s.readJSON(c.w, c.r, &req, true) {
@@ -682,7 +798,17 @@ func (s *server) adminCreateAnnouncement(c *call) {
 		if b.BarDays != nil {
 			from.BarDays = b.BarDays
 		}
-		from.Audience, from.Tenants, from.People, from.Mail = b.Audience, b.Tenants, b.People, b.Mail
+		if b.Audience != "" {
+			from.Audience, from.Tenants, from.People = b.Audience, b.Tenants, b.People
+		} else {
+			// Those chosen then who are gone are not chosen again.
+			orgs, people, err := store.AnnouncementTargets(c.r.Context(), s.opt.Store.Q(), source.Tenants, source.Users)
+			if err != nil {
+				s.fail(c.w, err)
+				return
+			}
+			from.Tenants, from.People = targetIDs(orgs), targetIDs(people)
+		}
 		b = from
 	}
 	if b.Kind == "" {
@@ -698,11 +824,58 @@ func (s *server) adminCreateAnnouncement(c *call) {
 		return
 	}
 	ctx := c.r.Context()
-	if err := s.opt.Store.Tx(ctx, func(q store.Q) error { return store.InsertAnnouncement(ctx, q, a) }); err != nil {
+	if req.Template != nil {
+		a.State, a.Name = store.AnnouncementTemplate, strings.TrimSpace(*req.Template)
+		if a.Name == "" || utf8.RuneCountInString(a.Name) > maxTemplateName || strings.ContainsAny(a.Name, "\r\n") {
+			writeError(c.w, http.StatusBadRequest, "invalid", "A template has a name of at most 80 characters.")
+			return
+		}
+		// A template says nothing about who gets it or when.
+		a.Audience, a.Tenants, a.Users, a.Starts, a.Ends = store.AudienceAll, nil, nil, time.Time{}, time.Time{}
+	}
+	if !s.targetsExist(c, a) {
+		return
+	}
+	err := s.opt.Store.Tx(ctx, func(q store.Q) error {
+		if a.State == store.AnnouncementTemplate {
+			all, named, err := store.CountAnnouncementTemplates(ctx, q, a.Name)
+			if err != nil {
+				return err
+			}
+			if named > 0 {
+				return errTemplateTaken
+			}
+			if all >= maxTemplates {
+				return errTooManyTemplates
+			}
+		}
+		return store.InsertAnnouncement(ctx, q, a)
+	})
+	switch {
+	case errors.Is(err, errTemplateTaken), a.State == store.AnnouncementTemplate && store.IsUnique(err):
+		writeError(c.w, http.StatusConflict, "conflict", "A template of that name is there already.")
+		return
+	case errors.Is(err, errTooManyTemplates):
+		announcementState(c.w, a.State, "There are 100 templates, which is the most: delete one first.")
+		return
+	case err != nil:
 		s.fail(c.w, err)
 		return
 	}
 	s.answerAnnouncement(c, http.StatusCreated, a.ID)
+}
+
+var (
+	errTemplateTaken    = errors.New("the template name is taken")
+	errTooManyTemplates = errors.New("too many templates")
+)
+
+func targetIDs(list []store.AnnouncementTarget) []string {
+	out := []string{}
+	for _, t := range list {
+		out = append(out, t.ID)
+	}
+	return out
 }
 
 func (s *server) adminGetAnnouncement(c *call) {
@@ -730,6 +903,9 @@ func (s *server) adminPutAnnouncement(c *call) {
 		return
 	}
 	a.Rev, a.Updated = req.Rev, s.now()
+	if !s.targetsExist(c, a) {
+		return
+	}
 	ctx := c.r.Context()
 	err := s.opt.Store.Tx(ctx, func(q store.Q) error { return store.SaveAnnouncementDraft(ctx, q, a) })
 	if errors.Is(err, store.ErrAnnouncementChanged) {
@@ -751,7 +927,7 @@ func (s *server) adminDeleteAnnouncement(c *call) {
 	err := store.DeleteAnnouncementDraft(c.r.Context(), s.opt.Store.Q(), a.ID)
 	s.tryouts.End(a.ID)
 	if errors.Is(err, store.ErrAnnouncementChanged) {
-		announcementState(c.w, a.State, "Only a draft can be deleted.")
+		announcementState(c.w, a.State, "Only a draft or a template can be deleted.")
 		return
 	}
 	if err != nil {
@@ -833,8 +1009,12 @@ func (s *server) planAnnouncement(c *call, req confirmRequest) (confirmPlan, boo
 	if !ok {
 		return confirmPlan{}, false
 	}
+	if a.Mail && !s.auth.MailEnabled() {
+		writeError(c.w, http.StatusConflict, "mail_not_configured", "Mail is not enabled.")
+		return confirmPlan{}, false
+	}
 	conditions := conditionsOf(a)
-	reach, err := s.census.Audience(c.r.Context(), conditions)
+	reach, err := s.reachOf(c.r.Context(), a, true)
 	if err != nil {
 		s.fail(c.w, err)
 		return confirmPlan{}, false
@@ -851,10 +1031,38 @@ func (s *server) planAnnouncement(c *call, req confirmRequest) (confirmPlan, boo
 	count := int(reach.People)
 	line := map[string]any{"people": count, "devices": reach.Devices, "estimate": conditions.Any(),
 		// Only what interrupts everyone asks for the number to be typed.
-		"typeCount": a.Kind == store.AnnouncementUrgent && !conditions.Any(),
-		"mails":     0, "noAddress": 0, "newsOff": 0, "disabled": reach.Disabled,
+		"typeCount": a.Kind == store.AnnouncementUrgent && !conditions.Any() && a.Audience == store.AudienceAll,
+		"mails":     reach.Mails, "noAddress": reach.NoAddress, "newsOff": reach.NewsOff, "disabled": reach.Disabled,
 		"languages": languages, "hosts": announce.Hosts(a.Texts), "minutes": 0}
+	line["push"] = reach.Push
+	if reach.Mails > 0 {
+		perHour := int64(max(s.auth.AnnouncementPost().PerHour(c.r.Context()), 1))
+		line["minutes"] = (reach.Mails*60 + perHour - 1) / perHour
+	}
 	return confirmPlan{Plan: []any{line}, Count: &count, Hash: hashOf(a.ID, strconv.FormatInt(a.Rev, 10))}, true
+}
+
+// reachOf is whom a reaches now. The numbers of the e-mail are counted only
+// with mail set and a asking for it.
+func (s *server) reachOf(ctx context.Context, a store.Announcement, mail bool) (announce.Tally, error) {
+	w := conditionsOf(a)
+	mail = mail && a.Mail && s.auth != nil
+	if a.Audience == store.AudienceAll && !mail {
+		reach, err := s.census.Audience(ctx, w)
+		out := announce.Tally{Audience: reach}
+		if err == nil && a.Kind == store.AnnouncementUrgent && s.push != nil {
+			// Who has an address for a push notice is found by walking the accounts.
+			var walked announce.Tally
+			walked, err = announce.Mailing{Mailable: func(string) bool { return false }}.Count(ctx, s.opt.Store.Q(), a, w, s.now())
+			out.Push = walked.Push
+		}
+		return out, err
+	}
+	m := announce.Mailing{Mailable: func(string) bool { return true }}
+	if s.auth != nil {
+		m = s.auth.AnnouncementPost().Mailing(ctx)
+	}
+	return m.Count(ctx, s.opt.Store.Q(), a, w, s.now())
 }
 
 // auditAnnouncement writes what was done with one: for the site only, no
@@ -878,9 +1086,14 @@ func (s *server) adminSendAnnouncement(c *call) {
 	if !s.readJSON(c.w, c.r, &req, false) {
 		return
 	}
-	if req.At != nil {
-		writeError(c.w, http.StatusBadRequest, "invalid", "Scheduling an announcement is not available yet.")
-		return
+	var at time.Time
+	if req.At != nil && *req.At != "" {
+		t, err := time.Parse(time.RFC3339, *req.At)
+		if now := s.now(); err != nil || t.Before(now.Add(scheduleAtLeast)) || t.After(now.Add(scheduleAtMost)) {
+			writeError(c.w, http.StatusBadRequest, "invalid", "A time to send at is from 5 minutes to 90 days ahead (RFC 3339).")
+			return
+		}
+		at = t.UTC()
 	}
 	// Whatever the outcome, what is held is read again: a change may have been
 	// made and answered with an error, and this may be its retry.
@@ -890,13 +1103,6 @@ func (s *server) adminSendAnnouncement(c *call) {
 		return
 	}
 	ctx := c.r.Context()
-	tooMany := func(q store.Q) error {
-		n, err := store.CountLiveAnnouncements(ctx, q, s.now().Add(-store.AnnouncementShown))
-		if err == nil && n >= announce.MaxLive {
-			err = errTooManyLive
-		}
-		return err
-	}
 	refused := func(err error) {
 		switch {
 		case errors.Is(err, errTooManyLive):
@@ -908,43 +1114,87 @@ func (s *server) adminSendAnnouncement(c *call) {
 		}
 	}
 	// Asked before the confirmation is spent, and again where it is sent.
-	if err := tooMany(s.opt.Store.Q()); err != nil {
+	if err := s.tooManyLive(ctx, s.opt.Store.Q()); err != nil {
 		refused(err)
 		return
 	}
 	if !s.useConfirm(c, req.Confirm, confirmRequest{Action: confirmSendAnnouncement, Announcement: a.ID, Rev: a.Rev}) {
 		return
 	}
-	reach, err := s.census.Audience(ctx, conditionsOf(a))
-	if err != nil {
-		s.fail(c.w, err)
+	a.SentBy = c.user().ID
+	audit := func(ev auth.AuditEvent, more map[string]any) { s.auditAnnouncement(c, ev, a, more) }
+	if !at.IsZero() {
+		a.PublishAt = at
+		if err := store.ScheduleAnnouncement(ctx, s.opt.Store.Q(), a, s.now()); err != nil {
+			refused(err)
+			return
+		}
+		s.tryouts.End(a.ID)
+		s.wakeScheduler()
+		audit(auth.AuditEvent{Kind: "announcement_scheduled"}, map[string]any{"at": rfc3339(at)})
+		s.answerAnnouncement(c, http.StatusOK, a.ID)
 		return
+	}
+	if err := s.publishAnnouncement(ctx, a, audit); err != nil {
+		refused(err)
+		return
+	}
+	s.answerAnnouncement(c, http.StatusOK, a.ID)
+}
+
+func (s *server) tooManyLive(ctx context.Context, q store.Q) error {
+	n, err := store.CountLiveAnnouncements(ctx, q, s.now().Add(-store.AnnouncementShown))
+	if err == nil && n >= announce.MaxLive {
+		err = errTooManyLive
+	}
+	return err
+}
+
+// publishAnnouncement sends a draft, or a scheduled one whose time came, as
+// a.SentBy: it goes live and its e-mail starts.
+func (s *server) publishAnnouncement(ctx context.Context, a store.Announcement, audit func(auth.AuditEvent, map[string]any)) error {
+	// Without mail it still counts whom to mail: that waits for the mail.
+	reach, err := s.reachOf(ctx, a, true)
+	if err != nil {
+		return err
 	}
 	now := s.now()
 	a.Reach = &store.AnnouncementReach{People: reach.People, Devices: reach.Devices}
-	a.Published, a.NoticeID, a.SentBy = now, store.NewNotificationID(now), c.user().ID
+	a.Published, a.NoticeID = now, store.NewNotificationID(now)
 	if a.Bar {
 		a.BarUntil = now.AddDate(0, 0, a.BarDays)
 	}
 	err = s.opt.Store.Tx(ctx, func(q store.Q) error {
-		if err := tooMany(q); err != nil {
+		if err := s.tooManyLive(ctx, q); err != nil {
 			return err
 		}
-		return store.PublishAnnouncement(ctx, q, a)
+		if err := store.PublishAnnouncement(ctx, q, a); err != nil {
+			return err
+		}
+		if a.Mail {
+			return store.StartAnnouncementMail(ctx, q, a.ID, reach.Mails, now)
+		}
+		return nil
 	})
 	s.announced.Changed()
 	s.tryouts.End(a.ID)
 	if err != nil {
-		refused(err)
-		return
+		return err
+	}
+	if a.Mail && s.mailer != nil {
+		s.mailer.Wake()
 	}
 	if a.Kind == store.AnnouncementUrgent {
 		if err := s.push.Announce(ctx, a.ID); err != nil {
 			s.log.Warn("could not start to push an announcement", "announcement", a.ID, "error", err)
 		}
 	}
-	s.auditAnnouncement(c, auth.AuditEvent{Kind: "announcement_sent"}, a, map[string]any{"people": reach.People, "devices": reach.Devices})
-	s.answerAnnouncement(c, http.StatusOK, a.ID)
+	more := map[string]any{"people": reach.People, "devices": reach.Devices}
+	if a.Mail {
+		more["mails"] = reach.Mails
+	}
+	audit(auth.AuditEvent{Kind: "announcement_sent"}, more)
+	return nil
 }
 
 // adminAnnouncementDevices are the versions in use, to choose conditions from.
@@ -964,6 +1214,9 @@ func (s *server) adminAnnouncementDevices(c *call) {
 func (s *server) adminAnnouncementAudience(c *call) {
 	var req struct {
 		Conditions json.RawMessage `json:"conditions"`
+		Audience   string          `json:"audience"`
+		Tenants    []string        `json:"tenants"`
+		People     []string        `json:"people"`
 	}
 	if !s.readJSON(c.w, c.r, &req, false) {
 		return
@@ -973,7 +1226,19 @@ func (s *server) adminAnnouncementAudience(c *call) {
 		writeError(c.w, http.StatusBadRequest, "invalid", badConditions)
 		return
 	}
-	reach, err := s.census.Audience(c.r.Context(), w)
+	a := store.Announcement{Kind: store.AnnouncementGeneral, Conditions: w.String(), Audience: cmp.Or(req.Audience, store.AudienceAll),
+		Tenants: distinct(req.Tenants), Users: distinct(req.People)}
+	if a.Audience != store.AudienceAll && a.Audience != store.AudienceTenants && a.Audience != store.AudiencePeople ||
+		len(a.Tenants) > maxTargetTenants || len(a.Users) > maxTargetPeople {
+		writeError(c.w, http.StatusBadRequest, "invalid", "That is not an audience.")
+		return
+	}
+	reach, err := s.reachOf(c.r.Context(), a, false)
+	if err == nil && a.Audience != store.AudienceAll {
+		var all announce.Audience
+		all, err = s.census.Audience(c.r.Context(), w)
+		reach.Everyone = all.Everyone
+	}
 	if err != nil {
 		s.fail(c.w, err)
 		return
@@ -1063,7 +1328,13 @@ func (s *server) adminWithdrawAnnouncement(c *call) {
 		return
 	}
 	ctx := c.r.Context()
-	err := store.WithdrawAnnouncement(ctx, s.opt.Store.Q(), a.ID, s.now())
+	err := s.opt.Store.Tx(ctx, func(q store.Q) error {
+		if err := store.WithdrawAnnouncement(ctx, q, a.ID, s.now()); err != nil {
+			return err
+		}
+		_, err := store.StopAnnouncementMail(ctx, q, a.ID, s.now())
+		return err
+	})
 	s.announced.Changed()
 	if errors.Is(err, store.ErrAnnouncementChanged) {
 		announcementState(c.w, a.State, "Only a live announcement can be withdrawn.")
@@ -1077,6 +1348,10 @@ func (s *server) adminWithdrawAnnouncement(c *call) {
 	if err != nil {
 		s.log.Warn("could not count who read an announcement", "error", err)
 	}
-	s.auditAnnouncement(c, auth.AuditEvent{Kind: "announcement_withdrawn"}, a, map[string]any{"reads": reads[a.ID]})
+	more := map[string]any{"reads": reads[a.ID]}
+	if m, err := store.GetAnnouncementMail(ctx, s.opt.Store.Q(), a.ID); err == nil {
+		more["mails"] = m.Sent
+	}
+	s.auditAnnouncement(c, auth.AuditEvent{Kind: "announcement_withdrawn"}, a, more)
 	s.answerAnnouncement(c, http.StatusOK, a.ID)
 }

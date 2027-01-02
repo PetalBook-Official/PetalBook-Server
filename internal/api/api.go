@@ -280,9 +280,17 @@ type server struct {
 	viewsAs *viewAsTable
 	// announced holds the live announcements (announcements.go); nil in single-user mode.
 	announced *announce.Live
+	// mailer sends the e-mail of announcements and scheduled wakes the loop that sends those due.
+	mailer    *announce.Mailer
+	scheduled chan struct{}
 	// census counts whom an announcement would reach, and tryouts are the drafts administrators show to themselves.
 	census  *announce.Census
 	tryouts announce.Tryouts
+	// unsubscribes bounds, by address, the switching off of product news.
+	unsubscribes struct {
+		once  sync.Once
+		tries *ratelimit.Window
+	}
 	// drops is what the drop area keeps in memory: its live streams and the uploads running (drop.go).
 	drops *dropState
 	// consoles throttles the record of entering a tenant's scope (scope.go).
@@ -750,12 +758,12 @@ func (s *server) guard(bodyType func(*http.Request) string) localapi.GuardOption
 		// the sign-in endpoints an identity provider sends the browser to, and
 		// A platform's return from connecting an account for repos (connectionReturn).
 		CrossSiteExempt: func(r *http.Request) bool {
-			return fromIdentityProvider(r) || connectionReturn(r) || oauthCrossSite(r) || handoffArrival(r)
+			return fromIdentityProvider(r) || connectionReturn(r) || oauthCrossSite(r) || handoffArrival(r) || oneClick(r)
 		},
 		OwnHost: s.ownHost, OwnOrigin: s.ownOrigin,
 		// The token endpoint takes a form, as RFC 6749 says; it checks the type itself.
 		RawBody: func(r *http.Request) bool {
-			return oauthForm(r) || isAppleEvent(r) || avatarUpload(r) || spaceIconUpload(r) || isSCIMPath(r)
+			return oauthForm(r) || isAppleEvent(r) || avatarUpload(r) || spaceIconUpload(r) || isSCIMPath(r) || oneClick(r)
 		},
 		// A refusal of a request for /oauth/* is in the OAuth error shape.
 		Refuse: func(w http.ResponseWriter, r *http.Request, status int, msg string) bool {

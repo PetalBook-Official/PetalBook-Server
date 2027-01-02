@@ -484,6 +484,12 @@
     "paragraph": "{email} is now the primary email address of your account on {site}: you sign in with it, and notices go to it.",
     "footer": "If this was not you, tell an administrator."
   },
+  "announcement": {
+      "service": "You receive this e-mail because you have an account at {site}. It is about the service and cannot be turned off.",
+      "news": "You receive this e-mail because you receive product news from {site}.",
+      "unsubscribe": "Unsubscribe",
+      "test": "[Test]"
+  },
   "test": {
     "subject": "A test message",
     "title": "Mail is working",

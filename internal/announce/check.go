@@ -73,3 +73,6 @@ func Hosts(texts map[string]store.AnnouncementText) []string {
 	slices.Sort(out)
 	return slices.Compact(out)
 }
+
+// NoRecipients is the problem of chosen recipients with nobody chosen.
+func NoRecipients() Problem { return Problem{"", "no_recipients", "Nobody is chosen."} }

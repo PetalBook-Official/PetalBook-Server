@@ -450,7 +450,11 @@ func loadDatabase(ctx context.Context, a *archive, st *store.Store, now time.Tim
 	if err != nil {
 		return invalid("it does not say when it was made")
 	}
-	return st.Load(ctx, a.m.Baseline, tables, func(table string) (io.ReadCloser, error) {
+	err = st.Load(ctx, a.m.Baseline, tables, func(table string) (io.ReadCloser, error) {
 		return a.open("db/" + table + ".rows")
 	}, made, now)
+	if err != nil {
+		return err
+	}
+	return store.HoldAnnouncements(ctx, st.Q(), now)
 }

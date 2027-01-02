@@ -132,7 +132,7 @@ docker run -d --name petalbook -p 8080:8080 -v petalbook-data:/data \
 （单用户模式下是空间的 `.git` 目录），第二个进程最多等 `--lock-wait`（默认 60 秒），然后带着提示退出；
 进程退出或崩溃时系统自动释放锁。滚动重启时，新进程会等旧进程停下，这几秒里请求得到 503，
 容器编排里让旧容器先停再启新的（`docker run` 同一个卷时不要两个同时跑）。使用 PostgreSQL 时状态库是共享的，
-但空间仍在数据目录里，所以锁仍然是每个数据目录一个。`user`、`security reset`、`token`、`draft` 只读写状态库，
+但空间仍在数据目录里，所以锁仍然是每个数据目录一个。不支持两台服务器共用一个状态库，PostgreSQL 也一样。`user`、`security reset`、`token`、`draft` 只读写状态库，
 设计上就是和服务器同时用，不加这把锁；`backup create`（见下）也不加，除非用 `--offline`。
 
 **备份与恢复。** `petalbook backup create --data DIR -o site.zip` 在服务器运行时，把整个账号模式数据目录备份成一个 ZIP。

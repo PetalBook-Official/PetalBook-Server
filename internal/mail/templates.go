@@ -177,6 +177,9 @@ type body struct {
 	// preheader is what a mail program shows beside the subject; empty: the first paragraph.
 	preheader string
 	paras     []string
+	// raw, when set, is HTML put in place of the paragraphs (an announcement);
+	// the plain text part keeps the paragraphs.
+	raw string
 	// strong is a string set in bold where a paragraph has it (an address).
 	strong string
 	code   string
