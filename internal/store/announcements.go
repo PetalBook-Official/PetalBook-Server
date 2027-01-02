@@ -549,7 +549,7 @@ type AudienceGroup struct {
 // each of these sign-ins once; what it returns grows with the kinds of people,
 // not with their number.
 func AudienceGroups(ctx context.Context, q Q, since time.Time) ([]AudienceGroup, error) {
-	const orgAdmin = `CASE WHEN u.id IN (SELECT user_id FROM tenant_members WHERE role = 'admin' AND state = 'active' AND tenant_id <> '` + DefaultTenantID + `') THEN 1 ELSE 0 END`
+	const orgAdmin = `CASE WHEN u.id IN (SELECT m.user_id FROM tenant_members m JOIN tenants o ON o.id = m.tenant_id WHERE m.role = 'admin' AND m.state = 'active' AND o.disabled = 0 AND m.tenant_id <> '` + DefaultTenantID + `') THEN 1 ELSE 0 END`
 	groups := map[string]*AudienceGroup{}
 	group := func(lang string, admin int, devices []string) *AudienceGroup {
 		key := lang + "\n" + strconv.Itoa(admin) + "\n" + strings.Join(devices, "\n")

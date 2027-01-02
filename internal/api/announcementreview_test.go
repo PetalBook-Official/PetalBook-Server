@@ -155,7 +155,17 @@ func TestADisabledOrganizationGetsNeitherTheNoticeNorTheMail(t *testing.T) {
 		a.clock.Advance(time.Second)
 		m := &mailingFx{a: a, root: f.root, srv: srv}
 		f.root.do("POST", "/api/session/reverify/password", map[string]any{"password": pw}).want(t, 200, "")
+		admins := func() float64 {
+			return f.root.do("POST", "/api/admin/announcements/audience", map[string]any{"conditions": map[string]any{"role": "org_admin"}}).want(t, 200, "").body["people"].(float64)
+		}
+		before := admins()
 		f.root.do("PATCH", "/api/admin/tenants/"+f.tenB, map[string]any{"disabled": true}).want(t, 200, "")
+		// adm-b administers the disabled one alone. The count is read anew after a while.
+		a.clock.Advance(time.Hour)
+		if got := admins(); got != before-1 {
+			t.Errorf("organization administrators: %v, then %v", before, got)
+		}
+		f.root.do("POST", "/api/session/reverify/password", map[string]any{"password": pw}).want(t, 200, "")
 		draft := announceDraft(t, f.root, "warning", "Both", map[string]any{"mail": true, "audience": "tenants", "tenants": []string{f.tenA, f.tenB}})
 		line := confirmAnnouncement(t, f.root, draft).want(t, 200, "").body["plan"].([]any)[0].(map[string]any)
 		sendAnnouncement(t, f.root, draft)
