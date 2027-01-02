@@ -16,8 +16,8 @@
 # the Makefile).
 #
 # PETALBOOK_TEST_POSTGRES_GROUP picks a share of those packages, the groups CI
-# runs side by side so that none takes a runner more than a few minutes: api (or
-# a part of it, api-1 to api-3: scripts/api-group.sh), spaces, or rest (every
+# runs side by side so that none takes a runner more than a few minutes: api or
+# spaces, a part of one (api-1, spaces-1, …: scripts/test-part.sh), or rest (every
 # other package, so a new one is never missed). Unset, all of them run.
 # When
 # that variable is already set (CI) the database it names is used; otherwise
@@ -49,11 +49,11 @@ run_state_db_tests() {
   case "${PETALBOOK_TEST_POSTGRES_GROUP:-}" in
     '') ;;
     api | spaces) pkgs="$(echo "$pkgs" | grep -E "/internal/${PETALBOOK_TEST_POSTGRES_GROUP}(/|\$)" || true)" ;;
-    api-*)
-      part="$(bash scripts/api-group.sh "$PETALBOOK_TEST_POSTGRES_GROUP")"
-      pkgs="$(echo "$pkgs" | grep -E '/internal/api(/|$)' || true)" ;;
+    api-* | spaces-*)
+      part="$(bash scripts/test-part.sh "$PETALBOOK_TEST_POSTGRES_GROUP")"
+      pkgs="$(echo "$pkgs" | grep -E "/internal/${PETALBOOK_TEST_POSTGRES_GROUP%-*}(/|\$)" || true)" ;;
     rest) pkgs="$(echo "$pkgs" | grep -vE '/internal/(api|spaces)(/|$)' || true)" ;;
-    *) echo "unknown group ${PETALBOOK_TEST_POSTGRES_GROUP}: api, api-1 to api-3, spaces or rest" >&2; exit 1 ;;
+    *) echo "unknown group ${PETALBOOK_TEST_POSTGRES_GROUP}: api, spaces, a part of one, or rest" >&2; exit 1 ;;
   esac
   [ -n "$pkgs" ] || { echo "group ${PETALBOOK_TEST_POSTGRES_GROUP} has no package that uses storetest" >&2; exit 1; }
   echo "packages: $(echo "$pkgs" | tr '\n' ' ')" >&2
