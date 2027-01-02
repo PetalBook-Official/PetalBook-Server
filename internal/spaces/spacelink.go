@@ -131,18 +131,27 @@ func (m *Manager) openSpaceLink(ctx context.Context, who Reader, l store.ShareLi
 	}
 	gives := accessPerms(a)
 	out := OpenedLink{SpaceID: l.SpaceID, LinkID: l.ID, Tenant: e.tenant, Edit: has.Has(perm.Write), Password: l.PassHash != ""}
-	if _, in := u.standing(e.tenant); !in && has|gives != has && !(out.Password && has.Has(perm.Read) && !openedAs(u, l)) {
-		if out.Password && !openedAs(u, l) {
-			// A blocked person is told nothing of the password.
-			if _, blocked, err := store.GetOpener(ctx, m.opt.Store.Q(), l.SpaceID, "", userID); err != nil {
-				return OpenedLink{}, err
-			} else if blocked {
-				return OpenedLink{}, ErrNotFound
-			}
+	_, in := u.standing(e.tenant)
+	more := !in && has|gives != has
+	if more && out.Password && !openedAs(u, l) {
+		// A blocked person is told nothing of the password.
+		_, blocked, err := store.GetOpener(ctx, m.opt.Store.Q(), l.SpaceID, "", userID)
+		switch {
+		case err != nil:
+			return OpenedLink{}, err
+		case blocked && !has.Has(perm.Read):
+			return OpenedLink{}, ErrNotFound
+		case blocked:
+			more = false
+		case has.Has(perm.Read) && !try.Typed:
+			more, out.More = false, true
+		default:
 			if err := try.password(ctx, l); err != nil {
 				return OpenedLink{}, err
 			}
 		}
+	}
+	if more {
 		noted := false
 		err := m.opt.Store.Tx(ctx, func(q store.Q) error {
 			var err error

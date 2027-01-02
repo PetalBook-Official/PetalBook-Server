@@ -582,7 +582,7 @@ func (s *server) setLinkPassword(c *call, raw json.RawMessage) {
 		s.failPageLink(c, err)
 		return
 	}
-	s.sharedPages.forgetTries(link.ID)
+	s.sharedPages.tries.forget(link.ID)
 	switch {
 	case hash != "" && had:
 		s.auditPage(c, id, "link_password_changed", map[string]any{"link": lid})

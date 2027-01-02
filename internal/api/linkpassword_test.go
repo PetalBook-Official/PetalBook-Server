@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"petalbook.app/core/engine/space"
 	"petalbook.app/server/internal/api"
+	"petalbook.app/server/internal/auth"
 	"petalbook.app/server/internal/spaces"
 )
 
@@ -272,7 +274,14 @@ func TestGuessingThePasswordOfALink(t *testing.T) {
 				guess(c)
 			}
 		}
-		a.newClient("198.51.102.1").openLinkWith(link, key, "correct horse").want(t, 429, "rate_limited")
+		// The link has had its hundred: who guessed is done, and everybody else still has three.
+		a.newClient("198.51.101.1").openLinkWith(link, key, "correct horse").want(t, 429, "rate_limited")
+		a.newClient("198.51.102.1").openLinkWith(link, key, "correct horse").want(t, 200, "")
+		late := a.newClient("198.51.102.2")
+		for range 3 {
+			late.openLinkWith(link, key, "a wrong one").want(t, 403, "link_password_required")
+		}
+		late.openLinkWith(link, key, "correct horse").want(t, 429, "rate_limited")
 		other.openLinkWith(link, key, "").want(t, 403, "")
 		f.password(t, "battery staple")
 		a.newClient("198.51.102.1").openLinkWith(link, key, "battery staple").want(t, 200, "")
@@ -342,5 +351,182 @@ func TestWhoSetsThePasswordOfALink(t *testing.T) {
 				}
 			}
 		}
+	})
+}
+
+// People behind one address who open a link at once, all with the right password, all get in, at what a password costs:
+// a try that runs is not a wrong one, it is waited for.
+func TestManyBehindOneAddressOpenALinkWithItsPassword(t *testing.T) {
+	t.Parallel()
+	o := pubOpts()
+	o.mod = func(c *auth.Config) { c.Password = auth.DefaultPasswordParams }
+	eachAccountsOnce(t, o, func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		link, key := f.openTo(t, f.id, "anyone")
+		f.password(t, "correct horse")
+		at := func(n int, pw string) map[int]int {
+			var mu sync.Mutex
+			var wg sync.WaitGroup
+			codes := map[int]int{}
+			for range n {
+				c := a.newClient("198.51.100.1")
+				wg.Go(func() {
+					r := c.openLinkWith(link, key, pw)
+					mu.Lock()
+					defer mu.Unlock()
+					codes[r.code]++
+				})
+			}
+			wg.Wait()
+			return codes
+		}
+		if got := at(30, "correct horse"); got[200] != 30 {
+			t.Fatalf("%v", got)
+		}
+		// Nine wrong ones leave one place: the right ones take it in turn.
+		if got := at(9, "a wrong one"); got[403] != 9 {
+			t.Fatalf("%v", got)
+		}
+		if got := at(6, "correct horse"); got[200] != 6 {
+			t.Fatalf("%v", got)
+		}
+		if got := at(6, "a wrong one"); got[403] != 1 || got[429] != 5 {
+			t.Fatalf("%v", got)
+		}
+	})
+}
+
+// To open a link without its password, or with one that no link can have, costs no hash and no place: however many do it,
+// who has the password gets in.
+func TestALinkOpenedWithoutItsPasswordCostsNothing(t *testing.T) {
+	t.Parallel()
+	o := pubOpts()
+	o.mod = func(c *auth.Config) { c.Password = auth.DefaultPasswordParams }
+	eachAccountsOnce(t, o, func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		link, key := f.openTo(t, f.id, "anyone")
+		f.password(t, "correct horse")
+		before := a.auth.LinkHashes()
+		var wg sync.WaitGroup
+		for i := range 150 {
+			c := a.newClient(fmt.Sprintf("198.51.100.%d", i%15+1))
+			wg.Go(func() {
+				none := c.openLink(link, key)
+				long := c.openLinkWith(link, key, strings.Repeat("x", 1025))
+				if none.code != 403 || none.raw != long.raw {
+					t.Errorf("%d %s, %d %s", none.code, none.raw, long.code, long.raw)
+				}
+			})
+		}
+		wg.Wait()
+		if n := a.auth.LinkHashes() - before; n != 0 {
+			t.Errorf("%d hashes", n)
+		}
+		a.newClient("198.51.100.1").openLinkWith(link, key, "correct horse").want(t, 200, "")
+	})
+}
+
+// Who can read already is never stopped by the password, is told that the link gives more, and gets that with it.
+func TestThePasswordGivesAReaderWhatTheLinkGives(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		edit := pageGeneral("signedIn")
+		edit["access"] = "edit"
+		link, key := linkOf(t, f.mem.do("PUT", f.sharing(f.id), edit).want(t, 200, ""))
+		f.mem.do("POST", f.sharing(f.id)+"/people", map[string]any{"people": []map[string]any{{"username": "otto"}}, "access": "read"}).want(t, 200, "")
+		f.mem.do("POST", f.path("/members"), map[string]any{"username": "mate", "role": "viewer"}).want(t, 201, "")
+		says := func(r result, access string, more any) {
+			t.Helper()
+			r.want(t, 200, "")
+			if r.body["access"] != access || r.body["editWithPassword"] != more {
+				t.Errorf("%s, not %s and %v", r.raw, access, more)
+			}
+		}
+		says(f.otto.openLink(link, key), "edit", nil)
+		f.password(t, "correct horse")
+		says(f.otto.openLink(link, key), "read", true)
+		if r := f.otto.do("GET", f.shared(""), nil).want(t, 200, ""); r.body["access"] != "read" {
+			t.Errorf("%s", r.raw)
+		}
+		f.otto.openLinkWith(link, key, "nope nope").want(t, 403, "link_password_required")
+		says(f.otto.openLinkWith(link, key, "correct horse"), "edit", nil)
+		if r := f.otto.do("GET", f.shared(""), nil).want(t, 200, ""); r.body["access"] != "edit" {
+			t.Errorf("%s", r.raw)
+		}
+		says(f.otto.openLink(link, key), "edit", nil)
+		// Another password takes it again, and a link that only reads gives nothing more.
+		f.password(t, "battery staple")
+		says(f.otto.openLink(link, key), "read", true)
+		f.mem.do("PUT", f.sharing(f.id), pageGeneral("signedIn")).want(t, 200, "")
+		says(f.otto.openLink(link, key), "read", nil)
+		says(f.otto.openLinkWith(link, key, "not looked at"), "read", nil)
+		f.mem.do("PUT", f.sharing(f.id), edit).want(t, 200, "")
+		// Who is kept from the link is not told of it, and a password is no way past that.
+		f.otto.openLinkWith(link, key, "battery staple").want(t, 200, "")
+		f.mem.do("PUT", f.sharing(f.id)+"/blocked/"+mustUserID(t, a, "otto"), nil).want(t, 204, "")
+		says(f.otto.openLinkWith(link, key, "battery staple"), "read", nil)
+	})
+}
+
+// The same of a whole space.
+func TestThePasswordGivesAViewerWhatTheLinkOfTheSpaceGives(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, accOpts{}, func(t *testing.T, a *acc) {
+		root := a.setup("root", pw)
+		vera := a.addUser("vera", pw, "member")
+		sid := root.do("POST", "/api/spaces", map[string]any{"name": "Holiday"}).want(t, 201, "").body["id"].(string)
+		root.adds(t, sid, "vera", "viewer")
+		p := "/api/spaces/" + sid
+		link, key := linkOf(t, root.do("PUT", p+"/sharing", byLinkPair("edit")).want(t, 200, ""))
+		root.do("PATCH", p+"/sharing/link", map[string]any{"password": "correct horse"}).want(t, 200, "")
+		opens := func(r result, access string, more any) {
+			t.Helper()
+			if r.want(t, 200, ""); r.body["access"] != access || r.body["editWithPassword"] != more {
+				t.Errorf("%s, not %s and %v", r.raw, access, more)
+			}
+		}
+		make := func(code int, err string) {
+			t.Helper()
+			vera.do("POST", p+"/pages", map[string]any{"folder": "", "meta": map[string]any{"title": "Packing"}, "body": "x"}).want(t, code, err)
+		}
+		opens(vera.openLink(link, key), "read", true)
+		make(403, "no_permission")
+		vera.openLinkWith(link, key, "nope nope").want(t, 403, "link_password_required")
+		opens(vera.openLinkWith(link, key, "correct horse"), "edit", nil)
+		make(201, "")
+		opens(vera.openLink(link, key), "edit", nil)
+	})
+}
+
+// A header that says publish, as a push to the repository of the space can bring it, makes nothing public: with a
+// password on the link the page stays behind it, and the push is taken as any other.
+func TestAPushedHeaderDoesNotPublishPastThePassword(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		f.mem.do("PUT", f.path("/publishing"), map[string]any{"site": true, "slug": "handbook", "fields": []string{}}).want(t, 200, "")
+		link, key := f.openTo(t, f.id, "anyone")
+		f.password(t, "correct horse")
+		sp, release, err := a.mgr.Acquire(ctxBG, f.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		slug := "plan"
+		if _, err := sp.SetPublic(space.Author{}, f.id, true, &slug); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		a.h.WaitPublic()
+		a.wantPage(t, "/p/handbook/plan", 404)
+		r := f.mem.do("GET", f.sharing(f.id), nil).want(t, 200, "")
+		if r.body["site"].(map[string]any)["on"] != false || r.body["link"].(map[string]any)["password"] != true {
+			t.Errorf("%s", r.raw)
+		}
+		a.newClient("203.0.113.91").openLink(link, key).want(t, 403, "link_password_required")
+		f.mem.do("PUT", f.path("/pages/"+f.id+"/publish"), map[string]any{"publish": true}).want(t, 409, "public_link_password")
 	})
 }

@@ -114,15 +114,18 @@ func (s *Service) HashLinkPassword(ctx context.Context, pw string) (string, erro
 	return s.links.hash(ctx, pw)
 }
 
-// LinkPasswordIs checks a password against such a hash. An empty one takes as long as
-// a wrong one, and one that is too long is checked as empty.
+// LinkPasswordIs checks a password against such a hash. One that no link can have is
+// wrong without a hash.
 func (s *Service) LinkPasswordIs(ctx context.Context, hash, pw string) (bool, error) {
-	if len(pw) > MaxPasswordBytes {
-		pw = ""
+	if pw == "" || len(pw) > MaxPasswordBytes {
+		return false, nil
 	}
 	ok, _, err := s.links.verify(ctx, hash, pw)
-	return ok && pw != "", err
+	return ok, err
 }
+
+// LinkHashes is how many hashes of the passwords of links were begun (for tests).
+func (s *Service) LinkHashes() int64 { return s.links.ops.Load() }
 
 // errHashBusy is what a sign-in (or a new password) gets while too many wait.
 func errHashBusy() *Error { return retryAfter(5 * time.Second) }

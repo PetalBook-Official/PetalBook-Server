@@ -51,13 +51,6 @@ const (
 	guestCookie         = "pb_guest"
 	sharedPagePrefix    = "/api/shared"
 	sharedLinkKeyMaxLen = 100
-
-	// Wrong passwords of a link: from one address at one link, from one address at
-	// any, and at one link from anywhere.
-	linkTriesWindow = 15 * time.Minute
-	linkTriesPair   = 10
-	linkTriesAddr   = 30
-	linkTriesLink   = 100
 )
 
 // guestRoutes are the routes a session that is not full (held, of a disabled
@@ -91,7 +84,7 @@ func sharedHeaders(h http.Header) {
 
 type sharedPages struct {
 	openGate, readGate *ratelimit.Bucket
-	wrongPass          *ratelimit.Lockout // wrong passwords of links
+	tries              *linkTries // at the passwords of links
 	newPeople          *ratelimit.Bucket
 	newPeopleDay       *ratelimit.Bucket
 	newMu              sync.Mutex // takes of both are one
@@ -109,40 +102,12 @@ type sharedPages struct {
 func newSharedPages(opt Options, now func() time.Time) *sharedPages {
 	return &sharedPages{
 		openGate:  ratelimit.NewBucket(maxGateKeys, linkOpensPerMinute, linkOpensPerMinute, now).OnFull(ratelimit.Overflow),
-		wrongPass: ratelimit.NewLockout(maxGateKeys, now).OnFull(ratelimit.Overflow),
+		tries:     newLinkTries(now),
 		readGate:  ratelimit.NewBucket(maxGateKeys, sharedPerMinute, sharedPerMinute, now).OnFull(ratelimit.Overflow),
 		newPeople: ratelimit.NewBudget(maxGateKeys, 1, time.Hour, now), newPeopleDay: ratelimit.NewBudget(maxGateKeys, 1, 24*time.Hour, now), asked: newAskedKeys(now), budget: newLinkBudget(now),
 		passKey: keyFor(opt, "pass of a shared page"), codeKey: keyFor(opt, "targets in a shared page"),
 		sending: map[string]int{}, files: map[string]map[string]string{},
 	}
-}
-
-// tryPassword counts a try at the password of a link before it is checked, so that
-// many at once are not more than the limits; right takes it back.
-func (p *sharedPages) tryPassword(link, addr string) (right func(), wait time.Duration, ok bool) {
-	keys := []struct {
-		key string
-		max int
-	}{{"both " + link + " " + addr, linkTriesPair}, {"from " + addr, linkTriesAddr}, {"link " + link, linkTriesLink}}
-	back := func(n int) {
-		for _, k := range keys[:n] {
-			p.wrongPass.Refund(k.key)
-		}
-	}
-	for i, k := range keys {
-		if wait, ok, _ := p.wrongPass.Reserve(k.key, k.max, linkTriesWindow); !ok {
-			back(i)
-			return nil, wait, false
-		}
-	}
-	return func() { back(len(keys)) }, 0, true
-}
-
-// forgetTries forgets the tries at a password that is another one now.
-func (p *sharedPages) forgetTries(link string) {
-	p.wrongPass.ResetWhere(func(key string) bool {
-		return key == "link "+link || strings.HasPrefix(key, "both "+link+" ")
-	})
 }
 
 // newPeopleADay is how many hours' worth of new people a day allows.
@@ -312,7 +277,7 @@ func (s *server) openPageLink(c *call) {
 		noSuchShared(c.w)
 		return
 	}
-	l, err := s.spaces.OpenLink(c.r.Context(), s.readerOf(c), c.r.PathValue("link"), spaces.LinkTry{Key: *req.Key,
+	l, err := s.spaces.OpenLink(c.r.Context(), s.readerOf(c), c.r.PathValue("link"), spaces.LinkTry{Key: *req.Key, Typed: req.Password != "",
 		Pass: func(spaceID, pageID string) string {
 			pass, _ := s.passOf(c, spaceID, pageID)
 			return pass
@@ -378,33 +343,35 @@ func (s *server) openPageLink(c *call) {
 		Page   string `json:"page"`
 		Access string `json:"access"`
 		Guest  bool   `json:"guest"`
-	}{kind, l.SpaceID, l.PageID, access, l.Guest})
+		// EditWithPassword: they read it by something else, and the link lets them edit with its password.
+		EditWithPassword bool `json:"editWithPassword,omitempty"`
+	}{kind, l.SpaceID, l.PageID, access, l.Guest, l.More})
 }
 
 type linkWaitError struct{ wait time.Duration }
 
 func (*linkWaitError) Error() string { return "too many tries at the password of a link" }
 
-// linkPassword checks what was typed as the password of a link. None and a wrong one
-// have the same answer after the same work; only a wrong one counts.
+// linkPassword checks what was typed as the password of a link. None, and one longer
+// than any can be, are refused at once: they cost no hash and are no try. A wrong one has
+// the same answer.
 func (s *server) linkPassword(c *call, link, hash, typed string) error {
-	right := func() {}
-	if typed != "" {
-		var wait time.Duration
-		var ok bool
-		if right, wait, ok = s.sharedPages.tryPassword(link, s.clientAddr(c.r)); !ok {
-			return &linkWaitError{wait}
-		}
-	}
-	ok, err := s.auth.LinkPasswordIs(c.r.Context(), hash, typed)
-	if err != nil {
-		right() // it was not tried
-		return err
-	}
-	if !ok {
+	if typed == "" || len(typed) > auth.MaxPasswordBytes {
 		return spaces.ErrLinkPassword
 	}
-	right()
+	end, err := s.sharedPages.tries.begin(c.r.Context(), link, s.clientAddr(c.r))
+	if err != nil {
+		return err
+	}
+	wrong := false
+	defer func() { end(wrong) }()
+	ok, err := s.auth.LinkPasswordIs(c.r.Context(), hash, typed)
+	if err != nil {
+		return err // it was not tried
+	}
+	if wrong = !ok; wrong {
+		return spaces.ErrLinkPassword
+	}
 	return nil
 }
 

@@ -318,6 +318,8 @@ type PageGrounds struct {
 	Outside, Budget bool
 	// LinkWrite: Write is by the link of the whole space and by nothing else.
 	LinkWrite bool
+	// EditByPassword: they cannot edit the page, and could by its link with its password.
+	EditByPassword bool
 	// GuestEdit: they are nobody in particular, and the page lets such people change its text.
 	// What the page itself says against it is asked beside this (guestsKeptOut).
 	GuestEdit bool
@@ -390,6 +392,7 @@ func (m *Manager) PageAccess(ctx context.Context, who Reader, pass, spaceID, pag
 			out.Title = out.Named && o.edit && inside
 			out.Edit = out.Title || st.Edit && (out.Org && inside || out.Link)
 			out.Budget = out.Edit && !out.Title && !insider
+			out.EditByPassword = byLink && st.Password && st.Edit && !o.blocked && !out.Edit && !out.Write
 		}
 	} else if u != nil {
 		guest = false // suspended there: nothing while signed in
@@ -478,6 +481,8 @@ type OpenedLink struct {
 	// Pass is what the guest's pass says of the link (store.LinkPass). Password: it has one.
 	Pass     string
 	Password bool
+	// More: they have it by something else, and the link lets them edit with its password.
+	More bool
 }
 
 // LinkTry is what somebody opens a link with.
@@ -485,10 +490,12 @@ type LinkTry struct {
 	Key string
 	// Pass is the pass (store.LinkPass) the request already has for a page, "" for none.
 	Pass func(spaceID, pageID string) string
+	// Typed: a password came. Who has the page by something else than the link is let
+	// in without one, and with one gets what the link gives beside.
+	Typed bool
 	// Password checks what was typed against the hash of the link's password: nil
 	// when it is right, ErrLinkPassword when not, or why it cannot be tried now. It is
-	// asked only of who has neither the page by something else than the link, nor
-	// opened it with the password it has now.
+	// not asked of who opened the link with the password it has now.
 	Password func(ctx context.Context, linkID, hash string) error
 }
 
@@ -558,8 +565,15 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id string, try LinkT
 			return OpenedLink{}, ErrNotFound
 		default:
 			note, ask = true, true
-			if out.Password && ps.Has(perm.Read) {
-				note, ask = false, false // they have the page; what the link gives beside takes its password
+			if !out.Password {
+				break
+			}
+			g, err := m.PageAccess(ctx, who, "", l.SpaceID, l.PageID)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return OpenedLink{}, err
+			}
+			if (g.Space || g.Named) && !(g.EditByPassword && try.Typed) {
+				note, ask, out.More = false, false, g.EditByPassword
 			}
 		}
 	}
@@ -573,15 +587,6 @@ func (m *Manager) OpenLink(ctx context.Context, who Reader, id string, try LinkT
 			return OpenedLink{}, ErrNotFound
 		}
 		ask = o.pass != out.Pass
-		if out.Password && ask && o.named {
-			g, err := m.PageAccess(ctx, who, "", l.SpaceID, l.PageID)
-			if err != nil && !errors.Is(err, ErrNotFound) {
-				return OpenedLink{}, err
-			}
-			if g.Named { // as above
-				note, ask = false, false
-			}
-		}
 	}
 	if out.Password && ask {
 		if err := try.password(ctx, l); err != nil {
