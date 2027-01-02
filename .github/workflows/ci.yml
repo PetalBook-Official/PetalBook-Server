@@ -1,11 +1,11 @@
 name: ci
 
 # Every check is a make target (see the Makefile); this file only decides
-# where each one runs. A pull request gets lint and go, and postgres (the
-# PostgreSQL half of the state-database tests and the contract tests) when it
-# changes anything but documentation, and release when it changes go.mod or
-# go.sum (a bump of Core), so what main would find is found before the merge. A push to main gets those and the remaining jobs besides. The one
-# check branch protection requires is the "ci" job.
+# where each one runs. All the tests run on the pull request (release only when it
+# changes go.mod or go.sum, a bump of Core). A branch has to hold the newest main
+# before it is merged (the ruleset of main), so what was tested is what main
+# becomes, and nothing is tested again after the merge: a push to main runs only
+# compat and the release build. The one check the ruleset requires is the "ci" job.
 #
 # Core (the engine, the client layer and the web app) is its own repository
 # and runs its own checks, the web app's included. The jobs here that need
@@ -34,9 +34,10 @@ env:
 
 jobs:
   # Decides which of the slow jobs a pull request needs. It uses plain git, no
-  # third-party action. On a push to main everything runs.
+  # third-party action.
   changes:
     name: changes
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -54,42 +55,36 @@ jobs:
           persist-credentials: false
       - id: diff
         env:
-          EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           go=false
           mod=false
-          if [ "$EVENT" != "pull_request" ]; then
+          # --no-renames: a file moved out of the Go tree is listed under both
+          # names, not only the new one (docs/ would skip the checks).
+          # -z and quotePath=false: names are NUL-separated and never quoted,
+          # so a non-ASCII or odd name reaches the patterns below as it is.
+          list="$RUNNER_TEMP/changed-files"
+          git -c core.quotePath=false diff --name-only -z --no-renames "$BASE...$HEAD" > "$list"
+          seen=false
+          while IFS= read -r -d '' f; do
+            seen=true
+            case "$f" in
+              go.mod | go.sum) mod=true ;;
+            esac
+            case "$f" in
+              docs/*) ;;
+              # Only a top-level Markdown file is documentation.
+              */*) go=true ;;
+              *.md) ;;
+              *) go=true ;;
+            esac
+          done < "$list"
+          # When in doubt, run: an empty diff runs everything.
+          if [ "$seen" = false ]; then
             go=true
             mod=true
-          else
-            # --no-renames: a file moved out of the Go tree is listed under both
-            # names, not only the new one (docs/ would skip the checks).
-            # -z and quotePath=false: names are NUL-separated and never quoted,
-            # so a non-ASCII or odd name reaches the patterns below as it is.
-            list="$RUNNER_TEMP/changed-files"
-            git -c core.quotePath=false diff --name-only -z --no-renames "$BASE...$HEAD" > "$list"
-            seen=false
-            while IFS= read -r -d '' f; do
-              seen=true
-              case "$f" in
-                go.mod | go.sum) mod=true ;;
-              esac
-              case "$f" in
-                docs/*) ;;
-                # Only a top-level Markdown file is documentation.
-                */*) go=true ;;
-                *.md) ;;
-                *) go=true ;;
-              esac
-            done < "$list"
-            # When in doubt, run: an empty diff runs everything.
-            if [ "$seen" = false ]; then
-              go=true
-              mod=true
-            fi
           fi
           {
             echo "go=$go"
@@ -99,15 +94,16 @@ jobs:
 
   # Everything that only reads the code: formatting, go vet, go mod tidy, the
   # workflow files, known vulnerabilities, and a secret scan of the commits
-  # being added. It always runs, whatever changed.
+  # being added. It runs on every pull request, whatever changed.
   lint:
     name: lint
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      # The whole history: the secret scan reads the commits of the push or pull request.
+      # The whole history: the secret scan reads the commits of the pull request.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -119,24 +115,9 @@ jobs:
           cache-suffix: lint
       - name: make lint
         env:
-          EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-          BEFORE: ${{ github.event.before }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          # A pull request: its commits. A push: the commits it brought, or only
-          # the last one when the old tip is missing: a new branch (all zeros) or
-          # a forced push (a commit this checkout does not have).
-          if [ "$EVENT" = "pull_request" ]; then
-            range="$BASE..$HEAD"
-          elif [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            range="0000000000000000000000000000000000000000..$SHA"
-          else
-            range="$BEFORE..$SHA"
-          fi
-          make lint SECRETS_RANGE="$range"
+        run: make lint SECRETS_RANGE="$BASE..$HEAD"
 
   # All the Go tests under the race detector. The tests need no web build:
   # internal/webdist/dist holds only a placeholder. The tests that read Core's
@@ -181,9 +162,12 @@ jobs:
           docker logs minio >&2
           echo "MinIO did not come up with its bucket" >&2
           exit 1
+      # The tests' files are in memory: the stores wait for the disk after every
+      # write, and the runners' disks are slow at that.
       - name: make test
         env:
           GROUP: ${{ matrix.group }}
+          TMPDIR: /dev/shm
           # The keys are those of the container above (the tests' defaults).
           PETALBOOK_TEST_S3: ${{ matrix.group == 'spaces' && 'http://127.0.0.1:9000' || '' }}
         run: |
@@ -214,11 +198,6 @@ jobs:
       - if: matrix.group == 'spaces'
         run: make contract
 
-  # From here on the jobs need services, a second toolchain, or a long build.
-  # postgres also runs on a pull request that changes anything but
-  # documentation, release on one that changes go.mod or go.sum; compat only
-  # on pushes to main.
-
   # On a runner the database is a service container instead of the throwaway
   # cluster scripts/test-postgres.sh makes locally; the script uses the one in
   # PETALBOOK_TEST_POSTGRES when that is set, so this is still make test-postgres.
@@ -233,7 +212,7 @@ jobs:
   postgres:
     name: postgres (${{ matrix.group }})
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.go == 'true'
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -288,6 +267,7 @@ jobs:
       - run: make test-postgres
         env:
           PETALBOOK_TEST_POSTGRES_GROUP: ${{ matrix.group }}
+          TMPDIR: /dev/shm
       # The contract tests on PostgreSQL ride with the shortest group.
       - if: matrix.group == 'rest'
         run: make core-tree
@@ -315,12 +295,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Its own cache key, so this job's build cache does not collide with the go job's.
+      # Under the key of the go and postgres jobs: what main saves is what they start
+      # from on a pull request, so this job compiles the tests too.
       - uses: ./.github/actions/go
-        with:
-          cache-suffix: compat
       # Release builds are static (no cgo): every release target must still compile.
       - run: make cross-compile
+      # Compiles the tests as the go job does and runs none, for the cache.
+      - run: make test
+        env:
+          GOTEST_ARGS: -run=NoTestIsCalledThis
 
   # The release build: Core's web app, at the version go.mod pins, is built and
   # embedded with its stamp, so a break in either, or in the way they are put
@@ -330,7 +313,7 @@ jobs:
   release:
     name: release
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.mod == 'true'
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.mod == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -339,7 +322,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Its own cache key: it builds no tests, which the go job's cache is for.
       - uses: ./.github/actions/go
+        with:
+          cache-suffix: release
       - run: make core-tree
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -376,11 +362,11 @@ jobs:
           grep -qxF "core $core" <<< "$out" || { echo "the image is not built against Core $core" >&2; exit 1; }
           grep -qxF 'web app: built in, stamp ok' <<< "$out" || { echo "the image does not serve its web app" >&2; exit 1; }
 
-  # The one check branch protection requires. Requiring this job alone means a
+  # The one check the ruleset of main requires. Requiring this job alone means a
   # skipped job (a pull request that touches no Go) and a renamed or added job
   # never leave a required check missing or stuck. It fails when any job it
-  # waits for failed or was cancelled. On a push to main nothing may be
-  # skipped either: a skipped job there would be a check that silently did not run.
+  # waits for failed or was cancelled, or when a job that always runs for the event
+  # was skipped: lint and changes on a pull request, compat and release on main.
   ci:
     name: ci
     if: always()
@@ -398,9 +384,9 @@ jobs:
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           bad="$(echo "$NEEDS" | jq -r --arg event "$EVENT" '
             to_entries[]
-            | select(if $event == "pull_request"
-                     then (.value.result != "success" and .value.result != "skipped")
-                     else .value.result != "success" end)
+            | (if $event == "pull_request" then ["changes", "lint"] else ["compat", "release"] end) as $always
+            | select(.value.result != "success"
+                     and (.value.result != "skipped" or (.key as $k | $always | index($k) != null)))
             | .key')"
           if [ -n "$bad" ]; then
             echo "not green:" >&2

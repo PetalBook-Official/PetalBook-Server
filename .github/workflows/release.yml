@@ -89,13 +89,15 @@ jobs:
             exit 1
           fi
 
-  # The tests on the platforms people run it on. macOS gives the
+  # The tests on the platforms that no pull request runs them on. Only for a stable
+  # version: a pre-release is the commit that ci passed on, packed. macOS gives the
   # case-insensitive APFS that the casefold job in ci.yml imitates on Linux.
   # Windows is not here: the server is not supported there yet, and the
   # cross-compile check keeps it building.
   verify:
     name: verify ${{ matrix.name }}
     needs: gate
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -104,7 +106,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-amd64, runner: ubuntu-latest }
           - { name: linux-arm64, runner: ubuntu-24.04-arm }
           - { name: macos-arm64, runner: macos-latest }
     steps:
@@ -124,11 +125,7 @@ jobs:
             "go$want" | "go$want".*) ;;
             *) echo "go.mod says $want but $(go env GOVERSION) is running"; exit 1 ;;
           esac
-      # PETALBOOK_RELEASE: from the first release on, its schema has to be among
-      # the released ones (internal/store/upgrade), or no later version upgrades it.
       - run: make check-go
-        env:
-          PETALBOOK_RELEASE: ${{ github.ref_name }}
 
   # The web app is Core's, built once from the Core version go.mod pins (make
   # core-tree copies its source into .core/<version>, then make embed-web builds
@@ -157,6 +154,12 @@ jobs:
             "go$want" | "go$want".*) ;;
             *) echo "go.mod says $want but $(go env GOVERSION) is running"; exit 1 ;;
           esac
+      # From the first release on, a version's schema has to be among the released ones
+      # (internal/store/upgrade), or no later version upgrades it. Here and not in
+      # verify, because a pre-release of version 1 counts as well.
+      - run: go test -count=1 ./internal/store -run '^TestTheSchemaHasItsNumber$'
+        env:
+          PETALBOOK_RELEASE: ${{ github.ref_name }}
       - run: make core-tree
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -242,6 +245,8 @@ jobs:
   image:
     name: image
     needs: [gate, verify, binaries]
+    # Only a pre-release goes without verify; anything else that did not pass stops here.
+    if: ${{ !cancelled() && needs.binaries.result == 'success' && (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && contains(github.ref_name, '-'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -338,6 +343,7 @@ jobs:
   release:
     name: GitHub release
     needs: [gate, verify, binaries, image]
+    if: ${{ !cancelled() && needs.image.result == 'success' && needs.binaries.result == 'success' && (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && contains(github.ref_name, '-'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
