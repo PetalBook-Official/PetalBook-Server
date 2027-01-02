@@ -1,11 +1,11 @@
 name: ci
 
 # Every check is a make target (see the Makefile); this file only decides
-# where each one runs. A pull request gets lint and go, and postgres (the
-# PostgreSQL half of the state-database tests and the contract tests) when it
-# changes anything but documentation, and release when it changes go.mod or
-# go.sum (a bump of Core), so what main would find is found before the merge. A push to main gets those and the remaining jobs besides. The one
-# check branch protection requires is the "ci" job.
+# where each one runs. A pull request tests what its change can touch: the tests of
+# internal/api and internal/spaces, which take the longest, run when the change, or
+# what a new version of Core brings, reaches them. A push to main tests everything,
+# and a release packs a commit that passed there (release.yml). The one check branch
+# protection requires is the "ci" job.
 #
 # Core (the engine, the client layer and the web app) is its own repository
 # and runs its own checks, the web app's included. The jobs here that need
@@ -16,13 +16,11 @@ on:
   push:
     branches: [main]
 
-# A new push to a pull request makes the run in flight stale, so that run is
-# cancelled. A push to main is never cancelled: it gets a group of its own (the
-# run id), so every commit on main keeps its own verdict even when two merges
-# arrive seconds apart.
+# A new push makes the run in flight stale, so that run is cancelled: on main too,
+# where the newest commit holds all that came before it.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 # No permissions by default; each job asks for read access to the code only.
 permissions: {}
@@ -33,8 +31,7 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
-  # Decides which of the slow jobs a pull request needs. It uses plain git, no
-  # third-party action. On a push to main everything runs.
+  # Decides what a pull request needs. On a push to main everything runs.
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -46,6 +43,9 @@ jobs:
       # go.mod or go.sum changed: a bump of Core (or of anything else) gets
       # the release job, which builds the web app of the pinned Core.
       mod: ${{ steps.diff.outputs.mod }}
+      # The groups of the go and postgres jobs.
+      go-groups: ${{ steps.groups.outputs.go }}
+      postgres-groups: ${{ steps.groups.outputs.postgres }}
     steps:
       # The whole history, so the diff against the base branch has both ends.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,6 +96,30 @@ jobs:
             echo "mod=$mod"
           } >> "$GITHUB_OUTPUT"
           echo "go=$go mod=$mod"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+      # Core's tool, at the version go.mod pins.
+      - id: groups
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ]; then
+            packages="$(go run petalbook.app/core/scripts/affected -base "$BASE" -slow ./internal/api,./internal/spaces -module petalbook.app/core)"
+          else
+            packages="$(go list ./...)"
+          fi
+          slow=
+          if grep -q '/internal/api$' <<< "$packages"; then slow="$slow,\"api-1\",\"api-2\",\"api-3\",\"api-4\""; fi
+          if grep -q '/internal/spaces$' <<< "$packages"; then slow="$slow,\"spaces-1\",\"spaces-2\""; fi
+          {
+            echo "go=[\"rest\",\"contract\"$slow]"
+            echo "postgres=[\"rest\"$slow]"
+          } | tee -a "$GITHUB_OUTPUT"
 
   # Everything that only reads the code: formatting, go vet, go mod tidy, the
   # workflow files, known vulnerabilities, and a secret scan of the commits
@@ -140,9 +164,9 @@ jobs:
 
   # All the Go tests under the race detector. The tests need no web build:
   # internal/webdist/dist holds only a placeholder. The tests that read Core's
-  # files read them in the module cache. In groups: spaces, every other package
-  # (so a new one is never missed), and api, the longest, in three parts
-  # (scripts/api-group.sh). spaces also runs the contract tests.
+  # files read them in the module cache. In groups: spaces and api, the longest, in
+  # parts (scripts/test-part.sh), every other package (so a new one is never missed),
+  # and the contract tests.
   go:
     name: go (${{ matrix.group }})
     needs: changes
@@ -154,7 +178,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [api-1, api-2, api-3, spaces, rest]
+        group: ${{ fromJSON(needs.changes.outputs.go-groups) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,7 +191,7 @@ jobs:
       # bitnamilegacy, pinned by tag and digest. About five seconds with a cold
       # pull. The image makes the bucket once the server is up; an anonymous HEAD
       # of it is 403 when it exists and 404 when it does not.
-      - if: matrix.group == 'spaces'
+      - if: startsWith(matrix.group, 'spaces-')
         name: Start MinIO
         run: |
           set -euo pipefail
@@ -181,37 +205,38 @@ jobs:
           docker logs minio >&2
           echo "MinIO did not come up with its bucket" >&2
           exit 1
+      # The tests' files are in memory: the stores wait for the disk after every
+      # write, and the runners' disks are slow at that.
       - name: make test
+        if: matrix.group != 'contract'
         env:
           GROUP: ${{ matrix.group }}
+          TMPDIR: /dev/shm
           # The keys are those of the container above (the tests' defaults).
-          PETALBOOK_TEST_S3: ${{ matrix.group == 'spaces' && 'http://127.0.0.1:9000' || '' }}
+          PETALBOOK_TEST_S3: ${{ startsWith(matrix.group, 'spaces-') && 'http://127.0.0.1:9000' || '' }}
         run: |
           set -euo pipefail
           case "$GROUP" in
-            api-*)
-              GOTEST_ARGS="$(bash scripts/api-group.sh "$GROUP")"
+            api-* | spaces-*)
+              GOTEST_ARGS="$(bash scripts/test-part.sh "$GROUP")"
               export GOTEST_ARGS
-              pkgs=./internal/api/... ;;
-            spaces) pkgs=./internal/spaces/... ;;
+              pkgs="./internal/${GROUP%-*}/..." ;;
             rest) pkgs="$(go list ./cmd/... ./internal/... | grep -vE '/internal/(api|spaces)(/|$)' | tr '\n' ' ')" ;;
             *) echo "unknown group $GROUP" >&2; exit 1 ;;
           esac
           make test PKGS="$pkgs"
-      # The contract tests (Core's suite, at the version go.mod pins, against
-      # this server on SQLite) ride with the shortest group, so no job is the
-      # sum of two long runs. make core-tree copies the suite into
-      # .core/<version> before setup-node, so the npm cache is keyed on its
-      # lock file.
-      - if: matrix.group == 'spaces'
+      # The contract tests are Core's suite, at the version go.mod pins, against this
+      # server on SQLite. make core-tree copies the suite into .core/<version> before
+      # setup-node, so the npm cache is keyed on its lock file.
+      - if: matrix.group == 'contract'
         run: make core-tree
-      - if: matrix.group == 'spaces'
+      - if: matrix.group == 'contract'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: .core/*/web/package-lock.json
-      - if: matrix.group == 'spaces'
+      - if: matrix.group == 'contract'
         run: make contract
 
   # From here on the jobs need services, a second toolchain, or a long build.
@@ -238,7 +263,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [api-1, api-2, api-3, spaces, rest]
+        group: ${{ fromJSON(needs.changes.outputs.postgres-groups) }}
     # Above scripts/test-postgres.sh's own 20 minutes for go test plus the
     # contract run, so a slow test ends with go test's report, not a cancel.
     timeout-minutes: 30
@@ -288,6 +313,7 @@ jobs:
       - run: make test-postgres
         env:
           PETALBOOK_TEST_POSTGRES_GROUP: ${{ matrix.group }}
+          TMPDIR: /dev/shm
       # The contract tests on PostgreSQL ride with the shortest group.
       - if: matrix.group == 'rest'
         run: make core-tree
