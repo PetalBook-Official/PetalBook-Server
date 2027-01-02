@@ -194,6 +194,10 @@ var registered = []Kind{
 	// Feedback (item 7): a person sent some, and an administrator closed some. The text is never in a row.
 	{Name: "feedback_sent", Category: Admin},
 	{Name: "feedback_closed", Category: Admin},
+	// Crash reports: what an administrator did with one. The report's text is never in a row.
+	{Name: "crash_report_solved", Category: Admin},
+	{Name: "crash_report_reopened", Category: Admin},
+	{Name: "crash_report_deleted", Category: Admin},
 	// Reports: who reported is never in a row, and neither is a report's text.
 	{Name: "report_received", Category: Admin},
 	{Name: "report_viewed", Category: Admin},

@@ -97,6 +97,10 @@ var (
 	// an administrator closed some without a reply.
 	FeedbackSent   = Event{"", "feedback_sent"}
 	FeedbackClosed = Event{"", "feedback_closed"}
+	// What an administrator does with a crash report.
+	CrashReportSolved   = Event{"", "crash_report_solved"}
+	CrashReportReopened = Event{"", "crash_report_reopened"}
+	CrashReportDeleted  = Event{"", "crash_report_deleted"}
 	// Reports: the audit rows only (the notifications are the store's and the handlers', each with its own ref).
 	ReportReceived   = Event{"", "report_received"}
 	ReportClosed     = Event{"", "report_closed"}

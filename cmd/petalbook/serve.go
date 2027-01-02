@@ -228,7 +228,7 @@ a newer version is refused and left as it is.`,
 	f.MarkHidden("github-api-url")
 	f.MarkHidden("github-url")
 	f.Int64Var(&c.maxUpload, "max-upload", api.DefaultMaxUpload, "largest file accepted as an upload, in bytes (0: the default, 10 MiB)")
-	f.BoolVar(&c.acceptCrashReports, "accept-crash-reports", false, "accounts mode: take the crash reports people send from the apps and from a page's crash view (the site's crashReports.accept is on unless an administrator switches it off)")
+	f.BoolVar(&c.acceptCrashReports, "accept-crash-reports", false, "accounts mode: take the crash reports people send from the apps and from a page's crash view (the site's crashReports.accept is on unless an administrator switches it off); behind a proxy it needs --trusted-proxy, or everybody shares the limits of one address")
 	f.Int64Var(&c.maxImport, "max-import", api.DefaultMaxImport, "largest Markdown file or zip accepted as an import, in bytes (0: the default, 100 MiB)")
 	f.BoolVar(&mcpOn, "mcp", true, "single-user mode: serve /mcp for MCP clients with an API token (false: it answers 404); in accounts mode an administrator decides, in the app")
 	f.StringVar(&c.inbox, "inbox", store.DefaultInbox, "single-user mode: the folder quick notes go to")

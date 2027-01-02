@@ -656,7 +656,7 @@ func New(opt Options) *Handler {
 		s.settings.SetDefault(settings.CrashReportsAccept, true)
 	}
 	s.crashGate = ratelimit.NewWindow(maxGateKeys, time.Hour, ratelimit.EvictFree, now)
-	s.crashDay = ratelimit.NewWindow(1, 24*time.Hour, ratelimit.KeepLive, now)
+	s.crashDay = ratelimit.NewWindow(maxGateKeys, 24*time.Hour, ratelimit.KeepLive, now)
 	s.bindRecycle()
 	s.bindDraftFileLimit()
 	s.jobs = jobs.New(jobs.Options{Store: opt.Store, Logger: s.log, Now: now, WriteFault: jobWriteFault,

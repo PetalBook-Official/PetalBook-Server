@@ -3,8 +3,10 @@ package crashreport
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestScrubCases(t *testing.T) {
@@ -104,10 +106,9 @@ func TestSignature(t *testing.T) {
 		t.Error("line numbers, message, time and log lines tell one crash apart")
 	}
 	for name, change := range map[string]func(map[string]any){
-		"version": func(m map[string]any) { m["version"] = "0.2.0" },
-		"app":     func(m map[string]any) { m["app"] = "ios" },
-		"frames":  func(m map[string]any) { m["stack"] = "main.other(...)" },
-		"kind":    func(m map[string]any) { m["kind"] = "start_failed" },
+		"app":    func(m map[string]any) { m["app"] = "ios" },
+		"frames": func(m map[string]any) { m["stack"] = "main.other(...)" },
+		"kind":   func(m map[string]any) { m["kind"] = "start_failed" },
 	} {
 		if of(change) == base {
 			t.Errorf("another %s is the same crash", name)
@@ -118,5 +119,66 @@ func TestSignature(t *testing.T) {
 	}
 	if noStack("exit code 2") != noStack("exit code 3") || noStack("exit code 2") == noStack("killed") {
 		t.Error("without a stack the message, less its numbers, tells crashes apart")
+	}
+}
+
+func TestTheNoteIsBoundedAndScrubbed(t *testing.T) {
+	t.Parallel()
+	with := func(note string) (*Report, error) {
+		raw, _ := json.Marshal(map[string]any{"app": "web", "version": "1", "interfaceVersion": "", "coreVersion": "", "platform": "linux",
+			"osVersion": "", "arch": "", "kind": "interface", "message": "", "stack": "", "log": []string{}, "time": "2026-01-01T00:00:00Z", "note": note})
+		return Parse(raw)
+	}
+	for _, bad := range []string{strings.Repeat("字", MaxNote+1), "a\u202eb", "a\x00b"} {
+		if _, err := with(bad); err == nil {
+			t.Fatalf("%q was taken", bad)
+		}
+	}
+	r, err := with("  I opened /home/Ada Lovelace/x\nas ada@nas  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Scrubbed()
+	if r.Note != "I opened <home>/x\nas <email>" {
+		t.Fatalf("%q", r.Note)
+	}
+	long, _ := with(strings.Repeat("a@b ", 125))
+	long.Scrubbed()
+	if n := utf8.RuneCountInString(long.Note); n > MaxNote {
+		t.Fatal(n)
+	}
+}
+
+func TestACrashIsOneOfAllVersionsAndBuilds(t *testing.T) {
+	t.Parallel()
+	a := Report{App: "web", Version: "1.0", Kind: "interface", Stack: "at f (index-Ab3_x9Qz.js:1:2)"}
+	b := Report{App: "web", Version: "2.0", Kind: "interface", Stack: "at f (index-Zz9k2LmP.js:4:8)"}
+	if a.Signature() != b.Signature() {
+		t.Fatal("two of one crash")
+	}
+}
+
+func TestFramesAndThePlaceOfACrash(t *testing.T) {
+	t.Parallel()
+	goTrace := "panic\npanic.go:1\npetalbook.app/core/engine/index.(*Index).Apply\nindex.go:412\nnet/http.HandlerFunc.ServeHTTP\nserver.go:2294"
+	got := Frames(goTrace)
+	want := []Frame{
+		{Function: "panic", At: "panic.go:1"},
+		{Function: "petalbook.app/core/engine/index.(*Index).Apply", At: "index.go:412", Own: true},
+		{Function: "net/http.HandlerFunc.ServeHTTP", At: "server.go:2294"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%+v", got)
+	}
+	for stack, place := range map[string]string{
+		goTrace: "index.go:412",
+		"at x (vendor-1.js:1:2)\nat PageTitle (PageTitle.tsx:41:7)": "PageTitle.tsx:41",
+		"at vendor-1.js:3:4": "vendor-1.js:3",
+		"":                   "",
+		"something":          "",
+	} {
+		if got := Place(stack); got != place {
+			t.Errorf("%q: %q, want %q", stack, got, place)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,9 +21,11 @@ const (
 	// MaxBytes is the most a whole report is, as sent.
 	MaxBytes   = 64 << 10
 	maxMessage = 500
-	maxStack   = 16000
-	maxLines   = 100
-	maxLine    = 500
+	// MaxNote is the most of what the person says they were doing, in characters.
+	MaxNote  = 500
+	maxStack = 16000
+	maxLines = 100
+	maxLine  = 500
 	// topFrames is how many frames of a stack tell two crashes apart.
 	topFrames = 8
 )
@@ -41,6 +44,8 @@ type Report struct {
 	Stack     string   `json:"stack"`
 	Log       []string `json:"log"`
 	Time      string   `json:"time"`
+	// Note is what the person who sent it says they were doing; "" when they said nothing.
+	Note string `json:"note,omitempty"`
 }
 
 var (
@@ -88,7 +93,8 @@ func Parse(raw []byte) (*Report, error) {
 		return nil, errRefused
 	case utf8.RuneCountInString(r.Message) > maxMessage || !printable(r.Message, ""),
 		len(r.Stack) > maxStack || !printable(r.Stack, "\n\t"),
-		len(r.Log) > maxLines:
+		len(r.Log) > maxLines,
+		utf8.RuneCountInString(r.Note) > MaxNote || !printable(r.Note, "\n\t"):
 		return nil, errRefused
 	}
 	for _, l := range r.Log {
@@ -105,9 +111,19 @@ func Parse(raw []byte) (*Report, error) {
 	return &r, nil
 }
 
+// SaysTheSame says whether two reports differ in no more than when they were made and the words of who sent them.
+func (r *Report) SaysTheSame(o *Report) bool {
+	a, b := *r, *o
+	a.Time, a.Note, b.Time, b.Note = "", "", "", ""
+	return reflect.DeepEqual(a, b)
+}
+
 // Scrubbed takes out of the report's texts what Scrub takes.
 func (r *Report) Scrubbed() {
 	r.Message, r.Stack = Scrub(r.Message), Scrub(r.Stack)
+	if r.Note = strings.TrimSpace(Scrub(r.Note)); utf8.RuneCountInString(r.Note) > MaxNote {
+		r.Note = string([]rune(r.Note)[:MaxNote])
+	}
 	for i, l := range r.Log {
 		r.Log[i] = Scrub(l)
 	}
@@ -116,13 +132,16 @@ func (r *Report) Scrubbed() {
 var (
 	varying = regexp.MustCompile(`0x[0-9a-fA-F]+|\+0x[0-9a-fA-F]+|\bgoroutine \d+`)
 	numbers = regexp.MustCompile(`\d+`)
+	// The hash a build puts into the name of a script.
+	buildHash = regexp.MustCompile(`-[A-Za-z0-9_-]{8}(\.(?:m?js)\b)`)
 )
 
-// Signature is the same for two reports of one crash: the app, its version, the kind and the top of the stack
-// without its numbers and addresses; without a stack, the message in the same way.
+// Signature is the same for two reports of one crash, of whatever version: the app, the kind and the top of the
+// stack without its numbers, addresses and build hashes; without a stack, the message in the same way.
 func (r *Report) Signature() string {
 	var top []string
 	for _, l := range strings.Split(r.Stack, "\n") {
+		l = buildHash.ReplaceAllString(l, "$1")
 		l = strings.TrimSpace(numbers.ReplaceAllString(varying.ReplaceAllString(l, ""), "N"))
 		if l == "" {
 			continue
@@ -134,6 +153,6 @@ func (r *Report) Signature() string {
 	if len(top) == 0 {
 		top = []string{numbers.ReplaceAllString(varying.ReplaceAllString(r.Message, ""), "N")}
 	}
-	sum := sha256.Sum256([]byte(strings.Join(append([]string{r.App, r.Version, r.Kind}, top...), "\n")))
+	sum := sha256.Sum256([]byte(strings.Join(append([]string{r.App, r.Kind}, top...), "\n")))
 	return hex.EncodeToString(sum[:])
 }

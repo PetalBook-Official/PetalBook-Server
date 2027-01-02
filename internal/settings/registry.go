@@ -252,7 +252,7 @@ const (
 	FeedbackPublicURL = "feedback.publicUrl"
 	// CrashReportsAccept is whether the server takes the crash reports that people send from an app or a crash view,
 	// without an account (POST /api/crash-reports). Off unless an administrator turns it on, or the server was
-	// started with --accept-crash-reports.
+	// started with --accept-crash-reports. The limits are per address: behind a proxy they need --trusted-proxy.
 	CrashReportsAccept = "crashReports.accept"
 	// ModerationRespondHours is the time in which reports are to be closed: shown to
 	// who reports, and what makes a report overdue. ModerationKeepDays is how long a

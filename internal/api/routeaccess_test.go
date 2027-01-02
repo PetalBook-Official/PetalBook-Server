@@ -75,6 +75,7 @@ var routeAccessAdded = map[string][4]string{
 	"POST /api/crash-reports":              {"ok", "ok", "ok", "403 token_scope"},
 	"GET /api/admin/crash-reports":         {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"GET /api/admin/crash-reports/{id}":    {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
+	"PATCH /api/admin/crash-reports/{id}":  {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	"DELETE /api/admin/crash-reports/{id}": {"ok", "403 forbidden", "403 forbidden", "403 token_scope"},
 	// Third-party apps and tokens: who disconnects them (thirdpartygrants_test.go, thirdpartyadmin_test.go, thirdpartyspace_test.go).
 	"GET /api/spaces/{space}/third-party":                {"403 takeover_required", "403 takeover_required", "403 no_permission", "403 token_scope"},

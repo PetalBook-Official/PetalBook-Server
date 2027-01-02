@@ -2954,20 +2954,30 @@ CREATE INDEX announcement_failures_again ON announcement_failures(announcement_i
 
 -- Reports of crashes that people sent from an app or a crash view (Core's
 -- docs/design/apps.md §13). Nothing says who sent one or from where. Equal
--- crashes are one row (signature: app, version, kind and top frames, hashed)
--- with their count and the newest report, scrubbed, as JSON in report. Deleted
--- 90 days after last_seen; at most store.CrashReportRows rows.
+-- crashes are one row (signature: app, kind and top frames, hashed) with their
+-- count, the first and the newest report, scrubbed, as JSON in report and
+-- first_report, and in notes the newest store.CrashReportNotes things the people
+-- said they were doing. solved_at is 0 while a crash is open; returned says it
+-- was sent again after it was solved. Deleted 90 days after last_seen; at most
+-- store.CrashReportRows rows.
 CREATE TABLE crash_reports (
-  id         TEXT COLLATE "C" PRIMARY KEY,
-  signature  TEXT COLLATE "C" NOT NULL UNIQUE,
-  app        TEXT COLLATE "C" NOT NULL,
-  version    TEXT COLLATE "C" NOT NULL,
-  kind       TEXT COLLATE "C" NOT NULL,
-  message    TEXT COLLATE "C" NOT NULL,
-  report     TEXT COLLATE "C" NOT NULL,
-  times      BIGINT NOT NULL DEFAULT 1,
-  first_seen BIGINT NOT NULL,
-  last_seen  BIGINT NOT NULL
+  id             TEXT COLLATE "C" PRIMARY KEY,
+  signature      TEXT COLLATE "C" NOT NULL UNIQUE,
+  app            TEXT COLLATE "C" NOT NULL,
+  kind           TEXT COLLATE "C" NOT NULL,
+  message        TEXT COLLATE "C" NOT NULL,
+  place          TEXT COLLATE "C" NOT NULL,
+  first_version  TEXT COLLATE "C" NOT NULL,
+  version        TEXT COLLATE "C" NOT NULL,
+  report         TEXT COLLATE "C" NOT NULL,
+  first_report   TEXT COLLATE "C" NOT NULL,
+  notes          TEXT COLLATE "C" NOT NULL DEFAULT '[]',
+  times          BIGINT NOT NULL DEFAULT 1,
+  first_seen     BIGINT NOT NULL,
+  last_seen      BIGINT NOT NULL,
+  solved_at      BIGINT NOT NULL DEFAULT 0,
+  solved_version TEXT COLLATE "C" NOT NULL DEFAULT '',
+  returned       BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX crash_reports_seen ON crash_reports(last_seen, id);
 
