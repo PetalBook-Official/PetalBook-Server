@@ -78,10 +78,11 @@ func TestServerRunsNoGitAndBuildsNoPush(t *testing.T) {
 		}
 		for i, line := range strings.Split(string(src), "\n") {
 			// Not a command: a field of GitHub's repository answer (`json:"push"`),
-			// a comment, a webhook event's name (a line about events), and the
-			// mode of a space's updates in the API (spaces.UpdatesPush).
+			// a comment, a webhook event's name (a line about events), the mode
+			// of a space's updates in the API (spaces.UpdatesPush), and how
+			// many get a push notice of an announcement.
 			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "//") || eventLine.MatchString(line) || trimmed == `UpdatesPush = "push"` {
+			if strings.HasPrefix(trimmed, "//") || eventLine.MatchString(line) || trimmed == `UpdatesPush = "push"` || trimmed == `line["push"] = reach.Push` {
 				continue
 			}
 			if strings.Contains(strings.ReplaceAll(line, "`json:\"push\"`", ""), `"push"`) {

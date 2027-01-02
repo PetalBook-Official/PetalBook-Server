@@ -1032,8 +1032,9 @@ func (s *server) planAnnouncement(c *call, req confirmRequest) (confirmPlan, boo
 	line := map[string]any{"people": count, "devices": reach.Devices, "estimate": conditions.Any(),
 		// Only what interrupts everyone asks for the number to be typed.
 		"typeCount": a.Kind == store.AnnouncementUrgent && !conditions.Any() && a.Audience == store.AudienceAll,
-		"push":      reach.Push, "mails": reach.Mails, "noAddress": reach.NoAddress, "newsOff": reach.NewsOff, "disabled": reach.Disabled,
+		"mails":     reach.Mails, "noAddress": reach.NoAddress, "newsOff": reach.NewsOff, "disabled": reach.Disabled,
 		"languages": languages, "hosts": announce.Hosts(a.Texts), "minutes": 0}
+	line["push"] = reach.Push
 	if reach.Mails > 0 {
 		perHour := int64(max(s.auth.AnnouncementPost().PerHour(c.r.Context()), 1))
 		line["minutes"] = (reach.Mails*60 + perHour - 1) / perHour
