@@ -106,7 +106,7 @@ GOTEST_TIMEOUT ?= 30m
 # All the Go tests, under the race detector. "make test PKGS=./internal/x" (or
 # PKGS in the environment) runs only those. CI's go job splits the packages
 # into groups. GOTEST_ARGS in the environment holds more arguments of go test,
-# such as -run (scripts/api-group.sh).
+# such as -run (scripts/test-part.sh).
 PKGS ?= ./cmd/... ./internal/...
 # The race detector also turns on checkptr, which checks every unsafe pointer
 # conversion. modernc.org/sqlite is C translated to Go and does pointer

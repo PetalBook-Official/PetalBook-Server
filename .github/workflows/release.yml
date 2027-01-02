@@ -89,7 +89,7 @@ jobs:
             exit 1
           fi
 
-  # The tests on the platforms that no pull request runs them on. Only for a stable
+  # The tests on the platforms that ci does not run them on. Only for a stable
   # version: a pre-release is the commit that ci passed on, packed. macOS gives the
   # case-insensitive APFS that the casefold job in ci.yml imitates on Linux.
   # Windows is not here: the server is not supported there yet, and the
