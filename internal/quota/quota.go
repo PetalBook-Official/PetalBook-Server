@@ -270,7 +270,7 @@ func HeldTo(e *settings.Effective, bySite bool) any {
 }
 
 // SpaceLimits is what the space manager asks when someone makes a space in a
-// tenant: the person's and the tenant's numbers of spaces (0: none), both as
+// tenant: the person's number of spaces (0: no limit) and the tenant's (nil: no limit), both as
 // the tenant's layer says them.
 func (s *Service) SpaceLimits(ctx context.Context, u store.User, tenant string) (spaces.SpaceLimits, error) {
 	q := s.st.Q()
@@ -286,9 +286,7 @@ func (s *Service) SpaceLimits(ctx context.Context, u store.User, tenant string) 
 	if l.Spaces != nil {
 		out.Person = *l.Spaces
 	}
-	if tl := s.Totals(ctx, tenant); tl.Spaces != nil {
-		out.Tenant = *tl.Spaces
-	}
+	out.Tenant = s.Totals(ctx, tenant).Spaces
 	return out, nil
 }
 

@@ -12,14 +12,63 @@ import (
 
 	"petalbook.app/core/engine/page"
 	"petalbook.app/core/engine/space"
+	"petalbook.app/server/internal/settings"
 	"petalbook.app/server/internal/store"
 	"petalbook.app/server/internal/store/storetest"
 )
 
+// noTotal is a tenant with no limit to its spaces.
+const noTotal = -1
+
 func limitsOf(person, tenant int64) func(ctxT, store.User, string) (SpaceLimits, error) {
-	return func(ctxT, store.User, string) (SpaceLimits, error) {
-		return SpaceLimits{Person: person, Tenant: tenant}, nil
+	l := SpaceLimits{Person: person}
+	if tenant != noTotal {
+		l.Tenant = &tenant
 	}
+	return func(ctxT, store.User, string) (SpaceLimits, error) { return l, nil }
+}
+
+// A tenant whose total is 0 may have no space: 0 is a limit like any other
+// number, and only no value is no limit.
+func TestATotalOfZeroAllowsNoSpace(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		m := testManager(t, st)
+		u := addUser(t, st, "U1", "one")
+		m.SetQuota(limitsOf(0, 0), nil)
+		_, err := m.Create(ctx, u.ID, "A")
+		var qe *QuotaError
+		if !errors.As(err, &qe) || qe.Quota != "spaces" || qe.Limit != 0 || qe.Used != 0 || !qe.Tenant {
+			t.Fatalf("%v", err)
+		}
+		m.SetQuota(limitsOf(0, noTotal), nil)
+		if _, err := m.Create(ctx, u.ID, "A"); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// What a move would add is refused by a total of 0, whichever of the three it is.
+func TestATotalOfZeroHasNoRoom(t *testing.T) {
+	t.Parallel()
+	storetest.Each(t, func(t *testing.T, st *store.Store) {
+		m := testManager(t, st)
+		set := settings.Of(st)
+		for key, name := range map[string]string{settings.QuotaSpaces: "spaces", settings.QuotaBytes: "bytes", settings.QuotaPages: "pages"} {
+			if q := m.TenantRoom(ctx, store.DefaultTenantID, 1, 1, 1); q != nil {
+				t.Fatalf("with no limit: %v", q)
+			}
+			if _, err := set.SetSite(ctx, key, settings.Change{HasValue: true, Value: int64(0)}); err != nil {
+				t.Fatal(err)
+			}
+			if q := m.TenantRoom(ctx, store.DefaultTenantID, 1, 1, 1); q == nil || q.Quota != name || q.Limit != 0 {
+				t.Fatalf("%s: %v", name, q)
+			}
+			if _, err := set.SetSite(ctx, key, settings.Change{HasValue: true, Value: nil}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 }
 
 // The number of spaces is the one quota that is refused: a person's, then a
@@ -61,8 +110,8 @@ func TestTheNumberOfSpacesIsRefusedAtThePersonsAndTheTenantsLimit(t *testing.T) 
 		if _, err := m.Create(ctx, one.ID, "F"); err != nil {
 			t.Fatalf("the room was not given back: %v", err)
 		}
-		// No limit (0) is none.
-		m.SetQuota(limitsOf(0, 0), nil)
+		// No limit: 0 for a person, no value for the tenant.
+		m.SetQuota(limitsOf(0, noTotal), nil)
 		for i := 0; i < 4; i++ {
 			if _, err := m.Create(ctx, one.ID, "G"+strconv.Itoa(i)); err != nil {
 				t.Fatal(err)
@@ -76,7 +125,7 @@ func TestRacingCreationsCannotPassTheLimit(t *testing.T) {
 	t.Parallel()
 	storetest.Each(t, func(t *testing.T, st *store.Store) {
 		m := testManager(t, st)
-		m.SetQuota(limitsOf(3, 0), nil)
+		m.SetQuota(limitsOf(3, noTotal), nil)
 		u := addUser(t, st, "U1", "one")
 		var wg sync.WaitGroup
 		var mu sync.Mutex
