@@ -1005,7 +1005,7 @@ func (m *Manager) writeGuestText(ctx context.Context, k guestKey) {
 	}
 	d.Due = time.UnixMilli(0)
 	id := GuestIdentity()
-	saved, err := sp.Save(space.Author{Name: id.Name, Email: id.Email, Via: viaLink}, k.page, d.BaseRev, meta, d.Body)
+	saved, err := sp.Save(space.Author{Name: id.Name, Email: id.Email, Via: space.ViaLink}, k.page, d.BaseRev, meta, d.Body)
 	var (
 		ce  *space.ConflictError
 		inv *space.InvalidError
@@ -1104,9 +1104,6 @@ func (m *Manager) endMarked(ctx context.Context, sp *space.Space, k guestKey, d 
 		m.log.Warn("could not hold a guest's text; it waits", "space", k.space, "page", k.page, "error", err)
 	}
 }
-
-// viaLink is the Via of a change by somebody who has a link and no account.
-const viaLink = "link"
 
 // guestTextDone keeps what follows from a text that is in its page, and removes it, both or
 // neither. tenant is the page's, and before the version it had.
