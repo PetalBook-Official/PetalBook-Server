@@ -65,6 +65,7 @@ var guestRoutes = map[string]bool{
 	"PUT /api/shared/{space}/{id}/draft":           true,
 	"DELETE /api/shared/{space}/{id}/draft":        true,
 	"POST /api/shared/{space}/{id}/commit":         true,
+	"PUT /api/shared/{space}/{id}/lock":            true,
 	"POST /api/shared/{space}/{id}/assets":         true,
 	"POST /api/shared/{space}/{id}/guest":          true,
 }
@@ -83,6 +84,7 @@ func sharedHeaders(h http.Header) {
 
 type sharedPages struct {
 	openGate, readGate *ratelimit.Bucket
+	tries              *linkTries // at the passwords of links
 	newPeople          *ratelimit.Bucket
 	newPeopleDay       *ratelimit.Bucket
 	newMu              sync.Mutex // takes of both are one
@@ -100,6 +102,7 @@ type sharedPages struct {
 func newSharedPages(opt Options, now func() time.Time) *sharedPages {
 	return &sharedPages{
 		openGate:  ratelimit.NewBucket(maxGateKeys, linkOpensPerMinute, linkOpensPerMinute, now).OnFull(ratelimit.Overflow),
+		tries:     newLinkTries(now),
 		readGate:  ratelimit.NewBucket(maxGateKeys, sharedPerMinute, sharedPerMinute, now).OnFull(ratelimit.Overflow),
 		newPeople: ratelimit.NewBudget(maxGateKeys, 1, time.Hour, now), newPeopleDay: ratelimit.NewBudget(maxGateKeys, 1, 24*time.Hour, now), asked: newAskedKeys(now), budget: newLinkBudget(now),
 		passKey: keyFor(opt, "pass of a shared page"), codeKey: keyFor(opt, "targets in a shared page"),
@@ -260,7 +263,8 @@ func (s *server) openPageLink(c *call) {
 		return
 	}
 	var req struct {
-		Key *string `json:"key"`
+		Key      *string `json:"key"`
+		Password string  `json:"password"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
 		return
@@ -273,7 +277,22 @@ func (s *server) openPageLink(c *call) {
 		noSuchShared(c.w)
 		return
 	}
-	l, err := s.spaces.OpenLink(c.r.Context(), s.readerOf(c), c.r.PathValue("link"), *req.Key)
+	l, err := s.spaces.OpenLink(c.r.Context(), s.readerOf(c), c.r.PathValue("link"), spaces.LinkTry{Key: *req.Key, Typed: req.Password != "",
+		Pass: func(spaceID, pageID string) string {
+			pass, _ := s.passOf(c, spaceID, pageID)
+			return pass
+		},
+		Password: func(ctx context.Context, link, hash string) error { return s.linkPassword(c, link, hash, req.Password) },
+	})
+	var wait *linkWaitError
+	switch {
+	case errors.As(err, &wait):
+		s.tooOften(c, wait.wait)
+		return
+	case errors.Is(err, spaces.ErrLinkPassword):
+		writeError(c.w, http.StatusForbidden, "link_password_required", "This link needs its password.")
+		return
+	}
 	if errors.Is(err, spaces.ErrSignInRequired) {
 		switch {
 		case c.due != nil:
@@ -293,7 +312,7 @@ func (s *server) openPageLink(c *call) {
 	// edits: guests may change pages opened like this one; mayEdit: this one, as it is now.
 	edits, mayEdit := false, false
 	if l.Guest {
-		if g, err := s.spaces.PageAccess(c.r.Context(), s.readerOf(c), l.LinkID, l.SpaceID, l.PageID); err == nil && g.GuestEdit {
+		if g, err := s.spaces.PageAccess(c.r.Context(), s.readerOf(c), l.Pass, l.SpaceID, l.PageID); err == nil && g.GuestEdit {
 			edits = true
 			if sp, p, release, err := s.spaces.SharedPage(c.r.Context(), g, l.SpaceID, l.PageID); err == nil {
 				mayEdit = s.spaces.GuestMayEdit(g, sp, p)
@@ -324,11 +343,40 @@ func (s *server) openPageLink(c *call) {
 		Page   string `json:"page"`
 		Access string `json:"access"`
 		Guest  bool   `json:"guest"`
-	}{kind, l.SpaceID, l.PageID, access, l.Guest})
+		// EditWithPassword: they read it by something else, and the link lets them edit with its password.
+		EditWithPassword bool `json:"editWithPassword,omitempty"`
+	}{kind, l.SpaceID, l.PageID, access, l.Guest, l.More})
+}
+
+type linkWaitError struct{ wait time.Duration }
+
+func (*linkWaitError) Error() string { return "too many tries at the password of a link" }
+
+// linkPassword checks what was typed as the password of a link. None, and one longer
+// than any can be, are refused at once: they cost no hash and are no try. A wrong one has
+// the same answer.
+func (s *server) linkPassword(c *call, link, hash, typed string) error {
+	if typed == "" || len(typed) > auth.MaxPasswordBytes {
+		return spaces.ErrLinkPassword
+	}
+	end, err := s.sharedPages.tries.begin(c.r.Context(), link, s.clientAddr(c.r))
+	if err != nil {
+		return err
+	}
+	wrong := false
+	defer func() { end(wrong) }()
+	ok, err := s.auth.LinkPasswordIs(c.r.Context(), hash, typed)
+	if err != nil {
+		return err // it was not tried
+	}
+	if wrong = !ok; wrong {
+		return spaces.ErrLinkPassword
+	}
+	return nil
 }
 
 // A pass is what a browser without an account keeps of a link it opened: the
-// link's id, an end, and where guests may change pages a random id for what they write
+// link's id with the state of its password (store.LinkPass), an end, and where guests may change pages a random id for what they write
 // (guests.go), with a MAC over them and the page. It says that the key was right once; whether the link still opens
 // the page is asked each time.
 func (s *server) passMAC(spaceID, pageID string, parts ...string) string {
@@ -338,16 +386,20 @@ func (s *server) passMAC(spaceID, pageID string, parts ...string) string {
 }
 
 // guestPass is the pass where the page is read. One with an id is given a second time where
-// the link is opened, so that who opens it again is who they were.
+// the link is opened, so that who opens it again is who they were; and so is that of a link
+// with a password, which is not asked again meanwhile.
 func (s *server) guestPass(c *call, l spaces.OpenedLink, edits bool) []*http.Cookie {
-	parts := []string{l.LinkID, strconv.FormatInt(s.now().Add(guestPassLifetime).Unix(), 10)}
+	parts := []string{l.Pass, strconv.FormatInt(s.now().Add(guestPassLifetime).Unix(), 10)}
 	paths := []string{sharedPagePrefix + "/" + l.SpaceID + "/" + l.PageID}
 	_, guest := s.passOf(c, l.SpaceID, l.PageID)
 	if guest == "" && edits {
 		guest = rand.Text()
 	}
 	if guest != "" {
-		parts, paths = append(parts, guest), append(paths, "/api/links/"+l.LinkID)
+		parts = append(parts, guest)
+	}
+	if guest != "" || l.Password {
+		paths = append(paths, "/api/links/"+l.LinkID)
 	}
 	v := strings.Join(append(parts, s.passMAC(l.SpaceID, l.PageID, parts...)), ".")
 	var out []*http.Cookie
@@ -357,9 +409,9 @@ func (s *server) guestPass(c *call, l spaces.OpenedLink, edits bool) []*http.Coo
 	return out
 }
 
-// passOf is the link the request holds a pass of for the page, and the id of the guest;
+// passOf is the pass (store.LinkPass) the request holds for the page, and the id of the guest;
 // "" for none. A pass without one only reads.
-func (s *server) passOf(c *call, spaceID, pageID string) (link, guest string) {
+func (s *server) passOf(c *call, spaceID, pageID string) (pass, guest string) {
 	for _, ck := range c.r.CookiesNamed(guestCookie) {
 		parts := strings.Split(ck.Value, ".")
 		n := len(parts) - 1
@@ -434,6 +486,7 @@ type sharedPageResp struct {
 	// Of somebody who may edit it (sharededit.go).
 	ReadOnly   string `json:"readOnly,omitempty"`
 	EditTitle  *bool  `json:"editTitle,omitempty"`
+	Locked     bool   `json:"locked,omitempty"`
 	StoreAfter int    `json:"storeAfter,omitempty"`
 	MaxUpload  int64  `json:"maxUpload,omitempty"`
 	// AttachmentTypes is what somebody who may edit may attach here.
@@ -663,6 +716,7 @@ func (s *server) sharedTextOf(c *call, g spaces.PageGrounds, sp *space.Space, p 
 	if !g.Outside && g.Entered && !out.Guest {
 		out.Space = &sharedSpaceRef{spaceID, sp.Name()}
 	}
+	out.Locked = access == "edit" && locked(p.Meta)
 	if access == "edit" && guests != "" {
 		_, guest := s.passOf(c, spaceID, p.ID)
 		s.sharedPages.given.add(editorKey(guestKeyOf(guest), spaceID, p.ID), t.shown.Given())

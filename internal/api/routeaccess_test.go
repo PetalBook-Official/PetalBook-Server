@@ -193,6 +193,7 @@ var routeAccessAdded = map[string][4]string{
 	"PUT /api/shared/{space}/{id}/draft":    {"ok", "ok", "ok", "403 token_scope"},
 	"DELETE /api/shared/{space}/{id}/draft": {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/shared/{space}/{id}/commit":  {"ok", "ok", "ok", "403 token_scope"},
+	"PUT /api/shared/{space}/{id}/lock":     {"ok", "ok", "ok", "403 token_scope"},
 	"POST /api/shared/{space}/{id}/assets":  {"ok", "ok", "ok", "403 token_scope"},
 	// What people without an account write: their own route, and those of whoever can edit the page and of administrators.
 	"POST /api/shared/{space}/{id}/guest":                       {"ok", "ok", "ok", "403 token_scope"},

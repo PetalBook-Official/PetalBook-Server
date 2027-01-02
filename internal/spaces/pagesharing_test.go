@@ -64,7 +64,7 @@ func TestAWarmCheckOfASharedPageRunsNoQuery(t *testing.T) {
 		stranger := personIn(t, st, "U-str", "str", orgB, "member")
 		id, shut := f.newPage("Plan"), f.newPage("Shut")
 		link, key := f.openPage(id, settings.StepAnyone)
-		if _, err := f.m.OpenLink(ctx, reads(otto), link, key); err != nil {
+		if _, err := f.m.OpenLink(ctx, reads(otto), link, LinkTry{Key: key}); err != nil {
 			t.Fatal(err)
 		}
 		dead, cancel := context.WithCancel(ctx)
@@ -150,7 +150,7 @@ func TestAnOpenedLinkKeepsItsSpaceOnTheServer(t *testing.T) {
 		if held() {
 			t.Fatal("a link nobody opened holds the space")
 		}
-		if _, err := f.m.OpenLink(ctx, nobody, link, key); err != nil {
+		if _, err := f.m.OpenLink(ctx, nobody, link, LinkTry{Key: key}); err != nil {
 			t.Fatal(err)
 		}
 		if !held() {
@@ -364,8 +364,8 @@ func TestThePageCacheIsBounded(t *testing.T) {
 	c := newPageCache()
 	k := pageKey{"S", "P"}
 	c.putPage(k, store.PageStanding{Title: "a"}, 0)
-	c.putOpener("u", k, opener{link: "l"}, 0)
-	c.putOpener("u", k, opener{link: "m"}, 0)
+	c.putOpener("u", k, opener{pass: "l"}, 0)
+	c.putOpener("u", k, opener{pass: "m"}, 0)
 	if _, _, ok := c.opener("u", k); !ok || c.openings != 1 {
 		t.Fatal(ok, c.openings)
 	}
@@ -404,7 +404,7 @@ func TestWhoHasTheDraftOfAPageThatIsGone(t *testing.T) {
 		otto := personIn(t, st, "U-otto", "otto", store.DefaultTenantID, "member")
 		id := f.newPage("Plan")
 		link, key := f.openPage(id, settings.StepSignedIn)
-		if _, err := f.m.OpenLink(ctx, reads(otto), link, key); err != nil {
+		if _, err := f.m.OpenLink(ctx, reads(otto), link, LinkTry{Key: key}); err != nil {
 			t.Fatal(err)
 		}
 		for _, u := range []store.User{otto, f.mate, f.owner} {

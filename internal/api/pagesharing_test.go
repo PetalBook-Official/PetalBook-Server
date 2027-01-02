@@ -749,7 +749,7 @@ func TestTheKeyOfALinkIsWrittenNowhere(t *testing.T) {
 func dumpTables(t *testing.T, st *store.Store) string {
 	t.Helper()
 	var b strings.Builder
-	for _, q := range []string{`SELECT kind || ' ' || detail FROM audit_log`, `SELECT id || ' ' || key_hash || ' ' || key_sealed FROM share_links`, `SELECT page_id || ' ' || user_id || ' ' || link_id FROM page_openers`, `SELECT title || ' ' || page_id FROM page_sharing`} {
+	for _, q := range []string{`SELECT kind || ' ' || detail FROM audit_log`, `SELECT id || ' ' || key_hash || ' ' || key_sealed || ' ' || pass_hash || ' ' || pass_rev FROM share_links`, `SELECT page_id || ' ' || user_id || ' ' || link_id FROM page_openers`, `SELECT title || ' ' || page_id FROM page_sharing`} {
 		rows, err := st.Q().Query(ctxBG, q)
 		if err != nil {
 			t.Fatal(err)
@@ -863,7 +863,7 @@ func TestLeavingTheOrganisationEndsWhatALinkGave(t *testing.T) {
 			t.Fatal("a person of the organisation was noted")
 		}
 		// As if they had opened it before they joined.
-		if ok, err := store.NoteOpener(ctxBG, a.st.Q(), f.sid, f.id, mateID, link, a.clock.Now()); err != nil || !ok {
+		if ok, err := store.NoteOpener(ctxBG, a.st.Q(), f.sid, f.id, mateID, link, "", a.clock.Now()); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		plan := f.adm.do("GET", member+"/removal", nil).want(t, 200, "")
@@ -928,6 +928,7 @@ var sharedRoutes = map[string][2]int{
 	"PUT /api/shared/{space}/{id}/draft":           {403, 403},
 	"DELETE /api/shared/{space}/{id}/draft":        {403, 403},
 	"POST /api/shared/{space}/{id}/commit":         {403, 403},
+	"PUT /api/shared/{space}/{id}/lock":            {403, 403},
 	"POST /api/shared/{space}/{id}/assets":         {403, 403},
 	"POST /api/shared/{space}/{id}/guest":          {403, 403},
 	"POST /api/shared/{space}/{id}/accept":         {404, 401},
@@ -1153,7 +1154,7 @@ func TestTheSharingAfterAPullAndARestore(t *testing.T) {
 // guestRoutes are the routes at which a session that is not full counts as nobody's.
 var guestRoutes = map[string]bool{
 	"POST /api/links/{link}/open": true, "GET /api/shared/{space}/{id}": true, "GET /api/shared/{space}/{id}/state": true, "GET /api/shared/{space}/{id}/files/{path...}": true,
-	"PUT /api/shared/{space}/{id}": true, "PUT /api/shared/{space}/{id}/draft": true, "DELETE /api/shared/{space}/{id}/draft": true, "POST /api/shared/{space}/{id}/commit": true, "POST /api/shared/{space}/{id}/assets": true, "POST /api/shared/{space}/{id}/guest": true,
+	"PUT /api/shared/{space}/{id}/lock": true, "PUT /api/shared/{space}/{id}": true, "PUT /api/shared/{space}/{id}/draft": true, "DELETE /api/shared/{space}/{id}/draft": true, "POST /api/shared/{space}/{id}/commit": true, "POST /api/shared/{space}/{id}/assets": true, "POST /api/shared/{space}/{id}/guest": true,
 }
 
 // The address of a link on an organisation's own host leads to the app's.

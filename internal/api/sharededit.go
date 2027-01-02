@@ -124,8 +124,20 @@ func (s *server) spendEdit(ctx context.Context, g spaces.PageGrounds, user, spac
 	return s.sharedPages.budget.spend(user, spaceID, id, drafts, changes, int(size))
 }
 
+// lockKey is the header field of a page that is locked against changes by mistake
+// (Core's docs/api.md, "Locking a page"). The server refuses nothing for it: what was
+// typed where the lock was not known yet would be lost.
+const lockKey = "page_locked"
+
+func locked(m page.Meta) bool {
+	v, _ := m.Get(lockKey)
+	on, _ := v.(bool)
+	return on
+}
+
 // headerChange says how a header differs from another: in the title, and in
-// anything else.
+// anything else. The lock is no difference: whoever may change the page may lock and
+// unlock it.
 func headerChange(was, now page.Meta) (title, more bool) {
 	seen := map[string]bool{}
 	for _, f := range now {
@@ -136,12 +148,12 @@ func headerChange(was, now page.Meta) (title, more bool) {
 		}
 		if f.Key == "title" {
 			title = true
-		} else {
+		} else if _, on := f.Value.(bool); f.Key != lockKey || !on {
 			more = true
 		}
 	}
 	for _, f := range was {
-		if !seen[f.Key] {
+		if !seen[f.Key] && f.Key != lockKey {
 			if f.Key == "title" {
 				title = true
 			} else {
@@ -496,6 +508,46 @@ func (s *server) putSharedPage(c *call) {
 		return
 	}
 	p, err := s.drafts.SaveFile(c.r.Context(), e.sp, e.spaceID, e.user, e.id, req.BaseRev, meta, body)
+	s.answerSaved(c, e, p, err)
+}
+
+// lockSharedPage locks or unlocks the page, and changes nothing else of it.
+func (s *server) lockSharedPage(c *call) {
+	e := s.editShared(c)
+	if e == nil {
+		return
+	}
+	defer e.release()
+	var req struct {
+		Locked *bool `json:"locked"`
+	}
+	if !s.readJSON(c.w, c.r, &req, false) {
+		return
+	}
+	if req.Locked == nil {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Say with locked whether the page is to be locked: true or false.")
+		return
+	}
+	err := s.stillEdits(c, e)
+	if err == nil {
+		err = s.mayAdd(c.r.Context(), e.g, e.user, e.spaceID, e.id, 0, false)
+	}
+	if err != nil {
+		s.failShared(c, err)
+		return
+	}
+	p, err := e.sp.Update(e.by, e.id, "", func(meta page.Meta, body string) (page.Meta, string, error) {
+		i := meta.Index(lockKey)
+		switch {
+		case i >= 0 && *req.Locked:
+			meta[i].Value = true
+		case i >= 0:
+			meta = append(meta[:i:i], meta[i+1:]...)
+		case *req.Locked:
+			meta = append(meta, page.Field{Key: lockKey, Value: true})
+		}
+		return meta, body, nil
+	})
 	s.answerSaved(c, e, p, err)
 }
 

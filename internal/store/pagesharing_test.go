@@ -31,7 +31,7 @@ func sharePage(t *testing.T, st *store.Store, space, page, link string, now time
 
 func note(t *testing.T, st *store.Store, space, page, user, link string, now time.Time) bool {
 	t.Helper()
-	ok, err := store.NoteOpener(ctx, st.Q(), space, page, user, link, now)
+	ok, err := store.NoteOpener(ctx, st.Q(), space, page, user, link, "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestPageSharingRows(t *testing.T) {
 		var got []string
 		at, user := int64(0), ""
 		for {
-			l, err := store.ListOpeners(ctx, q, "S1", "P1", "L1", at, user, 1)
+			l, err := store.ListOpeners(ctx, q, "S1", "P1", "L1", "", at, user, 1)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,7 +94,7 @@ func TestPageSharingRows(t *testing.T) {
 		if fmt.Sprint(got) != "[userC userB userA]" {
 			t.Fatal(got)
 		}
-		if n, err := store.CountOpeners(ctx, q, "S1", "P1", "L1", 2); err != nil || n != 2 {
+		if n, err := store.CountOpeners(ctx, q, "S1", "P1", "L1", "", 2); err != nil || n != 2 {
 			t.Fatal(n, err)
 		}
 		if ch, err := store.BlockOpener(ctx, q, "S1", "P1", "B", true); err != nil || !ch {

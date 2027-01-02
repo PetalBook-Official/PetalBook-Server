@@ -109,7 +109,7 @@ func (f *guestFx) put(guest, prev, base, body string) (*StoredGuestText, error) 
 	f.t.Helper()
 	h := f.handle()
 	defer h.Release()
-	return f.m.PutGuestText(ctx, h.Space, GuestText{SpaceID: f.space, PageID: f.id, GuestID: guest, LinkID: f.link, Addr: "addr-" + guest, Prev: prev, BaseRev: base, Body: body})
+	return f.m.PutGuestText(ctx, h.Space, GuestText{SpaceID: f.space, PageID: f.id, GuestID: guest, Pass: f.link, Addr: "addr-" + guest, Prev: prev, BaseRev: base, Body: body})
 }
 
 func (f *guestFx) mustPut(guest, body string) *StoredGuestText {
@@ -298,7 +298,7 @@ func TestTheTextOfAGuestOutlivesThePage(t *testing.T) {
 		if err := f.m.PagesGone(ctx, f.space, h.Space, []string{f.id}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.m.PutGuestText(ctx, h.Space, GuestText{SpaceID: f.space, PageID: f.id, GuestID: "g2", LinkID: f.link, Addr: "a", BaseRev: "x", Body: "y"}); !errors.Is(err, ErrNotFound) {
+		if _, err := f.m.PutGuestText(ctx, h.Space, GuestText{SpaceID: f.space, PageID: f.id, GuestID: "g2", Pass: f.link, Addr: "a", BaseRev: "x", Body: "y"}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
 		h.Release()
@@ -569,7 +569,7 @@ func TestAnAddressLeavesRoomForOthersTexts(t *testing.T) {
 		store := func(guest, addr string) error {
 			h := f.handle()
 			defer h.Release()
-			_, err := f.m.PutGuestText(ctx, h.Space, GuestText{SpaceID: f.space, PageID: f.id, GuestID: guest, LinkID: f.link, Addr: addr, BaseRev: f.page().Rev, Body: guest + "\n"})
+			_, err := f.m.PutGuestText(ctx, h.Space, GuestText{SpaceID: f.space, PageID: f.id, GuestID: guest, Pass: f.link, Addr: addr, BaseRev: f.page().Rev, Body: guest + "\n"})
 			return err
 		}
 		for _, g := range []string{"g1", "g2", "g3"} {

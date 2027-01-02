@@ -26,6 +26,7 @@ import (
 
 type openLink struct {
 	id   string // "" for none
+	rev  string // its PassRev
 	ends int64  // ms; 0 for never
 	down bool   // an administrator took the space's publishing down
 }
@@ -54,7 +55,7 @@ func (m *Manager) linked(ctx context.Context, u *userCells, spaceID string) (per
 		return 0, nil
 	}
 	e, ok, err := m.openEntry(ctx, spaceID)
-	if err != nil || !ok || e.link == nil || e.link.id != u.opened[i].LinkID {
+	if err != nil || !ok || e.link == nil || e.link.id != u.opened[i].LinkID || e.link.rev != u.opened[i].PassRev {
 		return 0, err
 	}
 	if _, in := u.standing(e.tenant); in || slices.Contains(u.suspended, e.tenant) {
@@ -98,7 +99,7 @@ func (m *Manager) reaches(ctx context.Context, u *userCells, spaceID string) (me
 }
 
 // openSpaceLink is OpenLink for the link of a whole space, whose key is right.
-func (m *Manager) openSpaceLink(ctx context.Context, who Reader, l store.ShareLink) (OpenedLink, error) {
+func (m *Manager) openSpaceLink(ctx context.Context, who Reader, l store.ShareLink, try LinkTry) (OpenedLink, error) {
 	e, ok, err := m.openEntry(ctx, l.SpaceID)
 	if err != nil {
 		return OpenedLink{}, err
@@ -129,12 +130,32 @@ func (m *Manager) openSpaceLink(ctx context.Context, who Reader, l store.ShareLi
 		return OpenedLink{}, err
 	}
 	gives := accessPerms(a)
-	out := OpenedLink{SpaceID: l.SpaceID, LinkID: l.ID, Tenant: e.tenant, Edit: has.Has(perm.Write)}
-	if _, in := u.standing(e.tenant); !in && has|gives != has {
+	out := OpenedLink{SpaceID: l.SpaceID, LinkID: l.ID, Tenant: e.tenant, Edit: has.Has(perm.Write), Password: l.PassHash != ""}
+	_, in := u.standing(e.tenant)
+	more := !in && has|gives != has
+	if more && out.Password && !openedAs(u, l) {
+		// A blocked person is told nothing of the password.
+		_, blocked, err := store.GetOpener(ctx, m.opt.Store.Q(), l.SpaceID, "", userID)
+		switch {
+		case err != nil:
+			return OpenedLink{}, err
+		case blocked && !has.Has(perm.Read):
+			return OpenedLink{}, ErrNotFound
+		case blocked:
+			more = false
+		case has.Has(perm.Read) && !try.Typed:
+			more, out.More = false, true
+		default:
+			if err := try.password(ctx, l); err != nil {
+				return OpenedLink{}, err
+			}
+		}
+	}
+	if more {
 		noted := false
 		err := m.opt.Store.Tx(ctx, func(q store.Q) error {
 			var err error
-			noted, err = store.NoteSpaceOpener(ctx, q, l.SpaceID, userID, l.ID, m.opt.Now())
+			noted, err = store.NoteSpaceOpener(ctx, q, l.SpaceID, userID, l.ID, l.PassRev, m.opt.Now())
 			return err
 		})
 		m.dropUser(userID)
@@ -149,6 +170,11 @@ func (m *Manager) openSpaceLink(ctx context.Context, who Reader, l store.ShareLi
 	}
 	m.linkUsed(ctx, l)
 	return out, nil
+}
+
+// openedAs says whether the person opened the link as it is now.
+func openedAs(u *userCells, l store.ShareLink) bool {
+	return slices.Contains(u.opened, store.SpaceOpening{SpaceID: l.SpaceID, LinkID: l.ID, PassRev: l.PassRev})
 }
 
 // LeaveSpaceLink ends what the link of a space gave the person, and takes the

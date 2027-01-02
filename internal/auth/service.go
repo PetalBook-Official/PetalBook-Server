@@ -165,6 +165,8 @@ type Service struct {
 	log    *slog.Logger
 	now    func() time.Time
 	hasher *hasher
+	// links is for the passwords of shared links: apart, so that they never hold up a sign-in.
+	links  *hasher
 	secure bool
 
 	// ghGuarded is the client of a GitHub Enterprise Server's sign-in
@@ -553,7 +555,7 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		return nil, err
 	}
 	s := &Service{
-		cfg: cfg, st: cfg.Store, log: cfg.Logger, now: cfg.Now, hasher: h,
+		cfg: cfg, st: cfg.Store, log: cfg.Logger, now: cfg.Now, hasher: h, links: h.apart(linkHashesAtOnce),
 		audit: newAuditLog(), provs: newProviderSet(), replay: authsaml.NewMemoryReplayCache(authsaml.DefaultReplayCacheCapacity),
 		sessions: map[string]*cachedSession{}, users: map[string]*cachedUser{}, negative: map[string]negative{}, clientWrote: map[string]time.Time{},
 		pending: newPendingStore(cfg.Now),

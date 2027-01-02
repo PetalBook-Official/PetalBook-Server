@@ -96,6 +96,37 @@ const (
 	hashQueue = 32
 )
 
+// linkHashesAtOnce bounds the hashes of the passwords of shared links: whoever has
+// such a link, with no account, can ask for them.
+const linkHashesAtOnce = 2
+
+// apart is a hasher of the same cost with a queue of its own, for at most n at once.
+func (h *hasher) apart(n int) *hasher {
+	return &hasher{params: h.params, sem: make(chan struct{}, min(n, cap(h.sem))), dummy: h.dummy}
+}
+
+// HashLinkPassword is the hash of a password for a shared link, under the policy of
+// every password.
+func (s *Service) HashLinkPassword(ctx context.Context, pw string) (string, error) {
+	if err := CheckPassword(pw); err != nil {
+		return "", err
+	}
+	return s.links.hash(ctx, pw)
+}
+
+// LinkPasswordIs checks a password against such a hash. One that no link can have is
+// wrong without a hash.
+func (s *Service) LinkPasswordIs(ctx context.Context, hash, pw string) (bool, error) {
+	if pw == "" || len(pw) > MaxPasswordBytes {
+		return false, nil
+	}
+	ok, _, err := s.links.verify(ctx, hash, pw)
+	return ok, err
+}
+
+// LinkHashes is how many hashes of the passwords of links were begun (for tests).
+func (s *Service) LinkHashes() int64 { return s.links.ops.Load() }
+
 // errHashBusy is what a sign-in (or a new password) gets while too many wait.
 func errHashBusy() *Error { return retryAfter(5 * time.Second) }
 

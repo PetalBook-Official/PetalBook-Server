@@ -261,6 +261,7 @@ var isolationRoutes = map[string]isoEntry{
 	"PUT /api/shared/{space}/{id}/draft":           {kind: isoExempt, reason: "as the page: sharededit_test.go"},
 	"DELETE /api/shared/{space}/{id}/draft":        {kind: isoExempt, reason: "as the page: sharededit_test.go"},
 	"POST /api/shared/{space}/{id}/commit":         {kind: isoExempt, reason: "as the page: sharededit_test.go"},
+	"PUT /api/shared/{space}/{id}/lock":            {kind: isoExempt, reason: "as the page: sharededit_test.go"},
 	"POST /api/shared/{space}/{id}/guest":          {kind: isoExempt, reason: "as the page: guests_test.go"},
 	"POST /api/shared/{space}/{id}/assets":         {kind: isoExempt, reason: "as the page: sharededit_test.go"},
 	"POST /api/shared/{space}/{id}/accept":         {kind: isoExempt, reason: "an invitation of an address the caller holds: pagepeople_test.go"},

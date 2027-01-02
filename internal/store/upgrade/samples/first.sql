@@ -567,7 +567,10 @@ CREATE TABLE share_links (
   used       BIGINT NOT NULL DEFAULT 0,
   created    BIGINT NOT NULL,
   created_by TEXT COLLATE "C" NOT NULL DEFAULT '',
-  UNIQUE (space_id, page_id)
+  pass_hash  TEXT COLLATE "C" NOT NULL DEFAULT '',
+  pass_rev   TEXT COLLATE "C" NOT NULL DEFAULT '',
+  UNIQUE (space_id, page_id),
+  CHECK (pass_hash = '' OR pass_rev <> '')
 );
 CREATE TABLE page_openers (
   space_id TEXT COLLATE "C" NOT NULL,
@@ -576,6 +579,7 @@ CREATE TABLE page_openers (
   link_id  TEXT COLLATE "C" NOT NULL,
   opened   BIGINT NOT NULL,
   blocked  BIGINT NOT NULL DEFAULT 0,
+  pass_rev TEXT COLLATE "C" NOT NULL DEFAULT '',
   PRIMARY KEY (space_id, page_id, user_id),
   FOREIGN KEY (space_id, page_id) REFERENCES page_sharing(space_id, page_id) ON DELETE CASCADE
 );

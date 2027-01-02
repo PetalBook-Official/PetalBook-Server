@@ -311,6 +311,87 @@ func TestAReaderOfTheSpaceEditsOnePageOfIt(t *testing.T) {
 	})
 }
 
+// A lock is no right: whoever the page lets edit unlocks it and locks it, and text that
+// was typed before is taken on a locked page. Without an account nobody unlocks it.
+func TestALockedPageThatIsShared(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		nina := f.editors(t)
+		first := f.otto.do("GET", f.shared(""), nil).want(t, 200, "")
+		text := first.body["body"].(string)
+		was := f.onDisk(t)
+		onDisk := func() any {
+			return f.mem.do("GET", f.path("/pages/"+f.id), nil).want(t, 200, "").body["meta"].(map[string]any)["page_locked"]
+		}
+		if first.body["locked"] != nil {
+			t.Fatalf("%s", first.raw)
+		}
+		r := nina.do("PUT", f.shared("/lock"), map[string]any{"locked": true}).want(t, 200, "")
+		if r.body["locked"] != true || r.body["access"] != "edit" || onDisk() != true || f.onDisk(t) != was {
+			t.Fatalf("%s", r.raw)
+		}
+		f.wantNoSecrets(t, "the answer of a lock", r.raw)
+		// Typed before the lock was known: saved, and the page stays locked.
+		f.otto.do("PUT", f.shared(""), edited(first, text+"\nMore.\n")).want(t, 200, "")
+		if f.onDisk(t) != was+"\nMore.\n" || onDisk() != true {
+			t.Fatalf("%v %q", onDisk(), f.onDisk(t))
+		}
+		for _, bad := range []any{map[string]any{}, map[string]any{"locked": nil}} {
+			f.otto.do("PUT", f.shared("/lock"), bad).want(t, 400, "invalid")
+		}
+		r = f.otto.do("PUT", f.shared("/lock"), map[string]any{"locked": false}).want(t, 200, "")
+		if r.body["locked"] != nil || onDisk() != nil || f.onDisk(t) != was+"\nMore.\n" {
+			t.Fatalf("%s", r.raw)
+		}
+
+		// A guest is told and cannot change it; who only reads is told nothing of it.
+		f.guestEdit(t, true)
+		link, key := linkOf(t, f.mem.do("PUT", f.sharing(f.id), editGeneral("anyone")).want(t, 200, ""))
+		guest := a.newClient("203.0.113.30")
+		guest.openLink(link, key).want(t, 200, "")
+		nina.do("PUT", f.shared("/lock"), map[string]any{"locked": true}).want(t, 200, "")
+		if r := guest.do("GET", f.shared(""), nil).want(t, 200, ""); r.body["access"] != "edit" || r.body["locked"] != true {
+			t.Fatalf("%s", r.raw)
+		}
+		guest.do("PUT", f.shared("/lock"), map[string]any{"locked": false}).want(t, 403, "no_permission")
+		f.mem.do("PUT", f.sharing(f.id), pageGeneral("anyone")).want(t, 200, "")
+		if r := guest.do("GET", f.shared(""), nil).want(t, 200, ""); r.body["access"] != "read" || r.body["locked"] != nil {
+			t.Fatalf("%s", r.raw)
+		}
+		guest.do("PUT", f.shared("/lock"), map[string]any{"locked": false}).want(t, 403, "no_permission")
+		if onDisk() != true {
+			t.Fatal("somebody who may not write unlocked the page")
+		}
+	})
+}
+
+// In the space the header of the one page somebody may edit takes the lock, and nothing else.
+func TestAReaderOfTheSpaceUnlocksTheirPage(t *testing.T) {
+	t.Parallel()
+	eachAccounts(t, pubOpts(), func(t *testing.T, a *acc) {
+		f := newSharedFx(t, a)
+		f.mem.do("POST", f.path("/members"), map[string]any{"username": "mate", "role": "viewer"}).want(t, 201, "")
+		f.mem.do("PUT", f.sharing(f.id), editGeneral("organization")).want(t, 200, "")
+		p := f.path("/pages/" + f.id)
+		r := f.mate.do("GET", p, nil).want(t, 200, "")
+		for _, c := range []struct {
+			value any
+			want  int
+		}{{true, 200}, {"yes", 403}, {map[string]any{"a": 1}, 403}, {false, 200}} {
+			meta := r.body["meta"].(map[string]any)
+			meta["page_locked"] = c.value
+			s := f.mate.do("PUT", p, map[string]any{"baseRev": r.body["rev"], "meta": meta, "body": r.body["body"]})
+			if s.code != c.want {
+				t.Fatalf("%v: %d %s", c.value, s.code, s.raw)
+			}
+			if c.want == 200 {
+				r = f.mate.do("GET", p, nil).want(t, 200, "")
+			}
+		}
+	})
+}
+
 // Nobody from outside fills the last tenth of a quota, which would make the space
 // read only for its members.
 func TestPeopleFromOutsideStopBeforeAQuota(t *testing.T) {

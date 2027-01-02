@@ -62,7 +62,7 @@ func TestAFileOnlyAGuestsTextNamesIsKept(t *testing.T) {
 		h := f.open(f.owner)
 		defer h.Release()
 		used, loose := put(t, h, "shown.png"), put(t, h, "loose.png")
-		d := store.GuestDraft{SpaceID: f.space, PageID: f.page, GuestID: "g1", LinkID: "L1", Body: "text ![x](/" + used + ")\n", Updated: time.Now()}
+		d := store.GuestDraft{SpaceID: f.space, PageID: f.page, GuestID: "g1", Pass: "L1", Body: "text ![x](/" + used + ")\n", Updated: time.Now()}
 		if _, err := store.PutGuestDraft(ctx, st.Q(), d, "", time.Minute, time.Minute); err != nil {
 			t.Fatal(err)
 		}

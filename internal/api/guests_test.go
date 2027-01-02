@@ -196,7 +196,8 @@ func TestGuestsAreOutAtOnce(t *testing.T) {
 		"renewed": func(t *testing.T, f *guestsFx) {
 			f.mem.do("POST", f.sharing(f.id)+"/link/renew", nil).want(t, 200, "")
 		},
-		"off": func(t *testing.T, f *guestsFx) { f.guestEdit(t, false) },
+		"password": func(t *testing.T, f *guestsFx) { f.password(t, "correct horse") },
+		"off":      func(t *testing.T, f *guestsFx) { f.guestEdit(t, false) },
 		"deleted": func(t *testing.T, f *guestsFx) {
 			f.mem.do("DELETE", f.path("/pages/"+f.id), nil).want(t, 204, "")
 		},

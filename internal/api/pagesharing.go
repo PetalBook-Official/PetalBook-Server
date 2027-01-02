@@ -64,6 +64,8 @@ type pageLinkResp struct {
 	URL    string  `json:"url"`
 	Ends   *string `json:"ends"`
 	Opened int     `json:"opened"`
+	// Password: one is asked of who opens it. What it is is told to nobody.
+	Password bool `json:"password"`
 }
 
 type pageSiteResp struct {
@@ -168,7 +170,7 @@ func (s *server) pageSharingOf(c *call, id string) (pageSharingResp, error) {
 }
 
 func (s *server) linkResp(c *call, l store.ShareLink, key string, opened int) *pageLinkResp {
-	out := &pageLinkResp{Ends: linkEnds(l.Ends), Opened: opened}
+	out := &pageLinkResp{Ends: linkEnds(l.Ends), Opened: opened, Password: l.PassHash != ""}
 	if key != "" {
 		out.URL = s.scimOrigin(c.r) + "/l/" + l.ID + "#" + key
 	}
@@ -366,6 +368,9 @@ func (s *server) changePageSharing(c *call, id string, ch pageSharingChange) boo
 			writeError(w, http.StatusForbidden, "no_permission", "Your role in this space does not allow changing the link of a page or its place on the public site; it needs the "+perm.Manage.String()+" permission.")
 		})
 		return false
+	case errors.Is(err, spaces.ErrLinkPublic):
+		refuse(writeLinkPublic)
+		return false
 	case errors.Is(err, spaces.ErrSharingRestricted):
 		refuse(func(w http.ResponseWriter) {
 			writeError(w, http.StatusConflict, "setting_restricted", "An administrator does not allow this access.")
@@ -479,6 +484,8 @@ func (s *server) failPageLink(c *call, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(c.w, http.StatusNotFound, "not_found", "There is no link.")
+	case errors.Is(err, spaces.ErrLinkPublic):
+		writeLinkPublic(c.w)
 	case errors.Is(err, spaces.ErrTakeover):
 		writeError(c.w, http.StatusForbidden, "takeover_required", "Only a member of the space may do that; an administrator takes the space over first.")
 	case errors.Is(err, spaces.ErrUserNotFound):
@@ -488,12 +495,21 @@ func (s *server) failPageLink(c *call, err error) {
 	}
 }
 
-// patchPageLink is PATCH …/sharing/link: when the link ends.
+// patchPageLink is PATCH …/sharing/link: when the link ends, or its password.
 func (s *server) patchPageLink(c *call) {
 	var req struct {
-		Ends json.RawMessage `json:"ends"`
+		Ends     json.RawMessage `json:"ends"`
+		Password json.RawMessage `json:"password"`
 	}
 	if !s.readJSONMax(c.w, c.r, &req, false, authBodyLimit) {
+		return
+	}
+	if len(req.Password) > 0 {
+		if len(req.Ends) > 0 {
+			writeError(c.w, http.StatusBadRequest, "invalid", "The end and the password of a link are changed one at a time.")
+			return
+		}
+		s.setLinkPassword(c, req.Password)
 		return
 	}
 	var at *string
@@ -522,6 +538,65 @@ func (s *server) patchPageLink(c *call) {
 		s.auditPage(c, id, "link_end_changed", map[string]any{"link": link, "ends": linkEnds(ends)})
 	}
 	s.answerPageSharing(c, id)
+}
+
+// setLinkPassword gives the link the password of the request, or takes it away for
+// null. The password is hashed here and is in no answer, error, log or audit row.
+func (s *server) setLinkPassword(c *call, raw json.RawMessage) {
+	var pw *string
+	if json.Unmarshal(raw, &pw) != nil {
+		writeError(c.w, http.StatusBadRequest, "invalid", "Password is a text, or null for a link without one.")
+		return
+	}
+	id, ok := s.sharedPageID(c)
+	if !ok {
+		return
+	}
+	ctx := c.r.Context()
+	// Not while the page is being put on the public site.
+	l := s.sharing.of(c.sp.Info.ID)
+	l.Lock()
+	defer l.Unlock()
+	link, err := store.PageLink(ctx, s.opt.Store.Q(), c.sp.Info.ID, id)
+	if err != nil {
+		s.failPageLink(c, err)
+		return
+	}
+	hash, public := "", false
+	if pw != nil {
+		if id != "" {
+			site, err := s.pageSiteOf(c, id)
+			if err != nil {
+				s.fail(c.w, err)
+				return
+			}
+			public = site.On
+		}
+		if hash, err = s.auth.HashLinkPassword(ctx, *pw); err != nil {
+			s.fail(c.w, err)
+			return
+		}
+	}
+	lid, had, err := s.spaces.SetPageLinkPassword(ctx, c.sp, id, hash, public)
+	if err != nil {
+		s.failPageLink(c, err)
+		return
+	}
+	s.sharedPages.tries.forget(link.ID)
+	switch {
+	case hash != "" && had:
+		s.auditPage(c, id, "link_password_changed", map[string]any{"link": lid})
+	case hash != "":
+		s.auditPage(c, id, "link_password_set", map[string]any{"link": lid})
+	case had:
+		s.auditPage(c, id, "link_password_removed", map[string]any{"link": lid})
+	}
+	s.answerPageSharing(c, id)
+}
+
+// writeLinkPublic refuses the public site and a password on the link together.
+func writeLinkPublic(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, "public_link_password", "A page on the public site cannot have a password on its link.")
 }
 
 // renewPageLink is POST …/sharing/link/renew.
@@ -584,7 +659,7 @@ func (s *server) listPageOpened(c *call) {
 		s.fail(c.w, err)
 		return
 	}
-	rows, err := store.ListOpeners(ctx, q, c.sp.Info.ID, id, link.ID, at, after[0], openedPageSize+1)
+	rows, err := store.ListOpeners(ctx, q, c.sp.Info.ID, id, link.ID, link.PassRev, at, after[0], openedPageSize+1)
 	if err != nil {
 		s.fail(c.w, err)
 		return

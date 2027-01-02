@@ -218,7 +218,7 @@ func (s *server) putGuestDraft(c *call, g spaces.PageGrounds) {
 		return
 	}
 	defer release()
-	link, guest := s.passOf(c, spaceID, p.ID)
+	pass, guest := s.passOf(c, spaceID, p.ID)
 	addr := s.clientAddr(c.r)
 	err := s.spaces.SpendGuestStore(spaceID, p.ID, guest, addr, len(*req.Body))
 	if err == nil {
@@ -244,7 +244,7 @@ func (s *server) putGuestDraft(c *call, g spaces.PageGrounds) {
 		writeError(c.w, http.StatusBadRequest, "guest_content", "Only somebody with an account can add a picture from another site, or add or change a diagram.")
 		return
 	}
-	d, err := s.spaces.PutGuestText(ctx, sp, spaces.GuestText{SpaceID: spaceID, PageID: p.ID, GuestID: guest, LinkID: link, Addr: addr, Prev: req.Prev, BaseRev: req.BaseRev, Body: *body})
+	d, err := s.spaces.PutGuestText(ctx, sp, spaces.GuestText{SpaceID: spaceID, PageID: p.ID, GuestID: guest, Pass: pass, Addr: addr, Prev: req.Prev, BaseRev: req.BaseRev, Body: *body})
 	var gc *spaces.GuestConflict
 	var ftl *space.FileTooLargeError
 	switch {

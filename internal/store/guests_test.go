@@ -11,7 +11,7 @@ import (
 
 func guestText(t *testing.T, st *store.Store, space, page, guest, prev, body string, at time.Time) *store.GuestDraft {
 	t.Helper()
-	d, err := store.PutGuestDraft(ctx, st.Q(), store.GuestDraft{SpaceID: space, PageID: page, GuestID: guest, LinkID: "L1", BaseRev: "r1", Body: body, Updated: at}, prev, 30*time.Second, 2*time.Minute)
+	d, err := store.PutGuestDraft(ctx, st.Q(), store.GuestDraft{SpaceID: space, PageID: page, GuestID: guest, Pass: "L1", BaseRev: "r1", Body: body, Updated: at}, prev, 30*time.Second, 2*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestGuestTextsAreNeverReplacedUnseen(t *testing.T) {
 			t.Fatalf("%+v", a)
 		}
 		for _, prev := range []string{"", "another"} {
-			_, err := store.PutGuestDraft(ctx, q, store.GuestDraft{SpaceID: "S1", PageID: "P1", GuestID: "G1", LinkID: "L1", BaseRev: "r1", Body: "two", Updated: t0}, prev, time.Second, time.Second)
+			_, err := store.PutGuestDraft(ctx, q, store.GuestDraft{SpaceID: "S1", PageID: "P1", GuestID: "G1", Pass: "L1", BaseRev: "r1", Body: "two", Updated: t0}, prev, time.Second, time.Second)
 			var c *store.GuestDraftConflict
 			if !errors.As(err, &c) || c.Current == nil || c.Current.Body != "one" {
 				t.Fatalf("prev %q: %v", prev, err)
